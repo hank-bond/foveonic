@@ -21,6 +21,8 @@ pub enum Kernel {
     PerceptualGrade,
     AdvancedColor,
     DehazePrepare,
+    DehazeBrightnessHistogram,
+    DehazeBrightnessEstimate,
     DehazeHorizontal,
     DehazeVertical,
     DehazeMinimumPrepare,
@@ -362,6 +364,8 @@ impl Kernel {
             Self::PerceptualGrade => "perceptual grading",
             Self::AdvancedColor => "Advanced Color Range",
             Self::DehazePrepare => "prepare haze analysis",
+            Self::DehazeBrightnessHistogram => "count Dehaze brightness levels",
+            Self::DehazeBrightnessEstimate => "estimate Dehaze brightness",
             Self::DehazeHorizontal => "horizontal haze minimum",
             Self::DehazeVertical => "vertical haze minimum",
             Self::DehazeMinimumPrepare => "prepare square haze minimum",
@@ -841,6 +845,14 @@ impl Gpu {
             (
                 include_str!("../nodes/finish/dehaze_estimate.wgsl"),
                 "dehaze_prepare",
+            ),
+            (
+                include_str!("../nodes/finish/dehaze_estimate.wgsl"),
+                "dehaze_brightness_histogram",
+            ),
+            (
+                include_str!("../nodes/finish/dehaze_estimate.wgsl"),
+                "dehaze_brightness_estimate",
             ),
             (
                 include_str!("../nodes/finish/dehaze_estimate.wgsl"),

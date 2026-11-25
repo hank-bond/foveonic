@@ -546,7 +546,7 @@ fn clipping_cache_shares_consumers_and_separates_native_and_working_grids() {
     assert_eq!(reduced.len(), (grid.extent[0] * grid.extent[1]) as usize);
     let description = highlight::deferred(&metadata, Some(-1.))
         .unwrap()
-        .on_grid(Some(grid));
+        .on_grid(Some(grid), crate::render::ProcessingQuality::Quality);
     let restoration = cache
         .materialize_highlights(&metadata, &description)
         .unwrap();

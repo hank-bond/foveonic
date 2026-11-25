@@ -651,10 +651,12 @@ fn camera_coordinate_response_matches_measured_points_and_retains_signed_samples
 #[ignore = "requires a GPU"]
 fn manual_dehaze_skips_color_selection_and_retains_identical_brightness_calibration() {
     let gpu = Gpu::test_executor();
-    let extent = [64, 48];
+    // Both policies cross histogram workgroup boundaries. Speed pools the offset crop.
+    let extent = [543, 69];
+    let crop = [4, 5, 538, 67];
     let pixels: Vec<f32> = (0..extent[0] * extent[1])
         .flat_map(|i| {
-            let v = 0.04 + (i % 64) as f32 / 256.;
+            let v = 0.04 + ((i * 73 + i / 17) % 256) as f32 / 512.;
             [v, v * 0.8, v * 0.6]
         })
         .collect();
@@ -665,7 +667,7 @@ fn manual_dehaze_skips_color_selection_and_retains_identical_brightness_calibrat
             test_basis(ColorSpace::Srgb),
             1.,
             false,
-            [0, 0, 64, 48],
+            crop,
             quality,
         );
         let automatic = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
@@ -1403,9 +1405,6 @@ fn quality_tail_partition_count_is_bounded_and_leaves_other_selection_paths_at_s
         ProcessingQuality::Quality,
     );
     assert_eq!(quality.partitions[0], 128);
-    let manual = quality.with_color_estimation(false);
-    assert_eq!(manual.partitions[0], 16);
-    assert_eq!(manual.with_color_estimation(true).partitions[0], 128);
     let speed = Estimate::new(
         extent,
         Basis::monochrome(),

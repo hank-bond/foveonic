@@ -14,6 +14,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 const ESTIMATE_PARTITIONS: u32 = 16;
+const HISTOGRAM_BINS: u32 = 256;
+const HISTOGRAM_ROWS: u32 = 16;
 
 fn tail_partitions(shape: [u32; 2]) -> u32 {
     (u64::from(shape[0]) * u64::from(shape[1]))
@@ -228,11 +230,6 @@ impl Estimate {
     }
     pub fn with_color_estimation(mut self, enabled: bool) -> Self {
         self.normalization[1] = f32::from(!enabled);
-        self.partitions[0] = if enabled && self.partitions[1] != 0 {
-            tail_partitions([self.shape[2], self.shape[3]])
-        } else {
-            ESTIMATE_PARTITIONS
-        };
         self
     }
     pub fn key(self) -> Key {
@@ -290,14 +287,43 @@ fn estimate_impl(
     }
     let count = u64::from(p.shape[2]) * u64::from(p.shape[3]);
     let uniform = gpu.uniform(&p);
-    let mut pixels = gpu.storage("Dehaze analysis pixels", count * 16)?;
-    let estimate_color = p.estimates_color();
     let mut output = gpu.storage("Dehaze estimate", 32)?;
+    if !p.estimates_color() && partitioned {
+        let mut histogram = gpu.storage(
+            "Dehaze brightness histogram",
+            u64::from(HISTOGRAM_BINS) * 3 * 4,
+        )?;
+        let mut trace = gpu.trace(profile.mode.gpu(), 2);
+        gpu.dispatch(
+            Kernel::DehazeBrightnessHistogram,
+            &mut [
+                (0, Read(input)),
+                (1, Read(&uniform)),
+                (9, Write(histogram.write())),
+            ],
+            [
+                p.shape[2].div_ceil(HISTOGRAM_BINS),
+                p.shape[3].div_ceil(HISTOGRAM_ROWS),
+            ],
+            &mut trace,
+        );
+        gpu.dispatch(
+            Kernel::DehazeBrightnessEstimate,
+            &mut [
+                (1, Read(&uniform)),
+                (5, Write(output.write())),
+                (9, Read(&histogram)),
+            ],
+            [1, 1],
+            &mut trace,
+        );
+        gpu.finish_trace(&trace, profile)?;
+        return Ok(output);
+    }
+    let mut pixels = gpu.storage("Dehaze analysis pixels", count * 16)?;
     let groups = [p.shape[2].div_ceil(8), p.shape[3].div_ceil(8)];
     let offsets = minimum_offsets(p.selection[0]);
-    let minimum_passes = if !estimate_color {
-        0
-    } else if expanded_minimum {
+    let minimum_passes = if expanded_minimum {
         offsets.len() as u32
     } else {
         2
@@ -313,19 +339,15 @@ fn estimate_impl(
         groups,
         &mut trace,
     );
-    let dark = if estimate_color {
-        neighborhood_minimum(
-            gpu,
-            &pixels,
-            p,
-            &uniform,
-            &offsets,
-            expanded_minimum,
-            &mut trace,
-        )?
-    } else {
-        gpu.storage("Dehaze neighborhood minimum", 4)?
-    };
+    let dark = neighborhood_minimum(
+        gpu,
+        &pixels,
+        p,
+        &uniform,
+        &offsets,
+        expanded_minimum,
+        &mut trace,
+    )?;
     #[cfg(test)]
     if !partitioned {
         if p.selection[2] > 1000 {
@@ -345,11 +367,9 @@ fn estimate_impl(
         gpu.finish_trace(&trace, profile)?;
         return Ok(output);
     }
-    #[cfg(not(test))]
-    let _ = partitioned;
     {
         let partitions = p.partitions[0];
-        let tail_average = p.partitions[1] != 0 && estimate_color;
+        let tail_average = p.partitions[1] != 0;
         // Tail bins store a count and a two-word sum for each RGB channel.
         let mut heaps = gpu.storage(
             "haze candidate selection",

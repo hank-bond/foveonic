@@ -7,13 +7,16 @@ use crate::gpu::Binding::{Read, Write};
 use crate::{
     gpu::{Gpu, Kernel},
     profile::Profile,
+    render::ProcessingQuality,
     source::{MatrixEncoding, Metadata, Result},
 };
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Params {
-    pub source: [u32; 4],
+    pub extent: [u32; 2],
+    pub donor_step: u32,
+    pub donor_columns: u32,
     pub area: [u32; 4],
     pub value: [f32; 4],
 }
@@ -25,8 +28,26 @@ pub(crate) struct Prepared {
     pub flags: Option<crate::recipe::Shared<u32>>,
     pub grid: Option<crate::render::WorkingGrid>,
 }
+const SPEED_DONOR_TARGET: u32 = 1 << 20;
+
+fn donor_step([width, height]: [u32; 2], quality: ProcessingQuality) -> u32 {
+    let mut step = 1;
+    if quality == ProcessingQuality::Speed {
+        while width.div_ceil(step) * height.div_ceil(step) > SPEED_DONOR_TARGET {
+            step *= 2;
+        }
+    }
+    step
+}
+
 impl Prepared {
-    pub(crate) fn on_grid(mut self, grid: Option<crate::render::WorkingGrid>) -> Self {
+    pub(crate) fn on_grid(
+        mut self,
+        grid: Option<crate::render::WorkingGrid>,
+        quality: ProcessingQuality,
+    ) -> Self {
+        let extent = grid.map_or(self.params.extent, |g| g.extent);
+        self.params.donor_step = donor_step(extent, quality);
         self.grid = grid;
         if grid.is_some() {
             // Materialized flags belong to the previous grid. Rebuild lazily
@@ -49,8 +70,7 @@ impl Prepared {
         let mut params = self.params;
         if let Some(grid) = self.grid {
             let [width, height] = grid.extent;
-            let count = width * height;
-            params.source = [width, height, count, count.div_ceil(256)];
+            params.extent = grid.extent;
             let [l, t, r, b] = self.params.area;
             let bounds = grid.bounds([l, t, r + 1, b + 1]);
             let radius = (2. * grid.scale.factor()).round().max(1.) as u32;
@@ -68,6 +88,7 @@ impl Prepared {
             params.value[2] = radius as f32;
             params.value[3] = 1.;
         }
+        params.donor_columns = params.extent[0].div_ceil(params.donor_step);
         params
     }
     pub(crate) fn key(&self) -> crate::recipe::Key {
@@ -282,12 +303,9 @@ fn prepare_description(
     let threshold = ramp.mul_add(3000., 4000.) as f32 * threshold_ev.unwrap_or(0.).exp2();
     Ok(Prepared {
         params: Params {
-            source: [
-                metadata.width as u32,
-                metadata.height as u32,
-                count as u32,
-                (count as u32).div_ceil(256),
-            ],
+            extent: [metadata.width as u32, metadata.height as u32],
+            donor_step: 1,
+            donor_columns: metadata.width as u32,
             area,
             value: [threshold, 0., 0., 0.],
         },
@@ -312,7 +330,10 @@ pub(crate) fn materialize(
         Some(flags) => flags,
         None => clipping(metadata, description.grid)?.into(),
     };
-    if flags.len() != description.processing_params().source[2] as usize {
+    let [width, height] = description
+        .grid
+        .map_or(description.params.extent, |g| g.extent);
+    if flags.len() != width as usize * height as usize {
         return Err("original saturation map has the wrong sensor extent".into());
     }
     Ok(Prepared {
@@ -330,7 +351,8 @@ pub(crate) fn apply(
     profile: &mut Profile,
 ) -> Result<Output> {
     let params = p.processing_params();
-    let size = u64::from(params.source[2]) * 4;
+    let [width, height] = params.extent;
+    let size = u64::from(width) * u64::from(height) * 4;
     let uniform = gpu.uniform(&params);
     let original = gpu.upload(
         "Original camera clipping flags",
@@ -339,7 +361,7 @@ pub(crate) fn apply(
             .ok_or("highlight clipping evidence must be materialized")?,
     )?;
     let mut flags = gpu.storage("Connected saturation processing copy", size)?;
-    let groups = [params.source[0].div_ceil(8), params.source[1].div_ceil(8)];
+    let groups = [width.div_ceil(8), height.div_ceil(8)];
     let mut trace = gpu.trace(profile.mode.gpu(), 12);
     gpu.dispatch(
         Kernel::HighlightFlags,
@@ -379,16 +401,16 @@ pub(crate) fn apply(
         None
     };
     let pixels = if let Some(input) = input {
-        let mut marks = gpu.storage("Highlight donor ranks", size)?;
-        let mut counts = gpu.storage(
-            "Highlight donor prefix counts",
-            u64::from(params.source[3] + 1) * 4,
-        )?;
-        let mut donors = gpu.storage("Ordered highlight donor indices", size)?;
-        let mut sorted = gpu.storage("Stable per-bin highlight donor indices", size)?;
+        let candidates = params.donor_columns * height.div_ceil(params.donor_step);
+        let blocks = candidates.div_ceil(256);
+        let donor_bytes = u64::from(candidates) * 4;
+        let mut marks = gpu.storage("Highlight donor ranks", donor_bytes)?;
+        let mut counts = gpu.storage("Highlight donor prefix counts", u64::from(blocks + 1) * 4)?;
+        let mut donors = gpu.storage("Ordered highlight donor indices", donor_bytes)?;
+        let mut sorted = gpu.storage("Stable per-bin highlight donor indices", donor_bytes)?;
         let mut histogram = gpu.storage(
             "Highlight block-bin counts/prefixes",
-            u64::from(params.source[3]) * 256 * 4,
+            u64::from(blocks) * 256 * 4,
         )?;
         let mut starts = gpu.storage("Highlight bin start offsets", 257 * 4)?;
         let mut lookup = gpu.storage("Highlight blue correction table and counts", 512 * 4)?;
@@ -401,12 +423,12 @@ pub(crate) fn apply(
                 (6, Write(marks.write())),
                 (7, Write(counts.write())),
             ],
-            [params.source[3], 1],
+            [blocks, 1],
             &mut trace,
         );
         gpu.dispatch(
             Kernel::HighlightPrefix,
-            &mut [(2, Read(&uniform)), (7, Write(counts.write()))],
+            &mut [(7, Write(counts.write()))],
             [1, 1],
             &mut trace,
         );
@@ -418,26 +440,24 @@ pub(crate) fn apply(
                 (7, Read(&counts)),
                 (8, Write(donors.write())),
             ],
-            [params.source[3], 1],
+            [blocks, 1],
             &mut trace,
         );
         gpu.dispatch(
             Kernel::HighlightBinHistogram,
             &mut [
-                (2, Read(&uniform)),
                 (5, Read(input)),
                 (6, Write(marks.write())),
                 (7, Read(&counts)),
                 (8, Read(&donors)),
                 (11, Write(histogram.write())),
             ],
-            [params.source[3], 1],
+            [blocks, 1],
             &mut trace,
         );
         gpu.dispatch(
             Kernel::HighlightBinPrefix,
             &mut [
-                (2, Read(&uniform)),
                 (7, Read(&counts)),
                 (11, Write(histogram.write())),
                 (12, Write(starts.write())),
@@ -448,7 +468,6 @@ pub(crate) fn apply(
         gpu.dispatch(
             Kernel::HighlightBinScatter,
             &mut [
-                (2, Read(&uniform)),
                 (6, Read(&marks)),
                 (7, Read(&counts)),
                 (8, Read(&donors)),
@@ -456,7 +475,7 @@ pub(crate) fn apply(
                 (11, Read(&histogram)),
                 (12, Read(&starts)),
             ],
-            [params.source[3], 1],
+            [blocks, 1],
             &mut trace,
         );
         gpu.dispatch(
