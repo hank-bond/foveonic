@@ -47,7 +47,8 @@ impl Family for Classic {
         metadata.recorded_color_mode()
     }
 
-    fn apply_capture_defaults(&self, _settings: &mut Settings, _metadata: &Metadata) -> Result<()> {
+    fn apply_capture_defaults(&self, settings: &mut Settings, _metadata: &Metadata) -> Result<()> {
+        settings.reconstruction = Some(self.default_noise_controls());
         Ok(())
     }
 
