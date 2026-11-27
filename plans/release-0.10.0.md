@@ -1,0 +1,123 @@
+---
+summary: "0.10.0 gives each camera-dependent concept one home, using a first Fujifilm RAF path as the test of that shape. Full RAF editing is out of scope."
+---
+
+# Release 0.10.0
+
+## Direction (owner, 2026-11-26)
+
+0.10.0 continues the simplification that 0.9.0 started under the first [design principle](../docs/architecture/principles.md#keep-one-owner-and-one-path). Branches on the camera are scattered through the app. Each concept gets one home, with one place to edit and test it.
+
+Foveonic is becoming a general raw editor. Fujifilm RAF is the first camera outside X3F and the only one targeted now. RAF is the stress test that keeps the simplification practical. The release may ship partial RAF pieces. It must ship the shape that full support will use. It does not ship user-facing end-to-end RAF editing.
+
+Deferred beyond 0.10.0: generalizing the Universal nodes for mosaic sensors, a general denoiser, lens corrections, film simulations and other makers.
+
+Simplification comes first (owner, 2026-11-26). Supporting several cameras will add much more complexity, so the current app must be as simple and clean as possible before that path starts, even if it takes many passes. Every item already recorded in the [coherence cleanup](./coherence-cleanup.md) stays in 0.10.0.
+
+Each item below needs a design discussion and owner approval before implementation. This plan does not authorize implementation.
+
+## Decided
+
+- **Decoding uses [FlashRaw](https://github.com/ybouane/flashraw).** The owner chose it for fast decoding across the raw.pixls.us collection. It is MIT or Apache-2.0. Decoding is the only part Foveonic needs from it.
+- **Foveonic takes the mosaic, not developed RGB.** FlashRaw's `RawU16` output is the stored sensor samples. Its frame description carries the color filter pattern, active area, crop, black and white levels, as-shot white balance, orientation and color matrices from its camera database.
+- **Demosaic is a Foveonic graph node.** Each algorithm is a version of the demosaic stage. The first version ports FlashRaw's edge-aware filter bank from its WGSL with attribution. The app does not call FlashRaw's demosaic.
+- **FlashRaw's GPU feature stays off.** It is built on wgpu 30 and Foveonic is on wgpu 25. It also runs its own banded pipeline, which would be a second path beside the graph.
+- **"Reference" becomes one version label.** A stage offers versions. Some cameras have a Reference version and some have none. Reword the term's rule in the root instructions when the first stage migrates.
+- **The probe targets the X-T5 and the X100V.**
+- **The sidecar format may break.** Foveonic is alpha software.
+- **Monochrome on a mosaic camera is not a sensor stage.** Sensor-level monochrome is Foveon layer mixing and stays a Foveon version. If another camera offers monochrome, it is a version that runs after the shared RGB boundary. No such version exists today. The shared edits after the boundary already branch on monochrome in about ten places.
+- **Two color entries follow the camera's own modes.** Linear keeps the camera matrix and drops the mode's look and tone curve. Uncorrected also skips the camera matrix and gives sensor RGB. A user asked for these to finish color in their own software from TIFF, because their DNG support is uneven.
+
+## Findings
+
+These come from reading the code on 2026-11-26.
+
+- **The recipe seam already fits.** `build_camera` selects the family once and returns the graph, the working RGB extent and its valid bounds. Shared finishing and linear edits run after it.
+- **The camera family is asked everywhere.** `ProcessingFamily` is matched in 29 files and derived again from the model string in at least six places.
+- **A source is an X3F.** `Source` holds a CAMF blob and three-layer sample layouts. `Metadata` is the CAMF dictionary. Shared nodes, DNG writing, inspection, the decode cache and several GUI modules read its keys by name.
+- **A saved recipe mixes three things.** `Settings` holds shared edits, Foveon-only fields and per-render parameters. Family rules live in `settings.rs`, `capabilities.rs`, `edits.rs` and the GUI's `normalize`.
+- **Stage versions are seven unrelated fields.** Tone, saturation and sharpening share one enum. Merrill noise, banding and speckles each have their own. Highlights use a pair of fields. Most default to `Reference`.
+- **Color mode and white balance are names in CAMF lists.** An entry that the camera does not record has nowhere to live.
+- **Three family panels arrange the same shared sections.**
+
+FlashRaw findings come from its source at `b833a3c` and were not run:
+
+- RAF uncompressed, X-Trans lossless and lossy, and GFX Bayer lossless and lossy are listed as verified.
+- Its edge-aware demosaic includes false-color cleanup and noise smoothing. Foveonic wants those as separate stages.
+- Lens correction parameters, the film simulation name and the dynamic range mode were not found in its RAF notes. Confirm before planning around the gap.
+- Confirm on a real RAF that the X-Trans black level arrives as a 6×6 pattern.
+
+## Work
+
+Order follows dependency. The probe starts early so that it shapes items 2 to 5.
+
+- [ ] **1. One camera description per photo.** It owns the family, supported controls, defaults, preview scales, exposure range and the stage list. Other code reads it. Carries [one source for the camera family](./coherence-cleanup.md) and [one source of a photograph's defaults](./coherence-cleanup.md).
+- [ ] **2. A recipe with a shared part and a camera part.** The camera's module owns its fields, validation, activation and defaults. Per-render parameters leave the saved recipe. Carries [split `Settings`](./coherence-cleanup.md). Changes the sidecar format.
+- [ ] **3. Stages with versions, declared in core.** The camera description lists each stage, its versions and its default. Migrate the color stage first, which delivers Linear and Uncorrected. Then tone, saturation and sharpening. Then Merrill noise, banding, speckles and highlights.
+- [ ] **4. One editing panel that walks the declared stages.** Camera-specific stage bodies remain as stage modules.
+- [ ] **5. A camera-neutral capture record.** Shared code and the GUI read extent, orientation, capture details and recorded choices from it. Format calibration stays with its own recipe.
+- [ ] **6. One owner for a supported original.** It answers which files are originals and provides the preview, capture properties and decoded source.
+- [ ] **7. A mosaic sample layout.** One plane with a color filter pattern, beside the three-layer layouts. Covers upload, reduced working scales and the decode cache.
+- [ ] **8. RAF probe, command line only.** Decode one X-Trans RAF with FlashRaw, reach the shared RGB boundary and run shared finishing. It may use FlashRaw's linear RGB output until the demosaic node exists. Record what each earlier item assumed about Foveon.
+- [ ] **9. Demosaic node.** Port the edge-aware filter bank without its cleanup and smoothing steps.
+- [ ] **10. Uncorrected TIFF export.** Sensor RGB needs linear encoding and no destination color space. Decide which later stages are disabled and whether white balance applies.
+
+## Camera family (item 1)
+
+Mapped 2026-11-26. This continues the [photo facts direction](./view-planning.md#photo-facts-and-processing-profile-owner-direction), which deferred the move until a second format.
+
+What disagrees today:
+
+- The family is obtained four ways: the summary's field, `Metadata::processing_family`, an inline lookup of the camera model repeated nine times in the decode cache and reader, and the cache worker's own table of families by path.
+- An unknown family has four answers. Inspection outputs assume Merrill. Default sharpening falls through to the Merrill color path. The sharpening comparison returns false. The GUI shows a generic panel.
+- Decode-cache policy is three named booleans, one per family.
+- Shared code names Merrill for noise-calibration cache keys, compact sample encoding, and which fields the Noise and Corrections tools copy.
+- `ControlCapabilities` tests the family in 27 places, and half of them forward to the Quattro recipe.
+
+Agreed shape (owner, 2026-11-26):
+
+- **One carrier.** The summary read once per photo holds the family. Everything else reads it from there. A photo without a summary has no family and waits. Nothing substitutes a family.
+- **One owner per family.** A trait with one implementation each for Merrill, Classic and Quattro, beside that family's recipe. `ProcessingFamily` stays the saved identity. The trait is named `Family` (owner, 2026-11-26).
+- **One question at a time.** Graph building, then controls and defaults, then inspection outputs, then decode and cache policy, then the GUI. Each slice keeps behavior unchanged.
+
+Slices:
+
+- [ ] **1. One carrier (implemented, uncommitted, awaiting owner review).** A summary always has a family, and properties from an unsupported camera produce no summary. The decode cache and the reader ask one function for the family. The browser lists a photo whose summary cannot be read without a summary. Unit tests, Clippy and the format check pass. The native workspace, browser and multi-photo suites passed before the change moved onto `main`, and have not been rerun since. The case of a summary that cannot be read is covered by unit tests only.
+  - Render requests still read the family from full metadata, which uses the same rule. That route goes when full metadata contains the summary, with the capture record.
+  - The browser answers "has a summary" and "has the read finished" through two accessors, which two callers combine. Give it one three-way answer with [one readiness state per photo](./coherence-cleanup.md).
+  - A cached selection without a camera family is now an error for idle preparation. The cache already rejects such records, so only a test fixture reached the old neutral result.
+  - Substituted families go with the question they answer, in slices 3 and 4. The cache worker's per-file table goes in slice 5.
+- [ ] **2. The family trait and graph building.** Move the seven family matches in `recipes/mod.rs` first and nothing else.
+- [ ] **3. Controls, defaults and ranges.**
+- [ ] **4. Inspection outputs.**
+- [ ] **5. Decode and cache policy.**
+- [ ] **6. GUI panel, presets and preview scale.**
+
+Model-specific constants inside a family's own modules stay where they are.
+
+## Damaged originals (found 2026-11-26)
+
+A user donated three SD1 Merrill files that an earlier version refused. They are in the [example release](../docs/help-examples.md) under the examples' license, credited to applemax from DPReview.
+
+- `sd1-merrill-low.x3f` is healthy and renders in the current build. Its error came from a version before reduced sizes were supported. No maintained test covers this body's LOW size from public inputs yet.
+- `damaged-sd1-merrill-out-of-sync.x3f` (SHA-256 `0b6aa1ec8f4ae163dc5bc2e80fafbe4a6eff77425a5a2a2c9cbfafe76be9a83a`) has corrupt sensor data from row 932 of one layer. Letting the decoder continue soon reaches an invalid code, so rejecting it is correct.
+- `damaged-sd1-merrill-zeroed-sectors.x3f` (SHA-256 `f349cc4a78c0654c9c0ac454c4a23f231b6a46b1aae5f673f6e06c869f98edc8`) has 31 zero-filled stretches aligned to 512-byte sectors, 11.3 MB of its 40.9 MB sensor data.
+- Both damaged files have intact headers and properties. Their summaries read normally and they fail only when decoded. They do not exercise the case of a photo whose summary cannot be read.
+- `cargo xtask examples sync` places `damaged-` files in a `damaged/` folder inside the examples folder. A checkout with the older command downloads them beside the working photographs.
+
+Follow-ups, none started:
+
+- [ ] A maintained check over these files: listed, reported as damaged by name, and the rest of the folder keeps working. Add it with [no ignored tests left unsorted](./coherence-cleanup.md), which reworks how tests name their photographs.
+- [ ] The command-line batch stops at the first damaged file and writes nothing for the files after it. It should skip damaged files, continue, and report them (owner, 2026-11-26).
+- [ ] The user asked to rescue part of a damaged photograph. Each color layer is one compressed stream without restart points, so sensor data after the damage is lost. Both files carry a full-size embedded JPEG, intact in one and damaged near the bottom in the other. Exporting that JPEG is the realistic rescue.
+- [ ] The user asked for the file name in the log where a time code appears.
+- [ ] A synthetic damage routine was considered and set aside as low value (owner).
+
+## Open decisions
+
+- Whether Uncorrected applies white balance, and which later stages it disables.
+- Whether stages before the shared RGB boundary and stages after it are declared the same way, or as two lists.
+
+## Separate from this release
+
+The Windows work-area fix is a 0.9.x patch from `fix/windows-work-area`, merged to `main`. Its requirement is in [interactive rendering](../docs/specs/interactive-rendering.md).
