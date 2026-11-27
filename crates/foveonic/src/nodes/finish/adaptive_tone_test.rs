@@ -5,10 +5,7 @@ use super::*;
 use crate::{
     inspection::Content,
     profile::Mode,
-    render::{
-        ColorFieldApproach, ControlCapabilities, Engine, HighlightMode, NativePhoto, Rendering,
-        Settings,
-    },
+    render::{ColorFieldApproach, Engine, HighlightMode, NativePhoto, Rendering, Settings},
     source::Source,
 };
 use std::sync::Arc;
@@ -109,7 +106,7 @@ fn photographic_shadow_limit_sweep() {
     let directory = PathBuf::from(std::env::var_os("FOVEONIC_TONAL_OUTPUT").unwrap());
     std::fs::create_dir_all(&directory).unwrap();
     let source = Arc::new(Source::open(&path).unwrap());
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = crate::sidecar::load(&path)
         .unwrap()
         .settings()
@@ -266,7 +263,7 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_TONAL_SOURCE").unwrap()).unwrap());
     let engine = Engine::new().unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
         settings.processing_quality = ProcessingQuality::Speed;
@@ -337,7 +334,7 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
 fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_TONAL_SOURCE").unwrap()).unwrap());
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = caps
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();

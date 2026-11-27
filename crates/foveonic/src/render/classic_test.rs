@@ -531,7 +531,7 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
             origin: Default::default(),
         };
         source.validate().unwrap();
-        let cap = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+        let cap = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = Settings::new(
             cap.default_white_balance(&source.metadata).unwrap(),
             cap.default_color_mode(&source.metadata).unwrap(),

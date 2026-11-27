@@ -9,7 +9,7 @@ fn original() -> Source {
 
 fn controls(source: &Source) -> Settings {
     let mut settings = Settings::default();
-    ControlCapabilities::from_metadata(&source.metadata)
+    crate::render::family_of(&source.metadata)
         .unwrap()
         .apply_capture_defaults(&mut settings, &source.metadata)
         .unwrap();
@@ -79,17 +79,17 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     wb.white_balance = "Incandescent".into();
     assert_ne!(samples(&engine, &source, &wb).1, expected);
     let mut noise = settings.clone();
-    let mut noise_controls = noise
-        .reconstruction
-        .unwrap_or_else(recipes::quattro::default_noise_controls);
+    let mut noise_controls = noise.reconstruction.unwrap_or_else(|| {
+        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
+    });
     noise_controls.chroma = 0;
     noise_controls.luminance = 0;
     noise.reconstruction = Some(noise_controls);
     assert_ne!(samples(&engine, &source, &noise).1, expected);
     let mut smooth = settings.clone();
-    let mut smooth_controls = smooth
-        .reconstruction
-        .unwrap_or_else(recipes::quattro::default_noise_controls);
+    let mut smooth_controls = smooth.reconstruction.unwrap_or_else(|| {
+        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
+    });
     smooth_controls.detail = 0.;
     smooth.reconstruction = Some(smooth_controls);
     assert_ne!(samples(&engine, &source, &smooth).1, expected);
@@ -205,7 +205,7 @@ fn quattro_dng_exports_native_oriented_review_pairs() {
             "standard" => {}
             "recorded" => {
                 settings = Settings::default();
-                let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+                let capabilities = crate::render::family_of(&source.metadata).unwrap();
                 settings.rendering = capabilities.default_rendering(&source.metadata).unwrap();
                 settings.white_balance = capabilities
                     .default_white_balance(&source.metadata)

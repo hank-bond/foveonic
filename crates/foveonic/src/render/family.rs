@@ -1,0 +1,132 @@
+//! Declares what the editor and shared rendering ask of a camera family.
+
+use super::{Rendering, Settings, AS_SHOT};
+use crate::source::{Metadata, ProcessingFamily, Result};
+
+/// What a camera family offers the editor and how it fits a recipe. Each family
+/// answers beside its own recipe, so shared code and the editor ask here and
+/// do not branch on the family.
+pub trait Family {
+    /// The saved identity of this family.
+    fn id(&self) -> ProcessingFamily;
+
+    /// The working scale of the Thumb preview.
+    fn thumb_scale(&self) -> super::Scale;
+
+    /// Authored exposure limits before extending the row to a captured automatic value.
+    fn exposure_range(&self) -> [f32; 2];
+
+    /// The signed range of the original sharpening control.
+    fn reference_sharpening_range(&self) -> [f32; 2];
+
+    /// The recipe's noise and detail baseline when the file records none.
+    fn default_noise_controls(&self) -> crate::noise::Controls;
+
+    /// The noise and detail choices the file records, over that baseline.
+    fn default_noise_controls_for_metadata(
+        &self,
+        _metadata: &Metadata,
+    ) -> Result<crate::noise::Controls> {
+        Ok(self.default_noise_controls())
+    }
+
+    /// The rendering the capture selects, independently of color looks.
+    fn default_rendering(&self, metadata: &Metadata) -> Result<Rendering>;
+
+    /// The white balance As Shot resolves to.
+    fn default_white_balance(&self, metadata: &Metadata) -> Result<String>;
+
+    /// The color mode As Shot resolves to.
+    fn default_color_mode(&self, metadata: &Metadata) -> Result<String>;
+
+    /// Initialize a new photo before applying saved edits or explicit overrides.
+    /// Existing editing settings must not be passed to this initializer.
+    fn apply_capture_defaults(&self, settings: &mut Settings, metadata: &Metadata) -> Result<()>;
+
+    /// Resolve display and reset values without changing an existing editing recipe.
+    /// Source-following options become concrete values in this snapshot only.
+    fn editing_defaults(&self, metadata: &Metadata, rendering: Rendering) -> Result<Settings> {
+        let mut defaults = Settings {
+            rendering,
+            ..Settings::default()
+        };
+        self.apply_capture_defaults(&mut defaults, metadata)?;
+        Ok(defaults)
+    }
+
+    /// Whether this camera variant can be edited. Capture properties answer
+    /// before full rendering metadata arrives.
+    fn editing_available(&self, metadata: Option<&Metadata>, camera_model: Option<&str>) -> bool;
+
+    /// Inactive white balance remains stored while the recipe selects its own calibration.
+    fn white_balance_active(&self, settings: &Settings) -> bool;
+
+    /// An inactive color mode remains stored while the recipe selects its own appearance.
+    fn color_mode_active(&self, settings: &Settings) -> bool;
+
+    /// Camera modes whose complete recipe is available, in camera order.
+    fn color_mode_presets<'a>(&self, metadata: &'a Metadata) -> Vec<&'a str>;
+
+    /// Color-mode options in camera order, with As Shot first.
+    fn color_mode_options<'a>(&self, metadata: &'a Metadata) -> Vec<&'a str> {
+        std::iter::once(AS_SHOT)
+            .chain(self.color_mode_presets(metadata))
+            .collect()
+    }
+
+    /// Whether highlight reconstruction applies to these settings.
+    fn highlights_active(&self, settings: &Settings) -> bool;
+
+    /// Whether the ColorDQ gain can be overridden.
+    fn color_dq_adjustable(&self) -> bool;
+
+    /// Whether the noise and detail controls can leave their defaults.
+    fn noise_adjustable(&self) -> bool;
+
+    /// Restore unsupported saved adjustments to their supported defaults, and
+    /// report whether anything changed. Preserve effect on/off selections and
+    /// photographic edits.
+    fn normalize(&self, settings: &mut Settings) -> bool;
+
+    /// Reject unsupported requests without silently changing processing choices.
+    /// Numeric validity and camera metadata requirements are checked separately.
+    fn validate(&self, settings: &Settings) -> Result<()>;
+}
+
+/// The family with this saved identity.
+pub fn family(id: ProcessingFamily) -> &'static dyn Family {
+    super::recipes::family_recipe(id)
+}
+
+/// The family of the camera that recorded this metadata.
+pub fn family_of(metadata: &Metadata) -> Result<&'static dyn Family> {
+    Ok(family(metadata.processing_family()?))
+}
+
+/// White-balance options in camera order, with As Shot first.
+pub fn white_balance_options(metadata: &Metadata) -> Vec<&str> {
+    std::iter::once(AS_SHOT)
+        .chain(metadata.white_balance_presets())
+        .collect()
+}
+
+/// Display name of a white-balance or color-mode option.
+pub fn option_label(option: &str) -> &str {
+    if option == AS_SHOT {
+        "As Shot"
+    } else {
+        option
+    }
+}
+
+/// The requests every family rejects.
+pub(super) fn validate_shared(settings: &Settings) -> Result<()> {
+    if settings.adaptive_tone_active() && settings.preview_region.is_some() {
+        return Err("adaptive base responses require whole-photo processing".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "family_test.rs"]
+mod tests;

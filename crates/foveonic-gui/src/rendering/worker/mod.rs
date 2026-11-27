@@ -2142,7 +2142,7 @@ pub(crate) mod tests {
     }
 
     /// Prints one line per work kind, view and width cap. `FOVEONIC_GROUP_WIDTHS`
-    /// limits the caps, so a caller can sample one cap's peak memory per process.
+    /// limits the family, so a caller can sample one cap's peak memory per process.
     #[test]
     #[ignore = "timing experiment: requires GPU, an uncontended host and FOVEONIC_FIXTURE_DIR with every camera family"]
     fn group_latency_by_width() {
@@ -2317,8 +2317,8 @@ mod color_pick_tests {
     fn original_color_pick_reuses_loaded_photo_and_keeps_creative_hsl_out_of_the_guide() {
         let path = PathBuf::from(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap());
         let source = foveonic::source::Source::open(&path).unwrap();
-        let caps = foveonic::render::ControlCapabilities::from_metadata(&source.metadata).unwrap();
-        let mut settings = caps
+        let family = foveonic::render::family_of(&source.metadata).unwrap();
+        let mut settings = family
             .editing_defaults(&source.metadata, foveonic::render::Rendering::Color)
             .unwrap();
         let worker = TestWorker::new(Engine::new().unwrap(), egui::Context::default());

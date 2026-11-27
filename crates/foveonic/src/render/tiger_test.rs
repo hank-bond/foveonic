@@ -14,7 +14,7 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 #[ignore = "requires GPU and TIGER_X3F original"]
 fn original_tiger_modes_masks_and_retained_results() {
     let source = Source::open(std::env::var_os("TIGER_X3F").unwrap()).unwrap();
-    let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let capabilities = crate::render::family_of(&source.metadata).unwrap();
     assert!(capabilities.editing_available(Some(&source.metadata), None));
     assert!(recipes::quattro::fast_available(&source.metadata));
     let modes: Vec<String> = capabilities
@@ -162,7 +162,8 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
             chroma: 1,
             luminance: 4,
             detail: 0.25,
-            ..recipes::quattro::default_noise_controls()
+            ..crate::render::family(crate::source::ProcessingFamily::Quattro)
+                .default_noise_controls()
         });
         let cached = session_image(&engine, &mut session, &edited, &mut Profile::default());
         let fresh = engine

@@ -4,7 +4,7 @@ use crate::render::Engine;
 use crate::{
     inspection::Content,
     profile::Profile,
-    render::{ControlCapabilities, NativePhoto, PhotographicMethod, Rendering, Scale},
+    render::{NativePhoto, PhotographicMethod, Rendering, Scale},
     source::{ProcessingFamily, Source},
 };
 use std::sync::Arc;
@@ -42,7 +42,7 @@ fn tone_selection_bypasses_inactive_controls_without_overwriting_them() {
 fn gpu_tone_method_ignores_inactive_edits_in_the_rendered_result() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
         settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
@@ -94,7 +94,7 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = caps
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
@@ -158,7 +158,7 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let capabilities = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = capabilities
             .editing_defaults(&source.metadata, rendering)
@@ -305,7 +305,7 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
@@ -399,7 +399,7 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let capabilities = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = capabilities
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
@@ -534,7 +534,7 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut canonical_guide = None;
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
@@ -669,7 +669,7 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let capabilities = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = capabilities
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();

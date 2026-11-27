@@ -15,6 +15,7 @@ Monochrome branches after the same sensor corrections, then uses its dedicated m
 ### Source files
 
 - **[appearance.rs](./appearance.rs)** Resolves Merrill camera coordinates and selected photographic appearance for DNG.
+- **[controls.rs](./controls.rs)** Answers what Merrill offers the editor and fits recipes to it.
 - **[dng_base.rs](./dng_base.rs)** Composes Merrill technical DNG samples independently of shared photographic edits.
 - **[layer_noise.rs](./layer_noise.rs)** Prepares native layer noise and shield correction in camera color coordinates.
 - **[monochrome.rs](./monochrome.rs)** Authors sensor-layer monochrome filtering and finishing without the color reconstruction path.

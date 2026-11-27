@@ -969,12 +969,12 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
     use crate::{
         color_space::ColorSpace,
         inspection::Content,
-        render::{ControlCapabilities, Engine, MerrillSpeckleMethod, Rendering, Scale},
+        render::{Engine, MerrillSpeckleMethod, Rendering, Scale},
         source::Source,
     };
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let source = Source::open(root.join("low-light-speaker-and-desk.x3f")).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::new().unwrap();
     let native = super::super::calibration::encode(
         &source.metadata,

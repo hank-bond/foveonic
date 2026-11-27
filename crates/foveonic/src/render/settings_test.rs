@@ -18,7 +18,7 @@ fn retained_settings_count_string_capacity_without_inline_controls() {
 
 #[test]
 fn base_response_is_saved_scoped_and_deferred_to_dng_with_tone_bypass() {
-    use crate::render::{BaseResponse, ControlCapabilities, EditScope, EditSection};
+    use crate::render::{BaseResponse, EditScope, EditSection};
     use crate::source::ProcessingFamily;
     let mut settings: Settings = serde_json::from_str("{}").unwrap();
     assert_eq!(settings.photographic.base_response, BaseResponse::Camera);
@@ -57,10 +57,10 @@ fn base_response_is_saved_scoped_and_deferred_to_dng_with_tone_bypass() {
     );
     assert_eq!(target.photographic.base_response, BaseResponse::Natural);
     for family in [ProcessingFamily::Classic, ProcessingFamily::Quattro] {
-        let caps = ControlCapabilities::from_family(family);
-        caps.validate(&settings).unwrap();
+        let family = crate::render::family(family);
+        family.validate(&settings).unwrap();
         let mut normalized = settings.clone();
-        caps.normalize(&mut normalized);
+        family.normalize(&mut normalized);
         assert_eq!(normalized.photographic.base_response, BaseResponse::Natural);
     }
 }
@@ -1015,9 +1015,9 @@ fn quattro_as_shot_waits_for_recorded_white_balance_and_keeps_explicit_choices()
         )]
         .into(),
     };
-    let capabilities = crate::render::ControlCapabilities::from_metadata(&metadata).unwrap();
+    let family = crate::render::family_of(&metadata).unwrap();
     let mut settings = Settings::new(crate::render::AS_SHOT, crate::render::AS_SHOT);
-    capabilities.normalize(&mut settings);
+    family.normalize(&mut settings);
     assert!(settings.white_balance.is_empty());
     // No recorded white-balance preset: As Shot cannot render, and the request is unchanged.
     assert_eq!(
@@ -1035,7 +1035,7 @@ fn quattro_as_shot_waits_for_recorded_white_balance_and_keeps_explicit_choices()
     assert!(settings.white_balance.is_empty() && settings.color_mode.is_empty());
     settings.white_balance = "Shade".into();
     settings.color_mode = "Vivid".into();
-    capabilities.normalize(&mut settings);
+    family.normalize(&mut settings);
     let resolved = settings.with_camera_choices(&metadata);
     assert_eq!(resolved.white_balance, "Shade");
     assert_eq!(resolved.color_mode, "Vivid");

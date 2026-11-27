@@ -3,12 +3,8 @@
 mod appearance;
 mod controls;
 mod dng;
-use controls::smooth_crisp_level;
-pub(in crate::render) use controls::{
-    apply_capture_defaults, captured_noise_controls, color_mode_presets, default_color_mode,
-    default_noise_controls, default_rendering, default_white_balance, editing_available,
-    editing_defaults, normalize_photographic, validate_photographic,
-};
+use controls::{captured_noise_controls, smooth_crisp_level};
+pub(in crate::render) use controls::{clear_controls, reject_controls, validate_photographic};
 mod highlights;
 
 mod calibration;
@@ -41,7 +37,7 @@ mod stage2;
 mod stage2b;
 mod stage3;
 
-use super::{requested, BuiltRecipe, Family};
+use super::{requested, BuiltRecipe, FamilyRecipe};
 use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
@@ -119,7 +115,15 @@ pub(in crate::render) fn fast_available(metadata: &crate::source::Metadata) -> b
 
 pub(super) struct Quattro;
 
-impl Family for Quattro {
+impl FamilyRecipe for Quattro {
+    fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
+        let params = crate::nodes::sensor::calibration::encode(
+            metadata,
+            crate::color_space::ColorSpace::Srgb,
+        )?;
+        Ok([params.output[0], params.output[1]])
+    }
+
     fn build(
         &self,
         engine: &Engine,
@@ -181,6 +185,14 @@ impl Family for Quattro {
         metadata: &crate::source::Metadata,
     ) -> Result<f32> {
         controls::default_sharpen_amount(settings, metadata)
+    }
+
+    fn automatic_sharpening_matches(&self, settings: &Settings, other: &Settings) -> bool {
+        settings.is_monochrome() == other.is_monochrome()
+    }
+
+    fn regional_available(&self, _settings: &Settings, metadata: &crate::source::Metadata) -> bool {
+        fast_available(metadata)
     }
 }
 
@@ -1032,7 +1044,7 @@ fn compose(
                 space,
                 appearance::LINEAR_CODE_WHITE as f32,
                 curve,
-                crate::render::ControlCapabilities::from_metadata(metadata)?.thumb_scale(),
+                crate::render::family_of(metadata)?.thumb_scale(),
             )?)
         } else {
             None

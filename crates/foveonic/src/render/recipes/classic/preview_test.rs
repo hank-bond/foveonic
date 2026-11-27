@@ -100,11 +100,11 @@ fn grids_cover_all_scales_and_preserve_fractional_camera_framing() {
 #[test]
 #[ignore = "requires FOVEONIC_FIXTURE_DIR originals and a GPU"]
 fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
-    use crate::render::recipes::Family as _;
+    use crate::render::recipes::FamilyRecipe as _;
     use crate::{
         inspection::Content,
         profile::Profile,
-        render::{ControlCapabilities, Engine, NativePhoto, Rendering},
+        render::{Engine, NativePhoto, Rendering},
         source::{ProcessingFamily, Source},
     };
     let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
@@ -122,7 +122,7 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
         if source.metadata.processing_family().unwrap() != ProcessingFamily::Classic {
             continue;
         }
-        let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+        let capabilities = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = capabilities
             .editing_defaults(&source.metadata, Rendering::Color)
             .unwrap();

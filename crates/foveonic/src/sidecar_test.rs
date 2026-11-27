@@ -434,7 +434,7 @@ fn restored_recipe_replays_exact_photographic_pixels() {
     settings.color_mode = "Standard".into();
     settings.output_size = Some([96, 144]);
     settings.highlight_restoration = true;
-    crate::render::ControlCapabilities::from_metadata(&source.metadata)
+    crate::render::family_of(&source.metadata)
         .unwrap()
         .normalize(&mut settings);
     let restored = decode(&encode(&settings).unwrap()).unwrap();

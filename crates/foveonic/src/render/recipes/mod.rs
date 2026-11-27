@@ -74,15 +74,11 @@ pub(super) enum Recipe<'a> {
     DngBase,
 }
 
-/// What shared recipe code asks of a camera family. Each family answers
-/// beside its own recipe, so shared code selects a family once and never
-/// names one.
-pub(super) trait Family {
+/// How a camera family builds its graphs. Shared recipe code selects a family
+/// once and never names one.
+pub(super) trait FamilyRecipe: super::Family {
     /// The camera recipe's output size, before authored rotation and crop.
-    fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
-        let params = calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
-        Ok([params.output[0], params.output[1]])
-    }
+    fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]>;
 
     /// The photographic graph up to the shared RGB boundary.
     fn build(
@@ -126,6 +122,18 @@ pub(super) trait Family {
         metadata: &crate::source::Metadata,
     ) -> Result<f32>;
 
+    /// Whether two recipes resolve that amount from the same inputs.
+    fn automatic_sharpening_matches(&self, settings: &Settings, other: &Settings) -> bool;
+
+    /// Whether the recipe can process a visible region alone, with neighboring context.
+    fn regional_available(
+        &self,
+        _settings: &Settings,
+        _metadata: &crate::source::Metadata,
+    ) -> bool {
+        false
+    }
+
     /// Scene statistics the recipe's white balance needs. Most recipes need none.
     fn estimated_white_balance(
         &self,
@@ -138,17 +146,25 @@ pub(super) trait Family {
     }
 }
 
-fn family(metadata: &crate::source::Metadata) -> Result<&'static dyn Family> {
+/// The one place a saved family identity selects its implementation.
+pub(super) fn family_recipe(id: crate::source::ProcessingFamily) -> &'static dyn FamilyRecipe {
     use crate::source::ProcessingFamily;
-    Ok(match metadata.processing_family()? {
+    match id {
         ProcessingFamily::Merrill => &merrill::Merrill,
         ProcessingFamily::Classic => &classic::Classic,
         ProcessingFamily::Quattro => &quattro::Quattro,
-    })
+    }
+}
+
+/// The implementation for the camera that recorded this metadata.
+pub(super) fn family_recipe_of(
+    metadata: &crate::source::Metadata,
+) -> Result<&'static dyn FamilyRecipe> {
+    Ok(family_recipe(metadata.processing_family()?))
 }
 
 pub(super) fn native_extent(metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
-    family(metadata)?.native_extent(metadata)
+    family_recipe_of(metadata)?.native_extent(metadata)
 }
 
 pub(super) struct BuiltRecipe {
@@ -352,7 +368,7 @@ pub(super) fn build_camera(
     } else {
         names
     };
-    family(source.metadata())?.build(engine, source, settings, names, profile, execution)
+    family_recipe_of(source.metadata())?.build(engine, source, settings, names, profile, execution)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -437,8 +453,8 @@ fn build_dng(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
-    let mut recipe =
-        family(&source.metadata)?.build_dng(engine, source, technical, profile, execution)?;
+    let mut recipe = family_recipe_of(&source.metadata)?
+        .build_dng(engine, source, technical, profile, execution)?;
     linear_edits::bake(
         engine,
         RecipeInput::Original(source),
@@ -485,7 +501,7 @@ pub(super) fn prepare_dng_appearance(
     let dng = settings.dng_settings();
     let effective = dng.processing_settings(metadata.processing_family()?);
     let settings = &effective;
-    let family = family(metadata)?;
+    let family = family_recipe_of(metadata)?;
     let mut prepared = family.dng_appearance(metadata, settings, statistics)?;
     if settings.adaptive_tone_active() {
         prepared.defer_range_compensation();
@@ -504,7 +520,7 @@ pub(super) fn default_sharpen_amount(
     settings: &Settings,
     metadata: &crate::source::Metadata,
 ) -> Result<f32> {
-    family(metadata)?.default_sharpen_amount(settings, metadata)
+    family_recipe_of(metadata)?.default_sharpen_amount(settings, metadata)
 }
 
 /// Select source-derived statistics only for recipes that require them.
@@ -514,5 +530,5 @@ pub(super) fn estimated_white_balance(
     settings: &Settings,
     profile: &mut Profile,
 ) -> Result<super::WhiteBalanceStats> {
-    family(&source.metadata)?.estimated_white_balance(engine, source, settings, profile)
+    family_recipe_of(&source.metadata)?.estimated_white_balance(engine, source, settings, profile)
 }

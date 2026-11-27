@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     inspection::Content,
     profile::Profile,
-    render::{ControlCapabilities, Rendering, Scale},
+    render::{Rendering, Scale},
 };
 
 fn preview_divisors(default: &[u32]) -> Vec<u32> {
@@ -235,7 +235,7 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
     let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
     assert!(calibration::is_interchangeable(&source.metadata));
     let engine = Engine::test_executor();
-    let cap = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let cap = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = cap
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();

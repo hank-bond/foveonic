@@ -10,15 +10,15 @@ pub fn camera_settings(
     metadata: &crate::source::Metadata,
     rendering: Option<super::Rendering>,
 ) -> crate::source::Result<Settings> {
-    let capabilities = super::ControlCapabilities::from_metadata(metadata)?;
+    let family = super::family_of(metadata)?;
     let mut settings = Settings {
         rendering: match rendering {
             Some(rendering) => rendering,
-            None => capabilities.default_rendering(metadata)?,
+            None => family.default_rendering(metadata)?,
         },
         ..Settings::default()
     };
-    capabilities.apply_capture_defaults(&mut settings, metadata)?;
+    family.apply_capture_defaults(&mut settings, metadata)?;
     Ok(settings)
 }
 
@@ -30,17 +30,17 @@ pub fn numeric_settings(
     settings: &Settings,
     metadata: &Metadata,
 ) -> crate::source::Result<(Settings, Settings)> {
-    let capabilities = super::ControlCapabilities::from_metadata(metadata)?;
-    let defaults = capabilities.editing_defaults(metadata, settings.rendering)?;
+    let family = super::family_of(metadata)?;
+    let defaults = family.editing_defaults(metadata, settings.rendering)?;
     let mut reset = defaults.clone();
-    let noise = capabilities.default_noise_controls_for_metadata(metadata)?;
+    let noise = family.default_noise_controls_for_metadata(metadata)?;
     reset.reconstruction = Some(noise);
     let mut automatic = settings.clone();
     automatic.sharpening_enabled = true;
     automatic.sharpen_amount = None;
     reset.sharpen_amount = Some(automatic.effective_sharpen_amount(metadata)?);
     automatic.color_dq_gain = None;
-    if capabilities.color_dq_adjustable {
+    if family.color_dq_adjustable() {
         reset.color_dq_gain = Some(automatic.effective_color_dq_gain(metadata)?);
     }
     reset.highlight_threshold_ev = Some(0.);
@@ -52,7 +52,7 @@ pub fn numeric_settings(
     if numeric.sharpen_amount.is_none() {
         numeric.sharpen_amount = reset.sharpen_amount;
     }
-    if numeric.color_dq_gain.is_none() && capabilities.color_dq_adjustable {
+    if numeric.color_dq_gain.is_none() && family.color_dq_adjustable() {
         numeric.color_dq_gain = reset.color_dq_gain;
     }
     if numeric.highlight_threshold_ev.is_none() {
@@ -271,9 +271,9 @@ impl Defaults {
         &self,
         metadata: &crate::source::Metadata,
     ) -> crate::source::Result<Settings> {
-        let capabilities = super::ControlCapabilities::from_metadata(metadata)?;
-        let mut settings = self.apply(capabilities.family, &camera_settings(metadata, None)?);
-        capabilities.normalize(&mut settings);
+        let family = super::family_of(metadata)?;
+        let mut settings = self.apply(family.id(), &camera_settings(metadata, None)?);
+        family.normalize(&mut settings);
         settings.validate_values()?;
         Ok(settings)
     }

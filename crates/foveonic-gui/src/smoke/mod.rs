@@ -52,8 +52,8 @@ fn automatic_scale_bound(
         .find(|divisor| density * *divisor as f32 <= limit)
         .unwrap_or(1);
     if divisor == 8 {
-        foveonic::render::ControlCapabilities::from_metadata(&frame.artifact.metadata)
-            .map(|capabilities| capabilities.thumb_scale())
+        foveonic::render::family_of(&frame.artifact.metadata)
+            .map(|family| family.thumb_scale())
             .map_err(|error| error.to_string())
     } else {
         Ok(foveonic::render::Scale::new(divisor).unwrap())

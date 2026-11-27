@@ -16,6 +16,7 @@ Keep camera defaults and supported metadata branches beside the Classic recipe. 
 
 ### Source files
 
+- **[controls.rs](./controls.rs)** Answers what Classic offers the editor and fits recipes to it.
 - **[correction.rs](./correction.rs)** Prepares metadata controls for signed drift, shield offsets, and polynomial correction.
 - **[highlight.rs](./highlight.rs)** Selects Classic camera highlight controls before an architecture-unaware row stream.
 - **[inspection.rs](./inspection.rs)** Lists visual outputs and comparable operation inputs for the selected Classic route.

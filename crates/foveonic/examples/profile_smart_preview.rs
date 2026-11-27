@@ -261,7 +261,7 @@ fn main() -> Result<()> {
     } else if controls.is_empty() {
         fixed_choice_settings(&source)?
     } else {
-        let noise = foveonic::render::ControlCapabilities::from_metadata(&source.metadata)?
+        let noise = foveonic::render::family_of(&source.metadata)?
             .default_noise_controls_for_metadata(&source.metadata)?;
         let (settings, paths, mode) =
             options::parse_settings(controls, fixed_choice_settings(&source)?, noise)?;

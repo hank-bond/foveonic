@@ -1,6 +1,7 @@
 //! Selects Merrill photographic and editable DNG recipes over their shared technical stages.
 
 mod appearance;
+mod controls;
 mod dng_base;
 mod layer_noise;
 mod monochrome;
@@ -20,9 +21,9 @@ mod noise_test;
 #[cfg(test)]
 mod sharpening_test;
 
-pub(in crate::render) use region::available as regional_available;
+pub(super) use controls::{clear_controls, reject_controls};
 
-use super::{BuiltRecipe, Family, RecipeInput};
+use super::{BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
     interactive::Execution,
     profile::Profile,
@@ -35,7 +36,15 @@ const MONOCHROME_SHARPEN_BASE: f32 = 1.25;
 
 pub(super) struct Merrill;
 
-impl Family for Merrill {
+impl FamilyRecipe for Merrill {
+    fn native_extent(&self, metadata: &Metadata) -> Result<[u32; 2]> {
+        let params = crate::nodes::sensor::calibration::encode(
+            metadata,
+            crate::color_space::ColorSpace::Srgb,
+        )?;
+        Ok([params.output[0], params.output[1]])
+    }
+
     fn build(
         &self,
         engine: &Engine,
@@ -81,6 +90,16 @@ impl Family for Merrill {
         } else {
             Ok(settings.noise_couplings(metadata)?.sharpen_base)
         }
+    }
+
+    /// Color Auto follows the noise tables; monochrome uses a fixed base.
+    fn automatic_sharpening_matches(&self, settings: &Settings, other: &Settings) -> bool {
+        settings.is_monochrome() == other.is_monochrome()
+            && (settings.is_monochrome() || settings.automatic_color_dq_matches(other))
+    }
+
+    fn regional_available(&self, settings: &Settings, metadata: &Metadata) -> bool {
+        settings.output_size.is_none() && region::available(metadata)
     }
 }
 

@@ -3,7 +3,7 @@
 use super::common;
 use crate::preferences::EditingSection;
 use eframe::egui;
-use foveonic::render::{ControlCapabilities, Settings};
+use foveonic::render::Settings;
 use foveonic::source::{Metadata, ProcessingFamily};
 
 pub(super) fn show(
@@ -20,23 +20,17 @@ pub(super) fn show(
         .filter(|_| metadata.is_none())
         .map(|summary| crate::metadata::processing_metadata(summary.properties.clone()));
     let source = metadata.or(early.as_ref());
-    let capabilities = ControlCapabilities::from_family(ProcessingFamily::Quattro);
+    let family = foveonic::render::family(ProcessingFamily::Quattro);
     let camera_model = summary
         .and_then(|summary| summary.properties.get("CAMMODEL"))
         .map(String::as_str);
-    if let Some(source) = source.filter(|_| capabilities.editing_available(metadata, camera_model))
-    {
+    if let Some(source) = source.filter(|_| family.editing_available(metadata, camera_model)) {
         let mut changed = common::rendering(ui, settings);
         let mono = settings.is_monochrome();
-        let defaults = capabilities
+        let defaults = family
             .editing_defaults(source, settings.rendering)
             .unwrap_or_default();
-        changed |= common::color_mode(
-            ui,
-            settings,
-            metadata,
-            capabilities.color_mode_active(settings),
-        );
+        changed |= common::color_mode(ui, settings, metadata, family.color_mode_active(settings));
         let available = if mono {
             &[
                 EditingSection::Mix,
@@ -65,8 +59,7 @@ pub(super) fn show(
                     ui,
                     settings,
                     metadata,
-                    foveonic::render::ControlCapabilities::from_family(ProcessingFamily::Quattro)
-                        .white_balance_active(settings),
+                    family.white_balance_active(settings),
                 ),
                 EditingSection::Mix => {
                     let mut mix = settings.monochrome.mix;
@@ -79,7 +72,7 @@ pub(super) fn show(
                 EditingSection::ColorEditor => {
                     super::color_editor::show(ui, settings, &mut *range_preview)
                 }
-                EditingSection::Noise => noise_and_detail(ui, settings, &defaults, capabilities),
+                EditingSection::Noise => noise_and_detail(ui, settings, &defaults, family),
                 EditingSection::Sharpening => {
                     common::sharpening_with_range(ui, settings, Some(source), -2. ..=2.)
                 }
@@ -98,14 +91,14 @@ fn noise_and_detail(
     ui: &mut egui::Ui,
     settings: &Settings,
     defaults: &Settings,
-    capabilities: ControlCapabilities,
+    family: &dyn foveonic::render::Family,
 ) -> bool {
     common::section_header(ui, EditingSection::Noise, "Noise and Detail", None);
     let mono = settings.is_monochrome();
     let mut changed = false;
     let noise_defaults = defaults
         .reconstruction
-        .unwrap_or_else(|| capabilities.default_noise_controls());
+        .unwrap_or_else(|| family.default_noise_controls());
     let mut noise = settings.reconstruction.unwrap_or(noise_defaults);
     if !mono {
         changed |= crate::multi_edit_controls::field(ui, "/reconstruction/chroma", |ui| {

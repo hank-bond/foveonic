@@ -282,7 +282,7 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
     let mut base = Settings::new("Sunlight", "Standard");
     base.photographic.tone_method = crate::render::PhotographicMethod::Universal;
     base.photographic.base_response = crate::render::BaseResponse::Natural;
-    crate::render::ControlCapabilities::from_metadata(&source.metadata)
+    crate::render::family_of(&source.metadata)
         .unwrap()
         .apply_capture_defaults(&mut base, &source.metadata)
         .unwrap();

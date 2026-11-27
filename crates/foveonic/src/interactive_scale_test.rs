@@ -4,19 +4,19 @@ use super::*;
 use crate::{
     inspection::Content,
     profile::{Mode, Profile},
-    render::{BaseResponse, ControlCapabilities, Engine, PhotographicMethod, Scale},
+    render::{BaseResponse, Engine, PhotographicMethod, Scale},
 };
 
 #[test]
 #[ignore = "requires GPU and SESSION_SCALE_X3F"]
 fn session_scale_switch_diagnostic() {
     let source = Arc::new(Source::open(std::env::var_os("SESSION_SCALE_X3F").unwrap()).unwrap());
-    let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::new().unwrap();
     for look in ["camera", "camera-auto-haze", "natural-auto-haze"] {
         let adaptive = look == "natural-auto-haze";
         let mut settings = Settings::new("Auto", "Standard");
-        capabilities
+        family
             .apply_capture_defaults(&mut settings, &source.metadata)
             .unwrap();
         if look != "camera" {

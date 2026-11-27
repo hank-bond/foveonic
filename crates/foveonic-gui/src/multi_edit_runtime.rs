@@ -627,7 +627,7 @@ fn per_photo_ranges(
     numeric: Option<&Settings>,
     metadata: &Metadata,
 ) {
-    let Ok(capabilities) = foveonic::render::ControlCapabilities::from_metadata(metadata) else {
+    let Ok(family) = foveonic::render::family_of(metadata) else {
         return;
     };
     for edit in edits {
@@ -635,7 +635,7 @@ fn per_photo_ranges(
             continue;
         };
         if pointer == "/exposure" {
-            let mut bounds = capabilities.exposure_range();
+            let mut bounds = family.exposure_range();
             let capture = foveonic::source::CaptureExposureCompensation::from_properties(
                 &metadata.properties,
             );
@@ -645,7 +645,7 @@ fn per_photo_ranges(
             }
             *range = bounds.map(f64::from);
         } else if pointer == "/sharpen_amount" {
-            let mut bounds = capabilities.reference_sharpening_range();
+            let mut bounds = family.reference_sharpening_range();
             if let Some(amount) = numeric.and_then(|settings| settings.sharpen_amount) {
                 bounds[1] = bounds[1].max(amount);
             }

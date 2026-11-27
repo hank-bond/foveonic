@@ -126,8 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let (mut settings, paths, mode) =
             options::parse_settings_for_camera(&controls, &source.metadata)?;
         if thumb {
-            working_scale = foveonic::render::ControlCapabilities::from_metadata(&source.metadata)?
-                .thumb_scale();
+            working_scale = foveonic::render::family_of(&source.metadata)?.thumb_scale();
         }
         settings.working_scale = working_scale;
         if !paths.is_empty() {

@@ -922,7 +922,7 @@ fn camera_choices_keep_loading_layout_and_saved_values_until_metadata_arrives() 
         let value = if initial.white_balance_bias.neutral.is_some() {
             "Custom"
         } else {
-            foveonic::render::ControlCapabilities::option_label(&initial.white_balance)
+            foveonic::render::option_label(&initial.white_balance)
         };
         let mode_y = text_centers(&output, "Mode")[0].y;
         let point = text_centers(&output, value)

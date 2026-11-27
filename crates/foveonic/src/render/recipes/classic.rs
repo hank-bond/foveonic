@@ -1,5 +1,6 @@
 //! Composes equal-resolution photographic and editable DNG recipes from signed-code operations.
 
+mod controls;
 mod correction;
 mod highlight;
 mod inspection;
@@ -12,7 +13,7 @@ mod route;
 mod spatial_gain;
 mod white_balance;
 
-use super::{requested, BuiltRecipe, Family, RecipeInput};
+use super::{requested, BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
@@ -25,7 +26,7 @@ use std::sync::Arc;
 
 pub(super) struct Classic;
 
-impl Family for Classic {
+impl FamilyRecipe for Classic {
     fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
         let params = prepare::geometry(metadata)?;
         Ok([params.output[0], params.output[1]])
@@ -88,6 +89,10 @@ impl Family for Classic {
         _metadata: &crate::source::Metadata,
     ) -> Result<f32> {
         Ok(1.)
+    }
+
+    fn automatic_sharpening_matches(&self, _settings: &Settings, _other: &Settings) -> bool {
+        true
     }
 
     fn estimated_white_balance(
@@ -413,7 +418,7 @@ fn compose(
                 space,
                 white,
                 curve,
-                crate::render::ControlCapabilities::from_metadata(metadata)?.thumb_scale(),
+                crate::render::family_of(metadata)?.thumb_scale(),
             )?)
         } else {
             None

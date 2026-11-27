@@ -15,13 +15,13 @@ use std::time::Instant;
 pub(crate) mod allocation;
 mod artifacts;
 mod banding_controls;
-mod capabilities;
 #[path = "dng/gpu.rs"]
 mod dng_gpu;
 mod driver;
 pub use driver::{RenderExecution, RenderExecutionStart, Tick};
 mod edits;
 pub(crate) mod execute;
+mod family;
 mod image_cache;
 mod memory;
 mod preparation;
@@ -94,11 +94,11 @@ pub use speckle_controls::{MerrillSpeckleControls, MerrillSpeckleMethod};
 pub use banding_controls::{
     BandingAxisControls, BandingBand, MerrillBandingControls, MerrillBandingMethod,
 };
-pub use capabilities::ControlCapabilities;
 pub use edits::{
     camera_settings, numeric_settings, Defaults as RecipeDefaults, Scope as EditScope,
     Section as EditSection,
 };
+pub use family::{family, family_of, option_label, white_balance_options, Family};
 
 pub use crate::nodes::finish::advanced_color::{
     Controls as AdvancedColorControls, Range as AdvancedColorRange,

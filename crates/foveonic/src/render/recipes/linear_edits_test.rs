@@ -4,9 +4,7 @@ use crate::{
     image::Space,
     inspection::Content,
     profile::{Mode, Profile},
-    render::{
-        ControlCapabilities, Engine, NativePhoto, PhotographicMethod, Rendering, Scale, Settings,
-    },
+    render::{Engine, NativePhoto, PhotographicMethod, Rendering, Scale, Settings},
     source::Source,
 };
 use std::sync::Arc;
@@ -17,7 +15,7 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
@@ -92,7 +90,7 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = caps
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
@@ -211,7 +209,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
         settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
@@ -367,7 +365,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
         settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
@@ -471,7 +469,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
 fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     let saved = std::env::var_os("FOVEONIC_EDIT_RECIPE")
         .map(|p| crate::sidecar::decode(&std::fs::read(p).unwrap()).unwrap());
@@ -534,7 +532,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
                     panic!("image")
                 };
                 assert!(matches!(image.description().space, Space::LinearRgb(_)));
-                let white = match caps.family {
+                let white = match caps.id() {
                     crate::source::ProcessingFamily::Merrill => 4095,
                     crate::source::ProcessingFamily::Classic => 4096,
                     crate::source::ProcessingFamily::Quattro => 16384,
@@ -637,7 +635,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_output_sections_bypass_edits_without_changing_authored_settings() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
@@ -713,7 +711,7 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
 fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     let mut s = caps
         .editing_defaults(&source.metadata, Rendering::Color)
@@ -828,7 +826,7 @@ fn scope_normalization_follows_declared_linear_white() {
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_reference_sharpening_bypass_matches_neutral_universal() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
@@ -873,7 +871,7 @@ fn original_unlocked_saturation_dng_reprojects_global_basic_and_advanced() {
 fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = caps
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
@@ -982,7 +980,7 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
 fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = caps
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
@@ -1043,7 +1041,7 @@ fn original_white_balance_bias_keeps_technical_dng_samples_and_changes_editable_
 fn check_white_balance_dng(custom: bool) {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = caps
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
@@ -1139,7 +1137,7 @@ fn check_white_balance_dng(custom: bool) {
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_advanced_color_builds_full_fast_and_regional_previews() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = caps
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
@@ -1188,7 +1186,7 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let compensation =
         crate::source::CaptureExposureCompensation::from_properties(&source.metadata.properties);
     for (rendering, method, choice) in [
@@ -1278,7 +1276,7 @@ fn adaptive_analysis_policy_caps_profile_targets_at_the_working_grid() {
         (ProcessingFamily::Merrill, 8, 4),
         (ProcessingFamily::Quattro, 8, 4),
     ] {
-        let thumb = ControlCapabilities::from_family(family).thumb_scale();
+        let thumb = crate::render::family(family).thumb_scale();
         for (profile, target) in [
             (BaseResponse::Natural, natural),
             (BaseResponse::Strong, strong),
@@ -1317,7 +1315,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
     };
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
@@ -1496,7 +1494,7 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
     let engine = Engine::test_executor();
     for name in ["sunlit-red-flower.x3f", "sd15.x3f", "dp3-quattro.x3f"] {
         let source = Arc::new(Source::open(root.join(name)).unwrap());
-        let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+        let caps = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = caps
             .editing_defaults(&source.metadata, Rendering::Color)
             .unwrap();
@@ -1588,7 +1586,7 @@ fn application_guide_mapping_preserves_sensor_phase_and_quarter_turns() {
 fn original_dynamic_range_guide_reuses_across_moving_sections() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = if let Some(path) = std::env::var_os("FOVEONIC_FINISH_SETTINGS") {
         serde_json::from_slice::<crate::profile::RenderSettingsSnapshot>(
             &std::fs::read(path).unwrap(),

@@ -15,13 +15,13 @@ mod sections;
 use crate::preferences::EditingSection;
 use eframe::egui;
 use foveonic::{
-    render::{ControlCapabilities, Settings},
+    render::Settings,
     source::{Metadata, MetadataSummary, ProcessingFamily},
 };
 
 /// Reset adjustments the photo's camera family does not offer.
 pub fn normalize(settings: &mut Settings, family: Option<ProcessingFamily>) -> bool {
-    family.is_some_and(|family| ControlCapabilities::from_family(family).normalize(settings))
+    family.is_some_and(|family| foveonic::render::family(family).normalize(settings))
 }
 
 /// The capture's exposure compensation, which Auto exposure follows.

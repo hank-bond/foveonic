@@ -104,7 +104,7 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
 }
 
 /// Camera order is retained while incomplete mode routes stay unavailable.
-pub(in crate::render) fn color_mode_presets(metadata: &Metadata) -> Vec<&str> {
+fn color_mode_presets(metadata: &Metadata) -> Vec<&str> {
     metadata
         .color_mode_presets()
         .into_iter()
@@ -152,7 +152,7 @@ pub(in crate::render) fn captured_noise_controls(
 }
 
 /// Resolve saved presets through this camera's actual metadata catalogue.
-pub(in crate::render) fn default_white_balance(metadata: &Metadata) -> Result<String> {
+fn default_white_balance(metadata: &Metadata) -> Result<String> {
     let Some(code) = metadata.capture_adjustments()?.white_balance else {
         return metadata.recorded_white_balance();
     };
@@ -177,7 +177,7 @@ pub(in crate::render) fn default_white_balance(metadata: &Metadata) -> Result<St
         .ok_or_else(|| "saved Quattro white balance is absent from camera calibration".into())
 }
 
-pub(in crate::render) fn default_color_mode(metadata: &Metadata) -> Result<String> {
+fn default_color_mode(metadata: &Metadata) -> Result<String> {
     let Some(code) = metadata.capture_adjustments()?.color_mode else {
         return metadata.recorded_color_mode();
     };
@@ -204,10 +204,7 @@ pub(in crate::render) fn default_color_mode(metadata: &Metadata) -> Result<Strin
 }
 
 /// Initialize a new photo before explicit edits are applied.
-pub(in crate::render) fn apply_capture_defaults(
-    settings: &mut Settings,
-    metadata: &Metadata,
-) -> Result<()> {
+fn apply_capture_defaults(settings: &mut Settings, metadata: &Metadata) -> Result<()> {
     let captured = metadata.capture_adjustments()?;
     let (exposure, contrast, shadows, highlights) = if settings.is_monochrome() {
         (
@@ -241,7 +238,7 @@ pub(in crate::render) fn apply_capture_defaults(
 }
 
 /// Header mark interpretation belongs beside the family's saved adjustments.
-pub(in crate::render) fn default_rendering(metadata: &Metadata) -> Result<Rendering> {
+fn default_rendering(metadata: &Metadata) -> Result<Rendering> {
     let marks = metadata
         .properties
         .get("X3F_MARK_BITS")
@@ -256,10 +253,7 @@ pub(in crate::render) fn default_rendering(metadata: &Metadata) -> Result<Render
 }
 
 /// Resolve the values displayed and restored by the family's editing controls.
-pub(in crate::render) fn editing_defaults(
-    metadata: &Metadata,
-    rendering: Rendering,
-) -> Result<Settings> {
+fn editing_defaults(metadata: &Metadata, rendering: Rendering) -> Result<Settings> {
     let mut defaults = Settings {
         rendering,
         ..Settings::default()
@@ -274,10 +268,7 @@ pub(in crate::render) fn editing_defaults(
 }
 
 /// Lightweight properties expose ordinary panels; full metadata validates the variant.
-pub(in crate::render) fn editing_available(
-    metadata: Option<&Metadata>,
-    camera_model: Option<&str>,
-) -> bool {
+fn editing_available(metadata: Option<&Metadata>, camera_model: Option<&str>) -> bool {
     if let Some(metadata) = metadata {
         return super::inspection::outputs(Some(metadata))
             .iter()
@@ -310,4 +301,115 @@ pub(in crate::render) fn default_sharpen_amount(
         captured.sharpness
     }
     .unwrap_or(0.))
+}
+
+impl crate::render::Family for super::Quattro {
+    fn id(&self) -> crate::source::ProcessingFamily {
+        crate::source::ProcessingFamily::Quattro
+    }
+
+    fn thumb_scale(&self) -> crate::render::Scale {
+        crate::render::Scale::new(8).expect("preview scales are powers of two")
+    }
+
+    fn exposure_range(&self) -> [f32; 2] {
+        [-2., 2.]
+    }
+
+    fn reference_sharpening_range(&self) -> [f32; 2] {
+        [-2., 2.]
+    }
+
+    fn default_noise_controls(&self) -> crate::noise::Controls {
+        default_noise_controls()
+    }
+
+    fn default_noise_controls_for_metadata(
+        &self,
+        metadata: &Metadata,
+    ) -> Result<crate::noise::Controls> {
+        captured_noise_controls(metadata)
+    }
+
+    fn default_rendering(&self, metadata: &Metadata) -> Result<Rendering> {
+        default_rendering(metadata)
+    }
+
+    fn default_white_balance(&self, metadata: &Metadata) -> Result<String> {
+        default_white_balance(metadata)
+    }
+
+    fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
+        default_color_mode(metadata)
+    }
+
+    fn apply_capture_defaults(&self, settings: &mut Settings, metadata: &Metadata) -> Result<()> {
+        apply_capture_defaults(settings, metadata)
+    }
+
+    fn editing_defaults(&self, metadata: &Metadata, rendering: Rendering) -> Result<Settings> {
+        editing_defaults(metadata, rendering)
+    }
+
+    fn editing_available(&self, metadata: Option<&Metadata>, camera_model: Option<&str>) -> bool {
+        editing_available(metadata, camera_model)
+    }
+
+    fn white_balance_active(&self, settings: &Settings) -> bool {
+        !settings.is_monochrome()
+    }
+
+    fn color_mode_active(&self, settings: &Settings) -> bool {
+        !settings.is_monochrome()
+    }
+
+    fn color_mode_presets<'a>(&self, metadata: &'a Metadata) -> Vec<&'a str> {
+        color_mode_presets(metadata)
+    }
+
+    fn highlights_active(&self, _settings: &Settings) -> bool {
+        false
+    }
+
+    fn color_dq_adjustable(&self) -> bool {
+        false
+    }
+
+    fn noise_adjustable(&self) -> bool {
+        true
+    }
+
+    fn normalize(&self, settings: &mut Settings) -> bool {
+        let merrill_changed = super::super::merrill::clear_controls(settings);
+        normalize_photographic(settings) || merrill_changed
+    }
+
+    fn validate(&self, settings: &Settings) -> Result<()> {
+        crate::render::family::validate_shared(settings)?;
+        super::super::merrill::reject_controls(settings)?;
+        validate_photographic(settings)
+    }
+}
+
+/// Restore the adjustments only Quattro offers to their defaults, and report
+/// whether anything changed.
+pub(in crate::render) fn clear_controls(settings: &mut Settings) -> bool {
+    let changed = settings.highlight_amount.is_some() || settings.monochrome_smoothness.is_some();
+    settings.highlight_amount = None;
+    settings.monochrome_smoothness = None;
+    changed
+}
+
+/// Reject the adjustments and the signed sharpening range only Quattro offers.
+pub(in crate::render) fn reject_controls(settings: &Settings) -> Result<()> {
+    if settings.monochrome_smoothness.is_some() {
+        return Err("monochrome Smooth/Crisp is unavailable for this camera family".into());
+    }
+    if settings.highlight_amount.is_some() {
+        return Err("this recipe uses its existing highlight threshold controls".into());
+    }
+    if settings.sharpen_amount.is_some_and(|value| value < 0.) {
+        return Err("sharpening amount must be nonnegative for this camera".into());
+    }
+    Ok(())
 }

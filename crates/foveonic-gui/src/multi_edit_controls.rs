@@ -270,23 +270,23 @@ fn available(ctx: &egui::Context, pointer: &str) -> bool {
         });
         exists
             && s.metadata.iter().all(|m| {
-                let Ok(c) = foveonic::render::ControlCapabilities::from_metadata(m) else {
+                let Ok(c) = foveonic::render::family_of(m) else {
                     return false;
                 };
                 if pointer.starts_with("/merrill_")
                     || pointer.starts_with("/color_field")
                     || matches!(pointer, "/highlight_mode" | "/highlight_threshold_ev")
                 {
-                    return c.family == foveonic::source::ProcessingFamily::Merrill;
+                    return c.id() == foveonic::source::ProcessingFamily::Merrill;
                 }
                 if pointer == "/color_dq_gain" {
-                    return c.color_dq_adjustable;
+                    return c.color_dq_adjustable();
                 }
                 if pointer == "/monochrome_smoothness" {
-                    return c.family == foveonic::source::ProcessingFamily::Quattro;
+                    return c.id() == foveonic::source::ProcessingFamily::Quattro;
                 }
                 if pointer.starts_with("/reconstruction/") {
-                    return c.noise_adjustments;
+                    return c.noise_adjustable();
                 }
                 true
             })
@@ -299,9 +299,9 @@ pub fn camera_choice_available(ctx: &egui::Context, white_balance: bool, option:
     }
     ctx.data_mut(|d| d.get_temp::<State>(id())).is_none_or(|s| {
         s.metadata.iter().all(|m| {
-            foveonic::render::ControlCapabilities::from_metadata(m).is_ok_and(|c| {
+            foveonic::render::family_of(m).is_ok_and(|c| {
                 if white_balance {
-                    c.white_balance_options(m).contains(&option)
+                    foveonic::render::white_balance_options(m).contains(&option)
                 } else {
                     c.color_mode_options(m).contains(&option)
                 }

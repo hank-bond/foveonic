@@ -14,7 +14,7 @@ fn rendered(outcome: PhotoRender) -> crate::image::RenderedImage {
 
 fn full_option_cases(
     base: &Settings,
-    caps: &crate::render::ControlCapabilities,
+    family: &dyn crate::render::Family,
 ) -> Vec<(&'static str, Settings)> {
     let mut cases = vec![("reset", base.clone())];
     let mut s = base.clone();
@@ -174,7 +174,7 @@ fn full_option_cases(
     }
     let mut applicable = Vec::new();
     for (name, mut settings) in cases {
-        caps.normalize(&mut settings);
+        family.normalize(&mut settings);
         if !applicable.iter().any(|(_, previous)| *previous == settings) {
             applicable.push((name, settings));
         }
@@ -187,12 +187,12 @@ fn full_option_cases(
 fn full_option_dependency_cuts_release_source_and_match_fresh() {
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let original = Source::open(&path).unwrap();
-    let caps = super::super::ControlCapabilities::from_metadata(&original.metadata).unwrap();
-    let mut base = caps
+    let family = super::super::family_of(&original.metadata).unwrap();
+    let mut base = family
         .editing_defaults(&original.metadata, super::super::Rendering::Color)
         .unwrap();
-    base.white_balance = caps.default_white_balance(&original.metadata).unwrap();
-    base.color_mode = caps.default_color_mode(&original.metadata).unwrap();
+    base.white_balance = family.default_white_balance(&original.metadata).unwrap();
+    base.color_mode = family.default_color_mode(&original.metadata).unwrap();
     drop(original);
     let engine = Engine::test_executor();
     let scales = std::env::var("SMALL_PREVIEW_SCALES").unwrap_or_else(|_| "2,4,8,16,64".into());
@@ -200,7 +200,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
     let mut exercised = 0;
     for divisor in scales.split(',').map(|s| s.parse::<u32>().unwrap()) {
         base.working_scale = Scale::new(divisor).unwrap();
-        for (name, mut settings) in full_option_cases(&base, &caps) {
+        for (name, mut settings) in full_option_cases(&base, family) {
             if selected.as_ref().is_some_and(|selected| selected != name) {
                 continue;
             }
@@ -585,12 +585,12 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
     let original = Arc::new(Source::open(&path).unwrap());
     let weak = Arc::downgrade(&original);
     let engine = Engine::test_executor();
-    let caps = super::super::ControlCapabilities::from_metadata(&original.metadata).unwrap();
-    let mut settings = caps
+    let family = super::super::family_of(&original.metadata).unwrap();
+    let mut settings = family
         .editing_defaults(&original.metadata, super::super::Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&original.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&original.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&original.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
     settings.working_scale = Scale::new(8).unwrap();
     settings
         .reconstruction
@@ -702,12 +702,12 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let source = Arc::new(Source::open(&path).unwrap());
     let weak = Arc::downgrade(&source);
-    let caps = super::super::ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = caps
+    let family = super::super::family_of(&source.metadata).unwrap();
+    let mut settings = family
         .editing_defaults(&source.metadata, super::super::Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     settings.working_scale = Scale::new(8).unwrap();
     settings.photographic.color_editor.master.lightness = 0.2;
     let mut region = settings.clone();
@@ -868,11 +868,11 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
 fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduced_scales() {
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let original = Source::open(&path).unwrap();
-    let caps = super::super::ControlCapabilities::from_metadata(&original.metadata).unwrap();
-    let mut settings = caps
+    let family = super::super::family_of(&original.metadata).unwrap();
+    let mut settings = family
         .editing_defaults(&original.metadata, super::super::Rendering::Color)
         .unwrap();
-    settings.color_mode = caps.default_color_mode(&original.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
     let choices: Vec<_> = original
         .metadata
         .white_balance_presets()

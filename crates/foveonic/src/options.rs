@@ -3,9 +3,9 @@
 use foveonic::{
     profile::Mode,
     render::{
-        camera_settings, ColorFieldApproach, ControlCapabilities, HighlightMode,
-        MerrillBandingMethod, MerrillNoiseMethod, MonochromeControls, Rendering, RepairThreshold,
-        Settings, TiffColorSpace,
+        camera_settings, ColorFieldApproach, HighlightMode, MerrillBandingMethod,
+        MerrillNoiseMethod, MonochromeControls, Rendering, RepairThreshold, Settings,
+        TiffColorSpace,
     },
     source::Result,
 };
@@ -326,8 +326,8 @@ pub(crate) fn parse_settings_for_camera(
     metadata: &foveonic::source::Metadata,
 ) -> Result<(Settings, Vec<PathBuf>, Mode)> {
     // A Quattro recipe leaves noise to the file's recorded controls, which an edit starts from.
-    let noise = ControlCapabilities::from_metadata(metadata)?
-        .default_noise_controls_for_metadata(metadata)?;
+    let noise =
+        foveonic::render::family_of(metadata)?.default_noise_controls_for_metadata(metadata)?;
     // Options may choose the rendering, which selects the camera's defaults.
     let (chosen, _, _) = parse_settings(args, camera_settings(metadata, None)?, noise)?;
     parse_settings(
@@ -401,7 +401,7 @@ mod tests {
             matrices: Default::default(),
             lists: Default::default(),
         };
-        let recorded = ControlCapabilities::from_metadata(&metadata)
+        let recorded = foveonic::render::family_of(&metadata)
             .unwrap()
             .default_noise_controls_for_metadata(&metadata)
             .unwrap();

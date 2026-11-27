@@ -184,7 +184,7 @@ pub(super) fn stage1_preservation(metadata: &Metadata) -> Result<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::recipes::Family as _;
+    use crate::render::recipes::FamilyRecipe as _;
 
     #[test]
     #[ignore = "requires TIGER_X3F and TIGER_FPPD_REFERENCE"]

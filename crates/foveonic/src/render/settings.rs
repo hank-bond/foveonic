@@ -104,10 +104,10 @@ pub struct Settings {
     pub monochrome: MonochromeControls,
     /// Monochrome Smooth/Crisp selection. None follows the file or recipe default.
     pub monochrome_smoothness: Option<f32>,
-    /// A white-balance option from `ControlCapabilities`, or [`AS_SHOT`].
+    /// A white-balance option from the camera's `Family`, or [`AS_SHOT`].
     pub white_balance: String,
     pub white_balance_bias: WhiteBalanceBias,
-    /// A color-mode option from `ControlCapabilities`, or [`AS_SHOT`].
+    /// A color-mode option from the camera's `Family`, or [`AS_SHOT`].
     pub color_mode: String,
     /// Stops applied to linear RGB before the selected rendering mode's tone curve.
     pub exposure: f32,
@@ -265,11 +265,8 @@ impl Settings {
     /// Supported camera recipes can process native visible detail with neighboring context.
     pub fn regional_preview_available(&self, metadata: &crate::source::Metadata) -> bool {
         ((self.crop.is_full() && self.rotation.is_neutral()) || self.output_size.is_none())
-            && (super::recipes::quattro::fast_available(metadata)
-                || (self.output_size.is_none()
-                    && metadata.processing_family().ok()
-                        == Some(crate::source::ProcessingFamily::Merrill)
-                    && super::recipes::merrill::regional_available(metadata)))
+            && super::recipes::family_recipe_of(metadata)
+                .is_ok_and(|recipe| recipe.regional_available(self, metadata))
     }
 
     pub fn adaptive_tone_active(&self) -> bool {
@@ -367,18 +364,8 @@ impl Settings {
         if self.photographic.sharpening.method == PhotographicMethod::Universal {
             return true;
         }
-        match metadata.processing_family().ok() {
-            Some(crate::source::ProcessingFamily::Classic) => true,
-            Some(crate::source::ProcessingFamily::Quattro) => {
-                self.is_monochrome() == other.is_monochrome()
-            }
-            // Color Auto follows the noise tables; monochrome uses a fixed base.
-            Some(crate::source::ProcessingFamily::Merrill) => {
-                self.is_monochrome() == other.is_monochrome()
-                    && (self.is_monochrome() || self.automatic_color_dq_matches(other))
-            }
-            None => false,
-        }
+        super::recipes::family_recipe_of(metadata)
+            .is_ok_and(|recipe| recipe.automatic_sharpening_matches(self, other))
     }
     /// Compare the inputs of automatic sensor-noise couplings and ColorDQ gain.
     pub fn automatic_color_dq_matches(&self, other: &Self) -> bool {
@@ -590,20 +577,18 @@ impl Settings {
     /// Validate the complete request using only this camera's active controls.
     /// As Shot is valid when the photograph recorded a usable choice.
     pub fn validate_for_camera(&self, metadata: &crate::source::Metadata) -> Result<()> {
-        let capabilities = super::ControlCapabilities::from_metadata(metadata)?;
+        let family = super::family_of(metadata)?;
         self.validate_values()?;
         let unavailable = |error| format!("As Shot is unavailable: {error}. Choose a preset.");
-        if capabilities.white_balance_active(self) && self.white_balance == AS_SHOT {
-            capabilities
+        if family.white_balance_active(self) && self.white_balance == AS_SHOT {
+            family
                 .default_white_balance(metadata)
                 .map_err(unavailable)?;
         }
-        if capabilities.color_mode_active(self) && self.color_mode == AS_SHOT {
-            capabilities
-                .default_color_mode(metadata)
-                .map_err(unavailable)?;
+        if family.color_mode_active(self) && self.color_mode == AS_SHOT {
+            family.default_color_mode(metadata).map_err(unavailable)?;
         }
-        capabilities.validate(&self.with_camera_choices(metadata))
+        family.validate(&self.with_camera_choices(metadata))
     }
 
     /// Name the presets As Shot stands for in this photograph. A choice the file did not
@@ -616,17 +601,17 @@ impl Settings {
         if self.white_balance != AS_SHOT && self.color_mode != AS_SHOT {
             return std::borrow::Cow::Borrowed(self);
         }
-        let Ok(capabilities) = super::ControlCapabilities::from_metadata(metadata) else {
+        let Ok(family) = super::family_of(metadata) else {
             return std::borrow::Cow::Borrowed(self);
         };
         let mut resolved = self.clone();
         if resolved.white_balance == AS_SHOT {
-            if let Ok(name) = capabilities.default_white_balance(metadata) {
+            if let Ok(name) = family.default_white_balance(metadata) {
                 resolved.white_balance = name;
             }
         }
         if resolved.color_mode == AS_SHOT {
-            if let Ok(name) = capabilities.default_color_mode(metadata) {
+            if let Ok(name) = family.default_color_mode(metadata) {
                 resolved.color_mode = name;
             }
         }

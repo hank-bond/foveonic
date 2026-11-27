@@ -961,7 +961,7 @@ fn color_guide(
 ) -> Result<BuiltRecipe> {
     let mut color = settings.clone();
     color.rendering = Rendering::Color;
-    let caps = crate::render::ControlCapabilities::from_metadata(source.metadata())?;
+    let caps = crate::render::family_of(source.metadata())?;
     // The neutral color look is independent of the authored rendering and mono mix:
     // Standard where the camera offers it, otherwise the recorded mode.
     color.color_mode = if caps

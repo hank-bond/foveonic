@@ -1,7 +1,7 @@
 //! Resolves processing scale from the selected policy and physical display sampling.
 
 use crate::{editor::Rendition, App};
-use foveonic::render::{ControlCapabilities, ProcessingQuality, Scale, Settings};
+use foveonic::render::{ProcessingQuality, Scale, Settings};
 use foveonic::source::ProcessingFamily;
 use std::path::Path;
 
@@ -33,7 +33,7 @@ pub(crate) fn shown_extent(native: [u32; 2], settings: &Settings, framing: bool)
 /// pixels, so their smallest grid is a quarter rather than an eighth.
 pub(crate) fn camera_scale(requested: Scale, family: ProcessingFamily) -> Scale {
     if requested.divisor() == SMALLEST_GRID {
-        ControlCapabilities::from_family(family).thumb_scale()
+        foveonic::render::family(family).thumb_scale()
     } else {
         requested
     }

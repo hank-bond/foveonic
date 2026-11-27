@@ -477,7 +477,7 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
         Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap(),
     );
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut s = caps
         .editing_defaults(&source.metadata, Rendering::Monochrome)
         .unwrap();

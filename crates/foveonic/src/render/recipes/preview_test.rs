@@ -3,7 +3,7 @@
 use crate::{
     inspection::Content,
     profile::Profile,
-    render::{ControlCapabilities, Engine, NativePhoto, Rendering, Scale, Settings},
+    render::{Engine, NativePhoto, Rendering, Scale, Settings},
     source::Source,
 };
 
@@ -45,7 +45,7 @@ fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
 fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
     let source = Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap();
     let native = crate::render::native_extent(&source.metadata).unwrap();
-    let cap = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let cap = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = Settings::new(
         cap.default_white_balance(&source.metadata).unwrap(),
         cap.default_color_mode(&source.metadata).unwrap(),
@@ -112,7 +112,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn working_scale_survives_output_views_monochrome_and_inspection() {
     let source = Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap();
-    let cap = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let cap = crate::render::family_of(&source.metadata).unwrap();
     let base = Settings::new(
         cap.default_white_balance(&source.metadata).unwrap(),
         cap.default_color_mode(&source.metadata).unwrap(),
@@ -174,7 +174,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
         let source = Arc::new(Source::open(directory.join(name)).unwrap());
         assert_eq!(source.metadata.processing_family().unwrap(), family);
         let native = crate::render::native_extent(&source.metadata).unwrap();
-        let cap = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+        let cap = crate::render::family_of(&source.metadata).unwrap();
         let mut base = cap
             .editing_defaults(&source.metadata, Rendering::Color)
             .unwrap();

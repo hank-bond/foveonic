@@ -2,8 +2,7 @@
 
 use super::*;
 use crate::{
-    image::RenderedImage, inspection::Content, profile::RenderSettingsSnapshot,
-    render::ControlCapabilities, source::Source,
+    image::RenderedImage, inspection::Content, profile::RenderSettingsSnapshot, source::Source,
 };
 use std::{
     fs::{self, File},
@@ -123,7 +122,7 @@ fn capture_views(adaptive_variants: bool) {
     )
     .unwrap();
     let source = Source::open(&source_path).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
     let mut initial = snapshot.into_settings();
     assert!(
         initial.crop == Default::default()

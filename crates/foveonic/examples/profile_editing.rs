@@ -10,8 +10,8 @@ use foveonic::{
     inspection::Content,
     profile::{report, Mode, Profile},
     render::{
-        ControlCapabilities, Engine, NativePhoto, PhotoKey, PhotoRender, Purpose,
-        ReducedPreparation, Resolution, Scale, Settings, WorkingSet,
+        Engine, NativePhoto, PhotoKey, PhotoRender, Purpose, ReducedPreparation, Resolution, Scale,
+        Settings, WorkingSet,
     },
     source::{Result, Source},
 };
@@ -472,7 +472,7 @@ fn main() -> Result<()> {
             let began = Instant::now();
             let source = Source::open(path)?;
             let load_ms = began.elapsed().as_secs_f64() * 1000.;
-            let capabilities = ControlCapabilities::from_metadata(&source.metadata)?;
+            let family = foveonic::render::family_of(&source.metadata)?;
             let initial = if run.sidecars {
                 foveonic::sidecar::load(path)?.settings().ok_or_else(|| {
                     format!("--sidecars requires a saved recipe for {}", path.display())
@@ -483,7 +483,7 @@ fn main() -> Result<()> {
             let (mut base, paths, control_mode) = options::parse_settings(
                 &run.controls,
                 initial,
-                capabilities.default_noise_controls_for_metadata(&source.metadata)?,
+                family.default_noise_controls_for_metadata(&source.metadata)?,
             )?;
             base.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
             if !paths.is_empty() || control_mode != Mode::Off {
@@ -495,7 +495,7 @@ fn main() -> Result<()> {
                     .chroma = 0;
             }
             base.working_scale = if run.thumb {
-                capabilities.thumb_scale()
+                family.thumb_scale()
             } else {
                 run.scale
             };

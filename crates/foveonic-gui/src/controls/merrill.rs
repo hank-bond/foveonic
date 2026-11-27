@@ -152,10 +152,8 @@ pub(super) fn show(
             ui,
             settings,
             metadata,
-            foveonic::render::ControlCapabilities::from_family(
-                foveonic::source::ProcessingFamily::Merrill,
-            )
-            .white_balance_active(settings),
+            foveonic::render::family(foveonic::source::ProcessingFamily::Merrill)
+                .white_balance_active(settings),
         ),
         EditingSection::Mix => {
             let mut mix = settings.monochrome.mix;

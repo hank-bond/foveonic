@@ -16,7 +16,7 @@ fn diagnostic_settings() -> Settings {
         luminance: 0,
         banding: 0,
         detail: 1.,
-        ..recipes::quattro::default_noise_controls()
+        ..crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
     });
     settings
 }
@@ -578,7 +578,7 @@ fn compare_complete_native_photograph(recorded_range_cutoff_witness: bool) {
         chroma: std::env::var("QUATTRO_CHROMA").map_or(0, |v| v.parse().unwrap()),
         luminance: std::env::var("QUATTRO_LUMA").map_or(0, |v| v.parse().unwrap()),
         detail: std::env::var("QUATTRO_DETAIL").map_or(1., |v| v.parse().unwrap()),
-        ..super::recipes::quattro::default_noise_controls()
+        ..crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
     });
     if std::env::var_os("QUATTRO_MONO").is_some() {
         settings.rendering = super::Rendering::Monochrome;
@@ -1081,7 +1081,9 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.output_size = Some([678, 452]);
-    settings.reconstruction = Some(super::recipes::quattro::default_noise_controls());
+    settings.reconstruction = Some(
+        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls(),
+    );
     let mut render = |settings: &Settings| {
         let results = engine
             .render_native_photo(
@@ -1123,7 +1125,8 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
         settings.reconstruction = Some(crate::noise::Controls {
             luminance,
             detail,
-            ..super::recipes::quattro::default_noise_controls()
+            ..crate::render::family(crate::source::ProcessingFamily::Quattro)
+                .default_noise_controls()
         });
         let result = render(&settings);
         assert_eq!(
@@ -1145,7 +1148,8 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
     for chroma in [0, 4] {
         settings.reconstruction = Some(crate::noise::Controls {
             chroma,
-            ..super::recipes::quattro::default_noise_controls()
+            ..crate::render::family(crate::source::ProcessingFamily::Quattro)
+                .default_noise_controls()
         });
         let result = render(&settings);
         assert_eq!(
@@ -1162,7 +1166,9 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
             "chroma changed exposure"
         );
     }
-    settings.reconstruction = Some(super::recipes::quattro::default_noise_controls());
+    settings.reconstruction = Some(
+        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls(),
+    );
     settings.sharpen_amount = Some(1.);
     let sharpened = render(&settings);
     assert_eq!(
@@ -1275,7 +1281,8 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
                     chroma: 1,
                     luminance: 4,
                     detail: 0.25,
-                    ..recipes::quattro::default_noise_controls()
+                    ..crate::render::family(crate::source::ProcessingFamily::Quattro)
+                        .default_noise_controls()
                 })
             } else {
                 None
@@ -1338,7 +1345,10 @@ fn supported_preview_policy_survives_photographic_control_normalization() {
         settings.processing_quality = processing_quality;
         settings.preview_region = Some([100, 120, 400, 420]);
         let expected = settings.clone();
-        assert!(!recipes::quattro::normalize_photographic(&mut settings));
+        assert!(
+            !crate::render::family(crate::source::ProcessingFamily::Quattro)
+                .normalize(&mut settings)
+        );
         assert_eq!(settings, expected);
         assert!(recipes::quattro::validate_photographic(&settings).is_ok());
     }
