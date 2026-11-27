@@ -580,11 +580,9 @@ mod tests {
     fn quattro_inspection_catalogues_have_help_before_and_after_metadata_loads() {
         use foveonic::source::{Matrix, MatrixEncoding, Metadata, ProcessingFamily};
         let settings = foveonic::render::Settings::default();
-        for output in foveonic::inspection::image_outputs_with_family(
-            &settings,
-            None,
-            Some(ProcessingFamily::Quattro),
-        ) {
+        for output in
+            foveonic::inspection::image_outputs(&settings, ProcessingFamily::Quattro, None)
+        {
             assert!(inspection(output.name).is_some(), "{}", output.name);
         }
         let mut seen = std::collections::HashSet::new();
@@ -626,7 +624,11 @@ mod tests {
                 .collect(),
                 lists: [("ColorShadingGainRatio".into(), Default::default())].into(),
             };
-            for output in foveonic::inspection::image_outputs(&settings, Some(&metadata)) {
+            for output in foveonic::inspection::image_outputs(
+                &settings,
+                metadata.processing_family().unwrap(),
+                Some(&metadata),
+            ) {
                 assert!(
                     inspection(output.name).is_some(),
                     "camera {camera}: {}",
@@ -677,7 +679,11 @@ mod tests {
         settings.saturation = 1.2;
         settings.sharpen_amount = Some(1.);
         settings.reconstruction = Some(Default::default());
-        for output in foveonic::inspection::image_outputs(&settings, None) {
+        for output in foveonic::inspection::image_outputs(
+            &settings,
+            foveonic::source::ProcessingFamily::Merrill,
+            None,
+        ) {
             assert!(inspection(output.name).is_some(), "{}", output.name);
         }
     }
@@ -743,7 +749,11 @@ fn classic_inspection_stages_have_help_and_layer_components() {
     settings.reconstruction = Some(Default::default());
     for iso in ["100", "400"] {
         metadata.properties.insert("ISO".into(), iso.into());
-        for output in foveonic::inspection::image_outputs(&settings, Some(&metadata)) {
+        for output in foveonic::inspection::image_outputs(
+            &settings,
+            metadata.processing_family().unwrap(),
+            Some(&metadata),
+        ) {
             assert!(inspection(output.name).is_some(), "{}", output.name);
             if output.name.ends_with("layers") {
                 assert_eq!(output.channels, foveonic::inspection::Channels::Layers);

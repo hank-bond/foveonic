@@ -480,5 +480,3 @@ fn compose(
         rgb_bounds: params.crop,
     })
 }
-
-pub(crate) use inspection::{comparison as inspection_comparison, outputs as inspection_outputs};

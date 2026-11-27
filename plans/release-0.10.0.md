@@ -99,7 +99,12 @@ Slices:
   - No answer that reads X3F data or is a Foveon number is a default on the trait, so a camera outside X3F cannot inherit one. Defaults remain only where one answer derives from another.
   - Left for stages (item 3): `Settings::processing_settings` and the scoped recipe copy in `edits.rs` still branch on Merrill, because Merrill's Noise section owns speckles and shadow neutralizing while the other families put them under Corrections.
   - Left for slice 6: multi-edit's copy of the family and the GUI's `controls::normalize`, which takes an optional family. Multi-edit also copies each photo's settings and metadata, so its copy goes with the GUI's ownership of per-photo state. The multi-edit field checks in `multi_edit_controls.rs` name Merrill and Quattro per setting and go with it.
-- [ ] **4. Inspection outputs.**
+- [x] **4. Inspection outputs.** The inspection lists take the photo's family and ask it for its camera stages and for what each stage is compared against. Merrill's stage list moved from the shared inspection module to `merrill/inspection.rs`, beside the Classic and Quattro ones. With full metadata the lists are identical to before for 28 example photographs and 32 settings variants each.
+  - No family is substituted. A photo without a family offers no outputs and no comparison. The lists used to fall back to Merrill.
+  - Before full metadata arrives, Classic offers only its decoded sensor planes, as Quattro already did, and neither offers a comparison. They used to get Merrill's stage list and comparison rules.
+  - The Input and Difference choices now settle only once a photo's family and metadata are known. Until then the controls are disabled and keep the chosen sides, so visiting a photo that is still loading does not switch a comparison off. A stage without an input used to clear them at once, from Merrill's rules.
+  - With no photo selected the Inspect control shows the output name alone. It used to show Merrill's entry for it.
+  - Left for stages (item 3): Quattro still assembles its shared outputs (dehaze, brightness, perceptual saturation, advanced color) in its own branch of `image_outputs`, and the channel meaning of every other output is one table of names in the shared module.
 - [ ] **5. Decode and cache policy.**
 - [ ] **6. GUI panel, presets and preview scale.**
 

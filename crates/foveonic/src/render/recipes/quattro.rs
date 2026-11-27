@@ -31,7 +31,7 @@ mod portability_tests;
 #[path = "quattro/preview_test.rs"]
 mod preview_tests;
 
-pub(crate) use inspection::{comparison_input, outputs};
+pub(crate) use inspection::outputs;
 mod stage1;
 mod stage2;
 mod stage2b;

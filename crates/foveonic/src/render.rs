@@ -842,31 +842,10 @@ pub(crate) fn estimated_white_balance(
     recipes::estimated_white_balance(engine, source, settings, profile)
 }
 
-pub(crate) fn classic_inspection_outputs(
-    metadata: &crate::source::Metadata,
-    settings: &Settings,
-) -> Vec<&'static str> {
-    recipes::classic::inspection_outputs(metadata, settings)
-}
-pub(crate) fn classic_inspection_comparison(
-    metadata: &crate::source::Metadata,
-    settings: &Settings,
-    output: &str,
-) -> Option<&'static str> {
-    recipes::classic::inspection_comparison(metadata, settings, output)
-}
-
 pub(crate) fn quattro_inspection_outputs(
     metadata: Option<&crate::source::Metadata>,
 ) -> Vec<crate::inspection::ImageOutput> {
     recipes::quattro::outputs(metadata)
-}
-
-pub(crate) fn quattro_inspection_comparison(
-    metadata: &crate::source::Metadata,
-    output: &str,
-) -> Option<&'static str> {
-    recipes::quattro::comparison_input(metadata, output)
 }
 
 #[cfg(test)]

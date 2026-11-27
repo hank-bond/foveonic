@@ -87,6 +87,23 @@ impl Family for Merrill {
         true
     }
 
+    fn inspection_outputs(
+        &self,
+        settings: &Settings,
+        _metadata: Option<&Metadata>,
+    ) -> Vec<&'static str> {
+        super::inspection::outputs(settings)
+    }
+
+    fn inspection_comparison(
+        &self,
+        settings: &Settings,
+        output: &str,
+        _metadata: Option<&Metadata>,
+    ) -> Option<&'static str> {
+        super::inspection::comparison(settings, output)
+    }
+
     fn normalize(&self, settings: &mut Settings) -> bool {
         let quattro_changed = super::super::quattro::clear_controls(settings);
         // Off is stored as controls with noise disabled. Missing controls,

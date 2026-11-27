@@ -2302,15 +2302,24 @@ impl TransitionJourney {
                     .ok_or("missing photograph before inspection")?;
                 self.photograph_task =
                     Some((frame.diagnostic_task.id, frame.diagnostic_task.revision));
-                let output = foveonic::inspection::image_outputs(
-                    app.smoke_recipe(),
-                    app.selected_metadata().as_deref(),
-                )
-                .into_iter()
-                .find(|output| {
-                    output.name != "final" && output.channels == foveonic::inspection::Channels::Rgb
-                })
-                .ok_or("no RGB inspection output for this photo")?;
+                let metadata = app.selected_metadata();
+                let output = metadata
+                    .as_deref()
+                    .and_then(|metadata| {
+                        let family = metadata.processing_family().ok()?;
+                        Some(foveonic::inspection::image_outputs(
+                            app.smoke_recipe(),
+                            family,
+                            Some(metadata),
+                        ))
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|output| {
+                        output.name != "final"
+                            && output.channels == foveonic::inspection::Channels::Rgb
+                    })
+                    .ok_or("no RGB inspection output for this photo")?;
                 self.inspection_output = Some(output.name.into());
                 app.output = output.name.into();
                 app.channel = -1;

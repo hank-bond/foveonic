@@ -358,7 +358,11 @@ fn classic_monochrome_original_matches_reference_and_ignores_color_wb() {
     } else {
         "color.codes"
     };
-    let all_names = crate::inspection::output_names(&settings, Some(&source.metadata));
+    let all_names = crate::inspection::output_names(
+        &settings,
+        source.metadata.processing_family().unwrap(),
+        Some(&source.metadata),
+    );
     assert!(!all_names.contains(&"red-detail.layers"));
     assert!(!all_names.contains(&"highlight.layers"));
     assert!(!all_names.contains(&"chroma.layers"));

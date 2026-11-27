@@ -379,6 +379,26 @@ impl crate::render::Family for super::Quattro {
         true
     }
 
+    fn inspection_outputs(
+        &self,
+        _settings: &Settings,
+        metadata: Option<&Metadata>,
+    ) -> Vec<&'static str> {
+        super::inspection::outputs(metadata)
+            .into_iter()
+            .map(|output| output.name)
+            .collect()
+    }
+
+    fn inspection_comparison(
+        &self,
+        _settings: &Settings,
+        output: &str,
+        metadata: Option<&Metadata>,
+    ) -> Option<&'static str> {
+        super::inspection::comparison_input(metadata?, output)
+    }
+
     fn normalize(&self, settings: &mut Settings) -> bool {
         let merrill_changed = super::super::merrill::clear_controls(settings);
         normalize_photographic(settings) || merrill_changed

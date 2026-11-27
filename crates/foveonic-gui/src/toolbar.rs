@@ -8,7 +8,10 @@ use foveonic::{render::Settings, source::Metadata};
 pub fn can_export(settings: &Settings, metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|metadata| {
         settings.validate_for_camera(metadata).is_ok()
-            && foveonic::inspection::output_names(settings, Some(metadata)).contains(&"final")
+            && metadata.processing_family().is_ok_and(|family| {
+                foveonic::inspection::output_names(settings, family, Some(metadata))
+                    .contains(&"final")
+            })
     })
 }
 

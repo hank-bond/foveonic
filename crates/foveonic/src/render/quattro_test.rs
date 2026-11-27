@@ -72,7 +72,7 @@ fn raw_catalogue_does_not_require_calibration_fields() {
     assert_eq!(m.processing_family().unwrap(), ProcessingFamily::Quattro);
     let settings = Settings::new("", "");
     assert_eq!(
-        crate::inspection::output_names(&settings, Some(m)),
+        crate::inspection::output_names(&settings, m.processing_family().unwrap(), Some(m)),
         ["sensor.rgb", "sensor.blue"]
     );
 }
@@ -211,7 +211,11 @@ fn original_quattro_planes_have_independent_geometry() {
     } else {
         Engine::test_executor()
     };
-    let names = crate::inspection::output_names(&settings, Some(&source.metadata));
+    let names = crate::inspection::output_names(
+        &settings,
+        source.metadata.processing_family().unwrap(),
+        Some(&source.metadata),
+    );
     for name in names.into_iter().filter(|name| {
         name.starts_with("sensor.") || name.starts_with("extraction.") || directory.is_some()
     }) {
@@ -830,7 +834,11 @@ fn composed_preprocess_matches_native_camera() {
         .unwrap()
         .map(|v| v as u32);
     let settings = diagnostic_settings();
-    let outputs = crate::inspection::image_outputs(&settings, Some(&source.metadata));
+    let outputs = crate::inspection::image_outputs(
+        &settings,
+        source.metadata.processing_family().unwrap(),
+        Some(&source.metadata),
+    );
     let blue = if outputs
         .iter()
         .any(|output| output.name == "blue-mismatch.blue")

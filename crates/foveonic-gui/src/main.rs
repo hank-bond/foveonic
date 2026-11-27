@@ -504,6 +504,10 @@ impl App {
     pub(crate) fn selected_settings(&self) -> Option<&Settings> {
         self.multi_edit.settings(self.selected.as_deref()?)
     }
+    /// The selected photo's camera family, once its summary is read.
+    pub(crate) fn selected_family(&self) -> Option<foveonic::source::ProcessingFamily> {
+        self.browser.family(self.selected.as_deref()?)
+    }
     /// The selected photo's full metadata, once a render has read it.
     pub(crate) fn selected_metadata(&self) -> Option<Arc<Metadata>> {
         self.multi_edit.metadata(self.selected.as_deref()?)
@@ -1103,6 +1107,7 @@ impl App {
                         && self.multi_edit.editable_ready(),
                     |ui| {
                         let metadata = self.selected_metadata();
+                        let family = self.selected_family();
                         let placeholder = Settings::default();
                         let settings = self
                             .selected
@@ -1123,10 +1128,7 @@ impl App {
                             &mut editor::Menus {
                                 exposure_auto_compensation,
                                 prevent_color_clipping,
-                                family: self
-                                    .selected
-                                    .as_deref()
-                                    .and_then(|path| self.browser.family(path)),
+                                family,
                                 several_photos: self.multi_edit.multiple(),
                                 library: &self.preferences.editor,
                                 state: &mut self.editor_ui,
@@ -1171,11 +1173,7 @@ impl App {
                                     .selected_settings()
                                     .map(|settings| settings.exposure_auto_compensation)
                                     .unwrap_or_default(),
-                                family: self
-                                    .selected
-                                    .as_deref()
-                                    .and_then(|path| self.browser.family(path))
-                                    .filter(|_| self.selection_loaded()),
+                                family: self.selected_family().filter(|_| self.selection_loaded()),
                                 several_photos: self.multi_edit.multiple(),
                                 library: &self.preferences.editor,
                                 state: &mut self.editor_ui,
@@ -1254,6 +1252,7 @@ impl App {
             .and_then(|path| self.multi_edit.settings(path))
             .unwrap_or(&placeholder);
         let metadata = self.selected_metadata();
+        let family = self.selected_family();
         toolbar::row_with_trailing(
             ui,
             trailing_width,
@@ -1270,9 +1269,7 @@ impl App {
                                 &mut self.output,
                                 &mut self.channel,
                                 metadata.as_deref(),
-                                self.selected
-                                    .as_deref()
-                                    .and_then(|path| self.browser.family(path)),
+                                family,
                             );
                             let requested = self.comparison.show(
                                 ui,
@@ -1280,6 +1277,7 @@ impl App {
                                 &self.output,
                                 self.channel,
                                 metadata.as_deref(),
+                                family,
                             );
                             let has_pair =
                                 shown_pair.as_ref().is_some_and(|(output, comparison)| {
@@ -1351,12 +1349,19 @@ impl App {
                     format!("Input pending. Showing {name}.")
                 })
             } else if self.active_image().is_some_and(|frame| {
-                foveonic::inspection::comparison_input(
-                    &frame.artifact.settings,
-                    &frame.request.output,
-                    Some(&frame.artifact.metadata),
-                )
-                .is_some()
+                frame
+                    .artifact
+                    .metadata
+                    .processing_family()
+                    .is_ok_and(|family| {
+                        foveonic::inspection::comparison_input(
+                            &frame.artifact.settings,
+                            family,
+                            &frame.request.output,
+                            Some(&frame.artifact.metadata),
+                        )
+                        .is_some()
+                    })
             }) {
                 Some(format!("Output · {name} · scopes: output"))
             } else {
@@ -2095,11 +2100,23 @@ mod tests {
         let settings = foveonic::render::Settings::new("Sunlight", "Standard");
         let mut output = "noise.layers".to_owned();
         let mut channel = 2;
-        super::inspect::normalize(&settings, &mut output, &mut channel, None, None);
+        super::inspect::normalize(
+            &settings,
+            &mut output,
+            &mut channel,
+            None,
+            Some(foveonic::source::ProcessingFamily::Merrill),
+        );
         assert_eq!((&*output, channel), ("final", -1));
         output = "calibration.layers".into();
         channel = 1;
-        super::inspect::normalize(&settings, &mut output, &mut channel, None, None);
+        super::inspect::normalize(
+            &settings,
+            &mut output,
+            &mut channel,
+            None,
+            Some(foveonic::source::ProcessingFamily::Merrill),
+        );
         assert_eq!((&*output, channel), ("calibration.layers", 1));
     }
 }

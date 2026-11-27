@@ -77,6 +77,23 @@ impl Family for Classic {
         false
     }
 
+    fn inspection_outputs(
+        &self,
+        settings: &Settings,
+        metadata: Option<&Metadata>,
+    ) -> Vec<&'static str> {
+        super::inspection::outputs(metadata, settings)
+    }
+
+    fn inspection_comparison(
+        &self,
+        settings: &Settings,
+        output: &str,
+        metadata: Option<&Metadata>,
+    ) -> Option<&'static str> {
+        super::inspection::comparison(metadata?, settings, output)
+    }
+
     fn normalize(&self, settings: &mut Settings) -> bool {
         let merrill_changed = super::super::merrill::clear_controls(settings);
         let quattro_changed = super::super::quattro::clear_controls(settings);

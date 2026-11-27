@@ -427,7 +427,12 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
     settings.rendering = Rendering::Monochrome;
     assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), 1.25);
     assert_eq!(
-        crate::inspection::comparison_input(&settings, "sharpen.rgb", None),
+        crate::inspection::comparison_input(
+            &settings,
+            crate::source::ProcessingFamily::Merrill,
+            "sharpen.rgb",
+            None
+        ),
         Some("monochrome.rgb")
     );
     settings.rendering = Rendering::Color;

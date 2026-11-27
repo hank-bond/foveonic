@@ -116,6 +116,17 @@ fn group_row(ui: &mut egui::Ui, name: &str, selected: bool) -> bool {
     open
 }
 
+/// The outputs a photo offers. A photo whose camera family is not known yet offers none.
+fn offered(
+    settings: &Settings,
+    metadata: Option<&Metadata>,
+    family: Option<ProcessingFamily>,
+) -> Vec<inspection::ImageOutput> {
+    family
+        .map(|family| inspection::image_outputs(settings, family, metadata))
+        .unwrap_or_default()
+}
+
 /// Keep a restored recipe's selection valid before its first worker request.
 pub fn normalize(
     settings: &Settings,
@@ -124,7 +135,7 @@ pub fn normalize(
     metadata: Option<&Metadata>,
     family: Option<ProcessingFamily>,
 ) {
-    let outputs = inspection::image_outputs_with_family(settings, metadata, family);
+    let outputs = offered(settings, metadata, family);
     if !outputs.iter().any(|o| o.name == output) && outputs.iter().any(|o| o.name == "final") {
         choose(output, channel, "final", -1);
     }
@@ -174,7 +185,7 @@ pub fn show(
 ) -> bool {
     let before = output.clone();
     normalize(settings, output, channel, metadata, family);
-    let outputs = inspection::image_outputs_with_family(settings, metadata, family);
+    let outputs = offered(settings, metadata, family);
     let current = outputs.iter().find(|o| o.name == output);
     let selected = if let Some(current) = current {
         let choices = components(current.channels);
@@ -184,12 +195,15 @@ pub fn show(
         } else {
             format!("{output} · {label}")
         }
+    } else if family.is_none() {
+        output.clone()
     } else {
         format!("{output} (unavailable)")
     };
     let current_help = match current {
         Some(image) => help::inspection(image.name)
             .unwrap_or("Shows a processing stage used to make the photo."),
+        None if family.is_none() => "Inspection views are listed once a photo's camera is known.",
         None => {
             "This processing output is not available for this camera. Choose a supported inspection view."
         }
@@ -282,15 +296,22 @@ impl Comparison {
         output: &str,
         channel: i32,
         metadata: Option<&Metadata>,
+        family: Option<ProcessingFamily>,
     ) -> bool {
         let before = self.requested();
-        let input = inspection::comparison_input(settings, output, metadata);
+        let input = family
+            .and_then(|family| inspection::comparison_input(settings, family, output, metadata));
         let available = input.is_some() && channel >= 0;
-        if input.is_none() {
-            self.input = false;
-        }
-        if !available {
-            self.difference = false;
+        // A photo whose family or metadata is still loading keeps the chosen
+        // sides, so visiting it does not switch the comparison off.
+        let settled = input.is_some() || (family.is_some() && metadata.is_some());
+        if settled {
+            if input.is_none() {
+                self.input = false;
+            }
+            if !available {
+                self.difference = false;
+            }
         }
         let side_help = if input.is_none() {
             "This view has no matching input comparison."

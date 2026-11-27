@@ -3,6 +3,7 @@
 mod appearance;
 mod controls;
 mod dng_base;
+mod inspection;
 mod layer_noise;
 mod monochrome;
 mod native_layers;

@@ -170,10 +170,7 @@ impl App {
                             self.previews.invalidate_path(path);
                         }
                         if let Some(settings) = self.selected_settings().cloned() {
-                            let family = self
-                                .selected
-                                .as_deref()
-                                .and_then(|path| self.browser.family(path));
+                            let family = self.selected_family();
                             let metadata = self.selected_metadata();
                             inspect::normalize(
                                 &settings,

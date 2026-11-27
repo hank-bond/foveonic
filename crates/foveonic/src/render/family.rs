@@ -83,6 +83,24 @@ pub trait Family {
     /// Whether the noise and detail controls can leave their defaults.
     fn noise_adjustable(&self) -> bool;
 
+    /// The camera stages that can be inspected, in pipeline order. Without
+    /// full metadata, only what decoding establishes.
+    fn inspection_outputs(
+        &self,
+        settings: &Settings,
+        metadata: Option<&Metadata>,
+    ) -> Vec<&'static str>;
+
+    /// The stage a camera output is compared against: the operation's actual
+    /// input. A family whose stages depend on full metadata answers `None`
+    /// without it.
+    fn inspection_comparison(
+        &self,
+        settings: &Settings,
+        output: &str,
+        metadata: Option<&Metadata>,
+    ) -> Option<&'static str>;
+
     /// Restore unsupported saved adjustments to their supported defaults, and
     /// report whether anything changed. Preserve effect on/off selections and
     /// photographic edits.

@@ -117,9 +117,19 @@ fn inspect_width_follows_available_labels_and_preserves_long_selected_components
                 let mut expected = 0.;
                 let rendered = ctx.run(egui::RawInput::default(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        expected =
-                            menu_width(ui, &inspection::image_outputs(&settings, None), selected);
-                        assert!(!show(ui, &settings, &mut output, &mut channel, None, None));
+                        expected = menu_width(
+                            ui,
+                            &inspection::image_outputs(&settings, ProcessingFamily::Merrill, None),
+                            selected,
+                        );
+                        assert!(!show(
+                            ui,
+                            &settings,
+                            &mut output,
+                            &mut channel,
+                            None,
+                            Some(ProcessingFamily::Merrill)
+                        ));
                     });
                 });
                 let text = rendered
@@ -182,7 +192,14 @@ fn scrolling_inspect_popup_keeps_disclosure_arrows_clear_of_long_labels() {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.spacing_mut().combo_height = 180.;
-                        assert!(!show(ui, &settings, &mut output, &mut channel, None, None));
+                        assert!(!show(
+                            ui,
+                            &settings,
+                            &mut output,
+                            &mut channel,
+                            None,
+                            Some(ProcessingFamily::Merrill)
+                        ));
                     });
                 },
             )
@@ -271,7 +288,14 @@ fn popup_disclosure_stays_open_but_component_scalar_and_outside_clicks_close() {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.spacing_mut().combo_height = 1000.;
                     id = ui.make_persistent_id(egui::Id::new("artifact"));
-                    changed = show(ui, &settings, output, channel, None, None);
+                    changed = show(
+                        ui,
+                        &settings,
+                        output,
+                        channel,
+                        None,
+                        Some(ProcessingFamily::Merrill),
+                    );
                 });
             },
         );
@@ -429,6 +453,7 @@ fn comparison_buttons_reuse_pairs_restore_the_side_and_support_rgb() {
     let ctx = egui::Context::default();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.saturation = 1.2;
+    let metadata = merrill_metadata();
     let mut comparison = Comparison::default();
     let draw = |comparison: &mut Comparison, output: &str, channel: i32, events| {
         let mut requested = false;
@@ -444,7 +469,14 @@ fn comparison_buttons_reuse_pairs_restore_the_side_and_support_rgb() {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        requested = comparison.show(ui, &settings, output, channel, None);
+                        requested = comparison.show(
+                            ui,
+                            &settings,
+                            output,
+                            channel,
+                            Some(&metadata),
+                            Some(ProcessingFamily::Merrill),
+                        );
                     });
                 });
             },
@@ -625,7 +657,11 @@ fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_compo
         lists: Default::default(),
     };
     let settings = Settings::new("Sunlight", "Standard");
-    let outputs = inspection::image_outputs(&settings, Some(&metadata));
+    let outputs = inspection::image_outputs(
+        &settings,
+        metadata.processing_family().unwrap(),
+        Some(&metadata),
+    );
     assert!(!outputs.iter().any(|o| o.name == "final"));
     for image in &outputs {
         assert!(help::inspection(image.name).is_some(), "{}", image.name);
@@ -756,4 +792,58 @@ mod preview_tests {
         assert!(draw(vec![button(false)]).0);
         assert_eq!(quality, ProcessingQuality::Speed);
     }
+}
+
+fn merrill_metadata() -> Metadata {
+    Metadata {
+        processing_version: None,
+        width: 0,
+        height: 0,
+        rotation: 0,
+        properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+        matrices: Default::default(),
+        lists: Default::default(),
+    }
+}
+
+#[test]
+fn a_photo_without_a_known_family_offers_nothing_and_keeps_the_selection_and_comparison() {
+    let settings = Settings::new("Sunlight", "Standard");
+    let mut output = "repair.layers".to_owned();
+    let mut channel = 1;
+    normalize(&settings, &mut output, &mut channel, None, None);
+    assert_eq!((&*output, channel), ("repair.layers", 1));
+
+    let ctx = egui::Context::default();
+    let mut comparison = Comparison {
+        input: true,
+        difference: true,
+        ..Default::default()
+    };
+    let draw = |comparison: &mut Comparison, family| {
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                comparison.show(ui, &settings, "repair.layers", 1, None, family);
+            });
+        });
+    };
+    // No family yet, then a Classic photo whose metadata has not arrived.
+    for family in [None, Some(ProcessingFamily::Classic)] {
+        draw(&mut comparison, family);
+        assert!(comparison.input && comparison.difference, "{family:?}");
+    }
+    // Once metadata has arrived, a stage without an input switches both off.
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            comparison.show(
+                ui,
+                &settings,
+                "sensor.layers",
+                1,
+                Some(&merrill_metadata()),
+                Some(ProcessingFamily::Merrill),
+            );
+        });
+    });
+    assert!(!comparison.input && !comparison.difference);
 }

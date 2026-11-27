@@ -26,14 +26,14 @@ impl App {
             settings
                 .zip(metadata.as_deref())
                 .map(|(settings, metadata)| {
-                    foveonic::inspection::image_outputs_with_family(
-                        settings,
-                        Some(metadata),
-                        family,
-                    )
-                    .iter()
-                    .map(|offered| offered.name)
-                    .collect()
+                    family
+                        .map(|family| {
+                            foveonic::inspection::image_outputs(settings, family, Some(metadata))
+                        })
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|offered| offered.name)
+                        .collect()
                 })
                 .unwrap_or_default()
         };
@@ -53,12 +53,15 @@ impl App {
             offered,
             compares: self.comparison.requested()
                 && settings.is_some_and(|settings| {
-                    foveonic::inspection::comparison_input(
-                        settings,
-                        &self.output,
-                        metadata.as_deref(),
-                    )
-                    .is_some()
+                    self.browser.family(path).is_some_and(|family| {
+                        foveonic::inspection::comparison_input(
+                            settings,
+                            family,
+                            &self.output,
+                            metadata.as_deref(),
+                        )
+                        .is_some()
+                    })
                 }),
             framing: self.frames(path),
         }

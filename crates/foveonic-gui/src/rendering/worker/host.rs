@@ -560,8 +560,13 @@ impl WorkerHost {
         let root = request.output.clone();
         let input = if request.comparison {
             Some(
-                foveonic::inspection::comparison_input(&settings, &root, Some(&metadata))
-                    .ok_or("selected output has no operation-input comparison")?,
+                foveonic::inspection::comparison_input(
+                    &settings,
+                    metadata.processing_family()?,
+                    &root,
+                    Some(&metadata),
+                )
+                .ok_or("selected output has no operation-input comparison")?,
             )
         } else {
             None
