@@ -20,16 +20,69 @@ mod noise_test;
 #[cfg(test)]
 mod sharpening_test;
 
-pub(super) use dng_base::build as build_dng;
-pub(super) use photographic::build;
 pub(in crate::render) use region::available as regional_available;
 
-pub(super) use appearance::prepare as prepare_dng_appearance;
-
+use super::{BuiltRecipe, Family, RecipeInput};
 use crate::{
-    render::Settings,
-    source::{Metadata, Result},
+    interactive::Execution,
+    profile::Profile,
+    render::{Engine, Settings},
+    source::{Metadata, Result, Source},
 };
+
+/// The original's fixed black-and-white sharpening base.
+const MONOCHROME_SHARPEN_BASE: f32 = 1.25;
+
+pub(super) struct Merrill;
+
+impl Family for Merrill {
+    fn build(
+        &self,
+        engine: &Engine,
+        source: RecipeInput<'_>,
+        settings: &Settings,
+        names: &[&str],
+        profile: &mut Profile,
+        execution: &mut Execution<'_>,
+    ) -> Result<BuiltRecipe> {
+        photographic::build(engine, source, settings, names, profile, execution)
+    }
+
+    fn build_dng(
+        &self,
+        engine: &Engine,
+        source: &Source,
+        technical: &Settings,
+        profile: &mut Profile,
+        execution: &mut Execution<'_>,
+    ) -> Result<BuiltRecipe> {
+        dng_base::build(engine, source, technical, profile, execution)
+    }
+
+    fn dng_appearance(
+        &self,
+        metadata: &Metadata,
+        settings: &Settings,
+        _statistics: crate::render::WhiteBalanceStats,
+    ) -> Result<crate::dng::appearance::Prepared> {
+        appearance::prepare(metadata, settings)
+    }
+
+    fn white_balance_bias_space(
+        &self,
+        metadata: &Metadata,
+    ) -> Result<crate::color_space::ColorSpace> {
+        crate::color_space::ColorSpace::from_metadata(metadata)
+    }
+
+    fn default_sharpen_amount(&self, settings: &Settings, metadata: &Metadata) -> Result<f32> {
+        if settings.is_monochrome() {
+            Ok(MONOCHROME_SHARPEN_BASE)
+        } else {
+            Ok(settings.noise_couplings(metadata)?.sharpen_base)
+        }
+    }
+}
 
 /// The original applies less final sharpening to reduced RAW resolutions.
 const MEDIUM_RESOLUTION_SHARPENING: f32 = 0.840_896_4; // 2^(-1/4)

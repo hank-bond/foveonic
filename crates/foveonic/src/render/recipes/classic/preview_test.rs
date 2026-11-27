@@ -100,6 +100,7 @@ fn grids_cover_all_scales_and_preserve_fractional_camera_framing() {
 #[test]
 #[ignore = "requires FOVEONIC_FIXTURE_DIR originals and a GPU"]
 fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
+    use crate::render::recipes::Family as _;
     use crate::{
         inspection::Content,
         profile::Profile,
@@ -138,15 +139,16 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
             supported += 1;
             eprintln!("Classic {scale:?} original: {}", path.display());
             let full = super::super::prepare::geometry(&source.metadata).unwrap();
-            let recipe = super::super::build(
-                &engine,
-                crate::render::recipes::RecipeInput::Original(&source),
-                &settings,
-                &["final"],
-                &mut Profile::default(),
-                &mut crate::interactive::Execution::default(),
-            )
-            .unwrap();
+            let recipe = super::super::Classic
+                .build(
+                    &engine,
+                    crate::render::recipes::RecipeInput::Original(&source),
+                    &settings,
+                    &["final"],
+                    &mut Profile::default(),
+                    &mut crate::interactive::Execution::default(),
+                )
+                .unwrap();
             let first_pool = recipe
                 .graph
                 .nodes

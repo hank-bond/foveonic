@@ -89,7 +89,9 @@ Slices:
   - Multi-edit keeps each photo's family as a copy, set when its settings load. Fitting a recipe to the family and scoped recipe actions read the copy, and the editor menu reads it through multi-edit's own accessor. Remove the copy in slice 3, which reworks fitting a recipe to its family.
   - A photo's settings before any edit now take one route, through the default recipe, which fits them to the family. The removed direct route gave the same result on the 28 working examples and 440,000 generated capture properties in plausible ranges. It differed only for a Quattro exposure recorded beyond ±2 EV, which it kept and the Quattro graph builder then rejects. Such a file now opens at the limit.
   - Substituted families go with the question they answer, in slices 3 and 4. The cache worker's per-file table goes in slice 5.
-- [ ] **2. The family trait and graph building.** Move the seven family matches in `recipes/mod.rs` first and nothing else.
+- [x] **2. The family trait and graph building.** `Family` in `recipes/mod.rs` has one implementation beside each family's recipe, and one lookup selects it. The shared recipe functions ask it for the native extent, both graphs, the DNG appearance and its white balance bias space, the default sharpening amount and the white balance statistics. TIFF and DNG output in color and monochrome is byte-identical before and after for four cameras across the three families. Unit tests, Clippy and the native workspace, browser and multi-photo suites pass.
+  - Auto sharpening for metadata without a supported family used to take the Merrill color route. It now fails as an unsupported camera. This substituted family went here instead of in slice 3 because the lookup removed it.
+  - The white balance bias space is still written twice in each of the Classic and Quattro recipes: once for the DNG profile through the trait, and as literals in the photographic graph. Give each family one constant when its color stage is declared (item 3).
 - [ ] **3. Controls, defaults and ranges.**
 - [ ] **4. Inspection outputs.**
 - [ ] **5. Decode and cache policy.**

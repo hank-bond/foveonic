@@ -25,7 +25,7 @@ pub(super) fn curve(
     Ok(camera)
 }
 
-pub(in crate::render::recipes) fn prepare(m: &Metadata, settings: &Settings) -> Result<Prepared> {
+pub(super) fn prepare(m: &Metadata, settings: &Settings) -> Result<Prepared> {
     if settings.is_monochrome() {
         let mut prepared = Prepared::monochrome(
             curve(m, &super::dng_base::unselected_mode(), settings)?,

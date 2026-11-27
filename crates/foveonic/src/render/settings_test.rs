@@ -436,6 +436,18 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
 }
 
 #[test]
+fn auto_sharpening_has_no_amount_for_an_unsupported_camera() {
+    let mut metadata = metadata();
+    metadata
+        .properties
+        .insert("CAMMODEL".into(), "Another camera".into());
+    let error = Settings::default()
+        .effective_sharpen_amount(&metadata)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "unsupported camera family");
+}
+
+#[test]
 fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recipes() {
     for amount in [None, Some(-1.), Some(0.), Some(0.75)] {
         for destination in [

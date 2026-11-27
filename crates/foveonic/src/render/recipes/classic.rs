@@ -12,7 +12,7 @@ mod route;
 mod spatial_gain;
 mod white_balance;
 
-use super::{requested, BuiltRecipe, RecipeInput};
+use super::{requested, BuiltRecipe, Family, RecipeInput};
 use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
@@ -23,38 +23,91 @@ use crate::{
 };
 use std::sync::Arc;
 
-pub(super) fn build(
-    engine: &Engine,
-    source: RecipeInput<'_>,
-    settings: &Settings,
-    names: &[&str],
-    profile: &mut Profile,
-    execution: &mut Execution<'_>,
-) -> Result<BuiltRecipe> {
-    compose(engine, source, settings, names, profile, execution, false)
-}
+pub(super) struct Classic;
 
-pub(super) fn build_dng(
-    engine: &Engine,
-    source: &Source,
-    settings: &Settings,
-    profile: &mut Profile,
-    execution: &mut Execution<'_>,
-) -> Result<BuiltRecipe> {
-    compose(
-        engine,
-        RecipeInput::Original(source),
-        settings,
-        &["final"],
-        profile,
-        execution,
-        true,
-    )
-}
+impl Family for Classic {
+    fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
+        let params = prepare::geometry(metadata)?;
+        Ok([params.output[0], params.output[1]])
+    }
 
-pub(super) use prepare::geometry;
-pub(crate) use prepare::prepare_dng_appearance;
-pub(crate) use white_balance::estimate as estimate_white_balance;
+    fn build(
+        &self,
+        engine: &Engine,
+        source: RecipeInput<'_>,
+        settings: &Settings,
+        names: &[&str],
+        profile: &mut Profile,
+        execution: &mut Execution<'_>,
+    ) -> Result<BuiltRecipe> {
+        compose(engine, source, settings, names, profile, execution, false)
+    }
+
+    fn build_dng(
+        &self,
+        engine: &Engine,
+        source: &Source,
+        technical: &Settings,
+        profile: &mut Profile,
+        execution: &mut Execution<'_>,
+    ) -> Result<BuiltRecipe> {
+        compose(
+            engine,
+            RecipeInput::Original(source),
+            technical,
+            &["final"],
+            profile,
+            execution,
+            true,
+        )
+    }
+
+    fn dng_appearance(
+        &self,
+        metadata: &crate::source::Metadata,
+        settings: &Settings,
+        statistics: crate::render::WhiteBalanceStats,
+    ) -> Result<crate::dng::appearance::Prepared> {
+        let mut prepared = crate::dng::appearance::Prepared::signed(
+            prepare::prepare_dng_appearance(metadata, settings, statistics)?,
+        )?;
+        prepared.baked_color_mode = settings.is_monochrome();
+        Ok(prepared)
+    }
+
+    fn white_balance_bias_space(
+        &self,
+        _metadata: &crate::source::Metadata,
+    ) -> Result<crate::color_space::ColorSpace> {
+        Ok(crate::color_space::ColorSpace::ProPhotoRgb)
+    }
+
+    fn default_sharpen_amount(
+        &self,
+        _settings: &Settings,
+        _metadata: &crate::source::Metadata,
+    ) -> Result<f32> {
+        Ok(1.)
+    }
+
+    fn estimated_white_balance(
+        &self,
+        engine: &Engine,
+        source: &Source,
+        settings: &Settings,
+        profile: &mut Profile,
+    ) -> Result<crate::render::WhiteBalanceStats> {
+        if settings.is_monochrome() {
+            return Ok(Default::default());
+        }
+        white_balance::estimate(
+            engine,
+            RecipeInput::Original(source),
+            &settings.white_balance,
+            profile,
+        )
+    }
+}
 
 fn compose(
     engine: &Engine,

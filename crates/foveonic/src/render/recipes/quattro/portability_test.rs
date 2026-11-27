@@ -97,15 +97,16 @@ fn compare_portable_tiger_methods_on_ordinary_quattro() {
         ("combined", true, true),
     ] {
         let mut execution = Execution::default();
-        let built = build(
-            &engine,
-            super::super::RecipeInput::Original(&source),
-            &settings,
-            &["final"],
-            &mut crate::profile::Profile::default(),
-            &mut execution,
-        )
-        .unwrap();
+        let built = Quattro
+            .build(
+                &engine,
+                super::super::RecipeInput::Original(&source),
+                &settings,
+                &["final"],
+                &mut crate::profile::Profile::default(),
+                &mut execution,
+            )
+            .unwrap();
         let mut built = experiment(built, normalization, recovery, adaptive);
         let mut profile = Profile::new(Mode::Gpu);
         let artifacts = {

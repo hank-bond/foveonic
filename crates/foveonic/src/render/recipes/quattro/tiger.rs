@@ -184,6 +184,7 @@ pub(super) fn stage1_preservation(metadata: &Metadata) -> Result<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::recipes::Family as _;
 
     #[test]
     #[ignore = "requires TIGER_X3F and TIGER_FPPD_REFERENCE"]
@@ -228,15 +229,16 @@ mod tests {
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.working_scale = Scale::new(2).unwrap();
         let blue_for_reduction = |source: &Source| {
-            let built = super::super::build(
-                &engine,
-                super::super::super::RecipeInput::Original(source),
-                &settings,
-                &["final"],
-                &mut crate::profile::Profile::default(),
-                &mut crate::interactive::Execution::default(),
-            )
-            .unwrap();
+            let built = super::super::Quattro
+                .build(
+                    &engine,
+                    super::super::super::RecipeInput::Original(source),
+                    &settings,
+                    &["final"],
+                    &mut crate::profile::Profile::default(),
+                    &mut crate::interactive::Execution::default(),
+                )
+                .unwrap();
             let reconstruction = built
                 .graph
                 .nodes

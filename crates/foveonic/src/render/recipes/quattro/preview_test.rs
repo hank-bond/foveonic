@@ -23,7 +23,7 @@ fn extreme_graph_probe(
     settings: &Settings,
     cache: Option<&mut crate::interactive::Cache>,
 ) -> crate::source::Result<()> {
-    let recipe = build(
+    let recipe = Quattro.build(
         engine,
         super::super::RecipeInput::Original(source),
         settings,
@@ -246,15 +246,16 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
         settings.working_scale = quality;
         let mut profile = Profile::default();
         let mut execution = Execution::default();
-        let mut recipe = build(
-            &engine,
-            super::super::RecipeInput::Original(&source),
-            &settings,
-            &["final"],
-            &mut profile,
-            &mut execution,
-        )
-        .unwrap();
+        let mut recipe = Quattro
+            .build(
+                &engine,
+                super::super::RecipeInput::Original(&source),
+                &settings,
+                &["final"],
+                &mut profile,
+                &mut execution,
+            )
+            .unwrap();
         let phase = recipe
             .graph
             .outputs
@@ -346,15 +347,16 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             quality
         );
         settings.working_scale = quality;
-        let recipe = build(
-            &engine,
-            super::super::RecipeInput::Original(&source),
-            &settings,
-            &["final"],
-            &mut Profile::default(),
-            &mut Execution::default(),
-        )
-        .unwrap();
+        let recipe = Quattro
+            .build(
+                &engine,
+                super::super::RecipeInput::Original(&source),
+                &settings,
+                &["final"],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
         let restored = recipe
             .graph
             .outputs
@@ -599,15 +601,16 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
             let extent = output_grid(&source.metadata, quality).unwrap().extent;
             // Recovery evidence packs two RGBA records per working cell.
             let largest_working_image = u64::from(extent[0]) * u64::from(extent[1]) * 32;
-            let recipe = build(
-                &engine,
-                crate::render::recipes::RecipeInput::Original(&source),
-                &settings,
-                &["final"],
-                &mut Profile::default(),
-                &mut Execution::default(),
-            )
-            .unwrap();
+            let recipe = Quattro
+                .build(
+                    &engine,
+                    crate::render::recipes::RecipeInput::Original(&source),
+                    &settings,
+                    &["final"],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
             let required = recipe.graph.required(&[recipe.final_id]).unwrap();
             for node in &recipe.graph.nodes {
                 if !node.outputs.iter().any(|id| required[*id]) {

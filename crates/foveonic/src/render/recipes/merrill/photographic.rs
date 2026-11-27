@@ -17,7 +17,7 @@ use crate::{
 const LINEAR_CODE_WHITE: f32 = 4095.;
 const CLASSIFIER_CODE_UNIT: f32 = 4096.;
 
-pub(in crate::render::recipes) fn build(
+pub(super) fn build(
     engine: &Engine,
     source: super::super::RecipeInput<'_>,
     settings: &Settings,

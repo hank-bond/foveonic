@@ -74,12 +74,81 @@ pub(super) enum Recipe<'a> {
     DngBase,
 }
 
+/// What shared recipe code asks of a camera family. Each family answers
+/// beside its own recipe, so shared code selects a family once and never
+/// names one.
+pub(super) trait Family {
+    /// The camera recipe's output size, before authored rotation and crop.
+    fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
+        let params = calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
+        Ok([params.output[0], params.output[1]])
+    }
+
+    /// The photographic graph up to the shared RGB boundary.
+    fn build(
+        &self,
+        engine: &Engine,
+        source: RecipeInput<'_>,
+        settings: &Settings,
+        names: &[&str],
+        profile: &mut Profile,
+        execution: &mut Execution<'_>,
+    ) -> Result<BuiltRecipe>;
+
+    /// The technical graph whose result an editable DNG stores.
+    fn build_dng(
+        &self,
+        engine: &Engine,
+        source: &Source,
+        technical: &Settings,
+        profile: &mut Profile,
+        execution: &mut Execution<'_>,
+    ) -> Result<BuiltRecipe>;
+
+    /// The camera interpretation an editable DNG's profile carries.
+    fn dng_appearance(
+        &self,
+        metadata: &crate::source::Metadata,
+        settings: &Settings,
+        statistics: super::WhiteBalanceStats,
+    ) -> Result<crate::dng::appearance::Prepared>;
+
+    /// The color space an editable DNG's profile applies the white balance bias in.
+    fn white_balance_bias_space(
+        &self,
+        metadata: &crate::source::Metadata,
+    ) -> Result<crate::color_space::ColorSpace>;
+
+    /// The sharpening amount that Auto resolves to.
+    fn default_sharpen_amount(
+        &self,
+        settings: &Settings,
+        metadata: &crate::source::Metadata,
+    ) -> Result<f32>;
+
+    /// Scene statistics the recipe's white balance needs. Most recipes need none.
+    fn estimated_white_balance(
+        &self,
+        _engine: &Engine,
+        _source: &Source,
+        _settings: &Settings,
+        _profile: &mut Profile,
+    ) -> Result<super::WhiteBalanceStats> {
+        Ok(super::WhiteBalanceStats::default())
+    }
+}
+
+fn family(metadata: &crate::source::Metadata) -> Result<&'static dyn Family> {
+    use crate::source::ProcessingFamily;
+    Ok(match metadata.processing_family()? {
+        ProcessingFamily::Merrill => &merrill::Merrill,
+        ProcessingFamily::Classic => &classic::Classic,
+        ProcessingFamily::Quattro => &quattro::Quattro,
+    })
+}
+
 pub(super) fn native_extent(metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
-    let params = match metadata.processing_family()? {
-        crate::source::ProcessingFamily::Classic => classic::geometry(metadata)?,
-        _ => calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?,
-    };
-    Ok([params.output[0], params.output[1]])
+    family(metadata)?.native_extent(metadata)
 }
 
 pub(super) struct BuiltRecipe {
@@ -283,17 +352,7 @@ pub(super) fn build_camera(
     } else {
         names
     };
-    match source.metadata().processing_family()? {
-        crate::source::ProcessingFamily::Merrill => {
-            merrill::build(engine, source, settings, names, profile, execution)
-        }
-        crate::source::ProcessingFamily::Classic => {
-            classic::build(engine, source, settings, names, profile, execution)
-        }
-        crate::source::ProcessingFamily::Quattro => {
-            quattro::build(engine, source, settings, names, profile, execution)
-        }
-    }
+    family(source.metadata())?.build(engine, source, settings, names, profile, execution)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -378,17 +437,8 @@ fn build_dng(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
-    let mut recipe = match source.metadata.processing_family()? {
-        crate::source::ProcessingFamily::Merrill => {
-            merrill::build_dng(engine, source, technical, profile, execution)
-        }
-        crate::source::ProcessingFamily::Classic => {
-            classic::build_dng(engine, source, technical, profile, execution)
-        }
-        crate::source::ProcessingFamily::Quattro => {
-            quattro::build_dng(engine, source, technical, profile, execution)
-        }
-    }?;
+    let mut recipe =
+        family(&source.metadata)?.build_dng(engine, source, technical, profile, execution)?;
     linear_edits::bake(
         engine,
         RecipeInput::Original(source),
@@ -428,7 +478,6 @@ pub(super) fn prepare_dng_appearance(
     settings: &Settings,
     statistics: super::WhiteBalanceStats,
 ) -> Result<crate::dng::appearance::Prepared> {
-    use crate::{dng::appearance::Prepared, source::ProcessingFamily};
     let resolved = settings.resolved_exposure(metadata);
     let settings = resolved.as_ref();
     let effective_edits = settings.processing_settings(metadata.processing_family()?);
@@ -436,28 +485,13 @@ pub(super) fn prepare_dng_appearance(
     let dng = settings.dng_settings();
     let effective = dng.processing_settings(metadata.processing_family()?);
     let settings = &effective;
-    let family = metadata.processing_family()?;
-    let mut prepared = match family {
-        ProcessingFamily::Merrill => merrill::prepare_dng_appearance(metadata, settings)?,
-        ProcessingFamily::Classic => Prepared::signed(classic::prepare_dng_appearance(
-            metadata, settings, statistics,
-        )?)?,
-        ProcessingFamily::Quattro => {
-            Prepared::sampled(quattro::prepare_dng_appearance(metadata, settings)?)?
-        }
-    };
+    let family = family(metadata)?;
+    let mut prepared = family.dng_appearance(metadata, settings, statistics)?;
     if settings.adaptive_tone_active() {
         prepared.defer_range_compensation();
     }
-    if family != ProcessingFamily::Merrill {
-        prepared.baked_color_mode = settings.is_monochrome();
-    }
     if !settings.is_monochrome() && !settings.white_balance_bias.is_neutral() {
-        let space = match family {
-            ProcessingFamily::Classic => crate::color_space::ColorSpace::ProPhotoRgb,
-            ProcessingFamily::Merrill => crate::color_space::ColorSpace::from_metadata(metadata)?,
-            ProcessingFamily::Quattro => crate::color_space::ColorSpace::Srgb,
-        };
+        let space = family.white_balance_bias_space(metadata)?;
         prepared.white_balance_bias(settings.white_balance_bias.matrix(space))?;
     }
     if baked_chromatic_edits {
@@ -466,23 +500,11 @@ pub(super) fn prepare_dng_appearance(
     Ok(prepared)
 }
 
-/// The original's fixed black-and-white sharpening base.
-const MERRILL_MONOCHROME_SHARPEN_BASE: f32 = 1.25;
-
-/// Keep source-derived sharpening policy beside each family's recipe.
 pub(super) fn default_sharpen_amount(
     settings: &Settings,
     metadata: &crate::source::Metadata,
 ) -> Result<f32> {
-    use crate::source::ProcessingFamily;
-    match metadata.processing_family().ok() {
-        Some(ProcessingFamily::Classic) => Ok(1.),
-        Some(ProcessingFamily::Quattro) => quattro::default_sharpen_amount(settings, metadata),
-        Some(ProcessingFamily::Merrill) if settings.is_monochrome() => {
-            Ok(MERRILL_MONOCHROME_SHARPEN_BASE)
-        }
-        _ => Ok(settings.noise_couplings(metadata)?.sharpen_base),
-    }
+    family(metadata)?.default_sharpen_amount(settings, metadata)
 }
 
 /// Select source-derived statistics only for recipes that require them.
@@ -492,16 +514,5 @@ pub(super) fn estimated_white_balance(
     settings: &Settings,
     profile: &mut Profile,
 ) -> Result<super::WhiteBalanceStats> {
-    if source.metadata.processing_family()? == crate::source::ProcessingFamily::Classic
-        && !settings.is_monochrome()
-    {
-        classic::estimate_white_balance(
-            engine,
-            RecipeInput::Original(source),
-            &settings.white_balance,
-            profile,
-        )
-    } else {
-        Ok(super::WhiteBalanceStats::default())
-    }
+    family(&source.metadata)?.estimated_white_balance(engine, source, settings, profile)
 }

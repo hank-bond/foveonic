@@ -6,10 +6,9 @@ mod dng;
 use controls::smooth_crisp_level;
 pub(in crate::render) use controls::{
     apply_capture_defaults, captured_noise_controls, color_mode_presets, default_color_mode,
-    default_noise_controls, default_rendering, default_sharpen_amount, default_white_balance,
-    editing_available, editing_defaults, normalize_photographic, validate_photographic,
+    default_noise_controls, default_rendering, default_white_balance, editing_available,
+    editing_defaults, normalize_photographic, validate_photographic,
 };
-pub(crate) use dng::prepare_appearance as prepare_dng_appearance;
 mod highlights;
 
 mod calibration;
@@ -42,7 +41,7 @@ mod stage2;
 mod stage2b;
 mod stage3;
 
-use super::{requested, BuiltRecipe};
+use super::{requested, BuiltRecipe, Family};
 use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
@@ -118,37 +117,71 @@ pub(in crate::render) fn fast_available(metadata: &crate::source::Metadata) -> b
         && (calibration::is_ordinary_dp(metadata) || calibration::is_interchangeable(metadata))
 }
 
-pub(super) fn build(
-    engine: &Engine,
-    source: super::RecipeInput<'_>,
-    settings: &Settings,
-    names: &[&str],
-    profile: &mut crate::profile::Profile,
-    execution: &mut Execution<'_>,
-) -> Result<BuiltRecipe> {
-    let mut regional = settings.clone();
-    let crop = region::expand_shared_edits(source.metadata(), &mut regional, names)?;
-    let mut recipe = compose(engine, source, &regional, names, profile, execution, false)?;
-    region::crop_shared_edits(&mut recipe, crop)?;
-    Ok(recipe)
-}
+pub(super) struct Quattro;
 
-pub(super) fn build_dng(
-    engine: &Engine,
-    source: &Source,
-    settings: &Settings,
-    profile: &mut crate::profile::Profile,
-    execution: &mut Execution<'_>,
-) -> Result<BuiltRecipe> {
-    compose(
-        engine,
-        super::RecipeInput::Original(source),
-        settings,
-        &["final"],
-        profile,
-        execution,
-        true,
-    )
+impl Family for Quattro {
+    fn build(
+        &self,
+        engine: &Engine,
+        source: super::RecipeInput<'_>,
+        settings: &Settings,
+        names: &[&str],
+        profile: &mut crate::profile::Profile,
+        execution: &mut Execution<'_>,
+    ) -> Result<BuiltRecipe> {
+        let mut regional = settings.clone();
+        let crop = region::expand_shared_edits(source.metadata(), &mut regional, names)?;
+        let mut recipe = compose(engine, source, &regional, names, profile, execution, false)?;
+        region::crop_shared_edits(&mut recipe, crop)?;
+        Ok(recipe)
+    }
+
+    fn build_dng(
+        &self,
+        engine: &Engine,
+        source: &Source,
+        technical: &Settings,
+        profile: &mut crate::profile::Profile,
+        execution: &mut Execution<'_>,
+    ) -> Result<BuiltRecipe> {
+        compose(
+            engine,
+            super::RecipeInput::Original(source),
+            technical,
+            &["final"],
+            profile,
+            execution,
+            true,
+        )
+    }
+
+    fn dng_appearance(
+        &self,
+        metadata: &crate::source::Metadata,
+        settings: &Settings,
+        _statistics: crate::render::WhiteBalanceStats,
+    ) -> Result<crate::dng::appearance::Prepared> {
+        let mut prepared = crate::dng::appearance::Prepared::sampled(dng::prepare_appearance(
+            metadata, settings,
+        )?)?;
+        prepared.baked_color_mode = settings.is_monochrome();
+        Ok(prepared)
+    }
+
+    fn white_balance_bias_space(
+        &self,
+        _metadata: &crate::source::Metadata,
+    ) -> Result<crate::color_space::ColorSpace> {
+        Ok(crate::color_space::ColorSpace::Srgb)
+    }
+
+    fn default_sharpen_amount(
+        &self,
+        settings: &Settings,
+        metadata: &crate::source::Metadata,
+    ) -> Result<f32> {
+        controls::default_sharpen_amount(settings, metadata)
+    }
 }
 
 fn compose(
