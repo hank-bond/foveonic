@@ -115,6 +115,14 @@ class CompareTests(unittest.TestCase):
         native['disk_cache']={'enabled':False,'max_bytes':0}
         self.assertTrue(matched_workload(manifest,native)['descriptor']['cache_policy_matches'])
 
+    def test_key_ignores_how_each_version_saves_its_family_cache_toggles(self):
+        manifest,native=workload();earlier=deepcopy(native)
+        earlier['disk_cache'].update(prefetch_ahead=7,classic=True,merrill=True,quattro=True)
+        native['disk_cache'].update(prefetch_ahead=7,families=['Merrill','Classic','Quattro'])
+        self.assertEqual(matched_workload(manifest,earlier),matched_workload(manifest,native))
+        native['disk_cache']['prefetch_ahead']=3
+        self.assertNotEqual(matched_workload(manifest,earlier),matched_workload(manifest,native))
+
     def test_key_tracks_inputs_resolved_settings_hardware_and_config_not_staged_paths(self):
         manifest,native=workload();key=matched_workload(manifest,native)
         changed=deepcopy(manifest);actual=deepcopy(native)

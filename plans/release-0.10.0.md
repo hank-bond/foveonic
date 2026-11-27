@@ -113,7 +113,7 @@ Slices:
   - With a calibration selected, a preview key for a file from an unsupported camera is now an error. It used to proceed without the calibration. Without a calibration selected the family is still not looked up.
   - A stored header's family is now checked against the settings after its size and sample counts. A damaged entry for a disabled family is therefore rejected as damaged, where it used to be passed over as disabled.
   - The editor's calibration menu asks the same `Family` answer.
-  - **Open before release:** the latency comparison refuses to compare 0.9.x with this version. The smoke result records the cache settings whole, the workload descriptor copies them, and `compare.py` requires equal workload keys. The old result has three booleans and the new one a list. Decide whether the descriptor keeps only the fields it checks or the script reads both shapes.
+  - The latency comparison used to compare the saved cache settings whole, so it would have refused to compare 0.9.x with this version. Its workload key now keeps only whether the cache is on, its budget and the prefetch counts (owner, 2026-11-27). A baseline recorded with the earlier scripts carries the earlier key, so record the 0.9.3 baseline again with these scripts before comparing.
   - Left for the capture record and supported original (items 5 and 6): the supported-size check per family in `Source::validate` and the Classic branches in the metadata helpers.
 - [ ] **6. GUI panel, presets and preview scale.**
 

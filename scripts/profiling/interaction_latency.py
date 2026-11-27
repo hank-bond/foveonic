@@ -82,6 +82,10 @@ def summarize_ui_ticks(samples, max_ui_gap_ms=None):
 def value_hash(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
+# The per-family cache toggles are left out: their saved shape differs between application versions.
+COMPARED_DISK_CACHE_FIELDS = ('enabled', 'max_bytes', 'prefetch_behind', 'prefetch_ahead')
+
+
 def matched_workload(manifest, native_result):
     """Fingerprint stable work, excluding staged paths, revisions and build identity."""
     initial=next((step for step in native_result['steps'] if step['action']=='initial-selection'),{})
@@ -107,7 +111,7 @@ def matched_workload(manifest, native_result):
     descriptor={'scenario':{key:scenario[key] for key in
                            ('name','photo_count','quality','repeats','rapid_edits','pressure_bytes','disk_cache_bytes','memory_cache_bytes')},
                 'inputs':inputs,'hardware':{'host':manifest['hardware'],'application':native_result.get('hardware')},
-                'application_disk_cache':disk,
+                'application_disk_cache':{key:disk.get(key) for key in COMPARED_DISK_CACHE_FIELDS} if isinstance(disk,dict) else disk,
                 'application_memory_cache_bytes':native_result.get('memory_cache_bytes'),
                 'cache_policy_matches':cache_policy_matches,
                 'geometry':geometry, 'step_geometry':step_geometry, 'geometry_complete':geometry_complete,
