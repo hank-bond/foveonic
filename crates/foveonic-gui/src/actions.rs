@@ -165,7 +165,12 @@ impl App {
                     Ok(copied) => {
                         let paths = self.browser.processing_selection(self.selected.as_deref());
                         let count = paths.len();
-                        changed |= self.multi_edit.replace(&paths, &copied, &mut self.sidecars);
+                        changed |= self.multi_edit.replace(
+                            &paths,
+                            &copied,
+                            &|path| self.browser.family(path),
+                            &mut self.sidecars,
+                        );
                         for path in &paths {
                             self.previews.invalidate_path(path);
                         }

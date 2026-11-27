@@ -741,9 +741,11 @@ fn camera_choice_widget(
 pub(super) fn tone(
     ui: &mut egui::Ui,
     settings: &Settings,
+    family: &dyn foveonic::render::Family,
     compensation: Option<foveonic::source::CaptureExposureCompensation>,
 ) -> bool {
-    tone_with_exposure_range(ui, settings, -4. ..=4., compensation)
+    let [low, high] = family.exposure_range();
+    tone_with_exposure_range(ui, settings, low..=high, compensation)
 }
 
 pub(super) fn tone_with_exposure_range(

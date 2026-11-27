@@ -74,8 +74,10 @@ fn edited<R>(
     let edits = crate::multi_edit_controls::finish(ui.ctx());
     let change = crate::multi_edit_runtime::Change::Fields(edits);
     let path = std::path::PathBuf::from(PHOTO);
-    SIDECARS
-        .with_borrow_mut(|sidecars| runtime.edit(std::slice::from_ref(&path), &change, sidecars));
+    let family = metadata.and_then(|metadata| metadata.processing_family().ok());
+    SIDECARS.with_borrow_mut(|sidecars| {
+        runtime.edit(std::slice::from_ref(&path), &change, &|_| family, sidecars)
+    });
     *settings = runtime.settings(&path).unwrap().clone();
     result
 }
@@ -108,7 +110,7 @@ fn processing(ui: &mut egui::Ui, settings: &mut Settings, metadata: Option<&Meta
             settings,
             &mut None,
             metadata,
-            Some(&summary),
+            Some(Summary::Read(&summary)),
             &mut EditingSection::ALL.to_vec(),
             &mut crate::editor::Menus {
                 prevent_color_clipping: true,
@@ -203,7 +205,7 @@ fn directional_band_groups_follow_capture_orientation_and_preserve_saved_values(
                             settings,
                             &mut None,
                             None,
-                            Some(&capture),
+                            Some(Summary::Read(&capture)),
                             &mut EditingSection::ALL.to_vec(),
                             &mut crate::editor::Menus {
                                 prevent_color_clipping: true,
@@ -815,11 +817,15 @@ fn classic_metadata_restores_intrinsic_correction_contract() {
         settings.row_correction = false;
         settings.highlight_restoration = false;
         settings.reconstruction = None;
-        assert!(normalize(&mut settings, metadata.processing_family().ok()));
+        assert!(foveonic::render::family_of(&metadata)
+            .unwrap()
+            .normalize(&mut settings));
         assert!(settings.row_correction);
         assert!(!settings.highlight_restoration);
         assert!(settings.reconstruction.is_none());
-        assert!(!normalize(&mut settings, metadata.processing_family().ok()));
+        assert!(!foveonic::render::family_of(&metadata)
+            .unwrap()
+            .normalize(&mut settings));
     }
 }
 
@@ -1757,7 +1763,10 @@ fn tone_methods_show_only_their_active_controls_and_preserve_edits() {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     assert!(!unedited(ui, &settings, None, |ui, s| common::tone(
-                        ui, s, None
+                        ui,
+                        s,
+                        foveonic::render::family(ProcessingFamily::Merrill),
+                        None
                     )));
                 });
             },
@@ -1802,7 +1811,12 @@ fn tone_and_saturation_have_separate_rows_and_visible_tonal_group() {
                         if saturation {
                             super::saturation::show(ui, settings)
                         } else {
-                            common::tone(ui, settings, None)
+                            common::tone(
+                                ui,
+                                settings,
+                                foveonic::render::family(ProcessingFamily::Merrill),
+                                None,
+                            )
                         }
                     });
                     assert!(!changed);
@@ -3053,31 +3067,40 @@ fn family_metadata_changes_normalize_only_incompatible_settings() {
     settings.exposure = 1.2;
     settings.highlight_restoration = false;
     settings.reconstruction = Some(Default::default());
-    let saved = settings.clone();
-    assert!(!normalize(&mut settings, None));
-    assert_eq!(settings, saved);
-    assert!(!normalize(&mut settings, merrill.processing_family().ok()));
-    assert!(!normalize(&mut settings, classic.processing_family().ok()));
+    assert!(!foveonic::render::family_of(&merrill)
+        .unwrap()
+        .normalize(&mut settings));
+    assert!(!foveonic::render::family_of(&classic)
+        .unwrap()
+        .normalize(&mut settings));
     assert_eq!(settings.rendering, Rendering::Monochrome);
     assert_eq!(settings.exposure, 1.2);
     assert_eq!(settings.white_balance, "Shade");
     assert!(!settings.highlight_restoration && settings.reconstruction.is_some());
     let compatible = settings.clone();
-    assert!(!normalize(&mut settings, merrill.processing_family().ok()));
+    assert!(!foveonic::render::family_of(&merrill)
+        .unwrap()
+        .normalize(&mut settings));
     assert_eq!(settings, compatible);
 }
 
 #[test]
-fn capture_properties_select_classic_before_a_render_completes() {
+fn a_read_summary_selects_the_family_panel_and_anything_else_gives_a_notice() {
     let capture = foveonic::source::MetadataSummary::from_properties(
         [("CAMMODEL".into(), "SIGMA SD14".into())].into(),
     )
     .unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.rendering = Rendering::Monochrome;
-    assert!(!normalize(&mut settings, Some(capture.family)));
+    assert!(!foveonic::render::family(capture.family).normalize(&mut settings));
     assert_eq!(settings.rendering, Rendering::Monochrome);
-    for capture in [None, Some(&capture)] {
+    for capture in [
+        None,
+        Some(Summary::Pending),
+        Some(Summary::Unreadable),
+        Some(Summary::Read(&capture)),
+    ] {
+        let read = matches!(capture, Some(Summary::Read(_)));
         let ctx = egui::Context::default();
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -3101,18 +3124,21 @@ fn capture_properties_select_classic_before_a_render_completes() {
                 }));
             });
         });
-        assert_eq!(
-            text_centers(&output, "Rendering").len(),
-            usize::from(capture.is_some())
-        );
-        assert_eq!(
-            text_centers(&output, "Monochrome").len(),
-            usize::from(capture.is_some())
-        );
+        assert_eq!(text_centers(&output, "Rendering").len(), usize::from(read));
+        assert_eq!(text_centers(&output, "Monochrome").len(), usize::from(read));
         assert_eq!(
             text_centers(&output, "Noise and Detail").len(),
-            usize::from(capture.is_some())
+            usize::from(read)
         );
+        let notice = match capture {
+            None => Some(super::NO_SELECTION_NOTICE),
+            Some(Summary::Pending) => Some(super::READING_NOTICE),
+            Some(Summary::Unreadable) => Some(super::UNREADABLE_NOTICE),
+            Some(Summary::Read(_)) => None,
+        };
+        if let Some(notice) = notice {
+            assert_eq!(text_centers(&output, notice).len(), 1);
+        }
     }
 }
 
@@ -3222,10 +3248,10 @@ fn unsupported_tiger_geometry_keeps_inspection_without_photographic_controls() {
                     settings,
                     &mut None,
                     Some(&metadata),
-                    Some(
+                    Some(Summary::Read(
                         &foveonic::source::MetadataSummary::from_properties(capture.clone())
                             .unwrap(),
-                    ),
+                    )),
                     &mut EditingSection::ALL.to_vec(),
                     &mut crate::editor::Menus {
                         prevent_color_clipping: true,
@@ -3290,7 +3316,7 @@ fn ordinary_quattro_controls_arrive_with_capture_before_processing_metadata() {
                                 settings,
                                 &mut None,
                                 None,
-                                Some(&capture),
+                                Some(Summary::Read(&capture)),
                                 &mut EditingSection::ALL.to_vec(),
                                 &mut crate::editor::Menus {
                                     prevent_color_clipping: true,
@@ -3378,12 +3404,12 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
                         settings,
                         &mut None,
                         Some(&metadata),
-                        Some(
+                        Some(Summary::Read(
                             &foveonic::source::MetadataSummary::from_properties(
                                 metadata.properties.clone(),
                             )
                             .unwrap(),
-                        ),
+                        )),
                         &mut EditingSection::ALL.to_vec(),
                         &mut crate::editor::Menus {
                             prevent_color_clipping: true,
@@ -3443,12 +3469,12 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
                         settings,
                         &mut None,
                         Some(&metadata),
-                        Some(
+                        Some(Summary::Read(
                             &foveonic::source::MetadataSummary::from_properties(
                                 metadata.properties.clone(),
                             )
                             .unwrap(),
-                        ),
+                        )),
                         &mut EditingSection::ALL.to_vec(),
                         &mut crate::editor::Menus {
                             prevent_color_clipping: true,
@@ -3529,12 +3555,12 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
                                 settings,
                                 &mut None,
                                 full,
-                                Some(
+                                Some(Summary::Read(
                                     &foveonic::source::MetadataSummary::from_properties(
                                         capture.clone(),
                                     )
                                     .unwrap(),
-                                ),
+                                )),
                                 &mut EditingSection::ALL.to_vec(),
                                 &mut crate::editor::Menus {
                                     prevent_color_clipping: true,
@@ -4471,6 +4497,7 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
                             common::tone(
                                 ui,
                                 settings,
+                                foveonic::render::family(ProcessingFamily::Merrill),
                                 calculated.map(|v| foveonic::source::CaptureExposureCompensation {
                                     dial: Some(-f64::from(v)),
                                     bracket: Some(0.),
@@ -4633,7 +4660,12 @@ fn tone_menu_selects_auto_exposure_source_without_an_a_context_menu() {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             let response = ui.scope(|ui| {
                                 assert!(!unedited(ui, settings, None, |ui, s| {
-                                    common::tone(ui, s, Some(compensation))
+                                    common::tone(
+                                        ui,
+                                        s,
+                                        foveonic::render::family(ProcessingFamily::Merrill),
+                                        Some(compensation),
+                                    )
                                 }));
                             });
                             menu_position = egui::pos2(

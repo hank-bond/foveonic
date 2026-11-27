@@ -121,14 +121,15 @@ pub(super) fn show(
     settings: &Settings,
     range_preview: &mut Option<usize>,
     metadata: Option<&Metadata>,
-    summary: Option<&foveonic::source::MetadataSummary>,
+    summary: &foveonic::source::MetadataSummary,
     order: &mut Vec<EditingSection>,
     menus: &mut crate::editor::Menus<'_>,
 ) -> bool {
-    let exposure = super::capture_exposure(summary);
+    let exposure = Some(super::capture_exposure(summary));
+    let family = foveonic::render::family(foveonic::source::ProcessingFamily::Merrill);
     let rotation = metadata
         .map(|m| m.rotation)
-        .or_else(|| summary?.properties.get("ROTATION")?.parse().ok())
+        .or_else(|| summary.properties.get("ROTATION")?.parse().ok())
         .unwrap_or(0);
     let mut changed = common::rendering(ui, settings);
     let mono = settings.is_monochrome();
@@ -152,14 +153,13 @@ pub(super) fn show(
             ui,
             settings,
             metadata,
-            foveonic::render::family(foveonic::source::ProcessingFamily::Merrill)
-                .white_balance_active(settings),
+            family.white_balance_active(settings),
         ),
         EditingSection::Mix => {
             let mut mix = settings.monochrome.mix;
             crate::mixer::show(ui, &mut mix)
         }
-        EditingSection::Tone => common::tone(ui, settings, exposure),
+        EditingSection::Tone => common::tone(ui, settings, family, exposure),
         EditingSection::Saturation => super::saturation::show(ui, settings),
         EditingSection::ColorEditor => super::color_editor::show(ui, settings, &mut *range_preview),
         EditingSection::Noise => {

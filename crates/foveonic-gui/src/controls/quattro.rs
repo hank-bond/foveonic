@@ -11,19 +11,17 @@ pub(super) fn show(
     settings: &Settings,
     range_preview: &mut Option<usize>,
     metadata: Option<&Metadata>,
-    summary: Option<&foveonic::source::MetadataSummary>,
+    summary: &foveonic::source::MetadataSummary,
     order: &mut Vec<EditingSection>,
     menus: &mut crate::editor::Menus<'_>,
 ) -> bool {
-    let exposure = super::capture_exposure(summary);
-    let early = summary
-        .filter(|_| metadata.is_none())
-        .map(|summary| crate::metadata::processing_metadata(summary.properties.clone()));
+    let exposure = Some(super::capture_exposure(summary));
+    let early = metadata
+        .is_none()
+        .then(|| crate::metadata::processing_metadata(summary.properties.clone()));
     let source = metadata.or(early.as_ref());
     let family = foveonic::render::family(ProcessingFamily::Quattro);
-    let camera_model = summary
-        .and_then(|summary| summary.properties.get("CAMMODEL"))
-        .map(String::as_str);
+    let camera_model = summary.properties.get("CAMMODEL").map(String::as_str);
     if let Some(source) = source.filter(|_| family.editing_available(metadata, camera_model)) {
         let mut changed = common::rendering(ui, settings);
         let mono = settings.is_monochrome();
@@ -65,9 +63,7 @@ pub(super) fn show(
                     let mut mix = settings.monochrome.mix;
                     crate::mixer::show_with_help(ui, &mut mix, defaults.monochrome.mix, "RGB Mix")
                 }
-                EditingSection::Tone => {
-                    common::tone_with_exposure_range(ui, settings, -2. ..=2., exposure)
-                }
+                EditingSection::Tone => common::tone(ui, settings, family, exposure),
                 EditingSection::Saturation => super::saturation::show(ui, settings),
                 EditingSection::ColorEditor => {
                     super::color_editor::show(ui, settings, &mut *range_preview)

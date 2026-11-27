@@ -169,6 +169,24 @@ impl Drop for Browser {
         self.preview_worker.stop();
     }
 }
+/// A photo's metadata summary, or why there is none.
+#[derive(Clone, Copy, Debug)]
+pub enum Summary<'a> {
+    /// The read has not finished.
+    Pending,
+    /// The file cannot be read or its camera is not supported.
+    Unreadable,
+    Read(&'a foveonic::source::MetadataSummary),
+}
+impl<'a> Summary<'a> {
+    pub fn read(self) -> Option<&'a foveonic::source::MetadataSummary> {
+        match self {
+            Self::Read(summary) => Some(summary),
+            Self::Pending | Self::Unreadable => None,
+        }
+    }
+}
+
 impl Browser {
     #[cfg(test)]
     pub fn new(context: egui::Context) -> Self {
@@ -700,21 +718,24 @@ impl Browser {
     pub fn thumbnails_ready(&self) -> bool {
         self.pending.is_empty() && self.cache.values().all(Option::is_some)
     }
-    /// The photo's metadata summary, once read. Every listed photo's is read
-    /// in the background; `need_summaries` reads some at once.
-    pub fn metadata_summary(&self, path: &Path) -> Option<&foveonic::source::MetadataSummary> {
-        self.records
+    /// How far reading the photo's metadata summary has got. Every listed
+    /// photo's is read in the background; `need_summaries` reads some at once.
+    pub fn summary(&self, path: &Path) -> Summary<'_> {
+        if !self.metadata_loaded.contains(path) {
+            return Summary::Pending;
+        }
+        match self
+            .records
             .get(path)
-            .filter(|_| self.metadata_loaded.contains(path))
             .and_then(|entry| entry.summary.as_ref())
+        {
+            Some(summary) => Summary::Read(summary),
+            None => Summary::Unreadable,
+        }
     }
     /// The photo's camera family, once its summary is read.
     pub fn family(&self, path: &Path) -> Option<foveonic::source::ProcessingFamily> {
-        self.metadata_summary(path).map(|summary| summary.family)
-    }
-    /// Whether reading the photo's summary has finished, including a failed read.
-    pub fn summary_read(&self, path: &Path) -> bool {
-        self.metadata_loaded.contains(path)
+        self.summary(path).read().map(|summary| summary.family)
     }
 
     /// Read these photos' metadata summaries now, without yielding to rendering.

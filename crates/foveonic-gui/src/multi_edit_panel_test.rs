@@ -136,7 +136,7 @@ impl Panel {
                         &settings,
                         range_preview,
                         metadata.as_deref(),
-                        Some(&summary),
+                        Some(crate::browser::Summary::Read(&summary)),
                         &mut EditingSection::ALL.to_vec(),
                         &mut crate::editor::Menus {
                             prevent_color_clipping: true,
@@ -149,7 +149,12 @@ impl Panel {
                     );
                 });
                 let edits = multi_edit_controls::finish(ctx);
-                runtime.edit(&paths, &Change::Fields(edits), sidecars);
+                runtime.edit(
+                    &paths,
+                    &Change::Fields(edits),
+                    &|_| Some(summary.family),
+                    sidecars,
+                );
             },
         );
     }

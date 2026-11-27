@@ -28,7 +28,8 @@ impl App {
                 // it, with its authored composition.
                 let extent = self
                     .browser
-                    .metadata_summary(path)
+                    .summary(path)
+                    .read()
                     .and_then(|summary| summary.extent)
                     .unwrap_or(PLACEHOLDER_ASPECT);
                 settings.map_or(extent[0] as f32 / extent[1].max(1) as f32, |settings| {

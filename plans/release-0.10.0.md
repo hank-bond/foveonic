@@ -115,7 +115,16 @@ Slices:
   - The editor's calibration menu asks the same `Family` answer.
   - The latency comparison used to compare the saved cache settings whole, so it would have refused to compare 0.9.x with this version. Its workload key now keeps only whether the cache is on, its budget and the prefetch counts (owner, 2026-11-27). A baseline recorded with the earlier scripts carries the earlier key, so record the 0.9.3 baseline again with these scripts before comparing.
   - Left for the capture record and supported original (items 5 and 6): the supported-size check per family in `Source::validate` and the Classic branches in the metadata helpers.
-- [ ] **6. GUI panel, presets and preview scale.**
+- [x] **6. GUI panel, presets and preview scale.** The GUI keeps no copy of a photo's family. Places that hold full metadata still derive the family from it by the same rule, which goes with the capture record (item 5).
+  - The browser gives one three-way answer for a photo's summary: pending, unreadable or read.
+  - Multi-edit no longer keeps a family per photo. Edits, pasted recipes, resets and presets ask the browser's family through a lookup passed with the call.
+  - Opening a folder now reloads every held photo's settings, where it used to do so only when Import review ended. The new listing reads each summary again, and without the copy a recipe pasted in that gap would have been saved unfitted. Reloading keeps the rule that loaded settings have a known family. The gap itself is covered by a unit test of the reload, not by an app-level test.
+  - `controls::normalize`, which did nothing without a family, went. Callers with a family ask it.
+  - The editing panel shows a notice and no controls for a photo that is still being read, cannot be read, or when no photo is selected. It used to show white balance, color mode, tone and saturation controls in all three cases (owner, 2026-11-27). A photo that renders from an old cache entry while its original is offline and unreadable would get the unreadable notice. Cache format 4 rebuilt such entries, so this is not expected to occur.
+  - Which recipe fields a family's photos take is one `Family` answer, with Merrill's and Quattro's own fields listed in their modules. The lists are the ones the GUI tested by name. They differ from the fields the same modules clear and reject: Neutralize shadows and Quattro's highlight amount are cleared but not listed. Settle this when each family owns its recipe part (item 2).
+  - The tone section takes its exposure limits from the family. The panels used to repeat them as literals.
+  - The one `match` that selects a family's panel stays as the GUI's lookup. Preview scale already asked the family since slice 3.
+  - Unit tests, Clippy and the native workspace, browser, multi-photo, editor workflow and disk-cache suites pass. Rendered output is byte-identical for the 16 proof files.
 
 Model-specific constants inside a family's own modules stay where they are.
 

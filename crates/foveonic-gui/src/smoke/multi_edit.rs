@@ -266,6 +266,7 @@ impl App {
                     self.multi_edit.replace(
                         std::slice::from_ref(path),
                         &settings,
+                        &|path| self.browser.family(path),
                         &mut self.sidecars,
                     );
                     smoke
@@ -595,6 +596,7 @@ impl App {
                 assert!(self.multi_edit.edit(
                     self.edit_selection.paths(),
                     &crate::multi_edit_runtime::Change::Fields(vec![edit]),
+                    &|path| self.browser.family(path),
                     &mut self.sidecars,
                 ));
                 for path in self.edit_selection.paths() {
@@ -681,6 +683,7 @@ impl App {
                 assert!(self.multi_edit.edit(
                     self.edit_selection.paths(),
                     &crate::multi_edit_runtime::Change::Fields(vec![edit]),
+                    &|path| self.browser.family(path),
                     &mut self.sidecars,
                 ));
                 for (index, path) in smoke.multi_paths.iter().enumerate() {
@@ -959,6 +962,7 @@ impl App {
             self.multi_edit.edit(
                 self.edit_selection.paths(),
                 &crate::multi_edit_runtime::Change::Fields(vec![edit]),
+                &|path| self.browser.family(path),
                 &mut self.sidecars,
             ),
             "multi-edit sweep reached the exposure limit"

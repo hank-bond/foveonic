@@ -4,7 +4,9 @@ mod appearance;
 mod controls;
 mod dng;
 use controls::{captured_noise_controls, smooth_crisp_level};
-pub(in crate::render) use controls::{clear_controls, reject_controls, validate_photographic};
+pub(in crate::render) use controls::{
+    clear_controls, owns_field, reject_controls, validate_photographic,
+};
 mod highlights;
 
 mod calibration;

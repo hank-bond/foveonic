@@ -90,6 +90,12 @@ impl Family for Classic {
         false
     }
 
+    fn adjusts_field(&self, pointer: &str) -> bool {
+        !super::super::merrill::owns_field(pointer)
+            && !super::super::quattro::owns_field(pointer)
+            && crate::render::family::adjusts_shared_field(self, pointer)
+    }
+
     fn inspection_outputs(
         &self,
         settings: &Settings,

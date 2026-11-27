@@ -626,6 +626,7 @@ impl Driver {
                 app.multi_edit.replace(
                     &[self.target().to_path_buf()],
                     &settings,
+                    &|path| app.browser.family(path),
                     &mut app.sidecars,
                 );
                 self.transient_settings = Some(settings);
@@ -744,6 +745,7 @@ impl Driver {
                     app.multi_edit.replace(
                         std::slice::from_ref(target),
                         &settings,
+                        &|path| app.browser.family(path),
                         &mut app.sidecars,
                     );
                     app.submit_photos();
@@ -1064,8 +1066,12 @@ impl Driver {
     fn begin_single(&mut self, app: &mut App) {
         let saved = self.saved.as_ref().unwrap();
         for (path, settings) in &saved.settings {
-            app.multi_edit
-                .replace(std::slice::from_ref(path), settings, &mut app.sidecars);
+            app.multi_edit.replace(
+                std::slice::from_ref(path),
+                settings,
+                &|path| app.browser.family(path),
+                &mut app.sidecars,
+            );
         }
         let origin = app.browser.arrow_origin(app.selected.as_deref());
         let index = app
@@ -1089,8 +1095,12 @@ impl Driver {
     fn restore(&mut self, app: &mut App, ctx: &egui::Context) {
         let saved = self.saved.as_ref().unwrap();
         for (path, settings) in &saved.settings {
-            app.multi_edit
-                .replace(std::slice::from_ref(path), settings, &mut app.sidecars);
+            app.multi_edit.replace(
+                std::slice::from_ref(path),
+                settings,
+                &|path| app.browser.family(path),
+                &mut app.sidecars,
+            );
         }
         app.preferences.processing_quality = saved.quality;
         app.preferences.multi_edit_limit = saved.limit;

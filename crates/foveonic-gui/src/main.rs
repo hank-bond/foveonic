@@ -395,14 +395,12 @@ impl App {
         match self.browser.finish_open(reply) {
             Ok((selected, mode, canonical)) => {
                 // The old source-write policy stays in force until discovery succeeds.
-                let review_ended = self.browser.import_mode;
                 self.browser.import_mode = mode == FolderMode::Import;
                 self.sidecars.set_memory_only(self.browser.import_mode);
-                if review_ended {
-                    // Import review's edits were held only in memory. The session
-                    // dropped them above, so the reload reads the saved recipes.
-                    self.multi_edit.forget_settings(&mut self.sidecars);
-                }
+                // Held photos load their settings again once the new listing has
+                // read their summaries, so loaded settings always have a known
+                // family. This also drops Import review's in-memory edits.
+                self.multi_edit.forget_settings(&mut self.sidecars);
                 if let Some(folder) = canonical {
                     self.preferences.last_folder = Some(folder);
                     self.preferences.last_folder_mode = mode;
@@ -518,7 +516,12 @@ impl App {
         paths: &[PathBuf],
         change: &multi_edit_runtime::Change,
     ) -> bool {
-        let changed = self.multi_edit.edit(paths, change, &mut self.sidecars);
+        let changed = self.multi_edit.edit(
+            paths,
+            change,
+            &|path| self.browser.family(path),
+            &mut self.sidecars,
+        );
         if changed {
             for path in paths {
                 self.previews.invalidate_path(path);
@@ -1106,6 +1109,10 @@ impl App {
                         && !self.edit_selection.paths().is_empty()
                         && self.multi_edit.editable_ready(),
                     |ui| {
+                        let summary = self
+                            .selected
+                            .as_deref()
+                            .map(|path| self.browser.summary(path));
                         let metadata = self.selected_metadata();
                         let family = self.selected_family();
                         let placeholder = Settings::default();
@@ -1121,9 +1128,7 @@ impl App {
                             settings,
                             &mut self.range_preview,
                             metadata.as_deref(),
-                            self.selected
-                                .as_deref()
-                                .and_then(|path| self.browser.metadata_summary(path)),
+                            summary,
                             &mut self.preferences.editing_sections,
                             &mut editor::Menus {
                                 exposure_auto_compensation,
@@ -1142,7 +1147,7 @@ impl App {
                 let summary = self
                     .selected
                     .as_deref()
-                    .and_then(|path| self.browser.metadata_summary(path));
+                    .and_then(|path| self.browser.summary(path).read());
                 metadata::show(ui, self.selected_metadata().as_deref(), summary);
                 false
             }
@@ -1420,7 +1425,7 @@ impl App {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
-        let summary = path.and_then(|path| self.browser.metadata_summary(path));
+        let summary = path.and_then(|path| self.browser.summary(path).read());
         information::show(ui, summary, &filename, self.viewport().visible_pixels());
         changed
     }

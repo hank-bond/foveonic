@@ -1,6 +1,6 @@
 //! Resolves processing scale from the selected policy and physical display sampling.
 
-use crate::{editor::Rendition, App};
+use crate::{browser::Summary, editor::Rendition, App};
 use foveonic::render::{ProcessingQuality, Scale, Settings};
 use foveonic::source::ProcessingFamily;
 use std::path::Path;
@@ -141,15 +141,15 @@ impl App {
 
     fn scale_for(&self, path: &Path, policy: ProcessingQuality, fit: bool) -> Option<Scale> {
         let looks = self.photo_looks(path);
-        if !self.browser.summary_read(path) {
-            return None;
-        }
+        let extent = match self.browser.summary(path) {
+            Summary::Pending => return None,
+            // A photo whose summary cannot be read has no known size.
+            Summary::Unreadable => None,
+            Summary::Read(summary) => summary.extent,
+        };
         Some(photo_scale(
             policy,
-            // A photo whose summary cannot be read has no known size.
-            self.browser
-                .metadata_summary(path)
-                .and_then(|summary| summary.extent),
+            extent,
             looks.shown().1?,
             looks.framing,
             self.viewports.photo(path),

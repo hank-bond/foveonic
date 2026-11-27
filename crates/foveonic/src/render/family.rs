@@ -92,6 +92,10 @@ pub trait Family {
     /// Whether the noise and detail controls can leave their defaults.
     fn noise_adjustable(&self) -> bool;
 
+    /// Whether this family's photos take an edit to the recipe field at this
+    /// JSON pointer. Several photos edited together share only such fields.
+    fn adjusts_field(&self, pointer: &str) -> bool;
+
     /// The camera stages that can be inspected, in pipeline order. Without
     /// full metadata, only what decoding establishes.
     fn inspection_outputs(
@@ -143,6 +147,17 @@ pub fn option_label(option: &str) -> &str {
         "As Shot"
     } else {
         option
+    }
+}
+
+/// Whether `family` takes an edit to a field that no family owns.
+pub(super) fn adjusts_shared_field(family: &dyn Family, pointer: &str) -> bool {
+    if pointer == "/color_dq_gain" {
+        family.color_dq_adjustable()
+    } else if pointer.starts_with("/reconstruction/") {
+        family.noise_adjustable()
+    } else {
+        true
     }
 }
 

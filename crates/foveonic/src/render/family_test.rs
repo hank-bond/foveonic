@@ -801,3 +801,26 @@ fn quattro_accepts_shared_edits_and_transient_gui_analysis_requests() {
     assert!(!family.normalize(&mut settings));
     assert_eq!(settings, before);
 }
+
+#[test]
+fn each_family_takes_edits_only_to_fields_it_offers() {
+    use crate::source::ProcessingFamily::{Classic, Merrill, Quattro};
+    for (pointer, takers) in [
+        ("/exposure", &[Classic, Merrill, Quattro][..]),
+        ("/merrill_banding/strength", &[Merrill]),
+        ("/color_field/enabled", &[Merrill]),
+        ("/highlight_mode", &[Merrill]),
+        ("/highlight_threshold_ev", &[Merrill]),
+        ("/monochrome_smoothness", &[Quattro]),
+        ("/color_dq_gain", &[Merrill]),
+        ("/reconstruction/noise_enabled", &[Merrill, Quattro]),
+    ] {
+        for id in crate::source::ProcessingFamily::ALL {
+            assert_eq!(
+                family(id).adjusts_field(pointer),
+                takers.contains(&id),
+                "{id:?} {pointer}"
+            );
+        }
+    }
+}

@@ -1677,7 +1677,7 @@ fn capture_properties_count_once_read_and_give_the_recorded_size() {
         .entry(path.clone())
         .or_default()
         .extent = Some([640, 426]);
-    assert!(fixture.browser.metadata_summary(&path).is_none());
+    assert!(fixture.browser.summary(&path).read().is_none());
     let properties: std::collections::BTreeMap<_, _> = [
         ("X3F_IMAGE_WIDTH", "2268"),
         ("X3F_IMAGE_HEIGHT", "1512"),
@@ -1689,7 +1689,7 @@ fn capture_properties_count_once_read_and_give_the_recorded_size() {
     let summary = foveonic::source::MetadataSummary::from_properties(properties).unwrap();
     fixture.browser.records.get_mut(&path).unwrap().summary = Some(summary.clone());
     fixture.browser.metadata_loaded.insert(path.clone());
-    assert_eq!(fixture.browser.metadata_summary(&path), Some(&summary));
+    assert_eq!(fixture.browser.summary(&path).read(), Some(&summary));
     let entry = &fixture.browser.records[&path];
     assert_eq!(
         entry.number(query::Field::Width),

@@ -391,6 +391,11 @@ impl crate::render::Family for super::Quattro {
         true
     }
 
+    fn adjusts_field(&self, pointer: &str) -> bool {
+        !super::super::merrill::owns_field(pointer)
+            && crate::render::family::adjusts_shared_field(self, pointer)
+    }
+
     fn inspection_outputs(
         &self,
         _settings: &Settings,
@@ -430,6 +435,11 @@ pub(in crate::render) fn clear_controls(settings: &mut Settings) -> bool {
     settings.highlight_amount = None;
     settings.monochrome_smoothness = None;
     changed
+}
+
+/// Whether the recipe field at this JSON pointer is one only Quattro offers.
+pub(in crate::render) fn owns_field(pointer: &str) -> bool {
+    pointer == "/monochrome_smoothness"
 }
 
 /// Reject the adjustments and the signed sharpening range only Quattro offers.

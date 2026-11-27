@@ -15,11 +15,11 @@ pub(super) fn show(
     settings: &Settings,
     range_preview: &mut Option<usize>,
     metadata: Option<&Metadata>,
-    summary: Option<&foveonic::source::MetadataSummary>,
+    summary: &foveonic::source::MetadataSummary,
     order: &mut Vec<EditingSection>,
     menus: &mut crate::editor::Menus<'_>,
 ) -> bool {
-    let exposure = super::capture_exposure(summary);
+    let exposure = Some(super::capture_exposure(summary));
     let mut changed = common::rendering(ui, settings);
     let family = foveonic::render::family(ProcessingFamily::Classic);
     changed |= common::color_mode(ui, settings, metadata, family.color_mode_active(settings));
@@ -43,7 +43,7 @@ pub(super) fn show(
                 metadata,
                 family.white_balance_active(settings),
             ),
-            EditingSection::Tone => common::tone(ui, settings, exposure),
+            EditingSection::Tone => common::tone(ui, settings, family, exposure),
             EditingSection::Saturation => super::saturation::show(ui, settings),
             EditingSection::ColorEditor => {
                 super::color_editor::show(ui, settings, &mut *range_preview)

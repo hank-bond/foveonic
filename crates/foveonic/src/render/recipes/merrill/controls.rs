@@ -99,6 +99,11 @@ impl Family for Merrill {
         true
     }
 
+    fn adjusts_field(&self, pointer: &str) -> bool {
+        !super::super::quattro::owns_field(pointer)
+            && crate::render::family::adjusts_shared_field(self, pointer)
+    }
+
     fn inspection_outputs(
         &self,
         settings: &Settings,
@@ -145,6 +150,13 @@ pub(in crate::render) fn clear_controls(settings: &mut Settings) -> bool {
     settings.merrill_banding = Default::default();
     settings.merrill_noise_method = MerrillNoiseMethod::Reference;
     changed
+}
+
+/// Whether the recipe field at this JSON pointer is one only Merrill offers.
+pub(in crate::render) fn owns_field(pointer: &str) -> bool {
+    pointer.starts_with("/merrill_")
+        || pointer.starts_with("/color_field")
+        || matches!(pointer, "/highlight_mode" | "/highlight_threshold_ev")
 }
 
 /// Reject the adjustments only Merrill offers.

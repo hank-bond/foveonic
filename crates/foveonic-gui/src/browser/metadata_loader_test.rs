@@ -156,7 +156,7 @@ fn a_needed_photo_arrives_through_the_browser_and_is_asked_for_again_after_a_rel
     let mut browser = super::super::Browser::new(context.clone());
     let arrive = |browser: &mut super::super::Browser| {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !browser.summary_read(&path) {
+        while matches!(browser.summary(&path), super::super::Summary::Pending) {
             browser.need_summaries(std::slice::from_ref(&path));
             browser.receive(&context);
             assert!(Instant::now() < deadline, "needed metadata did not arrive");
@@ -166,12 +166,12 @@ fn a_needed_photo_arrives_through_the_browser_and_is_asked_for_again_after_a_rel
     browser.open(folder.path()).unwrap();
     arrive(&mut browser);
     assert!(
-        browser.metadata_summary(&path).is_none() && browser.files.contains(&path),
+        browser.summary(&path).read().is_none() && browser.files.contains(&path),
         "an unreadable photo stays listed without a summary"
     );
     browser.open(folder.path()).unwrap();
     assert!(
-        !browser.summary_read(&path),
+        matches!(browser.summary(&path), super::super::Summary::Pending),
         "a reload forgets the old listing's properties"
     );
     arrive(&mut browser);

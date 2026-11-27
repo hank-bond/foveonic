@@ -269,26 +269,9 @@ fn available(ctx: &egui::Context, pointer: &str) -> bool {
                     .is_some_and(|v| v.pointer(pointer).is_some())
         });
         exists
-            && s.metadata.iter().all(|m| {
-                let Ok(c) = foveonic::render::family_of(m) else {
-                    return false;
-                };
-                if pointer.starts_with("/merrill_")
-                    || pointer.starts_with("/color_field")
-                    || matches!(pointer, "/highlight_mode" | "/highlight_threshold_ev")
-                {
-                    return c.id() == foveonic::source::ProcessingFamily::Merrill;
-                }
-                if pointer == "/color_dq_gain" {
-                    return c.color_dq_adjustable();
-                }
-                if pointer == "/monochrome_smoothness" {
-                    return c.id() == foveonic::source::ProcessingFamily::Quattro;
-                }
-                if pointer.starts_with("/reconstruction/") {
-                    return c.noise_adjustable();
-                }
-                true
+            && s.metadata.iter().all(|metadata| {
+                foveonic::render::family_of(metadata)
+                    .is_ok_and(|family| family.adjusts_field(pointer))
             })
     })
 }
