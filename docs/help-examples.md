@@ -15,9 +15,9 @@ From the repository root:
 cargo xtask examples sync
 ```
 
-This uses authenticated GitHub CLI (`gh`) to download the release X3Fs into `.local/example-photographs/`. It stages missing photographs before importing them and skips existing files without comparing or replacing them. Existing local editing sidecars are left alone. Remove or move an original aside if you want to download it again. Use `cargo xtask examples sync --source-dir PATH` to select another directory.
+This uses authenticated GitHub CLI (`gh`) to download the release X3Fs into `.local/example-photographs/`. Release files named `damaged-…` do not open. They go into a `damaged/` folder inside it, apart from the working photographs. It stages missing photographs before importing them and skips existing files without comparing or replacing them. Existing local editing sidecars are left alone. Remove or move an original aside if you want to download it again. Use `cargo xtask examples sync --source-dir PATH` to select another directory.
 
-A successful online sync records the release asset inventory in `.release-assets.json` inside that ignored cache. `cargo xtask examples sync --offline` checks that all photographs in the last synced inventory are present without contacting GitHub. It cannot discover photographs appended since that sync. The [README screenshot task](gui-screenshot.md) uses this same cache and sync implementation.
+A successful online sync records the release asset inventory in `.release-assets.json` inside that ignored cache. `cargo xtask examples sync --offline` checks that all photographs in the last synced inventory are present without contacting GitHub. It checks the `damaged/` folder the same way once that folder has been synced. It cannot discover photographs appended since that sync. The [README screenshot task](gui-screenshot.md) uses this same cache and sync implementation.
 
 Originals, local edits, full TIFFs, and review sheets stay outside Git. Ordinary builds do not download anything or require this directory.
 

@@ -35,17 +35,62 @@ pub fn filename(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
 }
 
-pub fn sync(destination: &Path, offline: bool) -> Result<()> {
-    if offline {
-        let assets: Vec<Asset> =
-            serde_json::from_slice(&fs::read(destination.join(INVENTORY)).context(
-                "No cached example inventory. Run cargo xtask examples sync online first",
-            )?)?;
-        validate(&assets)?;
-        require_cached(destination, &assets)?;
+/// Release files that do not open keep this prefix. They are synced into
+/// their own folder, apart from photographs that people and tests expect to work.
+const DAMAGED_PREFIX: &str = "damaged-";
+
+fn damaged_directory(examples: &Path) -> PathBuf {
+    examples.join("damaged")
+}
+
+/// The release's X3Fs as damaged files and working photographs.
+fn split(assets: Vec<Asset>) -> (Vec<Asset>, Vec<Asset>) {
+    assets
+        .into_iter()
+        .filter(|asset| asset.name.to_ascii_lowercase().ends_with(".x3f"))
+        .partition(|asset| asset.name.starts_with(DAMAGED_PREFIX))
+}
+
+fn offline(destination: &Path) -> Result<usize> {
+    let assets: Vec<Asset> = serde_json::from_slice(
+        &fs::read(destination.join(INVENTORY))
+            .context("No cached example inventory. Run cargo xtask examples sync online first")?,
+    )?;
+    validate(&assets)?;
+    require_cached(destination, &assets)?;
+    Ok(assets.len())
+}
+
+fn download(missing: &[&Asset], staged: &Path) -> Result<()> {
+    let mut command = Command::new("gh");
+    command
+        .args([
+            "release", "download", RELEASE, "--repo", REPOSITORY, "--dir",
+        ])
+        .arg(staged);
+    for asset in missing {
+        command.arg("--pattern").arg(&asset.name);
+    }
+    let status = command
+        .status()
+        .context("Cannot download example photographs")?;
+    ensure!(status.success(), "Example download failed: {status}");
+    Ok(())
+}
+
+pub fn sync(destination: &Path, cached_only: bool) -> Result<()> {
+    let damaged = damaged_directory(destination);
+    if cached_only {
+        let examples = offline(destination)?;
+        ensure!(examples > 0, "The example inventory contains no X3Fs");
+        // A cache synced before the release held damaged files has none.
+        let damaged = if damaged.join(INVENTORY).is_file() {
+            offline(&damaged)?
+        } else {
+            0
+        };
         println!(
-            "Using {} cached example photographs in {}",
-            assets.len(),
+            "Using {examples} cached example photographs and {damaged} damaged files in {}",
             destination.display()
         );
         return Ok(());
@@ -67,31 +112,16 @@ pub fn sync(destination: &Path, offline: bool) -> Result<()> {
         output.status
     );
     let release: Release = serde_json::from_slice(&output.stdout)?;
-    let assets = release
-        .assets
-        .into_iter()
-        .filter(|asset| asset.name.to_ascii_lowercase().ends_with(".x3f"))
-        .collect::<Vec<_>>();
-    import(destination, &assets, |missing, staged| {
-        let mut command = Command::new("gh");
-        command
-            .args([
-                "release", "download", RELEASE, "--repo", REPOSITORY, "--dir",
-            ])
-            .arg(staged);
-        for asset in missing {
-            command.arg("--pattern").arg(&asset.name);
-        }
-        let status = command
-            .status()
-            .context("Cannot download example photographs")?;
-        ensure!(status.success(), "Example download failed: {status}");
-        Ok(())
-    })
+    let (damaged_assets, assets) = split(release.assets);
+    ensure!(!assets.is_empty(), "The example release contains no X3Fs");
+    import(destination, &assets, download)?;
+    if !damaged_assets.is_empty() {
+        import(&damaged, &damaged_assets, download)?;
+    }
+    Ok(())
 }
 
 fn validate(assets: &[Asset]) -> Result<()> {
-    ensure!(!assets.is_empty(), "The example inventory contains no X3Fs");
     let mut names = HashSet::new();
     for asset in assets {
         ensure!(
@@ -162,7 +192,7 @@ fn import(
     serde_json::to_writer_pretty(inventory.as_file_mut(), assets)?;
     inventory.persist(destination.join(INVENTORY))?;
     println!(
-        "Synced {} example photographs ({} downloaded) in {}",
+        "Synced {} release files ({} downloaded) in {}",
         assets.len(),
         missing.len(),
         destination.display()
@@ -271,5 +301,50 @@ mod tests {
             },
         ];
         assert!(import(temp.path(), &duplicate, |_, _| unreachable!()).is_err());
+    }
+
+    #[test]
+    fn damaged_release_files_are_split_from_working_photographs() {
+        let asset = |name: &str| Asset {
+            name: name.into(),
+            size: 1,
+        };
+        let (damaged, working) = split(vec![
+            asset("damaged-a.x3f"),
+            asset("sample.x3f"),
+            asset("Damaged-b.X3F"),
+            asset("license.txt"),
+        ]);
+        let names = |assets: &[Asset]| assets.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&damaged), ["damaged-a.x3f"]);
+        assert_eq!(names(&working), ["sample.x3f", "Damaged-b.X3F"]);
+    }
+
+    #[test]
+    fn offline_sync_checks_damaged_files_only_once_they_were_synced() {
+        let temp = tempfile::tempdir().unwrap();
+        let examples = temp.path();
+        import(examples, &assets(), |_, staged| {
+            fs::write(staged.join("sample.x3f"), "one")?;
+            fs::write(staged.join("another.x3f"), "two!")?;
+            Ok(())
+        })
+        .unwrap();
+        sync(examples, true).unwrap();
+        let damaged = vec![Asset {
+            name: "damaged-a.x3f".into(),
+            size: 3,
+        }];
+        import(&damaged_directory(examples), &damaged, |_, staged| {
+            fs::write(staged.join("damaged-a.x3f"), "bad")?;
+            Ok(())
+        })
+        .unwrap();
+        sync(examples, true).unwrap();
+        fs::remove_file(damaged_directory(examples).join("damaged-a.x3f")).unwrap();
+        assert!(sync(examples, true)
+            .unwrap_err()
+            .to_string()
+            .contains("damaged-a.x3f"));
     }
 }
