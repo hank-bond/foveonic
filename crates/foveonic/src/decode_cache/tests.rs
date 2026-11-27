@@ -169,6 +169,46 @@ fn obsolete_decode_thread_preference_does_not_limit_processing_workers() {
 }
 
 #[test]
+fn family_toggles_default_per_family_and_ignore_the_retired_booleans() {
+    let defaults = Settings::default();
+    assert_eq!(
+        defaults.families,
+        [ProcessingFamily::Merrill, ProcessingFamily::Quattro].into()
+    );
+    let retired: Settings =
+        serde_json::from_str(r#"{"max_bytes":5,"classic":true,"merrill":false,"quattro":true}"#)
+            .unwrap();
+    assert_eq!(retired.max_bytes, 5);
+    assert_eq!(retired.families, defaults.families);
+}
+
+#[test]
+fn integer_samples_reload_as_integers_whatever_the_camera() {
+    let fixture = Fixture::new();
+    let root = fixture.root.join("cache");
+    let identity = Identity::read(&fixture.source).unwrap();
+    let mut source = fixture.image();
+    source.pixels = SensorSamples::Unsigned((0..source.pixels.len() as u16).collect());
+    store(
+        &root,
+        &fixture.source,
+        identity.clone(),
+        &source,
+        DEFAULT_BUDGET,
+    )
+    .unwrap();
+    let restored = load(
+        &root.join(identity.name()),
+        &identity,
+        &Settings::default(),
+        &|_| {},
+    )
+    .unwrap();
+    assert!(matches!(restored.pixels, SensorSamples::Unsigned(_)));
+    assert_eq!(restored.samples(), source.samples());
+}
+
+#[test]
 fn defaults_enable_only_merrill_and_quattro_with_ten_decimal_gigabytes() {
     let settings = Settings::default();
     assert_eq!(settings.max_bytes, 10_000_000_000);
@@ -249,7 +289,13 @@ fn interrupted_cache_reads_and_policy_misses_do_not_reject_valid_payloads() {
     });
     assert!(cache.status().ready.contains(&fixture.source));
     assert!(!cache.control.lock().unwrap().rejected.contains(&identity));
-    cache.control.lock().unwrap().settings.quattro = false;
+    cache
+        .control
+        .lock()
+        .unwrap()
+        .settings
+        .families
+        .remove(&ProcessingFamily::Quattro);
     assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
     cache.control.lock().unwrap().settings = Settings {
         max_bytes: 1,
@@ -829,7 +875,7 @@ fn corrupt_truncated_and_oversized_entries_are_rejected() {
     };
     assert!(load(&file, &identity, &small, &|_| {}).is_err());
     let disabled = Settings {
-        quattro: false,
+        families: [ProcessingFamily::Merrill].into(),
         ..Settings::default()
     };
     assert!(load(&file, &identity, &disabled, &|_| {}).is_err());
@@ -951,7 +997,7 @@ fn original_families_roundtrip_exact_samples_metadata_and_camera_order() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
     let settings = Settings {
-        classic: true,
+        families: ProcessingFamily::ALL.into(),
         ..Settings::default()
     };
     for name in [
@@ -1040,7 +1086,7 @@ fn folder_readiness_obeys_foreground_priority_identity_and_policy() {
     assert!(cache.selection(&fixture.source).is_none());
     assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
     cache.configure(Settings {
-        quattro: false,
+        families: [ProcessingFamily::Merrill].into(),
         ..Settings::default()
     });
     assert!(cache.status().ready.is_empty());
@@ -1220,7 +1266,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
     );
     fs::write(metadata, valid).unwrap();
     let disabled = Settings {
-        quattro: false,
+        families: [ProcessingFamily::Merrill].into(),
         ..Settings::default()
     };
     assert_eq!(
@@ -1652,59 +1698,60 @@ pub(crate) fn small_x3f_with_exif() -> Vec<u8> {
     file
 }
 
-fn make_cached_decode_legacy(cache: &Cache, identity: &Identity) {
+#[test]
+fn an_entry_from_an_earlier_format_version_is_a_miss() {
+    let fixture = Fixture::new();
+    let (cache, _foreground, identity) = fixture.ready_cache();
     let path = cache.root.join(identity.name());
     let mut bytes = fs::read(&path).unwrap();
     let length = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
     let json = &mut bytes[20..20 + length];
-    let old = b"\"version\":3";
-    let offset = json.windows(old.len()).position(|w| w == old).unwrap();
-    json[offset + old.len() - 1] = b'2';
+    let current = format!("\"version\":{FORMAT_VERSION}");
+    let offset = json
+        .windows(current.len())
+        .position(|w| w == current.as_bytes())
+        .unwrap();
+    json[offset + current.len() - 1] -= 1;
     let checksum = crc32fast::hash(json);
     bytes[16..20].copy_from_slice(&checksum.to_le_bytes());
-    fs::write(path, bytes).unwrap();
+    fs::write(&path, bytes).unwrap();
+    assert!(load(&path, &identity, &Settings::default(), &|_| {}).is_err());
 }
 
 #[test]
-fn legacy_decodes_reuse_browser_capture_metadata_without_redecoding() {
+fn float_samples_reload_as_floats_whatever_the_camera() {
     let fixture = Fixture::new();
-    fs::write(&fixture.source, small_x3f_with_exif()).unwrap();
-    let (cache, _foreground, identity) = fixture.ready_cache();
-    make_cached_decode_legacy(&cache, &identity);
-    let properties = cache.capture_properties(&fixture.source).unwrap();
-    assert!(properties.contains_key("EXIF_CAPTURE_TAGS"));
-    assert!(properties.contains_key("EXIF_CAPTURE_CHECKED"));
-    fs::remove_file(&fixture.source).unwrap();
-    for _ in 0..2 {
-        let source = cache
-            .open_cached(&fixture.source, |_| {})
-            .expect("cached pixels remain usable");
-        assert_eq!(source.samples(), fixture.image().samples());
-        assert_eq!(
-            source.metadata.properties["EXIF_CAPTURE_TAGS"],
-            properties["EXIF_CAPTURE_TAGS"]
-        );
-    }
-}
-
-#[test]
-fn legacy_decode_survives_missing_or_changed_original() {
-    for changed in [false, true] {
-        let fixture = Fixture::new();
-        fs::write(&fixture.source, small_x3f_with_exif()).unwrap();
-        let (cache, _foreground, identity) = fixture.ready_cache();
-        make_cached_decode_legacy(&cache, &identity);
-        if changed {
-            fs::write(&fixture.source, b"new and different original").unwrap();
-        } else {
-            fs::remove_file(&fixture.source).unwrap();
-        }
-        let source = cache
-            .open_cached(&fixture.source, |_| {})
-            .expect("cached pixels remain usable");
-        assert_eq!(source.samples(), fixture.image().samples());
-        assert!(!source.metadata.properties.contains_key("EXIF_CAPTURE_TAGS"));
-    }
+    let root = fixture.root.join("cache");
+    let identity = Identity::read(&fixture.source).unwrap();
+    let mut source = fixture.image();
+    let metadata = Arc::make_mut(&mut source.metadata);
+    metadata.width = 2464;
+    metadata.height = 1632;
+    metadata
+        .properties
+        .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
+    metadata
+        .properties
+        .insert("RESOLUTION".into(), "LOW".into());
+    source.storage = SourceStorage::InterleavedRgb;
+    *source.samples_mut() = (0..2464 * 1632 * 3).map(|i| (i % 4096) as f32).collect();
+    store(
+        &root,
+        &fixture.source,
+        identity.clone(),
+        &source,
+        DEFAULT_BUDGET,
+    )
+    .unwrap();
+    let restored = load(
+        &root.join(identity.name()),
+        &identity,
+        &Settings::default(),
+        &|_| {},
+    )
+    .unwrap();
+    assert!(matches!(restored.pixels, SensorSamples::Float(_)));
+    assert_eq!(restored.samples(), source.samples());
 }
 
 #[test]

@@ -18,6 +18,18 @@ impl Family for Merrill {
         ProcessingFamily::Merrill
     }
 
+    fn name(&self) -> &'static str {
+        "Merrill"
+    }
+
+    fn decoded_cache_default(&self) -> bool {
+        true
+    }
+
+    fn uses_cap_calibration(&self) -> bool {
+        true
+    }
+
     fn thumb_scale(&self) -> Scale {
         Scale::new(8).expect("preview scales are powers of two")
     }

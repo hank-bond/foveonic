@@ -1,14 +1,23 @@
-//! Declares what the editor and shared rendering ask of a camera family.
+//! Declares what the editor, shared rendering and the decode cache ask of a camera family.
 
 use super::{Rendering, Settings, AS_SHOT};
 use crate::source::{Metadata, ProcessingFamily, Result};
 
-/// What a camera family offers the editor and how it fits a recipe. Each family
-/// answers beside its own recipe, so shared code and the editor ask here and
-/// do not branch on the family.
+/// What a camera family offers the editor, how it fits a recipe and how its
+/// files are cached. Each family answers beside its own recipe, so shared code
+/// and the editor ask here and do not branch on the family.
 pub trait Family {
     /// The saved identity of this family.
     fn id(&self) -> ProcessingFamily;
+
+    /// The name shown in the interface.
+    fn name(&self) -> &'static str;
+
+    /// Whether decoded sensor data is kept on disk until the owner chooses otherwise.
+    fn decoded_cache_default(&self) -> bool;
+
+    /// Whether a lens-cap noise calibration applies to this family's photos.
+    fn uses_cap_calibration(&self) -> bool;
 
     /// The working scale of the Thumb preview.
     fn thumb_scale(&self) -> super::Scale;

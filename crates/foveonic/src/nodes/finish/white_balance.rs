@@ -219,11 +219,7 @@ mod tests {
                 .unwrap(),
                 settings
             );
-            for family in [
-                crate::source::ProcessingFamily::Classic,
-                crate::source::ProcessingFamily::Merrill,
-                crate::source::ProcessingFamily::Quattro,
-            ] {
+            for family in crate::source::ProcessingFamily::ALL {
                 let mut target = crate::render::Settings::default();
                 crate::render::EditScope::Tool(crate::render::EditSection::WhiteBalance).apply(
                     &settings,

@@ -308,6 +308,18 @@ impl crate::render::Family for super::Quattro {
         crate::source::ProcessingFamily::Quattro
     }
 
+    fn name(&self) -> &'static str {
+        "Quattro"
+    }
+
+    fn decoded_cache_default(&self) -> bool {
+        true
+    }
+
+    fn uses_cap_calibration(&self) -> bool {
+        false
+    }
+
     fn thumb_scale(&self) -> crate::render::Scale {
         crate::render::Scale::new(8).expect("preview scales are powers of two")
     }

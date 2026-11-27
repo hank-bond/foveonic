@@ -109,9 +109,17 @@ pub fn show(
                     "Keep these nearby photos decoded around the selected image, ",
                     "following the visible browser order. Zero disables prefetch in that direction.",
                 ));
-                widgets::checkbox(ui, &mut settings.classic, "Classic");
-                widgets::checkbox(ui, &mut settings.merrill, "Merrill");
-                widgets::checkbox(ui, &mut settings.quattro, "Quattro");
+                for family in foveonic::source::ProcessingFamily::ALL {
+                    let mut cached = settings.families.contains(&family);
+                    let name = foveonic::render::family(family).name();
+                    if widgets::checkbox(ui, &mut cached, name).changed() {
+                        if cached {
+                            settings.families.insert(family);
+                        } else {
+                            settings.families.remove(&family);
+                        }
+                    }
+                }
             });
             ui.separator();
             let status = cache.status();

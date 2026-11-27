@@ -257,9 +257,21 @@ fn preview_reuses_only_the_same_source_and_recipe_and_obeys_policy() {
         .iter()
         .zip([20 * 257, 80 * 257, 140 * 257])
         .all(|(a, b)| a.abs_diff(b) == 0)));
-    cache.control.lock().unwrap().settings.quattro = false;
+    cache
+        .control
+        .lock()
+        .unwrap()
+        .settings
+        .families
+        .remove(&ProcessingFamily::Quattro);
     assert!(cache.preview(&fixture.source).is_none());
-    cache.control.lock().unwrap().settings.quattro = true;
+    cache
+        .control
+        .lock()
+        .unwrap()
+        .settings
+        .families
+        .insert(ProcessingFamily::Quattro);
     let other = fixture.root.join("copy.x3f");
     fs::copy(&fixture.source, &other).unwrap();
     assert!(cache.preview(&other).is_none());

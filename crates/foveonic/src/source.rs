@@ -94,6 +94,9 @@ pub enum ProcessingFamily {
 }
 
 impl ProcessingFamily {
+    /// Every family, oldest sensor generation first.
+    pub const ALL: [Self; 3] = [Self::Classic, Self::Merrill, Self::Quattro];
+
     /// Identify processing from a camera model name alone.
     pub fn from_camera_model(model: &str) -> Option<Self> {
         family(Some(model))

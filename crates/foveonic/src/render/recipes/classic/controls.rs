@@ -14,6 +14,18 @@ impl Family for Classic {
         ProcessingFamily::Classic
     }
 
+    fn name(&self) -> &'static str {
+        "Classic"
+    }
+
+    fn decoded_cache_default(&self) -> bool {
+        false
+    }
+
+    fn uses_cap_calibration(&self) -> bool {
+        false
+    }
+
     /// Thumb keeps the smaller Classic captures at the same grid as Draft.
     fn thumb_scale(&self) -> Scale {
         Scale::new(4).expect("preview scales are powers of two")

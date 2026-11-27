@@ -143,8 +143,8 @@ impl Menus<'_> {
             ui.separator();
         }
         let tone = scope == Scope::Tool(super::Section::Tone);
-        let calibration =
-            family == ProcessingFamily::Merrill && scope == Scope::Tool(super::Section::Noise);
+        let calibration = foveonic::render::family(family).uses_cap_calibration()
+            && scope == Scope::Tool(super::Section::Noise);
         let has_presets = self.library.choices(family, scope).next().is_some();
         if tone {
             if ui.button("Adaptive limits…").clicked() {
@@ -195,11 +195,7 @@ impl Menus<'_> {
         if tone || calibration || has_presets {
             ui.separator();
         }
-        let family_name = match family {
-            ProcessingFamily::Classic => "Classic",
-            ProcessingFamily::Merrill => "Merrill",
-            ProcessingFamily::Quattro => "Quattro",
-        };
+        let family_name = foveonic::render::family(family).name();
         let default_title = format!("Set as default for {family_name}");
         for (title, action) in [
             ("Save preset…", Action::Save(scope)),
@@ -287,11 +283,7 @@ mod tests {
     use super::*;
     #[test]
     fn clipping_policy_is_checked_in_the_parent_menu_for_every_family() {
-        for family in [
-            ProcessingFamily::Classic,
-            ProcessingFamily::Merrill,
-            ProcessingFamily::Quattro,
-        ] {
+        for family in ProcessingFamily::ALL {
             let ctx = egui::Context::default();
             let mut state = State::default();
             let library = Library::default();

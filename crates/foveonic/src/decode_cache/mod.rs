@@ -17,7 +17,7 @@ use crate::source::{
 pub use previews::MAX_SIDE as PREVIEW_MAX_SIDE;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{hash_map::DefaultHasher, BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
     hash::{Hash, Hasher},
     io::{Read, Write},
@@ -30,7 +30,7 @@ use std::{
 };
 
 // Bump when decoder semantics or the stored source representation change.
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = 4;
 const NAMESPACE: &str = "foveonic-decoded-v1";
 pub const DEFAULT_BUDGET: u64 = 10_000_000_000;
 const DEFAULT_PREFETCH_BEHIND: usize = 3;
@@ -59,9 +59,8 @@ pub struct Settings {
     /// Browser neighbors to decode around the current photo, independently of CPU concurrency.
     pub prefetch_behind: usize,
     pub prefetch_ahead: usize,
-    pub classic: bool,
-    pub merrill: bool,
-    pub quattro: bool,
+    /// Camera families whose decoded sensor data is kept on disk.
+    pub families: BTreeSet<ProcessingFamily>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -70,21 +69,16 @@ impl Default for Settings {
             max_bytes: DEFAULT_BUDGET,
             prefetch_behind: DEFAULT_PREFETCH_BEHIND,
             prefetch_ahead: DEFAULT_PREFETCH_AHEAD,
-            classic: false,
-            merrill: true,
-            quattro: true,
+            families: ProcessingFamily::ALL
+                .into_iter()
+                .filter(|&family| crate::render::family(family).decoded_cache_default())
+                .collect(),
         }
     }
 }
 impl Settings {
     pub fn permits(&self, family: ProcessingFamily) -> bool {
-        self.enabled
-            && self.max_bytes > 0
-            && match family {
-                ProcessingFamily::Classic => self.classic,
-                ProcessingFamily::Merrill => self.merrill,
-                ProcessingFamily::Quattro => self.quattro,
-            }
+        self.enabled && self.max_bytes > 0 && self.families.contains(&family)
     }
 }
 
@@ -133,6 +127,8 @@ struct Header {
     properties: BTreeMap<String, String>,
     packed_phases: bool,
     sample_encoding: samples::Encoding,
+    /// The decoder kept 16-bit integers in memory, so loading restores them unwidened.
+    integer_samples: bool,
     samples: u64,
     camf_bytes: u64,
     checksum: u32,
@@ -579,24 +575,6 @@ impl Cache {
                         fields.u64("bytes", source.retained_source_bytes());
                     },
                 );
-                if source
-                    .metadata
-                    .properties
-                    .contains_key("FOVEONIC_LEGACY_CAPTURE_METADATA")
-                {
-                    let properties = self
-                        .memoized_capture(path, &identity)
-                        .or_else(|| self.refresh_capture(path, &identity).ok());
-                    let target = &mut Arc::make_mut(&mut source.metadata).properties;
-                    target.remove("FOVEONIC_LEGACY_CAPTURE_METADATA");
-                    if let Some(properties) = properties {
-                        target.extend(
-                            properties
-                                .into_iter()
-                                .filter(|(name, _)| name.starts_with("EXIF_")),
-                        );
-                    }
-                }
                 self.control.lock().unwrap().rejected.remove(&identity);
                 source.timings.insert(0, lookup);
                 self.status.lock().unwrap().hits += 1;
@@ -757,17 +735,12 @@ fn load(
                 .u64("camf_bytes", header.camf_bytes)
                 .u64("chunk_bytes", crate::priority::IO_CHUNK_BYTES as u64);
         });
-        let compact = matches!(header.sample_encoding, samples::Encoding::Unsigned16)
-            && matches!(
-                ProcessingFamily::from_properties(&header.properties),
-                Ok(ProcessingFamily::Merrill)
-            );
         let (mut pixels, mut camf) = {
             let _scope = scope(Category::Cache, "cache.decoded.payload.allocate");
             let len = usize::try_from(header.samples)?;
             let pixels = {
                 let _scope = scope(Category::Cache, "cache.decoded.samples.allocate");
-                if compact {
+                if header.integer_samples {
                     SensorSamples::Unsigned(vec![0; len])
                 } else {
                     SensorSamples::Float(vec![0.; len])
@@ -851,10 +824,6 @@ fn load(
         let _scope = scope(Category::Cache, "cache.decoded.camf.parse");
         crate::x3f::cached_camera_metadata(&camf)?
     };
-    let mut properties = header.properties;
-    if header.version == 2 {
-        properties.insert("FOVEONIC_LEGACY_CAPTURE_METADATA".into(), "1".into());
-    }
     let source = Source {
         origin: SourceOrigin::File(identity.clone()),
         metadata: Arc::new(Metadata {
@@ -862,7 +831,7 @@ fn load(
             height: header.height,
             rotation: header.rotation,
             processing_version: header.processing_version,
-            properties,
+            properties: header.properties,
             matrices,
             lists,
         }),
@@ -892,11 +861,21 @@ fn load(
     Ok(source)
 }
 
+/// Read an entry's header when the cache settings admit the entry.
 fn read_header(file: &mut File, identity: &Identity, settings: &Settings) -> Result<Header> {
-    let total = file.metadata()?.len();
-    if total > settings.max_bytes {
+    if file.metadata()?.len() > settings.max_bytes {
         return Err(Box::new(PolicyMiss("decoded cache entry exceeds budget")));
     }
+    let header = read_stored_header(file, identity)?;
+    if !settings.permits(ProcessingFamily::from_properties(&header.properties)?) {
+        return Err(Box::new(PolicyMiss("source family cache disabled")));
+    }
+    Ok(header)
+}
+
+/// Read and check an entry's header, whatever the cache settings say about it.
+fn read_stored_header(file: &mut File, identity: &Identity) -> Result<Header> {
+    let total = file.metadata()?.len();
     let mut magic = [0; 8];
     file.read_exact(&mut magic)?;
     if &magic != MAGIC {
@@ -916,15 +895,11 @@ fn read_header(file: &mut File, identity: &Identity, settings: &Settings) -> Res
         return Err("decoded cache metadata checksum mismatch".into());
     }
     let header: Header = serde_json::from_slice(&json)?;
-    if !matches!(header.version, 2 | FORMAT_VERSION)
+    if header.version != FORMAT_VERSION
         || &header.identity != identity
         || header.little_endian != cfg!(target_endian = "little")
     {
         return Err("obsolete decoded cache entry".into());
-    }
-    let family = ProcessingFamily::from_properties(&header.properties)?;
-    if !settings.permits(family) {
-        return Err(Box::new(PolicyMiss("source family cache disabled")));
     }
     let payload = header
         .samples
@@ -949,6 +924,9 @@ fn read_header(file: &mut File, identity: &Identity, settings: &Settings) -> Res
     };
     if expected_samples.and_then(|n| u64::try_from(n).ok()) != Some(header.samples) {
         return Err("cached sample count mismatch".into());
+    }
+    if header.integer_samples && !matches!(header.sample_encoding, samples::Encoding::Unsigned16) {
+        return Err("cached integer samples must be unsigned".into());
     }
     Ok(header)
 }
@@ -1063,6 +1041,7 @@ fn prepare_decoded(identity: Identity, source: &Source) -> Result<PreparedDecode
         properties: source.metadata.properties.clone(),
         packed_phases: source.storage() == SourceStorage::PackedRgbBluePhases,
         sample_encoding,
+        integer_samples: !matches!(source.pixels, SensorSamples::Float(_)),
         samples: source.pixels.len() as u64,
         camf_bytes: source.camf.len() as u64,
         checksum: checksum.finalize(),

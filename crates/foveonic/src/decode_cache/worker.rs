@@ -1,8 +1,8 @@
 //! Schedules bounded cache writes, selection prefetch, and readiness scans behind foreground work.
 
 use super::{
-    prepare_decoded, previews, prune, publish_decoded, read_header, ready, store_checked, Command,
-    Control, EntryState, Identity, Settings, Status, NAMESPACE,
+    prepare_decoded, previews, prune, publish_decoded, read_header, read_stored_header, ready,
+    store_checked, Command, Control, EntryState, Identity, Settings, Status, NAMESPACE,
 };
 use crate::diagnostics::{self as diag, Category};
 use crate::priority::{self, Gate};
@@ -539,6 +539,13 @@ fn complete_identity(root: &Path, identity: &Identity, settings: &Settings) -> b
         })
 }
 
+/// The family an existing cache entry records, whether or not the settings admit it.
+fn stored_family(root: &Path, identity: &Identity) -> Option<ProcessingFamily> {
+    let mut file = File::open(root.join(identity.name())).ok()?;
+    let header = read_stored_header(&mut file, identity).ok()?;
+    ProcessingFamily::from_properties(&header.properties).ok()
+}
+
 pub(super) type FamilyCatalog = HashMap<PathBuf, (Identity, Option<ProcessingFamily>)>;
 
 pub(super) fn entry_state(
@@ -562,19 +569,12 @@ pub(super) fn entry_state(
     let family = if let Some((_, family)) = families.get(path).filter(|(old, _)| old == &identity) {
         *family
     } else {
-        // Existing cache headers already identify the architecture. Otherwise
-        // read capture properties once per source identity, away from the UI.
-        let all = Settings {
-            classic: true,
-            max_bytes: u64::MAX,
-            ..Settings::default()
-        };
-        let properties = File::open(root.join(identity.name()))
-            .ok()
-            .and_then(|mut file| read_header(&mut file, &identity, &all).ok())
-            .map(|header| header.properties)
-            .or_else(|| crate::source::read_capture_properties(path).ok());
-        let family = properties.and_then(|p| ProcessingFamily::from_properties(&p).ok());
+        // A stored entry already names the family. Otherwise read capture
+        // properties once per source identity, away from the UI.
+        let family = stored_family(root, &identity).or_else(|| {
+            let properties = crate::source::read_capture_properties(path).ok()?;
+            ProcessingFamily::from_properties(&properties).ok()
+        });
         families.insert(path.to_owned(), (identity.clone(), family));
         family
     };
@@ -631,10 +631,7 @@ pub(super) fn refresh(
     for (path, identity) in known {
         priority::checkpoint_or_cancel()?;
         if watching.contains(&path) && !families.contains_key(&path) {
-            let family = File::open(root.join(identity.name()))
-                .ok()
-                .and_then(|mut file| read_header(&mut file, &identity, &settings).ok())
-                .and_then(|header| ProcessingFamily::from_properties(&header.properties).ok());
+            let family = stored_family(root, &identity);
             families.insert(path, (identity, family));
         }
     }

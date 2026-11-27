@@ -88,7 +88,7 @@ Slices:
   - A cached selection without a camera family is now an error for idle preparation. The cache already rejects such records, so only a test fixture reached the old neutral result.
   - Multi-edit keeps each photo's family as a copy, set when its settings load. Fitting a recipe to the family and scoped recipe actions read the copy, and the editor menu reads it through multi-edit's own accessor. It goes in slice 6 with the GUI's per-photo state.
   - A photo's settings before any edit now take one route, through the default recipe, which fits them to the family. The removed direct route gave the same result on the 28 working examples and 440,000 generated capture properties in plausible ranges. It differed only for a Quattro exposure recorded beyond ±2 EV, which it kept and the Quattro graph builder then rejects. Such a file now opens at the limit.
-  - Substituted families go with the question they answer, in slices 3 and 4. The cache worker's per-file table goes in slice 5.
+  - Substituted families go with the question they answer, in slices 3 and 4. The cache worker's per-file table is settled in slice 5.
 - [x] **2. The family trait and graph building.** `Family` in `recipes/mod.rs` has one implementation beside each family's recipe, and one lookup selects it. The shared recipe functions ask it for the native extent, both graphs, the DNG appearance and its white balance bias space, the default sharpening amount and the white balance statistics. TIFF and DNG output in color and monochrome is byte-identical before and after for four cameras across the three families. Unit tests, Clippy and the native workspace, browser and multi-photo suites pass.
   - Auto sharpening for metadata without a supported family used to take the Merrill color route. It now fails as an unsupported camera. This substituted family went here instead of in slice 3 because the lookup removed it.
   - The white balance bias space is still written twice in each of the Classic and Quattro recipes: once for the DNG profile through the trait, and as literals in the photographic graph. Give each family one constant when its color stage is declared (item 3).
@@ -105,7 +105,16 @@ Slices:
   - The Input and Difference choices now settle only once a photo's family and metadata are known. Until then the controls are disabled and keep the chosen sides, so visiting a photo that is still loading does not switch a comparison off. A stage without an input used to clear them at once, from Merrill's rules.
   - With no photo selected the Inspect control shows the output name alone. It used to show Merrill's entry for it.
   - Left for stages (item 3): Quattro still assembles its shared outputs (dehaze, brightness, perceptual saturation, advanced color) in its own branch of `image_outputs`, and the channel meaning of every other output is one table of names in the shared module.
-- [ ] **5. Decode and cache policy.**
+- [x] **5. Decode and cache policy.** The decode cache no longer names a family. Rendered output is byte-identical for the 16 proof files, and the real-file cache tests pass for all three families. The native workspace, browser, multi-photo, editor workflow and disk-cache suites pass.
+  - The cache is enabled per family through one set, and each family states its own default. The settings window lists the families from one list. Toggles saved in the old shape return to their defaults.
+  - Whether a lens-cap noise calibration applies is one answer on `Family`, asked by the preview keys and the calibration condition.
+  - A cache entry records whether the decoder kept 16-bit integers, and loading restores that form. The cache used to load integers only for Merrill. The format version is 4, so earlier entries rebuild, and the reader for version 2 entries went with them.
+  - The worker's table of identity and family per file stays. It also holds the last verified identity for an original that is offline, so it is more than a copy of the family. One helper fills it from a stored header whatever the settings say. A ready entry whose family was later disabled now reports Disabled where the refresh used to record no family for it.
+  - With a calibration selected, a preview key for a file from an unsupported camera is now an error. It used to proceed without the calibration. Without a calibration selected the family is still not looked up.
+  - A stored header's family is now checked against the settings after its size and sample counts. A damaged entry for a disabled family is therefore rejected as damaged, where it used to be passed over as disabled.
+  - The editor's calibration menu asks the same `Family` answer.
+  - **Open before release:** the latency comparison refuses to compare 0.9.x with this version. The smoke result records the cache settings whole, the workload descriptor copies them, and `compare.py` requires equal workload keys. The old result has three booleans and the new one a list. Decide whether the descriptor keeps only the fields it checks or the script reads both shapes.
+  - Left for the capture record and supported original (items 5 and 6): the supported-size check per family in `Source::validate` and the Classic branches in the metadata helpers.
 - [ ] **6. GUI panel, presets and preview scale.**
 
 Model-specific constants inside a family's own modules stay where they are.

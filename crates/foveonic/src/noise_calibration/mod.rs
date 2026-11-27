@@ -18,6 +18,12 @@ pub const RECOMMENDED_CAPTURES: usize = 14;
 const FORMAT_VERSION: u32 = 1;
 const MAXIMUM_BODY_DEFECTS: usize = 262144;
 
+/// Whether the camera's family renders with a cap calibration.
+fn applies_to(camera_model: &str) -> bool {
+    ProcessingFamily::from_camera_model(camera_model)
+        .is_some_and(|family| crate::render::family(family).uses_cap_calibration())
+}
+
 fn valid_serial(value: &str) -> bool {
     !value.is_empty()
         && !value.chars().all(|c| c == '0')
@@ -40,7 +46,7 @@ impl Condition {
             .ok_or("missing camera model")?
             .trim()
             .to_owned();
-        if ProcessingFamily::from_camera_model(&camera_model) != Some(ProcessingFamily::Merrill) {
+        if !applies_to(&camera_model) {
             return Err("Cap calibration supports Merrill X3Fs".into());
         }
         let iso = properties
@@ -73,8 +79,7 @@ impl Condition {
     fn validate(&self) -> Result<()> {
         if self.iso == 0
             || self.shutter_micros == 0
-            || ProcessingFamily::from_camera_model(&self.camera_model)
-                != Some(ProcessingFamily::Merrill)
+            || !applies_to(&self.camera_model)
             || self
                 .serial
                 .as_ref()

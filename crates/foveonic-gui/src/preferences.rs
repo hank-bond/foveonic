@@ -705,9 +705,11 @@ mod preview_tests {
                 max_bytes: 5_000_000_000,
                 prefetch_behind: 2,
                 prefetch_ahead: 5,
-                classic: true,
-                merrill: false,
-                quattro: true,
+                families: [
+                    foveonic::source::ProcessingFamily::Classic,
+                    foveonic::source::ProcessingFamily::Quattro,
+                ]
+                .into(),
             },
             ..Default::default()
         };

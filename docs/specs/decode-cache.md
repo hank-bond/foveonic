@@ -7,7 +7,7 @@ implementation: conforming
 
 # Decoded source cache
 
-Decoded sample payloads must use lossless 16-bit integer storage, with signedness recorded per entry. Loading must restore the exact float32 sensor codes consumed by processing. Conversion must use bounded scratch storage and preserve cancellation checkpoints and payload checksums. Camera metadata and original X3F bytes remain unchanged. A sample that cannot round-trip exactly must reject cache publication rather than lose precision. Obsolete float32 entries are disposable cache misses and rebuild through ordinary decoding. No legacy format reader or migration is required.
+Decoded sample payloads must use lossless 16-bit integer storage, with signedness recorded per entry. Each entry records whether the decoder kept its samples as 16-bit integers. Loading must restore that form: the same integers, or the exact float32 sensor codes consumed by processing. Conversion must use bounded scratch storage and preserve cancellation checkpoints and payload checksums. Camera metadata and original X3F bytes remain unchanged. A sample that cannot round-trip exactly must reject cache publication rather than lose precision. Obsolete float32 entries are disposable cache misses and rebuild through ordinary decoding. No legacy format reader or migration is required.
 
 Compact storage and validation are recorded in the [compact decoded-cache plan](../../plans/archived/compact-decoded-cache.md).
 

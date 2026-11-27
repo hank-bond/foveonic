@@ -89,6 +89,14 @@ pub(super) struct PendingPreview {
 }
 
 impl Cache {
+    /// The selected noise calibration, for a family whose rendering uses one.
+    fn calibration_for(&self, family: ProcessingFamily) -> Option<String> {
+        crate::render::family(family)
+            .uses_cap_calibration()
+            .then(|| self.control.lock().unwrap().noise_calibration.clone())
+            .flatten()
+    }
+
     fn preview_key(&self, path: &Path) -> Result<Key> {
         let defaults = self.control.lock().unwrap().photo_defaults.clone();
         if let Some(selection) = self.selection(path) {
@@ -101,14 +109,8 @@ impl Cache {
                 .cloned()
                 .ok_or("selection invalidated")?;
             return Ok(Key {
-                calibration: if matches!(
-                    ProcessingFamily::from_properties(&selection.properties),
-                    Ok(ProcessingFamily::Merrill)
-                ) {
-                    self.control.lock().unwrap().noise_calibration.clone()
-                } else {
-                    None
-                },
+                calibration: self
+                    .calibration_for(ProcessingFamily::from_properties(&selection.properties)?),
                 source,
                 default_recipe: default_key(
                     &defaults,
@@ -123,14 +125,10 @@ impl Cache {
             });
         }
         let mut key = Key::read(path)?;
-        let calibration = self.control.lock().unwrap().noise_calibration.clone();
-        if calibration.is_some()
-            && matches!(
-                ProcessingFamily::from_properties(&self.capture_properties(path)?),
-                Ok(ProcessingFamily::Merrill)
-            )
-        {
-            key.calibration = calibration;
+        if self.control.lock().unwrap().noise_calibration.is_some() {
+            key.calibration = self.calibration_for(ProcessingFamily::from_properties(
+                &self.capture_properties(path)?,
+            )?);
         }
 
         if key.recipe.is_none() && !defaults.is_empty() {
@@ -207,11 +205,8 @@ impl Cache {
         }
         let key = self.preview_key(path)?;
         let family = metadata.processing_family()?;
-        let calibration = if family == ProcessingFamily::Merrill {
-            calibration
-        } else {
-            None
-        };
+        let calibration =
+            calibration.filter(|_| crate::render::family(family).uses_cap_calibration());
         if key.calibration.as_deref() != calibration {
             return Ok(());
         }
