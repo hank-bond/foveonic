@@ -1126,8 +1126,7 @@ impl App {
                                 family: self
                                     .selected
                                     .as_deref()
-                                    .and_then(|path| self.browser.metadata_summary(path))
-                                    .and_then(|summary| summary.family),
+                                    .and_then(|path| self.browser.family(path)),
                                 several_photos: self.multi_edit.multiple(),
                                 library: &self.preferences.editor,
                                 state: &mut self.editor_ui,
@@ -1175,8 +1174,7 @@ impl App {
                                 family: self
                                     .selected
                                     .as_deref()
-                                    .and_then(|path| self.browser.metadata_summary(path))
-                                    .and_then(|summary| summary.family)
+                                    .and_then(|path| self.browser.family(path))
                                     .filter(|_| self.selection_loaded()),
                                 several_photos: self.multi_edit.multiple(),
                                 library: &self.preferences.editor,
@@ -1274,8 +1272,7 @@ impl App {
                                 metadata.as_deref(),
                                 self.selected
                                     .as_deref()
-                                    .and_then(|path| self.browser.metadata_summary(path))
-                                    .and_then(|summary| summary.family),
+                                    .and_then(|path| self.browser.family(path)),
                             );
                             let requested = self.comparison.show(
                                 ui,

@@ -635,3 +635,15 @@ fn capture_read_describes_every_fixture_as_full_decoding_does() {
     }
     assert!(checked > 0, "no fixtures found");
 }
+
+#[test]
+fn a_summary_needs_a_supported_camera_family() {
+    let summary =
+        |model: &str| MetadataSummary::from_properties([("CAMMODEL".into(), model.into())].into());
+    assert_eq!(
+        summary("SIGMA DP2 Merrill").unwrap().family,
+        ProcessingFamily::Merrill
+    );
+    assert!(summary("Unknown camera").is_err());
+    assert!(MetadataSummary::from_properties(Default::default()).is_err());
+}

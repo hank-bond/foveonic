@@ -87,12 +87,7 @@ pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Res
         return Err("cached selection checksum mismatch".into());
     }
     let record: Record = serde_json::from_slice(json)?;
-    let family = record
-        .selection
-        .properties
-        .get("CAMMODEL")
-        .and_then(|m| ProcessingFamily::from_camera_model(m))
-        .ok_or("unknown selection family")?;
+    let family = ProcessingFamily::from_properties(&record.selection.properties)?;
     if record.version != FORMAT_VERSION || &record.identity != identity || !settings.permits(family)
     {
         return Err("obsolete cached selection".into());

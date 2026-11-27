@@ -96,8 +96,8 @@ pub use banding_controls::{
 };
 pub use capabilities::ControlCapabilities;
 pub use edits::{
-    camera_settings, camera_settings_from_properties, numeric_settings, Defaults as RecipeDefaults,
-    Scope as EditScope, Section as EditSection,
+    camera_settings, numeric_settings, Defaults as RecipeDefaults, Scope as EditScope,
+    Section as EditSection,
 };
 
 pub use crate::nodes::finish::advanced_color::{

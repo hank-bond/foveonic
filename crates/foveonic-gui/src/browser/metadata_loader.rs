@@ -346,7 +346,7 @@ fn read_entry(
             || foveonic::source::read_metadata_summary(&request.path),
             |cache| cache.metadata_summary(&request.path),
         )
-        .unwrap_or_else(|error| {
+        .inspect_err(|error| {
             foveonic::support::report_error(
                 "capture.metadata",
                 error.as_ref(),
@@ -355,8 +355,8 @@ fn read_entry(
                     ..Default::default()
                 },
             );
-            Default::default()
-        });
+        })
+        .ok();
     let bytes = cache
         .and_then(|cache| cache.source_bytes(&request.path))
         .or_else(|| std::fs::metadata(&request.path).ok().map(|info| info.len()));

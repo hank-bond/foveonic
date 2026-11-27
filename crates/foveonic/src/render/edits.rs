@@ -22,22 +22,6 @@ pub fn camera_settings(
     Ok(settings)
 }
 
-/// Capture metadata is sufficient to initialize defaults without decoding image samples.
-pub fn camera_settings_from_properties(
-    properties: BTreeMap<String, String>,
-) -> crate::source::Result<Settings> {
-    let metadata = crate::source::Metadata {
-        processing_version: None,
-        width: 0,
-        height: 0,
-        rotation: 0,
-        properties,
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
-    camera_settings(&metadata, None)
-}
-
 /// Derive numeric control values and context-dependent reset values from camera metadata.
 /// The returned pair is `(numeric_values, reset_values)`. Both are editing
 /// snapshots, not authored or executable recipes. Automatic choices remain in
@@ -293,6 +277,8 @@ impl Defaults {
         settings.validate_values()?;
         Ok(settings)
     }
+    /// A photo's settings before any edit, from capture properties alone:
+    /// the camera's recorded choices, then this default recipe, fitted to the family.
     pub fn from_properties(
         &self,
         properties: &BTreeMap<String, String>,

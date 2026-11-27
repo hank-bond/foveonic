@@ -695,7 +695,7 @@ impl crate::App {
         }
         let browser = &self.browser;
         self.multi_edit.resolve(
-            |path| browser.metadata_summary(path).map(|summary| summary.family),
+            |path| browser.summary_read(path).then(|| browser.family(path)),
             &mut self.sidecars,
         );
     }

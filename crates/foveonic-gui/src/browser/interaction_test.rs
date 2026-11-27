@@ -1682,11 +1682,12 @@ fn capture_properties_count_once_read_and_give_the_recorded_size() {
         ("X3F_IMAGE_WIDTH", "2268"),
         ("X3F_IMAGE_HEIGHT", "1512"),
         ("X3F_ROTATION", "0"),
+        ("CAMMODEL", "SIGMA DP2 Merrill"),
     ]
     .map(|(key, value)| (key.to_string(), value.to_string()))
     .into();
-    let summary = foveonic::source::MetadataSummary::from_properties(properties);
-    fixture.browser.records.get_mut(&path).unwrap().summary = summary.clone();
+    let summary = foveonic::source::MetadataSummary::from_properties(properties).unwrap();
+    fixture.browser.records.get_mut(&path).unwrap().summary = Some(summary.clone());
     fixture.browser.metadata_loaded.insert(path.clone());
     assert_eq!(fixture.browser.metadata_summary(&path), Some(&summary));
     let entry = &fixture.browser.records[&path];

@@ -706,7 +706,15 @@ impl Browser {
         self.records
             .get(path)
             .filter(|_| self.metadata_loaded.contains(path))
-            .map(|entry| &entry.summary)
+            .and_then(|entry| entry.summary.as_ref())
+    }
+    /// The photo's camera family, once its summary is read.
+    pub fn family(&self, path: &Path) -> Option<foveonic::source::ProcessingFamily> {
+        self.metadata_summary(path).map(|summary| summary.family)
+    }
+    /// Whether reading the photo's summary has finished, including a failed read.
+    pub fn summary_read(&self, path: &Path) -> bool {
+        self.metadata_loaded.contains(path)
     }
 
     /// Read these photos' metadata summaries now, without yielding to rendering.
@@ -759,8 +767,12 @@ impl Browser {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned()];
-        if let Some(entry) = self.records.get(path) {
-            lines.extend(crate::metadata::capture_values(&entry.summary.capture));
+        if let Some(summary) = self
+            .records
+            .get(path)
+            .and_then(|entry| entry.summary.as_ref())
+        {
+            lines.extend(crate::metadata::capture_values(&summary.capture));
         }
         lines.join("\n")
     }
@@ -1151,17 +1163,21 @@ mod tests {
         browser.records.insert(
             path.into(),
             super::query::Entry::new(
-                foveonic::source::MetadataSummary::from_properties(
-                    [
-                        ("SHUTTER", "0.00625"),
-                        ("APERTURE", "5.6"),
-                        ("FLENGTH", "19"),
-                        ("ISO", "100"),
-                        ("EXPCOMP", "0"),
-                    ]
-                    .into_iter()
-                    .map(|(key, value)| (key.into(), value.into()))
-                    .collect(),
+                Some(
+                    foveonic::source::MetadataSummary::from_properties(
+                        [
+                            ("SHUTTER", "0.00625"),
+                            ("APERTURE", "5.6"),
+                            ("FLENGTH", "19"),
+                            ("ISO", "100"),
+                            ("EXPCOMP", "0"),
+                            ("CAMMODEL", "SIGMA DP2 Merrill"),
+                        ]
+                        .into_iter()
+                        .map(|(key, value)| (key.into(), value.into()))
+                        .collect(),
+                    )
+                    .unwrap(),
                 ),
                 None,
                 Default::default(),

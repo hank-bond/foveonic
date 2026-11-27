@@ -71,10 +71,8 @@ fn default_key(
     unedited: bool,
 ) -> Result<Option<Vec<u8>>> {
     if unedited
-        && properties
-            .get("CAMMODEL")
-            .and_then(|model| ProcessingFamily::from_camera_model(model))
-            .is_some_and(|family| defaults.configured(family))
+        && ProcessingFamily::from_properties(properties)
+            .is_ok_and(|family| defaults.configured(family))
     {
         Ok(Some(sidecar::encode(
             &defaults.from_properties(properties)?,
@@ -103,12 +101,10 @@ impl Cache {
                 .cloned()
                 .ok_or("selection invalidated")?;
             return Ok(Key {
-                calibration: if selection
-                    .properties
-                    .get("CAMMODEL")
-                    .and_then(|v| ProcessingFamily::from_camera_model(v))
-                    == Some(ProcessingFamily::Merrill)
-                {
+                calibration: if matches!(
+                    ProcessingFamily::from_properties(&selection.properties),
+                    Ok(ProcessingFamily::Merrill)
+                ) {
                     self.control.lock().unwrap().noise_calibration.clone()
                 } else {
                     None
@@ -129,11 +125,10 @@ impl Cache {
         let mut key = Key::read(path)?;
         let calibration = self.control.lock().unwrap().noise_calibration.clone();
         if calibration.is_some()
-            && self
-                .capture_properties(path)?
-                .get("CAMMODEL")
-                .and_then(|v| ProcessingFamily::from_camera_model(v))
-                == Some(ProcessingFamily::Merrill)
+            && matches!(
+                ProcessingFamily::from_properties(&self.capture_properties(path)?),
+                Ok(ProcessingFamily::Merrill)
+            )
         {
             key.calibration = calibration;
         }

@@ -46,7 +46,7 @@ pub fn processing(
     order: &mut Vec<EditingSection>,
     menus: &mut crate::editor::Menus<'_>,
 ) -> bool {
-    match summary.and_then(|summary| summary.family) {
+    match summary.map(|summary| summary.family) {
         Some(ProcessingFamily::Classic) => {
             classic::show(ui, settings, range_preview, metadata, summary, order, menus)
         }

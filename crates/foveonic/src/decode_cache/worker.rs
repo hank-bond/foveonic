@@ -574,10 +574,7 @@ pub(super) fn entry_state(
             .and_then(|mut file| read_header(&mut file, &identity, &all).ok())
             .map(|header| header.properties)
             .or_else(|| crate::source::read_capture_properties(path).ok());
-        let family = properties.and_then(|p| {
-            p.get("CAMMODEL")
-                .and_then(|m| ProcessingFamily::from_camera_model(m))
-        });
+        let family = properties.and_then(|p| ProcessingFamily::from_properties(&p).ok());
         families.insert(path.to_owned(), (identity.clone(), family));
         family
     };
@@ -637,12 +634,7 @@ pub(super) fn refresh(
             let family = File::open(root.join(identity.name()))
                 .ok()
                 .and_then(|mut file| read_header(&mut file, &identity, &settings).ok())
-                .and_then(|header| {
-                    header
-                        .properties
-                        .get("CAMMODEL")
-                        .and_then(|m| ProcessingFamily::from_camera_model(m))
-                });
+                .and_then(|header| ProcessingFamily::from_properties(&header.properties).ok());
             families.insert(path, (identity, family));
         }
     }

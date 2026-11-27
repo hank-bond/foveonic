@@ -8,6 +8,11 @@ use std::{
 };
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+/// A photo's settings when the user has no default recipe.
+fn capture_defaults(summary: MetadataSummary) -> foveonic::source::Result<Settings> {
+    foveonic::render::RecipeDefaults::default().from_properties(&summary.properties)
+}
+
 #[test]
 fn idle_recipe_snapshot_uses_requested_then_saved_then_camera_defaults_without_io() {
     let path = PathBuf::from("unavailable-card/photo.x3f");
@@ -21,7 +26,7 @@ fn idle_recipe_snapshot_uses_requested_then_saved_then_camera_defaults_without_i
     };
     let selection = || {
         serde_json::from_value(serde_json::json!({
-            "properties":{}, "settings":saved, "thumbnail":null, "original_checksum":0,
+            "properties":{"CAMMODEL":"SIGMA DP2 Merrill"}, "settings":saved, "thumbnail":null, "original_checksum":0,
         }))
         .unwrap()
     };
@@ -35,10 +40,18 @@ fn idle_recipe_snapshot_uses_requested_then_saved_then_camera_defaults_without_i
     assert_eq!(recipes.resolve(&path, selection()).unwrap(), requested);
     recipes.recent.clear();
     recipes.enabled = false;
+    let summary =
+        MetadataSummary::from_properties([("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into())
+            .unwrap();
     assert_eq!(
         recipes.resolve(&path, selection()).unwrap(),
-        Settings::default()
+        capture_defaults(summary).unwrap()
     );
+    let unsupported = serde_json::from_value(serde_json::json!({
+        "properties":{}, "settings":null, "thumbnail":null, "original_checksum":0,
+    }))
+    .unwrap();
+    assert!(recipes.resolve(&path, unsupported).is_err());
 }
 struct Directory(PathBuf);
 impl Directory {
@@ -297,9 +310,9 @@ fn fresh_merrill_capture_defaults_enable_noise_before_rendering() {
         "SIGMA DP3 Merrill",
         "SIGMA SD1 Merrill",
     ] {
-        let fresh = capture_defaults(MetadataSummary::from_properties(
-            [("CAMMODEL".into(), model.into())].into(),
-        ))
+        let fresh = capture_defaults(
+            MetadataSummary::from_properties([("CAMMODEL".into(), model.into())].into()).unwrap(),
+        )
         .unwrap();
         assert_eq!(fresh.reconstruction, Some(Default::default()), "{model}");
     }
@@ -343,11 +356,22 @@ fn fresh_capture_defaults_follow_the_recorded_adjustments() {
         ("X3F_ADJUSTMENT_SHARPNESS".into(), "-1".into()),
     ]
     .into();
-    let fresh = capture_defaults(MetadataSummary::from_properties(properties)).unwrap();
+    let fresh = capture_defaults(MetadataSummary::from_properties(properties).unwrap()).unwrap();
     assert_eq!(fresh.exposure, 0.75);
     assert_eq!(fresh.tone.contrast, -0.5);
     assert_eq!(fresh.saturation, 1.5);
     assert_eq!(fresh.sharpen_amount, None);
+}
+
+#[test]
+fn a_recorded_exposure_beyond_the_quattro_range_opens_at_its_limit() {
+    let properties = [
+        ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+        ("X3F_ADJUSTMENT_EXPOSURE".into(), "3".into()),
+    ]
+    .into();
+    let fresh = capture_defaults(MetadataSummary::from_properties(properties).unwrap()).unwrap();
+    assert_eq!(fresh.exposure, 2.);
 }
 
 #[test]
@@ -362,15 +386,18 @@ fn neutral_saved_recipe_is_not_reinitialized_from_capture() {
 
 #[test]
 fn fresh_monochrome_marks_select_monochrome_saved_tones() {
-    let settings = capture_defaults(foveonic::source::MetadataSummary::from_properties(
-        [
-            ("CAMMODEL".into(), "SIGMA sd Quattro".into()),
-            ("X3F_MARK_BITS".into(), "2".into()),
-            ("X3F_ADJUSTMENT_EXPOSURE".into(), "0.75".into()),
-            ("X3F_ADJUSTMENT_MONO_EXPOSURE".into(), "-0.5".into()),
-        ]
-        .into(),
-    ))
+    let settings = capture_defaults(
+        foveonic::source::MetadataSummary::from_properties(
+            [
+                ("CAMMODEL".into(), "SIGMA sd Quattro".into()),
+                ("X3F_MARK_BITS".into(), "2".into()),
+                ("X3F_ADJUSTMENT_EXPOSURE".into(), "0.75".into()),
+                ("X3F_ADJUSTMENT_MONO_EXPOSURE".into(), "-0.5".into()),
+            ]
+            .into(),
+        )
+        .unwrap(),
+    )
     .unwrap();
     assert!(settings.is_monochrome());
     assert_eq!(settings.exposure, -0.5);
@@ -378,15 +405,18 @@ fn fresh_monochrome_marks_select_monochrome_saved_tones() {
 
 #[test]
 fn fresh_capture_defaults_read_the_recorded_mixture() {
-    let fresh = capture_defaults(foveonic::source::MetadataSummary::from_properties(
-        [
-            ("CAMMODEL".into(), "SIGMA sd Quattro".into()),
-            ("X3F_ADJUSTMENT_MONO_MIX_RED".into(), "10813".into()),
-            ("X3F_ADJUSTMENT_MONO_MIX_GREEN".into(), "10813".into()),
-            ("X3F_ADJUSTMENT_MONO_MIX_BLUE".into(), "11142".into()),
-        ]
-        .into(),
-    ))
+    let fresh = capture_defaults(
+        foveonic::source::MetadataSummary::from_properties(
+            [
+                ("CAMMODEL".into(), "SIGMA sd Quattro".into()),
+                ("X3F_ADJUSTMENT_MONO_MIX_RED".into(), "10813".into()),
+                ("X3F_ADJUSTMENT_MONO_MIX_GREEN".into(), "10813".into()),
+                ("X3F_ADJUSTMENT_MONO_MIX_BLUE".into(), "11142".into()),
+            ]
+            .into(),
+        )
+        .unwrap(),
+    )
     .unwrap();
     assert_eq!(
         fresh.monochrome.mix,

@@ -127,7 +127,8 @@ impl Panel {
                 let metadata = runtime.metadata(&paths[0]);
                 let summary = foveonic::source::MetadataSummary::from_properties(
                     metadata.as_ref().unwrap().properties.clone(),
-                );
+                )
+                .unwrap();
                 runtime.begin_panel(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     crate::controls::processing(
@@ -140,7 +141,7 @@ impl Panel {
                         &mut crate::editor::Menus {
                             prevent_color_clipping: true,
                             exposure_auto_compensation: Default::default(),
-                            family: summary.family,
+                            family: Some(summary.family),
                             several_photos: false,
                             library: &Default::default(),
                             state: &mut Default::default(),

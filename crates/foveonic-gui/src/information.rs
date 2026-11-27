@@ -96,8 +96,14 @@ mod tests {
     #[test]
     fn every_readout_supports_drag_selection_and_copy() {
         let properties = foveonic::source::MetadataSummary::from_properties(
-            [("ISO".into(), "100".into())].into_iter().collect(),
-        );
+            [
+                ("ISO".into(), "100".into()),
+                ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
         let region = PixelRegion {
             top_left: [1150, 2094],
             bottom_right: [2292, 3123],
@@ -179,11 +185,13 @@ mod tests {
                 ("FLENGTH", "30"),
                 ("ISO", "100"),
                 ("EXPCOMP", "0"),
+                ("CAMMODEL", "SIGMA DP2 Merrill"),
             ]
             .into_iter()
             .map(|(k, v)| (k.into(), v.into()))
             .collect(),
-        );
+        )
+        .unwrap();
         assert_eq!(
             capture(&properties),
             "1/100  f/2.8  30 mm  ISO 100  +0.0 EV"

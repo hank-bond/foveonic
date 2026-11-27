@@ -126,10 +126,10 @@ impl App {
         policy: ProcessingQuality,
     ) -> Option<Scale> {
         let requested = self.preview_scale_for(path, policy)?;
+        // A photo whose summary cannot be read keeps the requested scale.
         Some(
             self.browser
-                .metadata_summary(path)?
-                .family
+                .family(path)
                 .map_or(requested, |family| camera_scale(requested, family)),
         )
     }
@@ -141,9 +141,15 @@ impl App {
 
     fn scale_for(&self, path: &Path, policy: ProcessingQuality, fit: bool) -> Option<Scale> {
         let looks = self.photo_looks(path);
+        if !self.browser.summary_read(path) {
+            return None;
+        }
         Some(photo_scale(
             policy,
-            self.browser.metadata_summary(path)?.extent,
+            // A photo whose summary cannot be read has no known size.
+            self.browser
+                .metadata_summary(path)
+                .and_then(|summary| summary.extent),
             looks.shown().1?,
             looks.framing,
             self.viewports.photo(path),

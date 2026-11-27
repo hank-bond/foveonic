@@ -77,10 +77,7 @@ pub(crate) fn read_cacheable(
     let identity = crate::source::FileIdentity::read(path)?;
     let (data, read) = read_original(path, || {})?;
     let properties = capture::read(&mut std::io::Cursor::new(&data))?;
-    let family = properties
-        .get("CAMMODEL")
-        .and_then(|m| crate::source::ProcessingFamily::from_camera_model(m))
-        .ok_or("unknown cache source family")?;
+    let family = crate::source::ProcessingFamily::from_properties(&properties)?;
     if !permits(family) {
         return Ok(None);
     }

@@ -101,7 +101,7 @@ fn processing(ui: &mut egui::Ui, settings: &mut Settings, metadata: Option<&Meta
     properties
         .entry("CAMMODEL".into())
         .or_insert_with(|| "SIGMA DP2 Merrill".into());
-    let summary = foveonic::source::MetadataSummary::from_properties(properties);
+    let summary = foveonic::source::MetadataSummary::from_properties(properties).unwrap();
     edited(ui, settings, metadata, |ui, settings| {
         super::processing(
             ui,
@@ -184,7 +184,8 @@ fn directional_band_groups_follow_capture_orientation_and_preserve_saved_values(
                 ("ROTATION".into(), rotation.to_string()),
             ]
             .into(),
-        );
+        )
+        .unwrap();
         let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -3070,10 +3071,11 @@ fn family_metadata_changes_normalize_only_incompatible_settings() {
 fn capture_properties_select_classic_before_a_render_completes() {
     let capture = foveonic::source::MetadataSummary::from_properties(
         [("CAMMODEL".into(), "SIGMA SD14".into())].into(),
-    );
+    )
+    .unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.rendering = Rendering::Monochrome;
-    assert!(!normalize(&mut settings, capture.family));
+    assert!(!normalize(&mut settings, Some(capture.family)));
     assert_eq!(settings.rendering, Rendering::Monochrome);
     for capture in [None, Some(&capture)] {
         let ctx = egui::Context::default();
@@ -3220,9 +3222,10 @@ fn unsupported_tiger_geometry_keeps_inspection_without_photographic_controls() {
                     settings,
                     &mut None,
                     Some(&metadata),
-                    Some(&foveonic::source::MetadataSummary::from_properties(
-                        capture.clone(),
-                    )),
+                    Some(
+                        &foveonic::source::MetadataSummary::from_properties(capture.clone())
+                            .unwrap(),
+                    ),
                     &mut EditingSection::ALL.to_vec(),
                     &mut crate::editor::Menus {
                         prevent_color_clipping: true,
@@ -3266,7 +3269,8 @@ fn ordinary_quattro_controls_arrive_with_capture_before_processing_metadata() {
             let ctx = egui::Context::default();
             let capture = foveonic::source::MetadataSummary::from_properties(
                 [("CAMMODEL".into(), model.into())].into(),
-            );
+            )
+            .unwrap();
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.rendering = rendering;
             let before = settings.clone();
@@ -3374,9 +3378,12 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
                         settings,
                         &mut None,
                         Some(&metadata),
-                        Some(&foveonic::source::MetadataSummary::from_properties(
-                            metadata.properties.clone(),
-                        )),
+                        Some(
+                            &foveonic::source::MetadataSummary::from_properties(
+                                metadata.properties.clone(),
+                            )
+                            .unwrap(),
+                        ),
                         &mut EditingSection::ALL.to_vec(),
                         &mut crate::editor::Menus {
                             prevent_color_clipping: true,
@@ -3436,9 +3443,12 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
                         settings,
                         &mut None,
                         Some(&metadata),
-                        Some(&foveonic::source::MetadataSummary::from_properties(
-                            metadata.properties.clone(),
-                        )),
+                        Some(
+                            &foveonic::source::MetadataSummary::from_properties(
+                                metadata.properties.clone(),
+                            )
+                            .unwrap(),
+                        ),
                         &mut EditingSection::ALL.to_vec(),
                         &mut crate::editor::Menus {
                             prevent_color_clipping: true,
@@ -3519,9 +3529,12 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
                                 settings,
                                 &mut None,
                                 full,
-                                Some(&foveonic::source::MetadataSummary::from_properties(
-                                    capture.clone(),
-                                )),
+                                Some(
+                                    &foveonic::source::MetadataSummary::from_properties(
+                                        capture.clone(),
+                                    )
+                                    .unwrap(),
+                                ),
                                 &mut EditingSection::ALL.to_vec(),
                                 &mut crate::editor::Menus {
                                     prevent_color_clipping: true,

@@ -94,9 +94,15 @@ pub enum ProcessingFamily {
 }
 
 impl ProcessingFamily {
-    /// Identify processing from the lightweight capture properties before RAW decoding.
+    /// Identify processing from a camera model name alone.
     pub fn from_camera_model(model: &str) -> Option<Self> {
         family(Some(model))
+    }
+
+    /// Identify processing from the lightweight capture properties before RAW decoding.
+    pub fn from_properties(properties: &BTreeMap<String, String>) -> Result<Self> {
+        family(properties.get("CAMMODEL").map(String::as_str))
+            .ok_or_else(|| "unsupported camera family".into())
     }
 }
 
@@ -358,7 +364,7 @@ impl Metadata {
     }
 
     pub fn processing_family(&self) -> Result<ProcessingFamily> {
-        family_of(&self.properties).ok_or_else(|| "unsupported camera family".into())
+        ProcessingFamily::from_properties(&self.properties)
     }
 
     /// Camera-ordered illuminants. Classic monochrome is a separate rendering choice.
@@ -479,9 +485,9 @@ impl Metadata {
 /// A photograph's metadata as read without decoding sensor data or calibration.
 /// Browsing and planning read its facts here instead of interpreting property
 /// keys, so another raw format only has to produce this summary.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MetadataSummary {
-    pub family: Option<ProcessingFamily>,
+    pub family: ProcessingFamily,
     /// The size as shown: the recorded size after the file's orientation,
     /// before authored rotation and crop. Rendering produces this size.
     pub extent: Option<[u32; 2]>,
@@ -492,18 +498,15 @@ pub struct MetadataSummary {
 }
 
 impl MetadataSummary {
-    pub fn from_properties(properties: BTreeMap<String, String>) -> Self {
-        Self {
-            family: family_of(&properties),
+    /// Properties of a camera without a processing family have no summary.
+    pub fn from_properties(properties: BTreeMap<String, String>) -> Result<Self> {
+        Ok(Self {
+            family: ProcessingFamily::from_properties(&properties)?,
             extent: oriented_extent(&properties),
             capture: CaptureFacts::from_properties(&properties),
             properties,
-        }
+        })
     }
-}
-
-fn family_of(properties: &BTreeMap<String, String>) -> Option<ProcessingFamily> {
-    family(properties.get("CAMMODEL").map(String::as_str))
 }
 
 fn oriented_extent(properties: &BTreeMap<String, String>) -> Option<[u32; 2]> {
@@ -521,7 +524,7 @@ fn oriented_extent(properties: &BTreeMap<String, String>) -> Option<[u32; 2]> {
 /// Read a photograph's metadata summary without loading sensor samples or CAMF
 /// calibration, so capture details appear while those are still loading.
 pub fn read_metadata_summary(path: impl AsRef<Path>) -> Result<MetadataSummary> {
-    read_capture_properties(path).map(MetadataSummary::from_properties)
+    MetadataSummary::from_properties(read_capture_properties(path)?)
 }
 
 pub(crate) fn read_capture_properties(path: impl AsRef<Path>) -> Result<BTreeMap<String, String>> {
@@ -538,9 +541,7 @@ pub(crate) fn read_capture_properties(path: impl AsRef<Path>) -> Result<BTreeMap
         let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-metadata", path);
         let properties = crate::x3f::capture::read_for_export(&mut file)?;
         file.complete();
-        if family_of(&properties).is_none() {
-            return Err("unsupported camera family".into());
-        }
+        ProcessingFamily::from_properties(&properties)?;
         Ok(properties)
     })
 }

@@ -103,11 +103,9 @@ impl Browser {
             let properties = self
                 .records
                 .get(path)
-                .map(|entry| {
-                    crate::metadata::property_rows(
-                        &entry.summary.capture,
-                        &entry.summary.properties,
-                    )
+                .and_then(|entry| entry.summary.as_ref())
+                .map(|summary| {
+                    crate::metadata::property_rows(&summary.capture, &summary.properties)
                 })
                 .unwrap_or_default();
             for (index, field) in COLUMNS.into_iter().enumerate() {
@@ -314,9 +312,8 @@ impl Browser {
         let properties = self
             .records
             .get(path)
-            .map(|entry| {
-                crate::metadata::property_rows(&entry.summary.capture, &entry.summary.properties)
-            })
+            .and_then(|entry| entry.summary.as_ref())
+            .map(|summary| crate::metadata::property_rows(&summary.capture, &summary.properties))
             .unwrap_or_default();
         let mut left = rect.left() + LIST_LEAD;
         for (field, width) in columns.columns() {
@@ -414,12 +411,15 @@ mod tests {
                 browser.records.insert(
                     path,
                     super::super::query::Entry::new(
-                        foveonic::source::MetadataSummary::from_properties(
-                            std::collections::BTreeMap::from([(
-                                "ISO".into(),
-                                // The widest ISO a capture can record.
-                                u32::MAX.to_string(),
-                            )]),
+                        Some(
+                            foveonic::source::MetadataSummary::from_properties(
+                                std::collections::BTreeMap::from([
+                                    // The widest ISO a capture can record.
+                                    ("ISO".into(), u32::MAX.to_string()),
+                                    ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+                                ]),
+                            )
+                            .unwrap(),
                         ),
                         None,
                         Default::default(),

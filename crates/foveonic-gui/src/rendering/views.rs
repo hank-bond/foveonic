@@ -22,10 +22,7 @@ impl App {
         let offered = if self.output == "final" || selected {
             Vec::new()
         } else {
-            let family = self
-                .browser
-                .metadata_summary(path)
-                .and_then(|summary| summary.family);
+            let family = self.browser.family(path);
             settings
                 .zip(metadata.as_deref())
                 .map(|(settings, metadata)| {

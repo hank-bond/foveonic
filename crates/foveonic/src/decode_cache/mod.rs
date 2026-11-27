@@ -362,8 +362,7 @@ impl Cache {
     /// A photograph's metadata summary, from verified cached header metadata
     /// when present, so selection and editing defaults do not seek through the card again.
     pub fn metadata_summary(&self, path: &Path) -> Result<crate::source::MetadataSummary> {
-        self.capture_properties(path)
-            .map(crate::source::MetadataSummary::from_properties)
+        crate::source::MetadataSummary::from_properties(self.capture_properties(path)?)
     }
 
     pub(crate) fn capture_properties(&self, path: &Path) -> Result<BTreeMap<String, String>> {
@@ -759,11 +758,10 @@ fn load(
                 .u64("chunk_bytes", crate::priority::IO_CHUNK_BYTES as u64);
         });
         let compact = matches!(header.sample_encoding, samples::Encoding::Unsigned16)
-            && header
-                .properties
-                .get("CAMMODEL")
-                .and_then(|name| ProcessingFamily::from_camera_model(name))
-                == Some(ProcessingFamily::Merrill);
+            && matches!(
+                ProcessingFamily::from_properties(&header.properties),
+                Ok(ProcessingFamily::Merrill)
+            );
         let (mut pixels, mut camf) = {
             let _scope = scope(Category::Cache, "cache.decoded.payload.allocate");
             let len = usize::try_from(header.samples)?;
@@ -924,11 +922,7 @@ fn read_header(file: &mut File, identity: &Identity, settings: &Settings) -> Res
     {
         return Err("obsolete decoded cache entry".into());
     }
-    let family = header
-        .properties
-        .get("CAMMODEL")
-        .and_then(|m| ProcessingFamily::from_camera_model(m))
-        .ok_or("unknown cached source family")?;
+    let family = ProcessingFamily::from_properties(&header.properties)?;
     if !settings.permits(family) {
         return Err(Box::new(PolicyMiss("source family cache disabled")));
     }

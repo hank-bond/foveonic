@@ -173,8 +173,7 @@ impl App {
                             let family = self
                                 .selected
                                 .as_deref()
-                                .and_then(|path| self.browser.metadata_summary(path))
-                                .and_then(|summary| summary.family);
+                                .and_then(|path| self.browser.family(path));
                             let metadata = self.selected_metadata();
                             inspect::normalize(
                                 &settings,

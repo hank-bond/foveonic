@@ -82,10 +82,12 @@ Agreed shape (owner, 2026-11-26):
 
 Slices:
 
-- [ ] **1. One carrier (implemented, uncommitted, awaiting owner review).** A summary always has a family, and properties from an unsupported camera produce no summary. The decode cache and the reader ask one function for the family. The browser lists a photo whose summary cannot be read without a summary. Unit tests, Clippy and the format check pass. The native workspace, browser and multi-photo suites passed before the change moved onto `main`, and have not been rerun since. The case of a summary that cannot be read is covered by unit tests only.
+- [x] **1. One carrier.** A summary always has a family, and properties from an unsupported camera produce no summary. Every lookup asks one function for the family, which fails with one message. The browser lists a photo whose summary cannot be read without a summary, and answers a photo's family through one accessor. Unit tests, Clippy and the native workspace, browser and multi-photo suites pass on `release/0.10.0`. The case of a summary that cannot be read is covered by unit tests only.
   - Render requests still read the family from full metadata, which uses the same rule. That route goes when full metadata contains the summary, with the capture record.
   - The browser answers "has a summary" and "has the read finished" through two accessors, which two callers combine. Give it one three-way answer with [one readiness state per photo](./coherence-cleanup.md).
   - A cached selection without a camera family is now an error for idle preparation. The cache already rejects such records, so only a test fixture reached the old neutral result.
+  - Multi-edit keeps each photo's family as a copy, set when its settings load. Fitting a recipe to the family and scoped recipe actions read the copy, and the editor menu reads it through multi-edit's own accessor. Remove the copy in slice 3, which reworks fitting a recipe to its family.
+  - A photo's settings before any edit now take one route, through the default recipe, which fits them to the family. The removed direct route gave the same result on the 28 working examples and 440,000 generated capture properties in plausible ranges. It differed only for a Quattro exposure recorded beyond ±2 EV, which it kept and the Quattro graph builder then rejects. Such a file now opens at the limit.
   - Substituted families go with the question they answer, in slices 3 and 4. The cache worker's per-file table goes in slice 5.
 - [ ] **2. The family trait and graph building.** Move the seven family matches in `recipes/mod.rs` first and nothing else.
 - [ ] **3. Controls, defaults and ranges.**
