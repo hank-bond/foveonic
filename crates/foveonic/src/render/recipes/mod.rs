@@ -179,6 +179,8 @@ pub(super) struct BuiltRecipe {
     pub(super) rgb_extent: [u32; 2],
     /// Valid image bounds on that RGB grid, independent of sensor/output framing.
     pub(super) rgb_bounds: [u32; 4],
+    /// Cells of that grid covering the sensor, when the grid pads it with a filter halo.
+    pub(super) sensor_cells: Option<[u32; 4]>,
 }
 
 fn camera_view(params: calibration::EncodeParams) -> crate::image::View {

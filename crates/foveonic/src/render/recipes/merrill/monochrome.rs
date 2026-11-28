@@ -16,7 +16,11 @@ use std::sync::Arc;
 /// Scalar despeckle and sharpening read six pixels at a tile edge. Texture
 /// restoration adds four binomial levels and their interpolated neighbors.
 pub(super) fn support(settings: &Settings) -> u32 {
-    if settings.is_monochrome() {
+    let rendering = settings
+        .parameters
+        .context_rendering
+        .unwrap_or(settings.rendering);
+    if rendering == crate::render::Rendering::Monochrome {
         2 + if settings.monochrome.detail().is_some() {
             68
         } else {
@@ -207,6 +211,7 @@ pub(super) fn build(
         },
         |grid| grid.grid.native_mapping(),
     );
+    recipe.sensor_cells = grid.map(|grid| grid.grid.sensor_cells());
     if let Some(region) = region {
         recipe.rgb_bounds = region.rgb_bounds;
     }

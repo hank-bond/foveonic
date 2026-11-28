@@ -12,7 +12,7 @@ The first implementation routed the Adaptive Tone guides and the Dehaze overview
 
 On the second Mac, 144 render cases against `main` produced identical pixels, so no reuse applied. Fifteen cases were 3–20% slower, none faster, because the check builds an extra camera graph per branch on every render. Graph construction is far from free, particularly for Quattro.
 
-Revisit after [shared linear edits run after the camera family](./coherence-cleanup.md) and camera stages stop reading finishing settings. The check could then compare the camera part of the settings instead of rebuilding graphs.
+Revisit after [shared linear edits run after the camera family](./coherence-cleanup.md) and camera stages stop reading finishing settings. The check could then compare the camera part of the settings instead of rebuilding graphs. For whole-photo consumers, the engine-served [whole-photo companion](./whole-photo-companion.md#handoff-to-0100) covers the same need.
 
 ## Goal
 

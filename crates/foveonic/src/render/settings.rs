@@ -159,6 +159,10 @@ pub struct RenderParameters {
     pub processing_quality: super::ProcessingQuality,
     /// Oriented native-pixel rectangle for regional preview processing.
     pub preview_region: Option<[u32; 4]>,
+    /// Rendering whose filter context a regional render reserves, when it must
+    /// share framing with a render of another rendering. None means its own.
+    /// Only Merrill patches reserve context that depends on the rendering.
+    pub context_rendering: Option<Rendering>,
     /// Selected-range color preview.
     pub color_range_preview: Option<usize>,
     /// Shared estimator tuning from the application's settings.
@@ -181,6 +185,7 @@ impl RenderParameters {
             working_scale: Scale::NATIVE,
             processing_quality: super::ProcessingQuality::Quality,
             preview_region: None,
+            context_rendering: None,
             color_range_preview: None,
             dehaze_estimate: false,
             ..self.clone()

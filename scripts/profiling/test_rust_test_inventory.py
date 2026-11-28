@@ -10,7 +10,7 @@ import unittest
 
 from file_hash import digest
 from rust_test_inventory import (MANIFEST, command_plan, compiler_artifacts, discover,
-                                 ignored_names, input_hashes, reconcile,
+                                 ignored_names, input_hashes, library_path, reconcile,
                                  validate_inventory, verify_inputs)
 
 
@@ -119,9 +119,16 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(first['argv'], ['/owned/core-tests', 'source::decode', 'render::exact', '--ignored', '--exact', '--test-threads=1'])
         self.assertEqual(first['environment'], {'SOURCE': '/owned/all/a.x3f', 'FIXTURES': '/owned/merrill'})
         self.assertEqual(first['unset_environment'], ['FOVEONIC_DUMP', 'OPTIONAL_OUTPUT', 'PRIVATE_REFERENCE'])
+        self.assertEqual(first['library_path'], ['/owned'])
         self.assertTrue(all(c['serial_per_adapter'] for c in plan['commands']))
         self.assertEqual([c['tests'] for c in plan['commands'][1:]], [['sdk::one'], ['sdk::two']])
         self.assertEqual(plan['excluded'][0]['requirements'], 'STUDY_INPUT')
+
+    def test_library_path_matches_cargo_for_both_executable_layouts(self):
+        profile = Path('/target/release')
+        expected = [str(profile / 'deps'), str(profile)]
+        self.assertEqual(library_path(profile / 'build/core/hash/out/core-hash.exe'), expected)
+        self.assertEqual(library_path(profile / 'deps/core-hash.exe'), expected)
 
     def test_literal_variants_replace_inherited_controls_after_environment_removal(self):
         document = manifest()
@@ -225,13 +232,13 @@ class InventoryTests(unittest.TestCase):
 
     def test_maintained_inventory_keeps_release_selection_and_corrected_variants(self):
         document = json.loads(MANIFEST.read_text()); validate_inventory(document)
-        self.assertEqual(sum(len(g['tests']) for g in document['groups']), 515)
-        self.assertEqual(len(document['excluded']), 151)
-        self.assertEqual(len(document['input_sets']['standard']), 27)
+        self.assertEqual(sum(len(g['tests']) for g in document['groups']), 514)
+        self.assertEqual(len(document['excluded']), 152)
+        self.assertEqual(len(document['input_sets']['standard']), 23)
         groups = {name: g for g in document['groups'] for name in g['tests']}
         self.assertEqual(groups['source::tests::decode_original_merrill_files']['environment'], 'merrill_high_only')
         for suffix in ['classic_calibration_inspection_defers_color_selection', 'calibration_preparation_defers_color_metadata']:
-            self.assertEqual(next(g for n, g in groups.items() if n.endswith('::' + suffix))['environment'], 'classic_dp2')
+            self.assertEqual(next(g for n, g in groups.items() if n.endswith('::' + suffix))['environment'], 'classic_dp')
         self.assertEqual(sum(len(g['tests']) for g in document['groups'] if g['resource'] == 'gpu_sdk'), 5)
 
 if __name__ == '__main__':

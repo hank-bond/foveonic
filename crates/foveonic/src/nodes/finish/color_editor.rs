@@ -100,7 +100,7 @@ mod tests;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
-    /// Native dimensions, filter radius and pass axis.
+    /// Native dimensions, filter radius and reserved.
     shape: [u32; 4],
     /// Guide code white, chromatic-map flag, main RGB code white and reserved.
     values: [f32; 4],
@@ -160,6 +160,15 @@ impl Params {
     pub fn key(self) -> Key {
         Key::pod(&self)
     }
+    /// Per-pixel smoothing input: gain and guide log brightness, plus Hue and
+    /// Saturation when the edit is chromatic.
+    fn adjustment_bytes(self) -> u64 {
+        if self.values[1] != 0. {
+            16
+        } else {
+            8
+        }
+    }
 }
 
 pub(super) fn guide_matrix(space: ColorSpace) -> [[f32; 4]; 3] {
@@ -197,14 +206,7 @@ fn pass(
     let pixels = u64::from(extent[0]) * u64::from(extent[1]);
     let mut output = gpu.storage(
         kernel.label(),
-        pixels
-            * if rgb {
-                12
-            } else if params.values[1] != 0. {
-                16
-            } else {
-                4
-            },
+        pixels * if rgb { 12 } else { params.adjustment_bytes() },
     )?;
     let uniform = gpu.uniform(&params);
     let mut bindings = vec![
@@ -242,24 +244,25 @@ pub(crate) fn apply(
     if input.size() != bytes || guide.size() != bytes {
         return Err("Color Editor needs matching image and clean color guide".into());
     }
-    let mut gain = pass(gpu, Kernel::ColorEditorMap, guide, None, p, false, profile)?;
-    for axis in 0..2 {
-        p.shape[3] = axis;
-        gain = pass(
-            gpu,
-            Kernel::ColorEditorFilter,
-            &gain,
-            Some(guide),
-            p,
-            false,
-            profile,
-        )?;
-    }
+    let map = pass(gpu, Kernel::ColorEditorMap, guide, None, p, false, profile)?;
+    // The shader's shared smoothing reads both inputs, so binding 3 must exist.
+    // The map is read-only in both slots.
+    let horizontal = pass(
+        gpu,
+        Kernel::ColorEditorFilter,
+        &map,
+        Some(&map),
+        p,
+        false,
+        profile,
+    )?;
+    drop(map);
+    // The apply pass smooths vertically for each pixel it writes.
     pass(
         gpu,
         Kernel::ColorEditorApply,
         input,
-        Some(&gain),
+        Some(&horizontal),
         p,
         true,
         profile,

@@ -61,7 +61,9 @@ fn mean_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
     let phase = guide.sampling.w;
     var sum = vec2<f32>(0.0);
     var smaller = 0.0;
-    for (var d = -radius; d <= radius; d++) {
+    // The residual phase keeps only the smaller mean, so it reads only that reach.
+    let reach = select(radius, half_radius, phase == 1u);
+    for (var d = -reach; d <= reach; d++) {
         let value = at(vec2<i32>(id.xy) + vec2<i32>(d, 0));
         if phase != 1u { sum += value.xy; }
         if abs(d) <= half_radius {

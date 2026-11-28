@@ -26,11 +26,9 @@ pub(super) struct Prepared {
     pub rgb_bounds: [u32; 4],
 }
 impl Prepared {
-    pub fn new(encode: EncodeParams, output: [u32; 4]) -> Result<Self> {
-        Self::with_finish_support(encode, output, FINISH_SUPPORT, 1)
-    }
-
-    pub(super) fn with_finish_support(
+    /// Keep `support` native pixels of filter context around the request,
+    /// aligned outward to `alignment`.
+    pub(super) fn new(
         mut encode: EncodeParams,
         output: [u32; 4],
         support: u32,

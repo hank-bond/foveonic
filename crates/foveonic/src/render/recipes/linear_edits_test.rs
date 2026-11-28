@@ -85,6 +85,10 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
     }
 }
 
+/// Largest haze color difference, in linear sRGB, between a pooled analysis
+/// and the camera's build of the same grid.
+const SPEED_HAZE_DIFFERENCE: f32 = 0.01;
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction() {
@@ -159,10 +163,13 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             };
             assert!(values[3] > 0., "fixture needs an Auto estimate");
             let analysis_scale = policy.guide_scale(quality);
-            if let Some(expected) = whole_frame_analysis.get(&analysis_scale) {
+            // A whole render pools its own image to a coarser analysis grid,
+            // where a patch builds that grid from the camera.
+            let pooled = region.is_none() && analysis_scale != quality;
+            if let Some(expected) = whole_frame_analysis.get(&(analysis_scale, pooled)) {
                 assert_eq!(&values, expected, "{policy:?} {quality:?} {region:?}");
             } else {
-                whole_frame_analysis.insert(analysis_scale, values);
+                whole_frame_analysis.insert((analysis_scale, pooled), values);
             }
             let extent = image.view().extent;
             if quality.is_reduced() {
@@ -179,6 +186,18 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             if quality == Scale::new(2).unwrap() {
                 fast_pixels = Some(bytes);
             }
+        }
+        let pooled_scale = policy.guide_scale(Scale::NATIVE);
+        if let Some(pooled) = whole_frame_analysis.get(&(pooled_scale, true)) {
+            let camera = &whole_frame_analysis[&(pooled_scale, false)];
+            for (pooled, camera) in pooled[..3].iter().zip(&camera[..3]) {
+                assert!(
+                    (pooled - camera).abs() < SPEED_HAZE_DIFFERENCE,
+                    "{policy:?}"
+                );
+            }
+        } else {
+            assert_eq!(policy, crate::render::ProcessingQuality::Quality);
         }
         let mut session = NativePhoto::new(source.clone());
         settings.parameters.working_scale = Scale::new(2).unwrap();
@@ -1318,13 +1337,17 @@ fn adaptive_analysis_policy_caps_profile_targets_at_the_working_grid() {
     }
 }
 
+/// Largest accepted change in a fitted Speed amount, each from 0 to 1,
+/// between renders that pool their analysis image from different grids.
+const SPEED_FIT_DIFFERENCE: f32 = 0.1;
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a supported X3F"]
 fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid() {
     use crate::{
         graph::Operation,
         interactive::Execution,
-        nodes::finish::adaptive_tone::{apply_with_analysis, Samples},
+        nodes::finish::adaptive_tone::{apply_response, fit_scene, Samples},
         render::BaseResponse,
     };
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
@@ -1366,17 +1389,23 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         &mut execution,
                     )
                     .unwrap();
-                    let (params, analysis_params, curve) = built
+                    let (params, curve) = built
                         .graph
                         .nodes
                         .iter()
                         .find_map(|n| match &n.operation {
-                            Operation::AdaptiveTone {
-                                params,
-                                analysis,
-                                curve,
-                                ..
-                            } => Some((*params, *analysis, curve.clone())),
+                            Operation::AdaptiveTone { params, curve, .. } => {
+                                Some((*params, curve.clone()))
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    let analysis_params = built
+                        .graph
+                        .nodes
+                        .iter()
+                        .find_map(|n| match &n.operation {
+                            Operation::AdaptiveToneFit { analysis, .. } => Some(*analysis),
                             _ => None,
                         })
                         .unwrap();
@@ -1432,9 +1461,18 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         expected_scale
                     );
                     assert_eq!(input.settings.parameters.working_scale, quality);
+                    // A main image on the fit's own grid serves the fit directly,
+                    // less any filter halo a reduced camera grid pads it with.
                     if quality == expected_scale && region.is_none() {
-                        assert_eq!(analysis_rgb.description.extent, input.description.extent);
-                        assert_eq!(analysis_rgb.buffer.identity(), input.buffer.identity());
+                        let [width, height] = analysis_rgb.description.extent;
+                        let [main_width, main_height] = input.description.extent;
+                        if [width, height] == [main_width, main_height] {
+                            assert_eq!(analysis_rgb.buffer.identity(), input.buffer.identity());
+                        } else {
+                            assert!(
+                                quality.is_reduced() && width < main_width && height < main_height
+                            );
+                        }
                     }
                     let gpu = engine.test_gpu();
                     let bytes = gpu.readback(&analysis_rgb.buffer).unwrap();
@@ -1456,53 +1494,76 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                     };
                     let mask_cells = pack(mask);
                     let analysis_cells = pack(analysis_mask);
-                    let replay = apply_with_analysis(
+                    let fitted = fit_scene(
                         gpu,
-                        Samples {
-                            rgb: &input.buffer,
-                            mask: &mask_cells,
-                        },
                         Samples {
                             rgb: &analysis_rgb.buffer,
                             mask: &analysis_cells,
                         },
                         &curve,
-                        params,
                         analysis_params,
                         &mut Profile::default(),
                     )
                     .unwrap();
+                    let replay = apply_response(
+                        gpu,
+                        Samples {
+                            rgb: &input.buffer,
+                            mask: &mask_cells,
+                        },
+                        &fitted,
+                        &curve,
+                        params,
+                        &mut Profile::default(),
+                    )
+                    .unwrap();
                     assert!(
-                        gpu.readback(&replay.rgb).unwrap() == gpu.readback(&actual.buffer).unwrap(),
+                        gpu.readback(&replay).unwrap() == gpu.readback(&actual.buffer).unwrap(),
                         "inspection replay changed RGB output"
                     );
-                    let fit = gpu.readback(&replay.amounts).unwrap();
+                    let fit = gpu.readback(&fitted).unwrap();
                     let sample = (bytes, guide, analysis_params.key(), fit);
-                    if let Some((rgb, mask, key, fit)) = expected.get(&expected_scale) {
-                        assert_eq!(
-                            &sample.0, rgb,
+                    assert!(bytemuck::cast_slice::<u8, f32>(
+                        &gpu.readback(&actual.buffer).unwrap()
+                    )
+                    .iter()
+                    .all(|v| v.is_finite()));
+                    let Some((rgb, mask, key, fit)) = expected.get(&expected_scale) else {
+                        expected.insert(expected_scale, sample);
+                        continue;
+                    };
+                    if policy == crate::render::ProcessingQuality::Quality {
+                        assert!(
+                            &sample.0 == rgb,
                             "analysis RGB changed at {quality:?} {region:?}"
                         );
-                        assert_eq!(
-                            &sample.1, mask,
+                        assert!(
+                            &sample.1 == mask,
                             "analysis guide changed at {quality:?} {region:?}"
                         );
                         assert!(
                             sample.2 == *key,
                             "analysis parameters changed at {quality:?} {region:?}"
                         );
-                        assert_eq!(
-                            &sample.3, fit,
+                        assert!(
+                            &sample.3 == fit,
                             "fitted amounts changed at {quality:?} {region:?}"
                         );
                     } else {
-                        expected.insert(expected_scale, sample);
+                        // Speed pools the analysis image from each render's own
+                        // grid, so the fits are close but not the same numbers.
+                        let amounts = |fit: &[u8]| -> [f32; 3] {
+                            bytemuck::cast_slice::<u8, f32>(fit)[..3]
+                                .try_into()
+                                .unwrap()
+                        };
+                        for (actual, first) in amounts(&sample.3).into_iter().zip(amounts(fit)) {
+                            assert!(
+                                (actual - first).abs() < SPEED_FIT_DIFFERENCE,
+                                "fitted amount moved from {first} to {actual} at {quality:?} {region:?}"
+                            );
+                        }
                     }
-                    assert!(bytemuck::cast_slice::<u8, f32>(
-                        &gpu.readback(&actual.buffer).unwrap()
-                    )
-                    .iter()
-                    .all(|v| v.is_finite()));
                 }
             }
         }
@@ -1514,7 +1575,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
 fn original_reference_saturation_policy_changes_all_families_and_invalidates_cached_output() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
-    for name in ["sunlit-red-flower.x3f", "sd15.x3f", "dp3-quattro.x3f"] {
+    for name in ["sunlit-red-flower.x3f", "sd15.x3f", "dp2-quattro.x3f"] {
         let source = Arc::new(Source::open(root.join(name)).unwrap());
         let family = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = family
@@ -1604,6 +1665,26 @@ fn application_guide_mapping_preserves_sensor_phase_and_quarter_turns() {
 }
 
 #[test]
+fn pooled_frame_keeps_whole_cells_and_centers_them_between_native_pixels() {
+    use super::{guide_mapping, pooled_frame};
+    // An odd frame: the left cell starts inside the border and the last column is partial.
+    let (bounds, to_native) = pooled_frame([5, 8, 31, 23], [[1., 0., 0.], [0., 1., 0.]], 4);
+    assert_eq!(bounds, [2, 2, 7, 5]);
+    assert_eq!(to_native, [[4., 0., 1.5], [0., 4., 1.5]]);
+    // The mapping holds through an offset and a quarter turn.
+    for main in [
+        [[1., 0., 928.], [0., 1., 112.]],
+        [[0., 2., 64.], [-2., 0., 1023.]],
+    ] {
+        let (_, pooled) = pooled_frame([0, 0, 64, 64], main, 8);
+        assert_eq!(
+            guide_mapping(main, pooled).unwrap(),
+            [[0.125, 0., -0.4375, 0.], [0., 0.125, -0.4375, 0.]]
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires GPU, FOVEONIC_FINISH_SOURCE and optional FOVEONIC_FINISH_SETTINGS snapshot"]
 fn original_dynamic_range_guide_reuses_across_moving_sections() {
     let source =
@@ -1679,9 +1760,13 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
                     .host
                     .iter()
                     .any(|timing| timing.stage == "submit tonal brightness mask");
+                // A Speed whole render pools its guide from its own pixels,
+                // which a patch cannot reuse.
+                let shares_whole =
+                    whole_first && policy == crate::render::ProcessingQuality::Quality;
                 assert_eq!(
                     built_guide,
-                    step == 0 && !whole_first,
+                    step == 0 && !shares_whole,
                     "Dynamic Range must build its guide once, then reuse it while moving: {:?}",
                     profile.host
                 );

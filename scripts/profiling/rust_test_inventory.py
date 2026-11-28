@@ -206,6 +206,19 @@ def verify_inputs(document, hashes, directories):
     return receipts
 
 
+def library_path(executable):
+    """Directories Cargo adds to the library search path when it runs a test itself.
+
+    Windows finds the staged DirectX shader compiler DLLs only through this path,
+    because Cargo builds test executables under build/*/out, away from them.
+    """
+    path = Path(executable)
+    for parent in path.parents:
+        if parent.name in ('build', 'deps'):
+            return [str(parent.parent / 'deps'), str(parent.parent)]
+    return [str(path.parent)]
+
+
 def command_plan(document, discovered, fixtures, environ=None):
     """Print ordinary serial libtest groups; this module never executes these commands."""
     matched = reconcile(document, discovered)
@@ -233,7 +246,8 @@ def command_plan(document, discovered, fixtures, environ=None):
                              'binary_sha256': artifact['binary_sha256'], 'tests': names,
                              'argv': arguments,
                              'unset_environment': unset, 'environment': environment,
-                             'environment_order': 'unset first, then apply environment; preserve other host settings and pinned runtime DLL paths'})
+                             'library_path': library_path(artifact['executable']),
+                             'environment_order': 'unset first, then apply environment, then prepend library_path to PATH; preserve other host settings'})
     return {'schema_version': 1, 'classification_complete': True, 'test_execution_performed': False,
             'scope': document['scope'], 'fixture_policy': document['fixture_policy'],
             'counts': {'required': sum(len(g['tests']) for g in document['groups']),

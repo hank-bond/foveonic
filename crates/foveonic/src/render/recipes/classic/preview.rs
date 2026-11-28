@@ -92,6 +92,7 @@ impl Grid {
         ];
         recipe.rgb_extent = output;
         recipe.rgb_bounds = recipe.params.crop;
+        recipe.sensor_cells = None;
         recipe
             .graph
             .set_view(recipe.final_id, super::super::camera_view(recipe.params));

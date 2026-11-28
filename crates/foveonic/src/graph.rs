@@ -42,6 +42,8 @@ pub enum DataType {
     ShadowColorGuide,
     /// Estimated haze color and calibrated lower/upper response levels.
     DehazeAnalysis,
+    /// Selected, shadow-reference and initial global base responses for one scene.
+    AdaptiveToneFit,
     CalibratedLayers,
     /// Linear codes awaiting the reconstruction finalizer's required gain.
     NormalizedCodeRgb,
@@ -92,6 +94,7 @@ impl DataType {
             | Self::RowTable
             | Self::ShadowColorGuide
             | Self::DehazeAnalysis
+            | Self::AdaptiveToneFit
             | Self::FilteredTiles
             | Self::ConditionedTiles
             | Self::BandEstimates

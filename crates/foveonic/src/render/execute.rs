@@ -2306,33 +2306,43 @@ impl Traversal {
                         profile,
                     )?)
                 }
-                Operation::AdaptiveTone {
-                    window,
-                    params,
-                    analysis,
-                    curve,
-                    ..
+                Operation::AdaptiveToneFit {
+                    analysis, curve, ..
                 } => {
-                    use crate::nodes::finish::adaptive_tone::{apply_with_analysis, Samples};
-                    let result = apply_with_analysis(
+                    use crate::nodes::finish::adaptive_tone::{fit_scene, Samples};
+                    Some(fit_scene(
                         gpu,
                         Samples {
                             rgb: &input(0).buffer,
                             mask: &input(1).buffer,
                         },
+                        curve,
+                        *analysis,
+                        profile,
+                    )?)
+                }
+                Operation::AdaptiveTone {
+                    window,
+                    params,
+                    curve,
+                    ..
+                } => {
+                    use crate::nodes::finish::adaptive_tone::{apply_response, Samples};
+                    let result = apply_response(
+                        gpu,
                         Samples {
-                            rgb: &input(2).buffer,
-                            mask: &input(3).buffer,
+                            rgb: &input(0).buffer,
+                            mask: &input(1).buffer,
                         },
+                        &input(2).buffer,
                         curve,
                         *params,
-                        *analysis,
                         profile,
                     )?;
                     Some(if let Some(prepared) = window.crop(inherited)? {
-                        crate::nodes::finish::image_region::apply(gpu, &result.rgb, &prepared)?
+                        crate::nodes::finish::image_region::apply(gpu, &result, &prepared)?
                     } else {
-                        result.rgb
+                        result
                     })
                 }
                 Operation::TonalRanges {

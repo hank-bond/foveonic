@@ -141,6 +141,12 @@ impl WorkingGrid {
         ]
     }
 
+    /// Cells covering the sensor, without the halo or alignment padding.
+    pub fn sensor_cells(self) -> [u32; 4] {
+        let [x, y] = self.origin;
+        [x, y, x + self.logical[0], y + self.logical[1]]
+    }
+
     /// Padding repeats a covered edge cell, including its eligibility for
     /// filtering. Photographic framing still uses the unexpanded bounds above.
     pub fn filter_bounds(self, native: [u32; 4]) -> [u32; 4] {
@@ -207,5 +213,17 @@ mod tests {
             .unwrap();
         assert_eq!(native.origin, [0, 0]);
         assert_eq!(native.extent, [257, 193]);
+    }
+
+    #[test]
+    fn sensor_cells_skip_the_halo_and_keep_a_partial_edge_cell() {
+        // 2652 / 8 leaves a last cell covering four sensor columns.
+        let grid = WorkingGrid::new([2652, 1768], Scale::new(8).unwrap(), 8)
+            .unwrap()
+            .with_halo(16)
+            .unwrap();
+        assert_eq!(grid.sensor_cells(), [16, 16, 16 + 332, 16 + 221]);
+        let native = WorkingGrid::new([2652, 1768], Scale::NATIVE, 8).unwrap();
+        assert_eq!(native.sensor_cells(), [0, 0, 2652, 1768]);
     }
 }

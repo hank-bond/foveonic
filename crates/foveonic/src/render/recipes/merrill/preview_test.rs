@@ -32,6 +32,7 @@ fn framing(grid: &Grid) -> EncodeParams {
         rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
         rgb_extent: grid.grid.extent,
         rgb_bounds: grid.encode.crop,
+        sensor_cells: None,
     };
     grid.frame(&mut recipe, ColorSpace::Srgb).unwrap();
     let Operation::ResampleRgb { params, .. } = &recipe.graph.nodes.last().unwrap().operation
@@ -535,8 +536,13 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
         (180, [4416, 2700, 4716, 3000]),
         (270, [4316, 164, 4616, 464]),
     ] {
-        let region =
-            super::super::region::Prepared::new(encoding(rotation), [100, 200, 400, 500]).unwrap();
+        let region = super::super::region::Prepared::new(
+            encoding(rotation),
+            [100, 200, 400, 500],
+            super::super::region::FINISH_SUPPORT,
+            1,
+        )
+        .unwrap();
         assert_eq!(
             region.physical,
             [
@@ -551,9 +557,27 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
         assert_eq!(region.encode.output[..2], [300, 300]);
         assert_eq!(region.encode.source[2], rotation);
     }
-    assert!(super::super::region::Prepared::new(encoding(0), [0, 0, 0, 10]).is_err());
-    assert!(super::super::region::Prepared::new(encoding(0), [0, 0, 99999, 10]).is_err());
-    let edge = super::super::region::Prepared::new(encoding(0), [0, 0, 100, 100]).unwrap();
+    assert!(super::super::region::Prepared::new(
+        encoding(0),
+        [0, 0, 0, 10],
+        super::super::region::FINISH_SUPPORT,
+        1
+    )
+    .is_err());
+    assert!(super::super::region::Prepared::new(
+        encoding(0),
+        [0, 0, 99999, 10],
+        super::super::region::FINISH_SUPPORT,
+        1
+    )
+    .is_err());
+    let edge = super::super::region::Prepared::new(
+        encoding(0),
+        [0, 0, 100, 100],
+        super::super::region::FINISH_SUPPORT,
+        1,
+    )
+    .unwrap();
     assert_eq!(edge.encode.crop, [4, 4, 104, 104]);
     assert_eq!(edge.rgb_bounds, [4, 4, 108, 108]);
 }
@@ -649,6 +673,8 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                     )
                     .unwrap(),
                     rect,
+                    super::super::region::FINISH_SUPPORT,
+                    1,
                 )
                 .unwrap();
                 let mut profile = Profile::new(Mode::Wall);
@@ -839,6 +865,8 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
                 )
                 .unwrap(),
                 settings.parameters.preview_region.unwrap(),
+                super::super::region::FINISH_SUPPORT,
+                1,
             )
             .unwrap();
             let bytes = engine.readback_image(&region).unwrap();

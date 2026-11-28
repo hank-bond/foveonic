@@ -688,7 +688,7 @@ fn multiscale_regional_views_match_whole_frame() {
             ColorSpace::from_metadata(&source.metadata).unwrap(),
         )
         .unwrap();
-        let geometry = super::region::Prepared::with_finish_support(
+        let geometry = super::region::Prepared::new(
             encode,
             rect,
             super::super::linear_edits::support(&settings) + super::region::FINISH_SUPPORT,
@@ -762,7 +762,7 @@ fn monochrome_regional_views_match_whole_frame() {
                     ColorSpace::from_metadata(&source.metadata).unwrap(),
                 )
                 .unwrap();
-                let geometry = super::region::Prepared::with_finish_support(
+                let geometry = super::region::Prepared::new(
                     encode,
                     rect,
                     super::super::linear_edits::support(&settings)
