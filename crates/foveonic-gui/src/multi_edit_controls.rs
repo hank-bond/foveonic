@@ -372,10 +372,56 @@ pub fn choice_clicked(ctx: &egui::Context) {
         });
     }
 }
+/// A recipe with every optional group present, as JSON, so any path a
+/// control may use resolves in it.
+static EVERY_FIELD: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let mut recipe = Settings {
+        reconstruction: Some(Default::default()),
+        highlight_amount: Some(0.),
+        highlight_threshold_ev: Some(0.),
+        color_dq_gain: Some(0.),
+        sharpen_amount: Some(0.),
+        monochrome_smoothness: Some(0.),
+        ..Default::default()
+    };
+    recipe.dehaze.shadow = Some([0.; 3]);
+    let ranges = &mut recipe.photographic.color_editor.advanced;
+    ranges.count = 1;
+    // An empty name is not saved, so name the entry to keep its path.
+    ranges.ranges[0].name.push_str("named");
+    serde_json::to_value(recipe).expect("a recipe serializes")
+});
+
+/// Panic on a path that names no recipe field. Such a control would draw
+/// disabled and drop its edits without a sign, so it must fail in tests
+/// and smoke runs instead. A list index stands for any entry.
+fn check_path(pointer: &str) {
+    static SMOKE_RUN: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").is_some());
+    if !(cfg!(any(debug_assertions, test)) || *SMOKE_RUN) || pointer.is_empty() {
+        return;
+    }
+    let any_entry: Vec<_> = pointer
+        .split('/')
+        .map(|part| {
+            if part.parse::<usize>().is_ok() {
+                "0"
+            } else {
+                part
+            }
+        })
+        .collect();
+    assert!(
+        EVERY_FIELD.pointer(&any_entry.join("/")).is_some(),
+        "{pointer} names no recipe field"
+    );
+}
+
 fn push(ctx: &egui::Context, edit: Edit) {
     if !active(ctx) {
         return;
     }
+    check_path(edit.pointer());
     ctx.data_mut(|d| {
         let mut s = d.get_temp::<State>(id()).unwrap();
         s.edits.push(edit);
@@ -399,6 +445,7 @@ pub fn mapped_field<R>(
         return contents(ui);
     }
     let pointer = pointer.into();
+    check_path(&pointer);
     let enabled = available(ui.ctx(), &pointer);
     let previous = property(ui.ctx());
     if active(ui.ctx()) {
@@ -723,6 +770,32 @@ fn selection_slider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_of_optional_groups_and_any_list_entry_name_recipe_fields() {
+        for path in [
+            "/exposure",
+            "/reconstruction/chroma",
+            "/dehaze/shadow",
+            "/highlight_amount",
+            "/photographic/color_editor/advanced/0/name",
+            "/photographic/color_editor/advanced/7/name",
+        ] {
+            check_path(path);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "/exposur names no recipe field")]
+    fn a_misspelt_path_fails_instead_of_disabling_its_control() {
+        check_path("/exposur");
+    }
+
+    #[test]
+    #[should_panic(expected = "names no recipe field")]
+    fn a_path_into_a_group_that_was_renamed_fails() {
+        check_path("/photographic/no_such_control");
+    }
 
     #[test]
     fn every_named_field_sets_its_recipe_value() {
