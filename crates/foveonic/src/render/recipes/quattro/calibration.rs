@@ -14,6 +14,12 @@ const BLUE_CLIP_AT_UNIT_SCALE: f32 = 14300.;
 // The blue-map operation uses this fixed cutoff on its already-scaled input.
 const PHASE_GAIN_CUTOFF: f32 = 14300.;
 
+/// The photograph's recorded corners, both inclusive. Each Reference
+/// operation reads the far corner its own way, so callers keep that arithmetic.
+pub(super) fn recorded_window(metadata: &Metadata) -> Result<[u32; 4]> {
+    crate::nodes::sensor::areas::recorded(metadata, "ActiveImageArea")
+}
+
 /// Ordinary DP cameras share the HI and LOW geometry contracts. Calibration tables still
 /// come from the individual model and file.
 pub(super) fn is_ordinary_dp(metadata: &Metadata) -> bool {

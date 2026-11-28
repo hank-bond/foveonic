@@ -180,9 +180,7 @@ fn camera_noise_parameters_match_reference() {
         assert!(prepare(&small, "Sunlight", Controls::default()).is_err());
         assert_eq!(p.column_area, [0; 4]);
         let column = column_parameters(&source.metadata, p).unwrap();
-        let active =
-            crate::nodes::sensor::calibration::rectangle(&source.metadata, "ActiveImageArea")
-                .unwrap();
+        let active = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
         assert_eq!(column.column_area[1], active[1]);
         assert_eq!(column.column_area[3], active[3]);
         assert_eq!(

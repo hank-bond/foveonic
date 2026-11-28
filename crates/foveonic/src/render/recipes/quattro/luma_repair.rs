@@ -65,20 +65,14 @@ pub(super) fn prepare_despeckle(
 ) -> Result<blue_despeckle::Prepared> {
     let extent = extent(metadata)?;
     let bounds = if stage == blue_despeckle::Stage::General {
-        let area = metadata.fixed::<4>("ActiveImageArea")?;
-        if area
-            .iter()
-            .any(|v| !v.is_finite() || *v < 0. || *v > u32::MAX as f64 || v.fract() != 0.)
-        {
-            return Err("invalid luma active rectangle".into());
-        }
+        let area = super::calibration::recorded_window(metadata)?;
         // The caller rounds the inclusive rectangle into half-resolution cells;
         // the high-plane worker doubles those cell coordinates again.
         [
-            (area[0] as u32 / 2) * 2,
-            (area[1] as u32 / 2) * 2,
-            (area[2] as u32).div_ceil(2) * 2,
-            (area[3] as u32).div_ceil(2) * 2,
+            (area[0] / 2) * 2,
+            (area[1] / 2) * 2,
+            area[2].div_ceil(2) * 2,
+            area[3].div_ceil(2) * 2,
         ]
     } else {
         [0, 0, extent[0] - 1, extent[1] - 1]

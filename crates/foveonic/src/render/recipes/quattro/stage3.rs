@@ -40,14 +40,8 @@ fn extent(metadata: &Metadata, grid: WorkingGrid) -> Result<[u32; 2]> {
     Ok(super::output_grid(metadata, grid)?.extent)
 }
 fn lce_crop(metadata: &Metadata, grid: WorkingGrid) -> Result<[u32; 4]> {
-    let area = metadata.fixed::<4>("ActiveImageArea")?;
-    if area
-        .iter()
-        .any(|v| !v.is_finite() || *v < 0. || *v >= u32::MAX as f64 || v.fract() != 0.)
-    {
-        return Err("invalid Stage3 active rectangle".into());
-    }
-    Ok(super::output_grid(metadata, grid)?.filter_bounds(area.map(|v| v as u32)))
+    let area = super::calibration::recorded_window(metadata)?;
+    Ok(super::output_grid(metadata, grid)?.filter_bounds(area))
 }
 pub(super) fn prepare_lce(
     metadata: &Metadata,

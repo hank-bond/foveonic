@@ -164,8 +164,8 @@ fn matrices(side: u32, coefficients: u32) -> Result<(u32, Vec<f32>, Vec<f32>)> {
 }
 
 pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Result<Description> {
-    let area = super::calibration::rectangle(metadata, "ActiveImageArea")?;
-    if super::calibration::rectangle(metadata, "KeepImageArea")?
+    let area = super::merrill_areas::window(metadata)?;
+    if super::areas::rectangle(metadata, "KeepImageArea")?
         != [0, 0, metadata.width as u32, metadata.height as u32]
     {
         return Err("row correction requires full-sensor keep geometry".into());

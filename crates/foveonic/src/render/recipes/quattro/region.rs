@@ -30,7 +30,7 @@ impl Prepared {
         output: [u32; 4],
         camera_support: u32,
     ) -> Result<Self> {
-        let crop = metadata.fixed::<4>("ActiveImageArea")?.map(|v| v as u32);
+        let crop = super::calibration::recorded_window(metadata)?;
         let crop = code_crop::Prepared::new(
             [metadata.width as u32, metadata.height as u32],
             crop,

@@ -8,6 +8,7 @@ use super::{
     Prepared, Result,
 };
 use crate::nodes::sensor::{
+    areas::coordinate,
     fixed_point::{Correction, CorrectionParams},
     signed_repair,
 };
@@ -51,31 +52,34 @@ pub(crate) fn prepare_despeckle(metadata: &Metadata) -> Result<signed_repair::De
     ))
 }
 
-pub(crate) fn geometry(
-    metadata: &Metadata,
-) -> Result<crate::nodes::sensor::calibration::EncodeParams> {
+/// The photograph on the stored samples, which start at the kept area's
+/// origin while rectangles are recorded from the sensor's.
+fn window(metadata: &Metadata) -> Result<[u32; 4]> {
     let active = metadata.fixed::<4>("ActiveImageArea")?;
     let keep = vector(metadata, "KeepImageArea", [0.; 4])?;
-    let crop = [
-        active[0] - keep[0],
-        active[1] - keep[1],
-        active[2] - keep[0] + 1.,
-        active[3] - keep[1] + 1.,
+    let window = [
+        coordinate(active[0] - keep[0]),
+        coordinate(active[1] - keep[1]),
+        coordinate(active[2] - keep[0] + 1.),
+        coordinate(active[3] - keep[1] + 1.),
     ];
-    if crop
-        .iter()
-        .any(|v| !v.is_finite() || *v < 0. || v.fract() != 0.)
-    {
+    let [Ok(left), Ok(top), Ok(right), Ok(bottom)] = window else {
         return Err("invalid Classic active rectangle".into());
-    }
-    let crop = crop.map(|v| v as u32);
-    if crop[0] >= crop[2]
-        || crop[1] >= crop[3]
-        || crop[2] > metadata.width as u32
-        || crop[3] > metadata.height as u32
+    };
+    if left >= right
+        || top >= bottom
+        || right > metadata.width as u32
+        || bottom > metadata.height as u32
     {
         return Err("Classic active rectangle outside kept sensor".into());
     }
+    Ok([left, top, right, bottom])
+}
+
+pub(crate) fn geometry(
+    metadata: &Metadata,
+) -> Result<crate::nodes::sensor::calibration::EncodeParams> {
+    let crop = window(metadata)?;
     let rotation = metadata.rotation % 360;
     if ![0, 90, 180, 270].contains(&rotation) {
         return Err("unsupported image orientation".into());

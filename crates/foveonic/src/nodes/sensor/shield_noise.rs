@@ -1,6 +1,6 @@
 //! Predicts native green-magenta row and column errors from the original shield samples.
 
-use super::{calibration, noise_model};
+use super::noise_model;
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -19,14 +19,14 @@ pub(crate) struct Regions {
 }
 impl Regions {
     pub(crate) fn from_metadata(metadata: &Metadata) -> Result<Self> {
-        let active = calibration::rectangle(metadata, "ActiveImageArea")?;
-        let shield = calibration::rectangle(metadata, "DarkShieldTop")?;
+        let active = super::merrill_areas::window(metadata)?;
+        let shield = super::areas::rectangle(metadata, "DarkShieldTop")?;
         // DP Merrill stores this region below the active image. SD1 uses the
         // literal top edge, so select its separate lower shield for columns.
         let bottom = if shield[1] >= active[3] {
             shield
         } else {
-            calibration::rectangle(metadata, "DarkShieldBottom")?
+            super::areas::rectangle(metadata, "DarkShieldBottom")?
         };
         let ranges = metadata.fixed::<4>("DarkShieldColRange")?;
         if ranges

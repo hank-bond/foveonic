@@ -915,7 +915,7 @@ fn compose(
     } else {
         sharpened
     };
-    let crop = metadata.fixed::<4>("ActiveImageArea")?.map(|v| v as u32);
+    let crop = calibration::recorded_window(metadata)?;
     // This crop's raw right/bottom are exclusive in the reference operation.
     // Nominal output dimensions still include that final recorded pixel.
     let regional_origin = region.as_ref().map(|r| [r.physical[0], r.physical[1]]);

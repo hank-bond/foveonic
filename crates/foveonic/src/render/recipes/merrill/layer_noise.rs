@@ -20,7 +20,7 @@ pub(super) fn prepare_row_guard(
         .parse::<u32>()?;
     row_guard::Prepared::new(
         [metadata.width as u32, metadata.height as u32],
-        calibration::rectangle(metadata, "ActiveImageArea")?,
+        crate::nodes::sensor::merrill_areas::window(metadata)?,
         metadata.fixed::<9>("ColorNoiseModel")?.map(|v| v as f32),
         iso,
         model,

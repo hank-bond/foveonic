@@ -151,7 +151,6 @@ fn merges_locations_across_conditions_without_crossing_camera_identity() {
 fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     use crate::{
         inspection::Content,
-        nodes::sensor::calibration,
         profile::Profile,
         render::{Engine, NativePhoto, Settings},
     };
@@ -159,7 +158,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
     let mut source = source::Source::open(path).unwrap();
-    let area = calibration::rectangle(&source.metadata, "ActiveImageArea").unwrap();
+    let area = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
     let x = area[0] + 50;
     let y = area[1] + 50;
     let width = source.metadata.width;

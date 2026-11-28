@@ -4,19 +4,13 @@ use crate::{
     source::{Metadata, Result},
 };
 fn rectangle(metadata: &Metadata) -> Result<[u32; 4]> {
-    let area = metadata.fixed::<4>("ActiveImageArea")?;
-    if area
-        .iter()
-        .any(|v| !v.is_finite() || *v < 0. || *v > u32::MAX as f64 || v.fract() != 0.)
-    {
-        return Err("invalid highlight active rectangle".into());
-    }
+    let area = super::calibration::recorded_window(metadata)?;
     let divisor = if metadata.is_quattro_low() { 1 } else { 2 };
     Ok([
-        area[0] as u32 / divisor,
-        area[1] as u32 / divisor,
-        (area[2] as u32).div_ceil(divisor),
-        (area[3] as u32).div_ceil(divisor),
+        area[0] / divisor,
+        area[1] / divisor,
+        area[2].div_ceil(divisor),
+        area[3].div_ceil(divisor),
     ])
 }
 pub(super) fn prepare_blue(metadata: &Metadata) -> Result<blue_mismatch::Prepared> {

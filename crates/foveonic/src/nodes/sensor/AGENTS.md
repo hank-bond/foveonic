@@ -12,6 +12,7 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 
 ### Source files
 
+- **[areas.rs](./areas.rs)** Reads the sensor rectangles a camera records, as whole coordinates on its stored samples.
 - **[banding.rs](./banding.rs)** Prepares coordinate-only row-correction weights while keeping photo measurements on the GPU.
 - **[blue_despeckle.rs](./blue_despeckle.rs)** Repairs immutable blue planes with paired dark-speckle, general-neighborhood, or neighbor-range equations.
 - **[blue_mismatch.rs](./blue_mismatch.rs)** Repairs odd-phase blue runs, counting each column's run from zero.
@@ -33,6 +34,7 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 - **[highlight_restoration.rs](./highlight_restoration.rs)** Preserves native highlight evidence and reconstructs saturated RGB through directional interpolation.
 - **[hlp_calibration.rs](./hlp_calibration.rs)** Applies sparse blue correction and ordered shading while retaining pre-color scratch samples.
 - **[luma_cluster.rs](./luma_cluster.rs)** Repairs ordered mono clusters with parallel candidate scoring and stable source-order ties.
+- **[merrill_areas.rs](./merrill_areas.rs)** States where a Merrill photograph and its image frame lie on the stored sensor.
 - **[mod.rs](./mod.rs)** Prepares and corrects original camera layers before rendering-specific reconstruction.
 - **[multiscale.rs](./multiscale.rs)** Filters sensor-layer color differences with scale-aware supports and a local calibration basis.
 - **[noise_model.rs](./noise_model.rs)** Loads the shipped cap calibration's color basis and ISO-dependent native row priors.

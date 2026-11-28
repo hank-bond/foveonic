@@ -174,8 +174,7 @@ pub(super) fn append(
         None
     };
     let (color, mode) = prepare_color(profile)?;
-    let mut active =
-        crate::nodes::sensor::calibration::rectangle(request.source.metadata(), "ActiveImageArea")?;
+    let mut active = crate::nodes::sensor::merrill_areas::window(request.source.metadata())?;
     if let Some(grid) = request.preview {
         active = grid.grid.bounds(active);
     }

@@ -267,20 +267,10 @@ fn prepare_description(
     if flags.as_ref().is_some_and(|flags| flags.len() != count) {
         return Err("original saturation map has the wrong sensor extent".into());
     }
-    let active = super::calibration::rectangle(metadata, "ActiveImageArea")?;
-    let columns = metadata.fixed::<4>("DarkShieldColRange")?;
-    let top = active[1];
-    let bottom = active[3];
-    let left = unsigned(columns[1])?;
-    let right = unsigned(columns[2])?;
-    let mut area = [
-        left.checked_add(6).ok_or("highlight left overflow")?,
-        top.saturating_sub(32).max(2),
-        right.checked_sub(8).ok_or("highlight right underflow")?,
-        bottom.checked_add(32).ok_or("highlight bottom overflow")?,
-    ];
+    let mut area = super::merrill_areas::frame(metadata)?;
     // Reduced captures leave less padding. Keep the work region inside the
     // sensor while reserving the kernel’s two-pixel halo.
+    area[1] = area[1].max(2);
     area[3] = area[3].min(metadata.height as u32 - 3);
     if area[0] < 2
         || area[1] < 2

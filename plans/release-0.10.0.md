@@ -175,6 +175,21 @@ Slices:
 
 Model-specific constants inside a family's own modules stay where they are.
 
+## Sensor-to-RGB boundary
+
+Order agreed 2026-11-28. The decisions are under [Decided](#decided).
+
+- [ ] **Sensor areas stated once.** No output change.
+  - [x] Merrill. One reader states the photograph's window and the image frame. The frame is the Reference working rectangle: between the column shields, inset 6 and 8 columns, and the photograph's rows plus 32. That is slightly inside the exposed pixels the camera records. Noise, monochrome, highlights and shading read it there, where each had derived it with different clamping. Metadata with fractional, negative or overlapping shield columns is now rejected at all four, where some had silently cast it. Masked areas stay with the Merrill nodes that measure them until a second reader exists.
+  - [x] Classic. Its window is the recorded photograph measured from the kept area's origin, since its stored samples start there. Its drift correction still reads the shields, and the photograph's first and last rows, for itself: it accepts missing fields and clamps, which the window does not.
+  - [x] Quattro. Six sites now share one reader of the photograph's recorded corners. Each keeps its own Reference arithmetic on the far corner, so the reader returns the corners as recorded.
+  - [x] Each family's reader lives with that family. `areas.rs` only reads recorded rectangles and names no family. Merrill's reader sits beside its sensor nodes in `merrill_areas.rs`, Classic's in its calibration preparation and Quattro's in its calibration. A shared description of window and frame is not added yet, because only Merrill has a frame and no shared code asks for one; the handover step adds what it needs. Recorded areas across the sample cameras: every body has column shields; DP Merrill has none above the photograph; the sd Quattro records no row shields; the sd Quattro H records a lower shield that overlaps its photograph, so a recorded shield cannot be trusted without the family's knowledge.
+  - [ ] `calibration::encode` still reads the photograph's area by name for Merrill and Quattro, in a node. The handover step changes what it returns for Merrill, so it takes its window from the family then.
+- [ ] **Merrill and Classic hand over the frame with its window.** A Merrill patch already cuts the calibrated layers to a rectangle and describes a window inside it, so a whole render can be a patch whose rectangle is the frame. Patches must then clamp and align to the frame, not the stored sensor. Removes `sensor_cells` and the reduced-grid halo from RGB space. Judged by closeness; pixels inside the window should not change at default settings.
+- [ ] **One shared boundary-condition function**, adopted with Clamp everywhere first.
+- [ ] **Reduced frames crop to whole cells**, and an image states the area it covers so the display can place it.
+- [ ] **Reproduce the two suspected DNG faults** under Universal tone and Universal saturation, then fix.
+
 ## Damaged originals (found 2026-11-26)
 
 A user donated three SD1 Merrill files that an earlier version refused. They are in the [example release](../docs/help-examples.md) under the examples' license, credited to applemax from DPReview.

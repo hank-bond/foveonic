@@ -2,6 +2,7 @@
 //!
 //! Gain factors, spatial-table selection, shading geometry, and ISO scaling follow Foveonic's metadata preparation.
 
+use super::areas::rectangle;
 use crate::{
     color_space::ColorSpace,
     source::{Metadata, Result},
@@ -44,25 +45,6 @@ pub struct EncodeParams {
     pub source: [u32; 4],
     pub crop: [u32; 4],
     pub output: [u32; 4],
-}
-
-pub fn rectangle(metadata: &Metadata, name: &str) -> Result<[u32; 4]> {
-    let values = metadata.fixed::<4>(name)?;
-    if values
-        .iter()
-        .any(|v| *v < 0. || v.fract() != 0. || *v >= u32::MAX as f64)
-    {
-        return Err(format!("invalid {name} rectangle").into());
-    }
-    let [left, top, right, bottom] = values.map(|v| v as u32);
-    if left > right
-        || top > bottom
-        || right >= metadata.width as u32
-        || bottom >= metadata.height as u32
-    {
-        return Err(format!("invalid {name} bounds").into());
-    }
-    Ok([left, top, right + 1, bottom + 1])
 }
 
 /// Original sensor code saturation shared by working-grid clipping classifiers.
@@ -138,12 +120,8 @@ pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
         .map(|key| metadata.fixed::<4>(key))
         .transpose()?
         .unwrap_or([0.; 4]);
-    let active = rectangle(metadata, "ActiveImageArea")?;
-    let columns = metadata.fixed::<4>("DarkShieldColRange")?;
-    let left = columns[1] as f32 + 6.;
-    let right = columns[2] as f32 - 8.;
-    let top = active[1] as f32 - 32.;
-    let bottom = active[3] as f32 + 32.;
+    let [left, top, right, bottom] =
+        super::merrill_areas::frame_with_whole_margin(metadata)?.map(|edge| edge as f32);
     let half_width = ((right - left) * 0.5).floor();
     let half_height = ((bottom - top) * 0.5).floor();
     let radius = half_width.hypot(half_height);

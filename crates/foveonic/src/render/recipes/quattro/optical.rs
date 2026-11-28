@@ -13,19 +13,13 @@ pub(super) fn prepare(metadata: &Metadata) -> Result<Option<Prepared>> {
         return Ok(None);
     }
     let extent = super::calibration::ordinary_dp_extent(metadata)?;
-    let area = metadata.fixed::<4>("ActiveImageArea")?;
-    if area
-        .iter()
-        .any(|v| !v.is_finite() || *v < 0. || v.fract() != 0. || *v > u32::MAX as f64)
-    {
-        return Err("invalid purple-fringe active rectangle".into());
-    }
+    let area = super::calibration::recorded_window(metadata)?;
     // This callback uses exclusive right and inclusive bottom coordinates.
     let rectangle = [
-        area[0] as u32 / 2,
-        area[1] as u32 / 2,
-        (area[2] as u32).div_ceil(2),
-        (area[3] as u32).div_ceil(2),
+        area[0] / 2,
+        area[1] / 2,
+        area[2].div_ceil(2),
+        area[3].div_ceil(2),
     ];
     let capture_iso = metadata.scalar("CaptureISO")?;
     if !capture_iso.is_finite() || capture_iso <= 0. {
