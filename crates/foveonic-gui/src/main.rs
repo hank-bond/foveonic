@@ -1931,8 +1931,11 @@ impl eframe::App for App {
         self.navigator
             .update(navigator_source, mapping, self.busy, ctx);
         self.update_memory();
-        self.preferences
-            .commit(ctx.input(|input| input.pointer.any_down()));
+        // The values follow a drag every frame. Their files wait for its end.
+        // A window that lost focus may never see the release, so it is not editing.
+        let editing = ctx.input(|input| input.pointer.any_down() && input.focused);
+        self.preferences.commit(editing);
+        self.sidecars.commit(editing);
     }
 }
 fn multi_photo_overview(paths: &[PathBuf], active: Option<&std::path::Path>) -> bool {

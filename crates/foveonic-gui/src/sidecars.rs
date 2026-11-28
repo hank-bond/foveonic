@@ -5,7 +5,7 @@ use foveonic::diagnostics as trace;
 use foveonic::source::MetadataSummary;
 use foveonic::{render::Settings, sidecar};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::{mpsc, Arc, Condvar, Mutex},
     thread::JoinHandle,
@@ -245,6 +245,8 @@ pub struct Session {
     store: Store,
     enabled: bool,
     unsaved: BTreeMap<PathBuf, Settings>,
+    /// Photos whose unsaved edit waits for `commit` before it is written.
+    held: BTreeSet<PathBuf>,
     errors: BTreeMap<PathBuf, String>,
     memory_only: bool,
     requested: BTreeMap<PathBuf, Settings>,
@@ -262,6 +264,7 @@ impl Session {
             store: Store::new(ctx, enabled, cache),
             enabled,
             unsaved: BTreeMap::new(),
+            held: BTreeSet::new(),
             errors: BTreeMap::new(),
             memory_only: false,
             requested: BTreeMap::new(),
@@ -274,7 +277,7 @@ impl Session {
     }
 
     /// Import review retains requested edits until another folder is opened.
-    /// Already queued ordinary-folder saves still finish on the existing writer.
+    /// Ordinary-folder edits already recorded are still saved.
     pub fn set_memory_only(&mut self, enabled: bool) {
         self.memory_only = enabled;
         self.requested.clear();
@@ -382,15 +385,28 @@ impl Session {
             }
         }
     }
-    /// Record a photo's edited settings and save them through the coalescing writer.
+    /// Record a photo's edited settings. `commit` saves them.
     pub fn apply(&mut self, path: PathBuf, settings: Settings) {
         if self.requested.get(&path) == Some(&settings) {
             return;
         }
         self.requested.insert(path.clone(), settings.clone());
         if self.enabled && !self.memory_only {
-            self.unsaved.insert(path.clone(), settings.clone());
-            self.store.save(path, settings);
+            self.unsaved.insert(path.clone(), settings);
+            self.held.insert(path);
+        }
+    }
+    /// Call once a frame. Recorded edits are saved through the coalescing
+    /// writer as soon as `editing` says no drag is still changing them, so a
+    /// drag writes each photo's recipe once.
+    pub fn commit(&mut self, editing: bool) {
+        if editing {
+            return;
+        }
+        for path in std::mem::take(&mut self.held) {
+            if let Some(settings) = self.unsaved.get(&path) {
+                self.store.save(path, settings.clone());
+            }
         }
     }
     pub fn warning(&self) -> Option<String> {
@@ -412,5 +428,10 @@ impl Session {
                 self.store.save(path.clone(), settings.clone());
             }
         }
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.commit(false);
     }
 }

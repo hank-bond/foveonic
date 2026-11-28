@@ -106,6 +106,7 @@ fn settle_saves(session: &mut Session) {
 fn wait(session: &mut Session, message: &str, done: impl Fn(&Session) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
+        session.commit(false);
         session.receive();
         if done(session) {
             return;
@@ -221,6 +222,38 @@ fn restore_per_photo_choices_and_do_not_write_just_by_viewing() {
 }
 
 #[test]
+fn a_drag_across_photos_writes_each_recipe_once_it_ends() {
+    let directory = Directory::new();
+    let paths = [directory.input("a.x3f"), directory.input("b.x3f")];
+    let mut session = session(true);
+    let mut settings = load(&mut session, &paths[0]);
+    for step in 1..=100 {
+        settings.exposure = step as f32 * 0.01;
+        for path in &paths {
+            session.apply(path.clone(), settings.clone());
+        }
+        session.commit(true);
+    }
+    assert!(session.store.pending.0.lock().unwrap().saves.is_empty());
+    for path in &paths {
+        assert!(matches!(
+            sidecar::load(path).unwrap(),
+            sidecar::Saved::Missing
+        ));
+        assert_eq!(session.requested_settings(path), Some(&settings));
+    }
+    session.commit(false);
+    assert!(session.held.is_empty());
+    settle_saves(&mut session);
+    for path in &paths {
+        assert_eq!(
+            sidecar::load(path).unwrap().settings(),
+            Some(settings.clone())
+        );
+    }
+}
+
+#[test]
 fn latest_edits_survive_reloading_and_orderly_shutdown() {
     let directory = Directory::new();
     let a = directory.input("a.x3f");
@@ -234,7 +267,10 @@ fn latest_edits_survive_reloading_and_orderly_shutdown() {
     let mut b_settings = load(&mut session, &b);
     b_settings.saturation = 1.7;
     session.apply(b.clone(), b_settings.clone());
-    // A save may still be in flight. The reload must see the latest edit.
+    // The reload must see the latest edit while it waits for the drag to end
+    // and while its save may still be in flight.
+    assert_eq!(load(&mut session, &a), a_settings);
+    session.commit(false);
     assert_eq!(load(&mut session, &a), a_settings);
     drop(session);
     assert_eq!(sidecar::load(&a).unwrap().settings(), Some(a_settings));
@@ -249,12 +285,7 @@ fn batch_recipes_retain_latest_browse_edits_after_save_and_freeze_independently(
     let mut settings = load(&mut session, &path);
     settings.exposure = 0.7;
     session.apply(path.clone(), settings.clone());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !session.unsaved.is_empty() {
-        session.receive();
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    settle_saves(&mut session);
     assert_eq!(session.requested_settings(&path), Some(&settings));
     let frozen = session.requested_settings(&path).unwrap().clone();
     settings.exposure = 1.4;
