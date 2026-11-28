@@ -85,7 +85,7 @@ python3 scripts/profiling/rust_test_inventory.py \
   --output .local/rust-test-plan.json
 ```
 
-The planner verifies source hashes before printing standard serial libtest commands and environment assignments. It runs listings only. Apply each command's environment removals before its explicit assignments and keep SDK checks in their declared separate processes. Source-copy membership and the additional originals' download provenance live in the inventory. Missing required inputs fail planning. Research dependencies remain visible exclusions and must not become passes.
+The planner verifies source hashes before printing standard serial libtest commands and environment assignments. It runs listings only. Apply each command's environment removals before its explicit assignments, then prepend its `library_path` to `PATH`, as Cargo does when it runs a test. On Windows the staged DirectX shader compiler DLLs are found only through that path. Keep SDK checks in their declared separate processes. Source-copy membership and the additional originals' download provenance live in the inventory. Missing required inputs fail planning. Research dependencies remain visible exclusions and must not become passes.
 
 The release and RAW Pixls have no redistributable original from the Classic DP2, DP1 Quattro or DP3 Quattro, no Quattro above ISO 100 and no rotated Quattro. Tests that need one of these remain exclusions, and the high-ISO Quattro filter support and rotated Quattro previews lack an original-file check.
 

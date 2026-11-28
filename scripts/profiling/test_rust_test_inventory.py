@@ -10,7 +10,7 @@ import unittest
 
 from file_hash import digest
 from rust_test_inventory import (MANIFEST, command_plan, compiler_artifacts, discover,
-                                 ignored_names, input_hashes, reconcile,
+                                 ignored_names, input_hashes, library_path, reconcile,
                                  validate_inventory, verify_inputs)
 
 
@@ -119,9 +119,16 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(first['argv'], ['/owned/core-tests', 'source::decode', 'render::exact', '--ignored', '--exact', '--test-threads=1'])
         self.assertEqual(first['environment'], {'SOURCE': '/owned/all/a.x3f', 'FIXTURES': '/owned/merrill'})
         self.assertEqual(first['unset_environment'], ['FOVEONIC_DUMP', 'OPTIONAL_OUTPUT', 'PRIVATE_REFERENCE'])
+        self.assertEqual(first['library_path'], ['/owned'])
         self.assertTrue(all(c['serial_per_adapter'] for c in plan['commands']))
         self.assertEqual([c['tests'] for c in plan['commands'][1:]], [['sdk::one'], ['sdk::two']])
         self.assertEqual(plan['excluded'][0]['requirements'], 'STUDY_INPUT')
+
+    def test_library_path_matches_cargo_for_both_executable_layouts(self):
+        profile = Path('/target/release')
+        expected = [str(profile / 'deps'), str(profile)]
+        self.assertEqual(library_path(profile / 'build/core/hash/out/core-hash.exe'), expected)
+        self.assertEqual(library_path(profile / 'deps/core-hash.exe'), expected)
 
     def test_literal_variants_replace_inherited_controls_after_environment_removal(self):
         document = manifest()
