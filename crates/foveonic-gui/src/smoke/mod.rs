@@ -165,6 +165,8 @@ const SMART_TARGETS: &[&str] = &[
     "cache-reopen",
 ];
 
+/// More than the settings window's whole scrolled height.
+const SETTINGS_WHEEL_POINTS: f32 = 4000.;
 const DISPLAY_COLOR_TARGETS: &[&str] = &[
     "preview",
     "final",
@@ -174,6 +176,7 @@ const DISPLAY_COLOR_TARGETS: &[&str] = &[
     "gamut-romm",
     "gamut-monitor-again",
     "gamut-settings",
+    "finder-settings",
 ];
 
 const WORKFLOW_TARGETS: &[&str] = &[
@@ -704,6 +707,36 @@ impl App {
             })),
         });
         panic!("smoke step {target} did not finish within 60 seconds: {state}");
+    }
+
+    /// Everything set up from the application settings must match them by
+    /// the end of a frame, whatever changed them and however. This checks
+    /// every smoke run's settings changes against their reactions.
+    pub(super) fn smoke_check_settings_applied(&self) {
+        if self.smoke.is_none() {
+            return;
+        }
+        let settings = &self.preferences.value;
+        let defaults = &settings.shared.editor.defaults;
+        assert_eq!(
+            crate::viewport::color_transform(&self.render_state),
+            settings.display_gamut.transform(),
+            "the viewport draws with another display gamut"
+        );
+        let (cache, cache_defaults) = self.worker.cache.configuration();
+        assert_eq!(cache, settings.decode_cache, "the decode cache");
+        assert_eq!(&cache_defaults, defaults, "the decode cache's defaults");
+        assert_eq!(self.sidecars.defaults(), defaults, "the recipe session");
+        assert_eq!(self.import.defaults(), defaults, "import review");
+        assert_eq!(
+            self.browser.thumbnail_budget(),
+            settings.thumbnail_cache_bytes(),
+            "the thumbnail budget"
+        );
+        assert!(
+            self.edit_selection.paths().len() <= settings.multi_edit_limit,
+            "more editing targets than the limit"
+        );
     }
 
     pub(super) fn smoke_check_scope_retention(&self) {
@@ -1794,6 +1827,7 @@ impl App {
                         defaults.dehaze.amount = 35.;
                         self.preferences
                             .value
+                            .shared
                             .editor
                             .defaults
                             .set(family, scope, &defaults);
@@ -2307,7 +2341,7 @@ impl App {
                     "workflow-defaults" => {
                         let mut defaults = self.smoke_recipe().clone();
                         defaults.exposure = 0.2;
-                        self.preferences.value.editor.defaults.set(
+                        self.preferences.value.shared.editor.defaults.set(
                             foveonic::source::ProcessingFamily::Merrill,
                             crate::editor::Scope::Tool(crate::editor::Section::Tone),
                             &defaults,
@@ -2374,6 +2408,21 @@ impl App {
                         };
                     }
                     "gamut-settings" => self.settings_open = true,
+                    "finder-settings" => {
+                        // The settings window opens over the middle of the screen.
+                        // Wheel to its end, where the Finder previews group is.
+                        smoke.direct_events.extend([
+                            vec![
+                                egui::Event::PointerMoved(ctx.screen_rect().center()),
+                                egui::Event::MouseWheel {
+                                    unit: egui::MouseWheelUnit::Point,
+                                    delta: egui::vec2(0., -SETTINGS_WHEEL_POINTS),
+                                    modifiers: Default::default(),
+                                },
+                            ],
+                            vec![egui::Event::PointerGone],
+                        ]);
+                    }
                     "browse-settings" => {
                         let destination = smoke.directory.join("processed");
                         std::fs::create_dir_all(&destination).unwrap();

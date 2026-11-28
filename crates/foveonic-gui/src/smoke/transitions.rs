@@ -1803,6 +1803,7 @@ impl TransitionJourney {
                     let mut defaults = app
                         .preferences
                         .value
+                        .shared
                         .editor
                         .defaults
                         .for_metadata(&frame.artifact.metadata)

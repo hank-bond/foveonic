@@ -1,6 +1,6 @@
 //! Applies queued editor actions through shared recipe scopes and the existing editing session.
 
-use super::{menus::Action, recipes::Defaults, Scope};
+use super::{menus::Action, Defaults, Scope};
 use crate::{
     multi_edit_controls::{field, Edit},
     multi_edit_runtime::{Change, FamilyIdOf, Runtime},
@@ -77,17 +77,18 @@ impl App {
                     let settings = settings.clone();
                     self.preferences
                         .value
+                        .shared
                         .editor
                         .defaults
                         .set(family, scope, &settings);
                     None
                 }
                 Action::ClearDefaults => {
-                    self.preferences.value.editor.defaults.clear(family);
+                    self.preferences.value.shared.editor.defaults.clear(family);
                     None
                 }
                 Action::Delete(index) => {
-                    self.preferences.value.editor.presets.remove(index);
+                    self.preferences.value.shared.editor.presets.remove(index);
                     None
                 }
             };
@@ -110,7 +111,7 @@ impl App {
     /// Reset every editing photo to its own camera values or editor defaults.
     fn reset_editing(&mut self, scope: Scope, camera: bool) -> bool {
         let paths = self.edit_selection.paths().to_vec();
-        let defaults = (!camera).then_some(&self.preferences.value.editor.defaults);
+        let defaults = (!camera).then_some(&self.preferences.value.shared.editor.defaults);
         let baselines = match reset_baselines(
             &self.multi_edit,
             &|path| self.browser.family(path),

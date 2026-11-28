@@ -1,23 +1,17 @@
 //! Owns the application settings and their file: workspace, display, cache, processing choices, presets and family defaults.
 
 use foveonic::render::ProcessingQuality;
+pub use foveonic::shared_settings::APP_ID;
+use foveonic::shared_settings::{FILE as SETTINGS_FILE, MAX_BYTES as MAX_SETTINGS_BYTES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-// Separate review bundles can retain their own workspace and recipe defaults.
-pub const APP_ID: &str = match option_env!("FOVEONIC_APP_ID") {
-    Some(id) => id,
-    None => "foveonic",
-};
 pub const APP_NAME: &str = match option_env!("FOVEONIC_APP_NAME") {
     Some(name) => name,
     None => "Foveonic",
 };
-const SETTINGS_FILE: &str = "settings.json";
 /// Where settings that could not be read are kept, so the next save does not
 /// replace the user's presets with defaults.
 const UNREADABLE_FILE: &str = "settings.unreadable.json";
-/// Bounds an accidental or damaged file without limiting saved presets.
-const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Where the application keeps its own files. Smoke runs use their own folder.
 pub fn storage_directory() -> Option<std::path::PathBuf> {
@@ -149,7 +143,10 @@ pub struct Preferences {
     pub organizer: Organizer,
     pub browser_sort: crate::browser::Sort,
     pub browser_show_ratings: bool,
-    pub editor: crate::editor::Library,
+    /// Presets, family defaults and Finder preview choices, which the macOS
+    /// Finder extensions read from the same file.
+    #[serde(flatten)]
+    pub shared: foveonic::shared_settings::SharedSettings,
     pub direct_color: crate::editor::direct_color::Configuration,
     pub crop_ratios: Vec<crate::crop_tool::NamedRatio>,
     pub scope: Scope,
@@ -183,7 +180,7 @@ impl Default for Preferences {
             organizer: Organizer::Icons,
             browser_sort: Default::default(),
             browser_show_ratings: false,
-            editor: Default::default(),
+            shared: Default::default(),
             direct_color: Default::default(),
             crop_ratios: Vec::new(),
             scope: Scope::Histogram,
@@ -569,6 +566,45 @@ mod tests {
         assert_eq!((saved.multi_edit_limit, saved.scope), (9, Scope::Parade));
     }
     #[test]
+    fn the_writer_ends_with_the_newest_contents_and_leaves_nothing_else() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let writer = Writer::new(path.clone());
+        for contents in 0..200 {
+            writer.write(contents.to_string().into_bytes());
+        }
+        drop(writer);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "199");
+        let names: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [SETTINGS_FILE], "no temporary file stays behind");
+    }
+    #[test]
+    fn a_write_that_fails_keeps_the_application_running_and_later_writes_working() {
+        let directory = tempfile::tempdir().unwrap();
+        // A file where the settings folder should be: nothing can be written inside it.
+        let blocked = directory.path().join("blocked");
+        std::fs::write(&blocked, b"").unwrap();
+        let path = blocked.join(SETTINGS_FILE);
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value.multi_edit_limit = 3;
+        settings.commit(false);
+        settings.value.multi_edit_limit = 4;
+        settings.commit(false);
+        assert_eq!(
+            settings.value.multi_edit_limit, 4,
+            "the value is kept in memory"
+        );
+
+        // Once the folder can exist, the next change is saved.
+        std::fs::remove_file(&blocked).unwrap();
+        settings.value.multi_edit_limit = 5;
+        drop(settings);
+        assert_eq!(AppSettings::at(Some(path)).value.multi_edit_limit, 5);
+    }
+    #[test]
     fn unreadable_settings_are_kept_aside_instead_of_replaced() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(SETTINGS_FILE);
@@ -842,6 +878,7 @@ mod tests {
             ..Default::default()
         };
         prefs
+            .shared
             .editor
             .save(
                 foveonic::source::ProcessingFamily::Merrill,
@@ -850,7 +887,7 @@ mod tests {
                 &recipe,
             )
             .unwrap();
-        prefs.editor.defaults.set(
+        prefs.shared.editor.defaults.set(
             foveonic::source::ProcessingFamily::Merrill,
             crate::editor::Scope::Tool(crate::editor::Section::Tone),
             &recipe,
@@ -858,6 +895,86 @@ mod tests {
         let mut storage = Storage::default();
         storage.save(&prefs);
         assert_eq!(storage.load(), prefs);
+    }
+    #[test]
+    fn the_finder_extensions_read_their_part_from_the_saved_file() {
+        use foveonic::shared_settings::{PreviewRecipe, PreviewResolution, SharedSettings};
+        use foveonic::source::ProcessingFamily::Merrill;
+        let mut prefs = Preferences {
+            organizer: Organizer::List,
+            ..Default::default()
+        };
+        let recipe = foveonic::render::Settings::default();
+        let editor = &mut prefs.shared.editor;
+        editor
+            .save(Merrill, crate::editor::Scope::All, "Portrait", &recipe)
+            .unwrap();
+        editor
+            .defaults
+            .set(Merrill, crate::editor::Scope::All, &recipe);
+        prefs.shared.finder_preview.resolution = PreviewResolution::Full;
+        prefs
+            .shared
+            .finder_preview
+            .recipes
+            .insert(Merrill, PreviewRecipe::Preset("Portrait".into()));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value = prefs.clone();
+        drop(settings);
+        assert_eq!(SharedSettings::load(&path), prefs.shared);
+        assert_eq!(AppSettings::at(Some(path)).value, prefs);
+    }
+    #[test]
+    fn the_saved_names_the_finder_extensions_read_are_fixed() {
+        use foveonic::shared_settings::{PreviewRecipe, PreviewResolution, SharedSettings};
+        use foveonic::source::ProcessingFamily::Merrill;
+        // Written out, so renaming a field cannot orphan saved presets unnoticed.
+        let saved = r#"{
+            "organizer": "List",
+            "a_later_setting": 1,
+            "editor": {"presets": [
+                {"name": "X", "family": "Merrill", "scope": "All", "settings": {}}
+            ]},
+            "finder_preview": {
+                "resolution": "Full",
+                "quality": "quality",
+                "recipes": {"Merrill": {"Preset": "X"}}
+            }
+        }"#;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        std::fs::write(&path, saved).unwrap();
+        let preferences = Preferences::parse(saved.as_bytes()).unwrap();
+        let shared = SharedSettings::load(&path);
+        assert_eq!(preferences.shared, shared);
+        assert_eq!(preferences.organizer, Organizer::List);
+        assert_eq!(shared.editor.presets[0].name, "X");
+        assert_eq!(shared.finder_preview.resolution, PreviewResolution::Full);
+        assert_eq!(
+            shared.finder_preview.quality,
+            foveonic::render::ProcessingQuality::Quality
+        );
+        assert_eq!(
+            shared.preview_choice(Merrill),
+            PreviewRecipe::Preset("X".into())
+        );
+        let written = serde_json::to_value(Preferences::default()).unwrap();
+        assert!(written.get("editor").is_some() && written.get("finder_preview").is_some());
+        assert!(written.get("shared").is_none());
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn settings_are_saved_where_the_finder_extensions_look() {
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap();
+        assert_eq!(
+            eframe::storage_dir(APP_ID).map(|directory| directory.join(SETTINGS_FILE)),
+            Some(foveonic::shared_settings::macos_file(&home, APP_ID))
+        );
     }
 }
 

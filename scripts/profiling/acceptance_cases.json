@@ -214,9 +214,9 @@
       "domain": "inspect",
       "driver": "smoke",
       "flag": "DISPLAY",
-      "terminal": "gamut-settings",
+      "terminal": "finder-settings",
       "minimum": 1,
-      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports."
+      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports; captures the settings window at its top and scrolled to the Finder previews group."
     },
     {
       "id": "smoke-comparison",

@@ -229,9 +229,9 @@ impl App {
             self.edit_selection
                 .sync_browser(&self.browser_selection, now.multi_edit_limit);
         }
-        let defaults_changed = previous.editor.defaults != now.editor.defaults;
+        let defaults_changed = previous.shared.editor.defaults != now.shared.editor.defaults;
         if defaults_changed {
-            let defaults = &now.editor.defaults;
+            let defaults = &now.shared.editor.defaults;
             self.sidecars.set_defaults(defaults);
             self.worker.cache.configure_photo_defaults(defaults);
             self.import.set_defaults(
@@ -411,12 +411,12 @@ impl App {
         app.browser
             .set_thumbnail_budget(app.preferences.value.thumbnail_cache_bytes());
         app.sidecars
-            .set_defaults(&app.preferences.value.editor.defaults);
+            .set_defaults(&app.preferences.value.shared.editor.defaults);
         app.worker
             .cache
-            .configure_photo_defaults(&app.preferences.value.editor.defaults);
+            .configure_photo_defaults(&app.preferences.value.shared.editor.defaults);
         app.import.set_defaults(
-            &app.preferences.value.editor.defaults,
+            &app.preferences.value.shared.editor.defaults,
             &mut app.browser,
             app.preferences.value.processing_destination.as_deref(),
         );
@@ -1180,7 +1180,7 @@ impl App {
                                 prevent_color_clipping,
                                 family,
                                 several_photos: self.multi_edit.multiple(),
-                                library: &self.preferences.value.editor,
+                                library: &self.preferences.value.shared.editor,
                                 state: &mut self.editor_ui,
                             },
                         );
@@ -1225,7 +1225,7 @@ impl App {
                                     .unwrap_or_default(),
                                 family: self.selected_family().filter(|_| self.selection_loaded()),
                                 several_photos: self.multi_edit.multiple(),
-                                library: &self.preferences.value.editor,
+                                library: &self.preferences.value.shared.editor,
                                 state: &mut self.editor_ui,
                             }
                             .header(ui, editor::Scope::All, header);
@@ -1888,8 +1888,7 @@ impl eframe::App for App {
         }
         self.preferences.value.direct_color = editor::direct_color::configuration(ctx);
         // The values follow a drag every frame. Their files wait for its end.
-        // A window that lost focus may never see the release, so it is not editing.
-        let editing = ctx.input(|input| input.pointer.any_down() && input.focused);
+        let editing = ctx.input(sidecars::edit_in_progress);
         // Every control has drawn by now, so this frame's changes take effect in it.
         if let Some(previous) = self.preferences.commit(editing) {
             changed |= self.apply_settings_change(ctx, &previous);
@@ -1915,7 +1914,7 @@ impl eframe::App for App {
                     .selected(self.preferences.value.noise_profile),
             });
         self.editor_ui
-            .dialog(ctx, &mut self.preferences.value.editor);
+            .dialog(ctx, &mut self.preferences.value.shared.editor);
         let support_photo = (self.selected.clone(), self.view_images.last_request_id());
         let source_changed = self
             .support_photo
@@ -1950,6 +1949,7 @@ impl eframe::App for App {
         self.activity.show(ctx);
         self.update_scopes();
         self.smoke_check_scope_retention();
+        self.smoke_check_settings_applied();
         self.smoke_multi_check_pick_cursor(ctx);
         self.sync_busy();
         self.sync_browser_thumbnails();

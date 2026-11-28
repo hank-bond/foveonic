@@ -12,7 +12,12 @@ fn photograph(name: &str) -> PathBuf {
 #[test]
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn merrill_high_previews_render_at_half_size() {
-    let image = foveonic_quicklook::render_preview(&photograph("blue-parking-sign.x3f")).unwrap();
+    // Default settings, not this machine's saved ones.
+    let image = foveonic_quicklook::render_preview_with(
+        &photograph("blue-parking-sign.x3f"),
+        &Default::default(),
+    )
+    .unwrap();
     let [width, height] = image.extent;
     assert_eq!(width.max(height), 2352);
     assert_eq!(width.min(height), 1568);
@@ -33,6 +38,73 @@ fn merrill_high_previews_render_at_half_size() {
         .map(|pixel| u16::from_le_bytes([pixel[0], pixel[1]]));
     let (low, high) = red.fold((u16::MAX, 0), |(low, high), v| (low.min(v), high.max(v)));
     assert!(high - low > u16::MAX / 4, "{low}..{high}");
+}
+
+/// How far apart the color channels are on average, as a measure of saturation.
+fn channel_spread(image: &EncodedImage) -> f64 {
+    let pixels = image
+        .samples
+        .as_chunks::<{ EncodedImage::BYTES_PER_PIXEL }>()
+        .0;
+    let spread = pixels.iter().map(|pixel| {
+        let channel = |index: usize| u16::from_le_bytes([pixel[index * 2], pixel[index * 2 + 1]]);
+        let channels = [channel(0), channel(1), channel(2)];
+        f64::from(channels.iter().max().unwrap() - channels.iter().min().unwrap())
+    });
+    spread.sum::<f64>() / pixels.len() as f64
+}
+
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn previews_follow_the_applications_size_and_recipe_choices() {
+    use foveonic::render::{camera_settings, EditScope, Settings};
+    use foveonic::shared_settings::{PreviewRecipe, PreviewResolution, SharedSettings};
+    use foveonic::source::{ProcessingFamily, Source};
+    let path = photograph("blue-parking-sign.x3f");
+    let mut shared = SharedSettings::default();
+    let camera = foveonic_quicklook::render_preview_with(&path, &shared).unwrap();
+    assert_eq!(
+        camera.extent.iter().max(),
+        Some(&2352),
+        "reduced by default"
+    );
+
+    let metadata = Source::open(&path).unwrap().metadata;
+    let muted = Settings {
+        saturation: 0.,
+        ..camera_settings(&metadata, None).unwrap()
+    };
+    shared
+        .editor
+        .save(ProcessingFamily::Merrill, EditScope::All, "Muted", &muted)
+        .unwrap();
+    shared.finder_preview.recipes.insert(
+        ProcessingFamily::Merrill,
+        PreviewRecipe::Preset("Muted".into()),
+    );
+    let preset = foveonic_quicklook::render_preview_with(&path, &shared).unwrap();
+    assert_eq!(preset.extent, camera.extent);
+    assert!(
+        channel_spread(&preset) < channel_spread(&camera) / 4.,
+        "the preset removes color: {} against {}",
+        channel_spread(&preset),
+        channel_spread(&camera)
+    );
+
+    // Another family's choice does not reach a Merrill photograph.
+    let recipes = &mut shared.finder_preview.recipes;
+    let choice = recipes.remove(&ProcessingFamily::Merrill).unwrap();
+    recipes.insert(ProcessingFamily::Quattro, choice);
+    let other = foveonic_quicklook::render_preview_with(&path, &shared).unwrap();
+    assert!(
+        other.samples == camera.samples,
+        "a Quattro choice changed a Merrill preview"
+    );
+
+    shared.finder_preview.resolution = PreviewResolution::Full;
+    let full = foveonic_quicklook::render_preview_with(&path, &shared).unwrap();
+    assert_eq!(full.extent.iter().max(), Some(&4704));
+    assert_eq!(full.extent.iter().min(), Some(&3136));
 }
 
 #[test]

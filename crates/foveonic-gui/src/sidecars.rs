@@ -25,6 +25,13 @@ enum Reply {
     Saved(PathBuf, Settings, Result<(), String>),
     Resolved(u64, PathBuf, Settings, Option<String>),
 }
+/// Whether a drag may still be changing settings, so their files should
+/// wait. A window that lost focus may never see the button released, so it
+/// is not editing.
+pub fn edit_in_progress(input: &egui::InputState) -> bool {
+    input.pointer.any_down() && input.focused
+}
+
 pub struct Resolved {
     pub path: PathBuf,
     pub settings: Settings,
@@ -271,6 +278,9 @@ impl Session {
             resolve_generation: 0,
             resolved: Vec::new(),
         }
+    }
+    pub fn defaults(&self) -> &foveonic::render::RecipeDefaults {
+        &self.defaults
     }
     pub fn set_defaults(&mut self, defaults: &foveonic::render::RecipeDefaults) {
         self.defaults = defaults.clone();

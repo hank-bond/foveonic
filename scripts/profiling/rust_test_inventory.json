@@ -1005,6 +1005,7 @@
       "one_test_per_process": false,
       "tests": [
         "merrill_high_previews_render_at_half_size",
+        "previews_follow_the_applications_size_and_recipe_choices",
         "thumbnails_are_upright_and_fit_the_request",
         "thumbnails_never_use_a_differently_framed_camera_jpeg",
         "a_failed_render_falls_back_to_the_upright_embedded_image",

@@ -22,6 +22,20 @@ pub fn camera_settings(
     Ok(settings)
 }
 
+/// The camera's settings for a photograph with `edit` applied over them,
+/// fitted to its family and checked for valid values.
+pub fn fitted_settings(
+    metadata: &Metadata,
+    edit: impl FnOnce(&mut Settings, ProcessingFamily),
+) -> crate::source::Result<Settings> {
+    let family = super::family_of(metadata)?;
+    let mut settings = camera_settings(metadata, None)?;
+    edit(&mut settings, family.id());
+    family.normalize(&mut settings);
+    settings.validate_values()?;
+    Ok(settings)
+}
+
 /// Derive numeric control values and context-dependent reset values from camera metadata.
 /// The returned pair is `(numeric_values, reset_values)`. Both are editing
 /// snapshots, not authored or executable recipes. Automatic choices remain in
@@ -272,11 +286,9 @@ impl Defaults {
         &self,
         metadata: &crate::source::Metadata,
     ) -> crate::source::Result<Settings> {
-        let family = super::family_of(metadata)?;
-        let mut settings = self.apply(family.id(), &camera_settings(metadata, None)?);
-        family.normalize(&mut settings);
-        settings.validate_values()?;
-        Ok(settings)
+        fitted_settings(metadata, |settings, family| {
+            *settings = self.apply(family, settings);
+        })
     }
     /// A photo's settings before any edit, from capture properties alone:
     /// the camera's recorded choices, then this default recipe, fitted to the family.

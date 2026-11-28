@@ -72,7 +72,7 @@ impl App {
                 .settings(
                     current,
                     metadata.as_deref(),
-                    &self.preferences.value.editor.defaults,
+                    &self.preferences.value.shared.editor.defaults,
                 )
                 .ok()?
         };

@@ -173,6 +173,16 @@ pub(crate) fn shader_source() -> String {
     )
 }
 
+/// The color transform the viewport draws with.
+pub(crate) fn color_transform(rs: &egui_wgpu::RenderState) -> egui_wgpu::ColorTransform {
+    let renderer = rs.renderer.read();
+    renderer
+        .callback_resources
+        .get::<Resources>()
+        .unwrap()
+        .color_transform
+}
+
 pub(crate) fn set_gamut(rs: &egui_wgpu::RenderState, gamut: crate::preferences::DisplayGamut) {
     let mut renderer = rs.renderer.write();
     let transform = gamut.transform();

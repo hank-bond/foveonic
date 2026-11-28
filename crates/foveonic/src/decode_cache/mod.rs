@@ -277,6 +277,11 @@ impl Cache {
     }
 
     /// Unedited previews follow the application recipe without changing saved edits or RAW identities.
+    /// The settings and family defaults last configured.
+    pub fn configuration(&self) -> (Settings, crate::render::RecipeDefaults) {
+        let state = self.control.lock().unwrap();
+        (state.settings.clone(), state.photo_defaults.clone())
+    }
     pub fn configure_photo_defaults(&self, defaults: &crate::render::RecipeDefaults) {
         self.control.lock().unwrap().photo_defaults = defaults.clone();
     }

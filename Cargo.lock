@@ -1304,6 +1304,7 @@ name = "foveonic-quicklook"
 version = "0.9.3"
 dependencies = [
  "foveonic",
+ "libc",
 ]
 
 [[package]]

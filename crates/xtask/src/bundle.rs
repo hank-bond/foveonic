@@ -47,6 +47,8 @@ pub struct QuickLookExtension {
     display_name: &'static str,
     /// Previews read the file themselves rather than receiving a document.
     data_based: bool,
+    /// The sandbox entitlements the extension is signed with.
+    entitlements: &'static str,
 }
 impl QuickLookExtension {
     pub fn bundle(&self) -> String {
@@ -62,6 +64,8 @@ pub const QUICK_LOOK_EXTENSIONS: [QuickLookExtension; 2] = [
         identifier: "preview",
         display_name: "Foveonic Preview",
         data_based: true,
+        // Also lets the preview read the application's settings file.
+        entitlements: "Preview.entitlements",
     },
     QuickLookExtension {
         module: "FoveonicThumbnail",
@@ -70,6 +74,7 @@ pub const QUICK_LOOK_EXTENSIONS: [QuickLookExtension; 2] = [
         identifier: "thumbnail",
         display_name: "Foveonic Thumbnail",
         data_based: false,
+        entitlements: "QuickLook.entitlements",
     },
 ];
 /// The X3F type SIGMA Photo Pro also declares; the app exports it as a camera raw image.
@@ -134,7 +139,7 @@ pub fn compile_quick_look_extensions(
             // The sandbox entitlement is required for Quick Look to load the extension.
             let status = Command::new("codesign")
                 .args(["--force", "--sign", "-", "--entitlements"])
-                .arg(sources.join("QuickLook.entitlements"))
+                .arg(sources.join(kind.entitlements))
                 .arg(&extension)
                 .status()
                 .context("Cannot run codesign")?;

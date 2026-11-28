@@ -89,6 +89,15 @@ Recorded in the [coherence cleanup](./coherence-cleanup.md). Each builds on this
 
 ## Preview and convert from Finder (0.10.0)
 
+- [x] **Previews follow application settings** (2026-11-27). `foveonic::shared_settings` defines the part of `settings.json` the extensions read: the preset library and family defaults, moved from the GUI, and the Finder preview choices. The app's settings hold it flattened, so the file has one shape, and a GUI test reads a saved file back through the extensions' reader. The preview extension finds the real home folder with `getpwuid_r`, reads the file on every preview and falls back to defaults. Only the preview extension is signed with the read-only exception, for that one file. The settings window shows a Finder previews group on macOS. A second probe confirmed the single-file exception under ad-hoc signing: it follows the path through an atomic replacement, works for a file created after the extension started, and does not open sibling files.
+  - Checked: unit tests for each recipe choice and its fallbacks, a GPU check on a tracked Merrill original for size and recipe, and the entitlement embedded in a locally bundled extension.
+  - Owner check (2026-11-27): with the ad-hoc build installed in `/Applications` on macOS 26, a family default using an adaptive base response showed in the Space preview.
+  - Not checked: a Developer ID build, and macOS 13 to 15.
+  - A review bundle built with another `FOVEONIC_APP_ID` reads its own settings path, which the entitlement does not name, so its previews use the defaults.
+  - Family default recipes and presets are read in today's recipe format. The recipe-format work changes the one reader in `shared_settings`.
+- [ ] Measure full-size and Quality preview time and memory for each camera family before changing any default.
+- [ ] The Finder Quick Action that converts with the same settings. It waits for one export path, and a sandboxed action is granted the file and not its folder, so writing beside the photograph needs its own probe.
+
 Owner direction, 2026-11-27: preview a photograph in Finder with your own default recipe and convert it right there, without opening the app. 0.9.3's faster decoding makes this practical. The space-bar preview cannot use the decode cache, and an sd Quattro H now decodes in 56 ms instead of 316 ms, so rendering is most of the wait.
 
 1. **Quick Look previews follow app settings.** Two settings, managed in the app:

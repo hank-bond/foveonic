@@ -78,6 +78,9 @@ impl Review {
         }
     }
 
+    pub fn defaults(&self) -> &foveonic::render::RecipeDefaults {
+        &self.defaults
+    }
     pub fn set_defaults(
         &mut self,
         defaults: &foveonic::render::RecipeDefaults,

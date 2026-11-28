@@ -21,8 +21,7 @@ Reset and comparison baselines must come from the camera adapter. Keep display-o
 - **[direct_color.rs](./direct_color.rs)** Routes on-image color gestures into existing range sliders using asynchronous guide picks.
 - **[direct_color_settings.rs](./direct_color_settings.rs)** Stores direct-color gesture preferences and draws the eyedropper and configuration popover.
 - **[menus.rs](./menus.rs)** Collects scoped recipe actions from header buttons and a named-preset dialog.
-- **[mod.rs](./mod.rs)** Owns editing-tool identities, scoped recipes and application presets separately from rendered images.
-- **[recipes.rs](./recipes.rs)** Stores named scoped presets and camera-family defaults in application preferences.
+- **[mod.rs](./mod.rs)** Owns editing-tool identities and the menus and actions for scoped recipes and presets, separately from rendered images.
 - **[sections.rs](./sections.rs)** Maintains visual editing-tool order using processing-owned photographic section identities.
 - **[white_balance.rs](./white_balance.rs)** Selects a neutral patch asynchronously and keeps Custom balance separate from camera presets.
 

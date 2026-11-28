@@ -656,6 +656,9 @@ impl Browser {
     pub fn set_thumbnail_budget(&mut self, bytes: u64) {
         self.thumbnail_budget_bytes = bytes;
     }
+    pub fn thumbnail_budget(&self) -> u64 {
+        self.thumbnail_budget_bytes
+    }
     fn thumbnail_bytes(thumbnail: &Thumbnail) -> u64 {
         let [width, height] = thumbnail.texture.size();
         width as u64 * height as u64 * THUMBNAIL_BYTES_PER_PIXEL

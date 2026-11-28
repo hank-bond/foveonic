@@ -553,3 +553,30 @@ fn a_recipe_that_cannot_be_read_opens_with_defaults_and_is_not_replaced() {
     fs::set_permissions(&recipe, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(sidecar::load(&input).unwrap().settings(), Some(saved));
 }
+
+#[test]
+fn files_wait_only_while_a_button_is_held_in_a_focused_window() {
+    let ctx = egui::Context::default();
+    let at = egui::pos2(10., 10.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let frame = |focused, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            focused,
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |_| {});
+        ctx.input(edit_in_progress)
+    };
+    assert!(!frame(true, vec![egui::Event::PointerMoved(at)]));
+    assert!(frame(true, vec![button(true)]), "pressed");
+    assert!(frame(true, vec![]), "still held on a later frame");
+    assert!(!frame(false, vec![]), "held, but the window lost focus");
+    assert!(frame(true, vec![]), "focus returned mid-drag");
+    assert!(!frame(true, vec![button(false)]), "released");
+}

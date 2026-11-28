@@ -1,12 +1,11 @@
 //! Renders X3F space-bar previews for the macOS Quick Look extension through a C interface.
 
 use foveonic::profile::Profile;
-use foveonic::render::{
-    camera_settings, native_extent, EncodedImage, Engine, ProcessingQuality, Scale,
-};
+use foveonic::render::{camera_settings, native_extent, EncodedImage, Engine, Scale, Settings};
+use foveonic::shared_settings::{self, PreviewResolution, SharedSettings};
 use foveonic::source::{Result, Source};
 use std::ffi::{c_char, CStr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Previews keep at least this many pixels on their long edge.
 /// It is enough for a full-screen preview without rendering larger files at native size.
@@ -22,14 +21,85 @@ fn preview_divisor(native: [u32; 2]) -> u32 {
     divisor
 }
 
-/// Render the camera's default recipe at preview size with Speed processing.
+/// Room for one password-database record's text. A longer record gives no
+/// home folder, and so the default preview settings.
+#[cfg(unix)]
+const PASSWORD_RECORD_BYTES: usize = 16 * 1024;
+
+/// The user's real home folder. Inside the extension's sandbox `HOME` names
+/// its own container, so the folder comes from the password database.
+#[cfg(unix)]
+fn real_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut found = std::ptr::null_mut();
+    let mut text = vec![0; PASSWORD_RECORD_BYTES];
+    // SAFETY: every pointer names a live buffer of the stated size, and
+    // `pw_dir` is read only after the call reports a record written into
+    // them and the field is not null.
+    let home = unsafe {
+        let status = libc::getpwuid_r(
+            libc::getuid(),
+            record.as_mut_ptr(),
+            text.as_mut_ptr(),
+            text.len(),
+            &mut found,
+        );
+        if status != 0 || found.is_null() || (*found).pw_dir.is_null() {
+            return None;
+        }
+        CStr::from_ptr((*found).pw_dir).to_bytes().to_vec()
+    };
+    Some(std::ffi::OsString::from_vec(home).into())
+}
+#[cfg(not(unix))]
+fn real_home() -> Option<PathBuf> {
+    None
+}
+
+/// The application's settings, or the defaults when they cannot be read.
+/// The preview extension's sandbox exception names this one file.
+fn application_settings() -> SharedSettings {
+    real_home()
+        .map(|home| {
+            SharedSettings::load(&shared_settings::macos_file(&home, shared_settings::APP_ID))
+        })
+        .unwrap_or_default()
+}
+
+fn preview_scale(resolution: PreviewResolution, native: [u32; 2]) -> Result<Scale> {
+    Scale::new(match resolution {
+        PreviewResolution::Reduced => preview_divisor(native),
+        PreviewResolution::Full => 1,
+    })
+}
+
+/// Render the photograph as the application's Finder preview settings ask.
 pub fn render_preview(path: &Path) -> Result<EncodedImage> {
+    render_preview_with(path, &application_settings())
+}
+
+/// The settings a preview renders with: the recipe `shared` chooses for the
+/// photograph's camera family, or the camera's defaults when that recipe
+/// cannot be used, then the chosen quality and the size for its `native` extent.
+fn preview_settings(
+    metadata: &foveonic::source::Metadata,
+    shared: &SharedSettings,
+    native: [u32; 2],
+) -> Result<Settings> {
+    let mut settings = shared
+        .preview_recipe(metadata)
+        .or_else(|_| camera_settings(metadata, None))?;
+    settings.processing_quality = shared.finder_preview.quality;
+    settings.working_scale = preview_scale(shared.finder_preview.resolution, native)?;
+    Ok(settings)
+}
+
+/// Render as `shared` asks.
+pub fn render_preview_with(path: &Path, shared: &SharedSettings) -> Result<EncodedImage> {
     let engine = Engine::new()?;
     let source = Source::open(path)?;
-    let metadata = &source.metadata;
-    let mut settings = camera_settings(metadata, None)?;
-    settings.processing_quality = ProcessingQuality::Speed;
-    settings.working_scale = Scale::new(preview_divisor(native_extent(metadata)?))?;
+    let settings = preview_settings(&source.metadata, shared, native_extent(&source.metadata)?)?;
     let mut profile = Profile::default();
     let image = engine.render(&source, &settings, &mut profile)?;
     // Release decoded sensor samples before reading pixels back.
@@ -278,6 +348,113 @@ mod tests {
             assert!(
                 header.contains(&format!("char {field}[{CAPTURE_TEXT_BYTES}];")),
                 "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_preview_extension_may_read_exactly_the_settings_file() {
+        let entitlements = include_str!("../macos/Preview.entitlements");
+        let file = shared_settings::macos_file(Path::new("/"), shared_settings::DEFAULT_APP_ID);
+        assert!(entitlements.contains(&format!("<string>{}</string>", file.display())));
+        assert_eq!(entitlements.matches("<string>").count(), 1);
+        // The thumbnail extension reads only the photograph.
+        assert!(!include_str!("../macos/QuickLook.entitlements").contains("temporary-exception"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_real_home_comes_from_the_password_database() {
+        let home = real_home().unwrap();
+        assert!(home.is_absolute());
+        // Outside a sandbox the two agree, which shows the lookup found this user.
+        if let Some(variable) = std::env::var_os("HOME") {
+            assert_eq!(home, PathBuf::from(variable));
+        }
+    }
+
+    const MERRILL_HIGH: [u32; 2] = [4704, 3136];
+
+    fn merrill() -> foveonic::source::Metadata {
+        foveonic::source::Metadata {
+            processing_version: None,
+            width: 0,
+            height: 0,
+            rotation: 0,
+            properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+            matrices: Default::default(),
+            lists: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_chosen_quality_and_size_replace_what_a_recipe_was_saved_with() {
+        use foveonic::render::{EditScope, ProcessingQuality};
+        use foveonic::shared_settings::PreviewRecipe;
+        use foveonic::source::ProcessingFamily::Merrill;
+        let metadata = merrill();
+        let mut shared = SharedSettings::default();
+        let saved = Settings {
+            processing_quality: ProcessingQuality::Quality,
+            working_scale: Scale::new(4).unwrap(),
+            saturation: 1.3,
+            // Named, since this bare photograph records no As Shot choices.
+            white_balance: "Sunlight".into(),
+            color_mode: "Standard".into(),
+            ..camera_settings(&metadata, None).unwrap()
+        };
+        shared.editor.defaults.set(Merrill, EditScope::All, &saved);
+        let recipes = &mut shared.finder_preview.recipes;
+        recipes.insert(Merrill, PreviewRecipe::FamilyDefault);
+        let settings = preview_settings(&metadata, &shared, MERRILL_HIGH).unwrap();
+        assert_eq!(settings.saturation, 1.3, "the family default is in use");
+        assert_eq!(settings.processing_quality, ProcessingQuality::Speed);
+        assert_eq!(settings.working_scale, Scale::new(2).unwrap());
+
+        shared.finder_preview.quality = ProcessingQuality::Quality;
+        shared.finder_preview.resolution = PreviewResolution::Full;
+        let settings = preview_settings(&metadata, &shared, MERRILL_HIGH).unwrap();
+        assert_eq!(settings.processing_quality, ProcessingQuality::Quality);
+        assert_eq!(settings.working_scale, Scale::NATIVE);
+    }
+
+    #[test]
+    fn a_recipe_the_camera_cannot_use_gives_camera_defaults() {
+        use foveonic::render::EditScope;
+        use foveonic::shared_settings::{Preset, PreviewRecipe};
+        use foveonic::source::ProcessingFamily::Merrill;
+        let metadata = merrill();
+        let camera = preview_settings(&metadata, &SharedSettings::default(), MERRILL_HIGH).unwrap();
+        let mut shared = SharedSettings::default();
+        // Saved by hand: the application would refuse this value.
+        shared.editor.presets.push(Preset {
+            name: "Broken".into(),
+            family: Merrill,
+            scope: EditScope::All,
+            settings: Settings {
+                saturation: -1.,
+                ..camera.clone()
+            },
+        });
+        let recipes = &mut shared.finder_preview.recipes;
+        recipes.insert(Merrill, PreviewRecipe::Preset("Broken".into()));
+        assert!(shared.preview_recipe(&metadata).is_err());
+        assert_eq!(
+            preview_settings(&metadata, &shared, MERRILL_HIGH).unwrap(),
+            camera
+        );
+    }
+
+    #[test]
+    fn full_resolution_previews_are_never_reduced() {
+        for native in [[4704, 3136], [9000, 6000], [2336, 1568]] {
+            assert_eq!(
+                preview_scale(PreviewResolution::Full, native).unwrap(),
+                Scale::NATIVE
+            );
+            assert_eq!(
+                preview_scale(PreviewResolution::Reduced, native).unwrap(),
+                Scale::new(preview_divisor(native)).unwrap()
             );
         }
     }

@@ -9,3 +9,6 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 foveonic = { path = "../foveonic" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

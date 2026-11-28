@@ -30,6 +30,7 @@ pub mod render;
 pub mod review;
 pub mod rotation;
 pub mod scopes;
+pub mod shared_settings;
 pub mod sidecar;
 pub mod source;
 pub mod support;

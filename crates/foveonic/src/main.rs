@@ -575,9 +575,7 @@ fn run() -> Result<()> {
 
 fn main() -> ExitCode {
     let support = foveonic::support::start_application(foveonic::support::Config {
-        directory: foveonic::support::default_directory(
-            option_env!("FOVEONIC_APP_ID").unwrap_or("foveonic"),
-        ),
+        directory: foveonic::support::default_directory(foveonic::shared_settings::APP_ID),
         application: option_env!("FOVEONIC_APP_NAME")
             .unwrap_or("Foveonic")
             .into(),

@@ -95,8 +95,8 @@ pub use banding_controls::{
     BandingAxisControls, BandingBand, MerrillBandingControls, MerrillBandingMethod,
 };
 pub use edits::{
-    camera_settings, numeric_settings, Defaults as RecipeDefaults, Scope as EditScope,
-    Section as EditSection,
+    camera_settings, fitted_settings, numeric_settings, Defaults as RecipeDefaults,
+    Scope as EditScope, Section as EditSection,
 };
 pub use family::{adjusts_field, family, family_of, option_label, white_balance_options, Family};
 
