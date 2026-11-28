@@ -120,6 +120,10 @@ def matched_workload(manifest, native_result):
     if scenario['name'] == 'cache-workflow':
         descriptor['scenario']['native_photo_count'] = scenario.get('native_photo_count', 1)
         workflow = native_result.get('cache_workflow') or {}
+        # Earlier runs forced Speed for the pan; recording the observed policy keeps
+        # them from matching runs that pan at the declared quality.
+        descriptor['cache_workflow_pan_quality'] = next(
+            (row.get('processing_quality') for row in workflow.get('rows', []) if row.get('event') == 'drag-patch-current'), None)
         descriptor['cache_workflow_protocol'] = [
             {key:row[key] for key in ('action', 'delta') if key in row}
             for row in workflow.get('rows', []) if row.get('event') == 'action'

@@ -108,7 +108,7 @@ def application_result(native_result, scenario, quality, inputs, binary_sha256=N
             if source is None:
                 missing.append(photo['source'])
             requested_quality = (photo.get('requested_processing_quality')
-                                 if scenario in ('transition-journey','cache-workflow') and step['action'] != 'initial-selection'
+                                 if scenario == 'transition-journey' and step['action'] != 'initial-selection'
                                  else quality)
             observations.append({'step':step['action'], 'source':source['source'] if source else photo['source'],
                                  'source_sha256':source['sha256'] if source else None,
@@ -414,7 +414,8 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
         include_assertions(test_result, [ui_latency['assertion']])
     if args.scenario == 'cache-workflow':
         try:
-            result['cache_workflow'] = check_cache_workflow(native_result, inputs, manifest['scenario']['native_photo_count'])
+            result['cache_workflow'] = check_cache_workflow(
+                native_result, inputs, manifest['scenario']['native_photo_count'])
             if args.mode != 'off':
                 analysis = json.loads((capture_directory/'summary.json').read_text())['analysis']
                 result['cache_workflow']['trace'] = associate_trace(native_result['cache_workflow'], analysis)

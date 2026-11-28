@@ -75,7 +75,7 @@ cargo run --offline -p docs-index -- --root "$PWD" --check
 .local/test-python/bin/python -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-The explicit renderer-example command runs nineteen checks that ordinary workspace tests do not run. Keep it alongside the workspace and required ignored-test commands.
+The explicit renderer-example command covers render options, replay requests, sample comparisons and independent verification. Keep it alongside the workspace and required ignored-test commands.
 
 Documentation checks cover metadata, titles, relative file links and stale indexes. Review prose and requirement meaning separately. Artwork tests need Python. Ordinary app builds do not.
 

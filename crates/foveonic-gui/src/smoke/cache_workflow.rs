@@ -2,7 +2,6 @@
 
 use crate::{rendering::worker::RenderResult, App};
 use eframe::egui;
-use foveonic::render::ProcessingQuality;
 use std::{path::PathBuf, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13,7 +12,6 @@ enum Step {
     Edit(usize),
     Drag(Drag),
     ReturnFit,
-    Cleanup,
     Done,
 }
 
@@ -96,7 +94,6 @@ pub(super) struct Driver {
     regional: Vec<bool>,
     foreground_ready: bool,
     fit_scales: Option<Vec<u32>>,
-    initial_quality: Option<ProcessingQuality>,
     drag_from: Option<egui::Pos2>,
     background_completion: Option<bool>,
     rows: Vec<serde_json::Value>,
@@ -118,7 +115,6 @@ impl Driver {
             regional: vec![false; photos],
             foreground_ready: false,
             fit_scales: None,
-            initial_quality: None,
             drag_from: None,
             background_completion: None,
             rows: Vec::new(),
@@ -148,7 +144,7 @@ impl Driver {
             Step::Zoom => self.zoom_action(),
             Step::Edit(index) => format!("exposure-{index}"),
             Step::Drag(_) => "drag".into(),
-            Step::ReturnFit | Step::Cleanup | Step::Done => "return-fit".into(),
+            Step::ReturnFit | Step::Done => "return-fit".into(),
         }
     }
 
@@ -168,7 +164,7 @@ impl Driver {
         current: bool,
         visible: Option<[u32; 4]>,
     ) {
-        if matches!(self.step, Step::Cleanup | Step::Done) {
+        if self.step == Step::Done {
             return;
         }
         let Some(index) = paths.iter().position(|path| path == &frame.request.path) else {
@@ -181,6 +177,7 @@ impl Driver {
             "source":frame.request.path,"elapsed_ms":now,"action_elapsed_ms":action_ms,
             "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
             "presentation_revision":frame.request.id,"rendition":format!("{:?}",frame.request.rendition),
+            "processing_quality":frame.processing_quality(),
             "effective_scale":frame.artifact.settings.parameters.working_scale.divisor(),
             "requested_region":frame.request.settings.parameters.preview_region,"actual_region":frame.artifact.settings.parameters.preview_region,
             "available_region":frame.detail_region(),
@@ -282,6 +279,7 @@ impl Driver {
             "action_elapsed_ms":self.action_started.elapsed().as_secs_f64()*1000.,
             "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
             "presentation_revision":frame.request.id,"rendition":format!("{:?}",frame.request.rendition),
+            "processing_quality":frame.processing_quality(),
             "effective_scale":frame.artifact.settings.parameters.working_scale.divisor(),
             "requested_region":frame.request.settings.parameters.preview_region,
             "actual_region":frame.artifact.settings.parameters.preview_region,
@@ -425,11 +423,9 @@ impl Driver {
                 self.trace_origin_ns = foveonic::diagnostics::timestamp_at(self.started)
                     .map(|timestamp| timestamp.nanoseconds());
                 self.begin("fit-smart", app);
-                self.initial_quality = Some(app.preferences.value.processing_quality);
                 for path in paths {
                     app.viewports.view_mut(Some(path)).reset();
                 }
-                app.preferences.value.processing_quality = ProcessingQuality::Speed;
                 app.submit_photos();
                 self.step = Step::Fit;
             }
@@ -438,7 +434,7 @@ impl Driver {
                 for (index, path) in paths.iter().enumerate() {
                     let frame = app.current_image(path).ok_or("missing Smart Fit image")?;
                     let scale = app
-                        .working_scale_for(path, ProcessingQuality::Quality)
+                        .working_scale_for(path, app.preferences.value.processing_quality)
                         .ok_or("missing photo geometry")?;
                     demanded_scales[index] = scale.divisor();
                     if !crate::rendering::quality::accepts_scale(
@@ -570,7 +566,7 @@ impl Driver {
                             "elapsed_ms":self.started.elapsed().as_secs_f64()*1000.,
                             "action_elapsed_ms":self.action_started.elapsed().as_secs_f64()*1000.,
                             "since_last_move_ms":last_move.elapsed().as_secs_f64()*1000.,
-                            "covered_by":covered_by,"visible_region":visible}),
+                            "covered_by":covered_by,"visible_region":visible,"processing_quality":frame.processing_quality()}),
                         );
                         let at = self.drag_from.ok_or("drag has no start")? + DRAG_OFFSET;
                         smoke
@@ -605,32 +601,6 @@ impl Driver {
                     "elapsed_ms":self.started.elapsed().as_secs_f64()*1000.,
                     "action_elapsed_ms":self.action_started.elapsed().as_secs_f64()*1000.}),
                 );
-                app.preferences.value.processing_quality =
-                    self.initial_quality.ok_or("missing initial quality")?;
-                app.submit_photos();
-                self.step = Step::Cleanup;
-            }
-            Step::Cleanup if !app.view_busy() => {
-                let quality = self.initial_quality.ok_or("missing initial quality")?;
-                for (index, path) in paths.iter().enumerate() {
-                    let Some(frame) = app.current_image(path) else {
-                        return Ok(false);
-                    };
-                    let Some(settings) = app.multi_edit.settings(path) else {
-                        return Ok(false);
-                    };
-                    let Some(scale) = app.working_scale_for(path, quality) else {
-                        return Ok(false);
-                    };
-                    if frame.artifact.settings.exposure != self.model.exposures()[index]
-                        || !app.reusable_photograph(path, frame, settings)
-                        || frame.processing_quality() != quality
-                        || frame.artifact.settings.parameters.working_scale.divisor()
-                            > scale.divisor()
-                    {
-                        return Ok(false);
-                    }
-                }
                 self.step = Step::Done;
             }
             Step::Done => return Ok(true),

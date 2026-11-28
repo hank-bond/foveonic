@@ -1,15 +1,17 @@
 //! Compares completed Merrill fresh and staged processing, with optional settled-memory sampling boundaries.
 
+#[path = "profile_pipeline/replay.rs"]
+mod replay;
+
 use foveonic::{
     inspection::Content,
     profile::{report, Mode, Profile},
-    render::{Engine, NativePhoto, Settings},
+    render::{Engine, NativePhoto},
     source::Source,
 };
 use std::{
     fs,
     io::Write,
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -18,9 +20,10 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Case {
-    label: String,
-    source: PathBuf,
-    settings: Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(flatten)]
+    request: replay::Request,
 }
 
 fn record(
@@ -36,8 +39,8 @@ fn record(
 
 fn main() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().collect();
-    if !(7..=8).contains(&args.len()) {
-        return Err("usage: profile_noise_resources CASES.json async|staged|switch off|wall|gpu REPEATS HOLD_MS OUTPUT.jsonl [IMAGE_OUTPUT]".into());
+    if args.len() != 7 {
+        return Err("usage: profile_noise_resources CASES.json async|staged|switch off|wall|gpu REPEATS HOLD_MS OUTPUT.jsonl".into());
     }
     let cases: Vec<Case> = serde_json::from_slice(&fs::read(&args[1])?)?;
     let route = args[2].as_str();
@@ -50,7 +53,6 @@ fn main() -> Result<(), Error> {
         return Err("at least one case and one repetition are required".into());
     }
     let hold = Duration::from_millis(args[5].parse()?);
-    let output = args.get(7).map_or("final", String::as_str);
     let mut log = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -58,13 +60,13 @@ fn main() -> Result<(), Error> {
     let engine = Engine::new()?;
     let sources: Vec<_> = cases
         .iter()
-        .map(|case| Source::open(&case.source).map(Arc::new))
+        .map(|case| Source::open(&case.request.source).map(Arc::new))
         .collect::<Result<_, _>>()?;
     record(
         &mut log,
         "ready",
         mode,
-        serde_json::json!({"pid":std::process::id(),"adapter":engine.adapter_name(),"route":route,"cases":cases,"output":output,"hold_ms":hold.as_millis()}),
+        serde_json::json!({"pid":std::process::id(),"adapter":engine.adapter_name(),"route":route,"cases":cases,"hold_ms":hold.as_millis()}),
     )?;
     std::thread::sleep(hold);
     for iteration in 0..repeats {
@@ -74,7 +76,10 @@ fn main() -> Result<(), Error> {
             0
         };
         let source = &sources[index];
-        let settings = &cases[index].settings;
+        let case = &cases[index];
+        let request = &case.request;
+        let settings = &request.settings;
+        let output = request.output.as_str();
         let mut profile = Profile::new(mode);
         let before = engine.gpu_activity();
         let start = Instant::now();
@@ -99,12 +104,22 @@ fn main() -> Result<(), Error> {
             .poll(wgpu::PollType::Wait)
             .expect("GPU polling failed");
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
+        let grid = replay::Grid::from(retained.as_ref());
+        if let Some(expected) = &request.expected_grid {
+            if grid != *expected {
+                return Err(format!(
+                    "{} ({output}): expected {expected:?}, rendered {grid:?}",
+                    request.source.display()
+                )
+                .into());
+            }
+        }
         let cached_bytes = session.as_ref().map_or(0, NativePhoto::cached_bytes);
         record(
             &mut log,
             "completed",
             mode,
-            serde_json::json!({"iteration":iteration,"case":cases[index].label,"route":route,"output":output,"completed_ms":elapsed_ms,"cache_bytes":cached_bytes,"activity":engine.gpu_activity().since(before),"profile":profile}),
+            serde_json::json!({"iteration":iteration,"case":case.label,"source":request.source,"rendered_grid":grid,"route":route,"output":output,"completed_ms":elapsed_ms,"cache_bytes":cached_bytes,"activity":engine.gpu_activity().since(before),"profile":profile}),
         )?;
         std::thread::sleep(hold);
         drop((retained, session));

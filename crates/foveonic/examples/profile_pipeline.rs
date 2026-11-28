@@ -3,6 +3,8 @@
 #[path = "../src/options.rs"]
 #[allow(dead_code)]
 mod options;
+#[path = "profile_pipeline/replay.rs"]
+mod replay;
 #[path = "profile_pipeline/sample_difference.rs"]
 mod sample_difference;
 #[path = "profile_pipeline/verify_batch.rs"]
@@ -13,6 +15,20 @@ use foveonic::{
     source::Source,
 };
 use std::{ffi::OsString, hash::Hasher, path::PathBuf, time::Instant};
+
+fn replay_request(
+    source: &std::path::Path,
+    output: &str,
+    settings: &foveonic::render::Settings,
+    image: &foveonic::image::RenderedImage,
+) -> replay::Request {
+    replay::Request {
+        source: source.into(),
+        output: output.into(),
+        settings: settings.clone(),
+        expected_grid: Some(replay::Grid::from(image)),
+    }
+}
 
 fn milliseconds(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.
@@ -244,6 +260,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     "validation",
                     sample_mode,
                     serde_json::json!({"source":input,"digest":format!("{:016x}",hasher.finish()),
+                        "replay":replay_request(&input, "final", &settings, &image),
                         "extent":image.description().extent,"layout":format!("{:?}",image.description().layout),
                         "space":format!("{:?}",image.description().space),"linear_white":image.description().linear_white,
                         "view_baked":image.description().view_baked,
@@ -282,6 +299,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 "capture",
                 Mode::Off,
                 serde_json::json!({
+                    "replay":replay_request(&input, &name, &settings, &image),
                     "source": input, "settings": settings, "processing_quality": settings.parameters.processing_quality, "effective_scale_divisor": image.settings().parameters.working_scale.divisor(), "output": name, "file": path, "extent": description.extent,
                     "dtype": "f32", "endianness": if cfg!(target_endian = "little") {"little"} else {"big"},
                     "layout": format!("{:?}", description.layout), "space": format!("{:?}", description.space),

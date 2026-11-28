@@ -201,7 +201,7 @@ class ScenarioCheckTests(unittest.TestCase):
         def frame(event, name, photo, exposure, start, elapsed, scale=1):
             row = {'event':event, 'action':name, 'photo':photo, 'source':inputs[photo]['staged_source'],
                    'exposure':exposure, 'elapsed_ms':start+elapsed, 'action_elapsed_ms':elapsed,
-                   'rendition':'Current', 'effective_scale':scale, 'actual_region':None,
+                   'rendition':'Current', 'processing_quality':'quality', 'effective_scale':scale, 'actual_region':None,
                    'visible_region':[10,10,20,20], 'available_region':[0,0,30,30]}
             if event == 'first-current': row['current'] = True
             rows.append(row)
@@ -225,12 +225,18 @@ class ScenarioCheckTests(unittest.TestCase):
         action('drag', 55)
         rows.append({'event':'drag-last-move', 'action':'drag', 'elapsed_ms':56, 'action_elapsed_ms':1})
         rows.append({'event':'drag-patch-current', 'action':'drag', 'elapsed_ms':58, 'action_elapsed_ms':3,
-                     'since_last_move_ms':200, 'covered_by':'patch'})
+                     'since_last_move_ms':200, 'covered_by':'patch', 'processing_quality':'quality'})
         action('return-fit', 60)
         rows.append({'event':'fit-current', 'action':'return-fit', 'elapsed_ms':61, 'action_elapsed_ms':1})
-        native={'passed':True, 'steps':[{'action':'initial-selection', 'photos':initial},
+        native={'passed':True, 'scenario':{'quality':'quality'}, 'steps':[{'action':'initial-selection', 'photos':initial},
                                         {'action':'cache-workflow', 'photos':final}],
                 'cache_workflow':{'rows':rows, 'native_photo_count':1, 'expected_exposures':[99, 99]}}
+        pan = next(row for row in rows if row['event'] == 'drag-patch-current')
+        for policy in ('speed', None):
+            pan['processing_quality'] = policy
+            with self.assertRaisesRegex(ValueError, 'drag-patch-current expected quality'):
+                check_cache_workflow(native, inputs)
+        pan['processing_quality'] = 'quality'
         both = json.loads(json.dumps(native))
         both['cache_workflow']['native_photo_count'] = 2
         both_rows = both['cache_workflow']['rows']

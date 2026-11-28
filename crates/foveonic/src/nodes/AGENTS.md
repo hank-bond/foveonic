@@ -8,6 +8,8 @@ Keep metadata preparation and GPU operations together by photographic responsibi
 
 Share operations where sample meanings and algorithms match. The monochrome group owns dedicated sensor-layer mixing and filtering. It must not reuse color reconstruction merely to desaturate its result.
 
+Consult the [optimization log](../../../../docs/optimization-log.md) when reviewing node allocations or writing multi-pass shaders.
+
 <!-- INDEX:START -->
 
 <!-- Generated from source summaries and document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->

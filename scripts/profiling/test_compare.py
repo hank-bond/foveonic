@@ -96,6 +96,12 @@ class CompareTests(unittest.TestCase):
         native['cache_workflow'] = {'rows':[{'event':'action', 'action':'fit-smart', 'elapsed_ms':3},
                                           {'event':'action', 'action':'exposure-0', 'delta':0.125, 'minimum_revision':7}]}
         key = matched_workload(manifest, native)
+        pan = {'event':'drag-patch-current', 'processing_quality':'quality'}
+        with_policy = deepcopy(native)
+        with_policy['cache_workflow']['rows'].append(pan)
+        self.assertNotEqual(key, matched_workload(manifest, with_policy))
+        pan['processing_quality'] = 'speed'
+        self.assertEqual(matched_workload(manifest, with_policy)['descriptor']['cache_workflow_pan_quality'], 'speed')
         changed = deepcopy(native)
         changed['cache_workflow']['rows'][1]['minimum_revision'] = 99
         manifest2 = deepcopy(manifest)
