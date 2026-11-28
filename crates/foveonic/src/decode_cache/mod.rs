@@ -17,7 +17,7 @@ use crate::source::{
 pub use previews::MAX_SIDE as PREVIEW_MAX_SIDE;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{hash_map::DefaultHasher, BTreeMap, HashMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
     hash::{Hash, Hasher},
     io::{Read, Write},
@@ -59,8 +59,10 @@ pub struct Settings {
     /// Browser neighbors to decode around the current photo, independently of CPU concurrency.
     pub prefetch_behind: usize,
     pub prefetch_ahead: usize,
-    /// Camera families whose decoded sensor data is kept on disk.
-    pub families: BTreeSet<ProcessingFamily>,
+    /// Whether a camera family's decoded sensor data is kept on disk, where
+    /// the owner has chosen. A family without a choice follows its own default,
+    /// so one added later is not read as switched off.
+    pub family_choices: BTreeMap<ProcessingFamily, bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -69,16 +71,21 @@ impl Default for Settings {
             max_bytes: DEFAULT_BUDGET,
             prefetch_behind: DEFAULT_PREFETCH_BEHIND,
             prefetch_ahead: DEFAULT_PREFETCH_AHEAD,
-            families: ProcessingFamily::ALL
-                .into_iter()
-                .filter(|&family| crate::render::family(family).decoded_cache_default())
-                .collect(),
+            family_choices: BTreeMap::new(),
         }
     }
 }
 impl Settings {
     pub fn permits(&self, family: ProcessingFamily) -> bool {
-        self.enabled && self.max_bytes > 0 && self.families.contains(&family)
+        self.enabled && self.max_bytes > 0 && self.caches(family)
+    }
+
+    /// Whether this family's decoded sensor data is kept on disk.
+    pub fn caches(&self, family: ProcessingFamily) -> bool {
+        self.family_choices
+            .get(&family)
+            .copied()
+            .unwrap_or_else(|| crate::render::family(family).decoded_cache_default())
     }
 }
 

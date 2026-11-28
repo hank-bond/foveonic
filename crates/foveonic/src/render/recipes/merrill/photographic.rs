@@ -60,7 +60,7 @@ pub(super) fn build(
             space,
             LINEAR_CODE_WHITE,
             curve,
-            crate::render::family_of(source.metadata())?.thumb_scale(),
+            crate::render::Family::thumb_scale(&super::Merrill),
         )?)
     } else {
         None

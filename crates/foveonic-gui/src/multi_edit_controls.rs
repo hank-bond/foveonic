@@ -271,7 +271,7 @@ fn available(ctx: &egui::Context, pointer: &str) -> bool {
         exists
             && s.metadata.iter().all(|metadata| {
                 foveonic::render::family_of(metadata)
-                    .is_ok_and(|family| family.adjusts_field(pointer))
+                    .is_ok_and(|family| foveonic::render::adjusts_field(family, pointer))
             })
     })
 }

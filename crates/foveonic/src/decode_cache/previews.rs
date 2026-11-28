@@ -221,7 +221,6 @@ impl Cache {
         if sidecar::encode(&expected)? != sidecar::encode(settings)? {
             return Ok(()); // An unsaved or superseded render cannot label the disk recipe.
         }
-        let family = metadata.processing_family()?;
         let mut control = self.control.lock().unwrap();
         if control.settings.permits(family) && !control.clear {
             control.preview = Some(PendingPreview {

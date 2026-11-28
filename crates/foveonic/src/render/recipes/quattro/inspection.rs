@@ -263,7 +263,7 @@ fn has_shading(metadata: &Metadata) -> bool {
     metadata.lists.contains_key("ColorShadingGainRatio")
 }
 
-pub(crate) fn comparison_input(metadata: &Metadata, output: &str) -> Option<&'static str> {
+pub(super) fn comparison_input(metadata: &Metadata, output: &str) -> Option<&'static str> {
     if metadata.is_quattro_low() {
         match output {
             "blue-channel.codes" => return Some("extraction.blue"),

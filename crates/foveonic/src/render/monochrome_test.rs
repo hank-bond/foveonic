@@ -477,11 +477,11 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
         Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap(),
     );
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
-    let mut s = caps
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut s = family
         .editing_defaults(&source.metadata, Rendering::Monochrome)
         .unwrap();
-    s.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+    s.white_balance = family.default_white_balance(&source.metadata).unwrap();
     s.monochrome.mix = [0., 0., 1.];
     let mut session = NativePhoto::new(source.clone());
     let mut last = None;

@@ -98,7 +98,7 @@ pub use edits::{
     camera_settings, numeric_settings, Defaults as RecipeDefaults, Scope as EditScope,
     Section as EditSection,
 };
-pub use family::{family, family_of, option_label, white_balance_options, Family};
+pub use family::{adjusts_field, family, family_of, option_label, white_balance_options, Family};
 
 pub use crate::nodes::finish::advanced_color::{
     Controls as AdvancedColorControls, Range as AdvancedColorRange,

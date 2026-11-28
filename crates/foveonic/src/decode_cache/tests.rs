@@ -172,14 +172,15 @@ fn obsolete_decode_thread_preference_does_not_limit_processing_workers() {
 fn family_toggles_default_per_family_and_ignore_the_retired_booleans() {
     let defaults = Settings::default();
     assert_eq!(
-        defaults.families,
-        [ProcessingFamily::Merrill, ProcessingFamily::Quattro].into()
+        ProcessingFamily::ALL.map(|family| defaults.caches(family)),
+        [false, true, true],
+        "Classic, Merrill, Quattro"
     );
     let retired: Settings =
         serde_json::from_str(r#"{"max_bytes":5,"classic":true,"merrill":false,"quattro":true}"#)
             .unwrap();
     assert_eq!(retired.max_bytes, 5);
-    assert_eq!(retired.families, defaults.families);
+    assert_eq!(retired.family_choices, defaults.family_choices);
 }
 
 #[test]
@@ -294,8 +295,8 @@ fn interrupted_cache_reads_and_policy_misses_do_not_reject_valid_payloads() {
         .lock()
         .unwrap()
         .settings
-        .families
-        .remove(&ProcessingFamily::Quattro);
+        .family_choices
+        .insert(ProcessingFamily::Quattro, false);
     assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
     cache.control.lock().unwrap().settings = Settings {
         max_bytes: 1,
@@ -875,7 +876,7 @@ fn corrupt_truncated_and_oversized_entries_are_rejected() {
     };
     assert!(load(&file, &identity, &small, &|_| {}).is_err());
     let disabled = Settings {
-        families: [ProcessingFamily::Merrill].into(),
+        family_choices: [(ProcessingFamily::Quattro, false)].into(),
         ..Settings::default()
     };
     assert!(load(&file, &identity, &disabled, &|_| {}).is_err());
@@ -997,7 +998,7 @@ fn original_families_roundtrip_exact_samples_metadata_and_camera_order() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
     let settings = Settings {
-        families: ProcessingFamily::ALL.into(),
+        family_choices: ProcessingFamily::ALL.map(|family| (family, true)).into(),
         ..Settings::default()
     };
     for name in [
@@ -1086,7 +1087,7 @@ fn folder_readiness_obeys_foreground_priority_identity_and_policy() {
     assert!(cache.selection(&fixture.source).is_none());
     assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
     cache.configure(Settings {
-        families: [ProcessingFamily::Merrill].into(),
+        family_choices: [(ProcessingFamily::Quattro, false)].into(),
         ..Settings::default()
     });
     assert!(cache.status().ready.is_empty());
@@ -1266,7 +1267,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
     );
     fs::write(metadata, valid).unwrap();
     let disabled = Settings {
-        families: [ProcessingFamily::Merrill].into(),
+        family_choices: [(ProcessingFamily::Quattro, false)].into(),
         ..Settings::default()
     };
     assert_eq!(

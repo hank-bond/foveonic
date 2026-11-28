@@ -50,7 +50,7 @@ pub struct Color {
 
 /// Reject unsupported request branches before preparing calibration.
 pub(crate) fn validate_request(metadata: &Metadata, settings: &Settings) -> Result<()> {
-    crate::render::family_of(metadata)?.validate(settings)?;
+    crate::render::Family::validate(&super::Classic, settings)?;
     if scalar(metadata, "SkipStepFlags", 0.)? as u32 & !(1 << 11) != 0 {
         return Err("Classic rendering encountered an unsupported processing-step flag".into());
     }

@@ -122,7 +122,7 @@ fn capture_views(adaptive_variants: bool) {
     )
     .unwrap();
     let source = Source::open(&source_path).unwrap();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let mut initial = snapshot.into_settings();
     assert!(
         initial.crop == Default::default()
@@ -136,10 +136,10 @@ fn capture_views(adaptive_variants: bool) {
     }
     assert!(initial.regional_preview_available(&source.metadata));
     if initial.white_balance.is_empty() {
-        initial.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        initial.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if initial.color_mode.is_empty() {
-        initial.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        initial.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     initial.preview_region = None;
     initial.working_scale = Scale::NATIVE;
@@ -218,7 +218,7 @@ fn capture_views(adaptive_variants: bool) {
             )
             .unwrap();
             let analysis_scale =
-                adaptive_analysis_scale(&camera_settings, caps.thumb_scale()).unwrap();
+                adaptive_analysis_scale(&camera_settings, family.thumb_scale()).unwrap();
             let (_, analysis_grid) = whole_photo_rgb(
                 &engine,
                 input(),

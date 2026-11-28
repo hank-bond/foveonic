@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Answers a photo's camera family, which the browser's summary carries.
-pub type FamilyOf<'a> = &'a dyn Fn(&Path) -> Option<ProcessingFamily>;
+pub type FamilyIdOf<'a> = &'a dyn Fn(&Path) -> Option<ProcessingFamily>;
 
 #[derive(Default)]
 struct Photo {
@@ -291,7 +291,7 @@ impl Runtime {
         &mut self,
         paths: &[PathBuf],
         change: &Change,
-        family_of: FamilyOf<'_>,
+        family_id_of: FamilyIdOf<'_>,
         sidecars: &mut sidecars::Session,
     ) -> bool {
         if paths.is_empty() || paths.iter().any(|path| self.settings(path).is_none()) {
@@ -309,7 +309,7 @@ impl Runtime {
         let mut render_changed = false;
         for path in paths {
             let photo = self.photos.get_mut(path).unwrap();
-            let family = family_of(path);
+            let family = family_id_of(path);
             let before = photo.settings.clone().unwrap();
             match change {
                 Change::Fields(_) => apply_fields(photo, &fields),
@@ -345,7 +345,7 @@ impl Runtime {
         &mut self,
         paths: &[PathBuf],
         recipe: &Settings,
-        family_of: FamilyOf<'_>,
+        family_id_of: FamilyIdOf<'_>,
         sidecars: &mut sidecars::Session,
     ) -> bool {
         let (loaded, unloaded): (Vec<_>, Vec<_>) = paths
@@ -358,7 +358,7 @@ impl Runtime {
         self.edit(
             &loaded,
             &Change::Replace(Box::new(recipe.clone())),
-            family_of,
+            family_id_of,
             sidecars,
         )
     }

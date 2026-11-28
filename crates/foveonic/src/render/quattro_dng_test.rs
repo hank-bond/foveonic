@@ -205,13 +205,11 @@ fn quattro_dng_exports_native_oriented_review_pairs() {
             "standard" => {}
             "recorded" => {
                 settings = Settings::default();
-                let capabilities = crate::render::family_of(&source.metadata).unwrap();
-                settings.rendering = capabilities.default_rendering(&source.metadata).unwrap();
-                settings.white_balance = capabilities
-                    .default_white_balance(&source.metadata)
-                    .unwrap();
-                settings.color_mode = capabilities.default_color_mode(&source.metadata).unwrap();
-                capabilities
+                let family = crate::render::family_of(&source.metadata).unwrap();
+                settings.rendering = family.default_rendering(&source.metadata).unwrap();
+                settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+                settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+                family
                     .apply_capture_defaults(&mut settings, &source.metadata)
                     .unwrap();
                 settings.tiff_color_space = Some(TiffColorSpace::Srgb);

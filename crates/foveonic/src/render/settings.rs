@@ -328,7 +328,9 @@ impl Settings {
     pub fn effective_sharpen_amount(&self, metadata: &crate::source::Metadata) -> Result<f32> {
         match self.processing_sharpen_amount() {
             Some(amount) => Ok(amount),
-            None => super::recipes::default_sharpen_amount(self, metadata),
+            None => {
+                super::recipes::family_recipe_of(metadata)?.default_sharpen_amount(self, metadata)
+            }
         }
     }
 
@@ -485,7 +487,8 @@ impl Settings {
         &self,
         family: crate::source::ProcessingFamily,
     ) -> std::borrow::Cow<'_, Self> {
-        let speckles_enabled = if family == crate::source::ProcessingFamily::Merrill {
+        let noise_holds_speckles = super::family(family).noise_holds_speckles();
+        let speckles_enabled = if noise_holds_speckles {
             self.processing_sections.noise
                 && (self.is_monochrome() || self.reconstruction.is_none_or(|c| c.noise_enabled))
         } else {
@@ -505,7 +508,7 @@ impl Settings {
         sections.corrections &= self.corrections_enabled;
         effective.processing_sections = sections;
         effective.despeckle &= speckles_enabled;
-        if family == crate::source::ProcessingFamily::Merrill && !speckles_enabled {
+        if noise_holds_speckles && !speckles_enabled {
             effective.neutralize_shadows.strength = 0.;
         }
         effective.tone_enabled &= sections.tone;

@@ -109,6 +109,7 @@ pub enum Scope {
 }
 impl Scope {
     pub fn apply(self, source: &Settings, target: &mut Settings, family: ProcessingFamily) {
+        let noise_holds_speckles = super::family(family).noise_holds_speckles();
         match self {
             Self::All => {
                 let (quality, region, size, space, output) = (
@@ -163,7 +164,7 @@ impl Scope {
                 target.photographic.color_editor = source.photographic.color_editor;
             }
             Self::Tool(Section::Noise) => {
-                if family == ProcessingFamily::Merrill {
+                if noise_holds_speckles {
                     merge_reconstruction(source, target, false);
                     target.merrill_noise_method = source.merrill_noise_method;
                     target.merrill_banding = source.merrill_banding;
@@ -193,7 +194,7 @@ impl Scope {
                 target.corrections_enabled = source.corrections_enabled;
                 target.dehaze = source.dehaze;
                 target.repair = source.repair;
-                if family != ProcessingFamily::Merrill {
+                if !noise_holds_speckles {
                     target.despeckle = source.despeckle;
                     target.row_correction = source.row_correction;
                 }

@@ -4,7 +4,7 @@ use super::route::Route;
 use crate::{render::Settings, source::Metadata};
 
 /// Without full metadata, only the planes that decoding establishes.
-pub(crate) fn outputs(metadata: Option<&Metadata>, settings: &Settings) -> Vec<&'static str> {
+pub(super) fn outputs(metadata: Option<&Metadata>, settings: &Settings) -> Vec<&'static str> {
     let Some(metadata) = metadata else {
         return vec!["sensor.layers"];
     };
@@ -46,7 +46,7 @@ pub(crate) fn outputs(metadata: Option<&Metadata>, settings: &Settings) -> Vec<&
     names
 }
 
-pub(crate) fn comparison(
+pub(super) fn comparison(
     metadata: &Metadata,
     settings: &Settings,
     output: &str,

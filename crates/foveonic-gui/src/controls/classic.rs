@@ -5,10 +5,7 @@ use crate::help;
 use crate::multi_edit_controls::field;
 use crate::preferences::EditingSection;
 use eframe::egui;
-use foveonic::{
-    render::Settings,
-    source::{Metadata, ProcessingFamily},
-};
+use foveonic::{render::Settings, source::Metadata};
 
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -21,7 +18,7 @@ pub(super) fn show(
 ) -> bool {
     let exposure = Some(super::capture_exposure(summary));
     let mut changed = common::rendering(ui, settings);
-    let family = foveonic::render::family(ProcessingFamily::Classic);
+    let family = foveonic::render::family(summary.family);
     changed |= common::color_mode(ui, settings, metadata, family.color_mode_active(settings));
     changed |= sections::show(
         ui,

@@ -74,8 +74,10 @@ pub(super) enum Recipe<'a> {
     DngBase,
 }
 
-/// How a camera family builds its graphs. Shared recipe code selects a family
-/// once and never names one.
+/// How a camera family builds its graphs, and the answers that need the
+/// recipe to give: its output size, its sharpening default and whether it can
+/// process a region alone. Shared recipe code selects a family once and never
+/// names one.
 pub(super) trait FamilyRecipe: super::Family {
     /// The camera recipe's output size, before authored rotation and crop.
     fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]>;
@@ -514,13 +516,6 @@ pub(super) fn prepare_dng_appearance(
         prepared.sample_notes = Some("Selected pre-tone color reconstruction and chromatic edits are baked through the inverse linear profile basis. Camera response, exposure and global presentation remain in the profile.");
     }
     Ok(prepared)
-}
-
-pub(super) fn default_sharpen_amount(
-    settings: &Settings,
-    metadata: &crate::source::Metadata,
-) -> Result<f32> {
-    family_recipe_of(metadata)?.default_sharpen_amount(settings, metadata)
 }
 
 /// Select source-derived statistics only for recipes that require them.

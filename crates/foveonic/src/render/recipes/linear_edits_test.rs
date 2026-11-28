@@ -15,16 +15,18 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
     ] {
         for rendering in [Rendering::Color, Rendering::Monochrome] {
-            let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
+            let mut settings = family
+                .editing_defaults(&source.metadata, rendering)
+                .unwrap();
             settings.processing_quality = policy;
-            settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
             let neutral = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
@@ -90,12 +92,12 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
-    let mut settings = caps
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     settings.dehaze.amount = 35.;
     settings.dehaze.shadow = None;
     assert!(settings.regional_preview_available(&source.metadata));
@@ -209,11 +211,13 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.dehaze.amount = 35.;
         let started = std::time::Instant::now();
         let mut session = NativePhoto::new(source.clone());
@@ -365,11 +369,13 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings
             .photographic
             .color_editor
@@ -469,20 +475,22 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
 fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     let saved = std::env::var_os("FOVEONIC_EDIT_RECIPE")
         .map(|p| crate::sidecar::decode(&std::fs::read(p).unwrap()).unwrap());
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut s = saved
-            .clone()
-            .unwrap_or_else(|| caps.editing_defaults(&source.metadata, rendering).unwrap());
+        let mut s = saved.clone().unwrap_or_else(|| {
+            family
+                .editing_defaults(&source.metadata, rendering)
+                .unwrap()
+        });
         s.rendering = rendering;
         if s.white_balance.is_empty() {
-            s.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+            s.white_balance = family.default_white_balance(&source.metadata).unwrap();
         }
         if s.color_mode.is_empty() {
-            s.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+            s.color_mode = family.default_color_mode(&source.metadata).unwrap();
         }
         s.photographic.tone_method = PhotographicMethod::Universal;
         s.photographic.color_editor = crate::render::ColorEditorControls::from_lightness([
@@ -532,7 +540,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
                     panic!("image")
                 };
                 assert!(matches!(image.description().space, Space::LinearRgb(_)));
-                let white = match caps.id() {
+                let white = match family.id() {
                     crate::source::ProcessingFamily::Merrill => 4095,
                     crate::source::ProcessingFamily::Classic => 4096,
                     crate::source::ProcessingFamily::Quattro => 16384,
@@ -635,12 +643,14 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_output_sections_bypass_edits_without_changing_authored_settings() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.photographic.tone_method = PhotographicMethod::Universal;
         settings.photographic.saturation_method = crate::render::PhotographicMethod::Universal;
         settings.photographic.brightness = 0.4;
@@ -711,13 +721,13 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
 fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
-    let mut s = caps
+    let mut s = family
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
-    s.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    s.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    s.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    s.color_mode = family.default_color_mode(&source.metadata).unwrap();
     s.photographic.tone_method = PhotographicMethod::Reference;
     let baseline = engine.render(&source, &s, &mut Profile::default()).unwrap();
     let expected = engine.readback_image(&baseline).unwrap();
@@ -826,12 +836,14 @@ fn scope_normalization_follows_declared_linear_white() {
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_reference_sharpening_bypass_matches_neutral_universal() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.sharpen_amount = Some(1.3);
         settings.sharpening_enabled = false;
         let image = engine
@@ -871,15 +883,15 @@ fn original_unlocked_saturation_dng_reprojects_global_basic_and_advanced() {
 fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
-    let mut settings = caps
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     settings.photographic.color_editor.master.hue = 0.3;
     settings.white_balance_bias = crate::render::WhiteBalanceBias {
@@ -980,15 +992,15 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
 fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
-    let mut settings = caps
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     settings.tone_enabled = false;
     settings.photographic.color_editor.master.hue = 0.4;
@@ -1041,12 +1053,12 @@ fn original_white_balance_bias_keeps_technical_dng_samples_and_changes_editable_
 fn check_white_balance_dng(custom: bool) {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
-    let mut settings = caps
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     let original = engine
         .render_dng_base(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -1137,12 +1149,12 @@ fn check_white_balance_dng(custom: bool) {
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_advanced_color_builds_full_fast_and_regional_previews() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
-    let mut settings = caps
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     settings
         .photographic
         .color_editor
@@ -1186,7 +1198,7 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let compensation =
         crate::source::CaptureExposureCompensation::from_properties(&source.metadata.properties);
     for (rendering, method, choice) in [
@@ -1195,9 +1207,11 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
         (Rendering::Monochrome, PhotographicMethod::Reference, Dial),
         (Rendering::Monochrome, PhotographicMethod::Universal, Both),
     ] {
-        let mut manual = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        manual.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        manual.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut manual = family
+            .editing_defaults(&source.metadata, rendering)
+            .unwrap();
+        manual.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        manual.color_mode = family.default_color_mode(&source.metadata).unwrap();
         manual.photographic.tone_method = method;
         if method == PhotographicMethod::Universal {
             manual.photographic.base_response = crate::render::BaseResponse::Natural;
@@ -1315,17 +1329,19 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
     };
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
     ] {
         for rendering in [Rendering::Color, Rendering::Monochrome] {
-            let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
+            let mut settings = family
+                .editing_defaults(&source.metadata, rendering)
+                .unwrap();
             settings.processing_quality = policy;
             settings.photographic.tone_method = PhotographicMethod::Universal;
-            settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
             for response in [BaseResponse::Natural, BaseResponse::Strong] {
                 settings.photographic.base_response = response;
                 let mut qualities: Vec<_> = [1, 2, 4, 8, 16, 64]
@@ -1406,7 +1422,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         panic!("missing inputs")
                     };
                     let expected_scale =
-                        super::adaptive_analysis_scale(&settings, caps.thumb_scale()).unwrap();
+                        super::adaptive_analysis_scale(&settings, family.thumb_scale()).unwrap();
                     assert_eq!(analysis_rgb.settings.working_scale, expected_scale);
                     assert_eq!(analysis_mask.settings.working_scale, expected_scale);
                     assert_eq!(input.settings.working_scale, quality);
@@ -1494,12 +1510,12 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
     let engine = Engine::test_executor();
     for name in ["sunlit-red-flower.x3f", "sd15.x3f", "dp3-quattro.x3f"] {
         let source = Arc::new(Source::open(root.join(name)).unwrap());
-        let caps = crate::render::family_of(&source.metadata).unwrap();
-        let mut settings = caps
+        let family = crate::render::family_of(&source.metadata).unwrap();
+        let mut settings = family
             .editing_defaults(&source.metadata, Rendering::Color)
             .unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.photographic.saturation_method = PhotographicMethod::Reference;
         settings.saturation = 2.;
         settings.output_size = Some([400, 400]);
@@ -1586,7 +1602,7 @@ fn application_guide_mapping_preserves_sensor_phase_and_quarter_turns() {
 fn original_dynamic_range_guide_reuses_across_moving_sections() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = if let Some(path) = std::env::var_os("FOVEONIC_FINISH_SETTINGS") {
         serde_json::from_slice::<crate::profile::RenderSettingsSnapshot>(
             &std::fs::read(path).unwrap(),
@@ -1594,14 +1610,15 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
         .unwrap()
         .into_settings()
     } else {
-        caps.editing_defaults(&source.metadata, Rendering::Color)
+        family
+            .editing_defaults(&source.metadata, Rendering::Color)
             .unwrap()
     };
     if settings.white_balance.is_empty() {
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     settings.photographic.tone_method = PhotographicMethod::Universal;
     settings.tonal_ranges.shadows = 0.5;

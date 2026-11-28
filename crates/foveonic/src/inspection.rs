@@ -138,7 +138,13 @@ pub fn image_outputs(
     family: ProcessingFamily,
     metadata: Option<&Metadata>,
 ) -> Vec<ImageOutput> {
-    if family == ProcessingFamily::Quattro {
+    // Quattro assembles its own camera stages. Listing every family makes a
+    // new one choose.
+    let own_stages = match family {
+        ProcessingFamily::Quattro => true,
+        ProcessingFamily::Classic | ProcessingFamily::Merrill => false,
+    };
+    if own_stages {
         let mut outputs = crate::render::quattro_inspection_outputs(metadata);
         outputs.extend(finishing_outputs(settings, family, metadata));
         if settings.dehaze_active() && outputs.iter().any(|o| o.name == "final") {

@@ -980,7 +980,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
     };
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let source = Source::open(root.join("low-light-speaker-and-desk.x3f")).unwrap();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::new().unwrap();
     let native = super::super::calibration::encode(
         &source.metadata,
@@ -992,11 +992,11 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
         MerrillSpeckleMethod::Compact,
     ] {
         for divisor in [2, 4, 8] {
-            let mut settings = caps
+            let mut settings = family
                 .editing_defaults(&source.metadata, Rendering::Color)
                 .unwrap();
-            settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
             settings.working_scale = Scale::new(divisor).unwrap();
             settings.merrill_speckles.method = method;
             let artifacts = engine

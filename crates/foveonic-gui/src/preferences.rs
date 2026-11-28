@@ -349,6 +349,35 @@ mod tests {
         fn flush(&mut self) {}
     }
     #[test]
+    fn cache_family_choices_survive_storage_and_earlier_shapes_do_not_reset_other_settings() {
+        use foveonic::source::ProcessingFamily::{Classic, Merrill, Quattro};
+        for earlier in [
+            "families:[Merrill]",
+            "classic:true,merrill:false,quattro:true",
+        ] {
+            let mut store = Storage::default();
+            store.0.insert(
+                STORAGE_KEY.into(),
+                format!("(organizer:List,decode_cache:(max_bytes:5,{earlier}))"),
+            );
+            let restored = Preferences::load(Some(&store));
+            assert_eq!(restored.organizer, Organizer::List, "{earlier}");
+            assert_eq!(restored.decode_cache.max_bytes, 5, "{earlier}");
+            assert!(restored.decode_cache.family_choices.is_empty(), "{earlier}");
+        }
+
+        let mut preferences = Preferences::default();
+        preferences.decode_cache.family_choices = [(Classic, true), (Quattro, false)].into();
+        let mut store = Storage::default();
+        preferences.save(&mut store);
+        let cache = Preferences::load(Some(&store)).decode_cache;
+        assert_eq!(
+            [Classic, Merrill, Quattro].map(|family| cache.permits(family)),
+            [true, true, false],
+            "a choice overrides the family's default either way, and Merrill keeps its default"
+        );
+    }
+    #[test]
     fn retired_width_preference_does_not_reset_other_saved_settings() {
         let mut store = Storage::default();
         store.0.insert(
@@ -705,9 +734,9 @@ mod preview_tests {
                 max_bytes: 5_000_000_000,
                 prefetch_behind: 2,
                 prefetch_ahead: 5,
-                families: [
-                    foveonic::source::ProcessingFamily::Classic,
-                    foveonic::source::ProcessingFamily::Quattro,
+                family_choices: [
+                    (foveonic::source::ProcessingFamily::Classic, true),
+                    (foveonic::source::ProcessingFamily::Merrill, false),
                 ]
                 .into(),
             },

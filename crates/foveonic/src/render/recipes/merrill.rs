@@ -22,8 +22,6 @@ mod noise_test;
 #[cfg(test)]
 mod sharpening_test;
 
-pub(super) use controls::{clear_controls, owns_field, reject_controls};
-
 use super::{BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
     interactive::Execution,

@@ -126,7 +126,7 @@ pub(super) fn show(
     menus: &mut crate::editor::Menus<'_>,
 ) -> bool {
     let exposure = Some(super::capture_exposure(summary));
-    let family = foveonic::render::family(foveonic::source::ProcessingFamily::Merrill);
+    let family = foveonic::render::family(summary.family);
     let rotation = metadata
         .map(|m| m.rotation)
         .or_else(|| summary.properties.get("ROTATION")?.parse().ok())

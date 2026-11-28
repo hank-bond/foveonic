@@ -74,11 +74,11 @@ fn a_reset_gives_each_photo_its_own_camera_values() {
         cameras[0].reconstruction, cameras[1].reconstruction,
         "the photos need different camera values for this check to mean anything"
     );
-    let family_of = families(&photos);
+    let family_id_of = families(&photos);
     let mut runtime = Runtime::rendered(photos);
     let mut sidecars = sidecars();
 
-    let baselines = reset_baselines(&runtime, &family_of, None, &paths, Scope::All).unwrap();
+    let baselines = reset_baselines(&runtime, &family_id_of, None, &paths, Scope::All).unwrap();
     for (path, baseline) in paths.iter().zip(baselines) {
         let change = Change::Scope {
             scope: Scope::All,
@@ -87,7 +87,7 @@ fn a_reset_gives_each_photo_its_own_camera_values() {
         runtime.edit(
             std::slice::from_ref(path),
             &change,
-            &family_of,
+            &family_id_of,
             &mut sidecars,
         );
     }
@@ -113,16 +113,16 @@ fn a_reset_waits_for_every_photo_to_be_rendered() {
     let (waiting, settings, numeric, _) = photo("b.x3f", "SIGMA DP2 Merrill", "0");
     let paths = [ready.0.clone(), waiting.clone()];
     let photos = [ready, (waiting, settings, numeric, None)];
-    let family_of = families(&photos);
+    let family_id_of = families(&photos);
     let runtime = Runtime::rendered(photos);
 
     assert!(
-        reset_baselines(&runtime, &family_of, None, &paths, Scope::All)
+        reset_baselines(&runtime, &family_id_of, None, &paths, Scope::All)
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        reset_baselines(&runtime, &family_of, None, &paths[..1], Scope::All)
+        reset_baselines(&runtime, &family_id_of, None, &paths[..1], Scope::All)
             .unwrap()
             .len(),
         1
@@ -137,10 +137,10 @@ fn a_preset_reaches_only_photos_of_its_camera_family() {
         photo("c.x3f", "SIGMA DP2 Merrill", "0"),
     ];
     let paths = photos.clone().map(|photo| photo.0);
-    let family_of = families(&photos);
+    let family_id_of = families(&photos);
 
     assert_eq!(
-        preset_targets(&family_of, &paths, ProcessingFamily::Merrill),
+        preset_targets(&family_id_of, &paths, ProcessingFamily::Merrill),
         [paths[0].clone(), paths[2].clone()]
     );
 }

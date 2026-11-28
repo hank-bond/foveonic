@@ -3,10 +3,8 @@
 mod appearance;
 mod controls;
 mod dng;
+pub(in crate::render) use controls::validate_photographic;
 use controls::{captured_noise_controls, smooth_crisp_level};
-pub(in crate::render) use controls::{
-    clear_controls, owns_field, reject_controls, validate_photographic,
-};
 mod highlights;
 
 mod calibration;
@@ -1046,7 +1044,7 @@ fn compose(
                 space,
                 appearance::LINEAR_CODE_WHITE as f32,
                 curve,
-                crate::render::family_of(metadata)?.thumb_scale(),
+                crate::render::Family::thumb_scale(&Quattro),
             )?)
         } else {
             None

@@ -4,7 +4,7 @@ use super::common;
 use crate::preferences::EditingSection;
 use eframe::egui;
 use foveonic::render::Settings;
-use foveonic::source::{Metadata, ProcessingFamily};
+use foveonic::source::Metadata;
 
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -20,9 +20,8 @@ pub(super) fn show(
         .is_none()
         .then(|| crate::metadata::processing_metadata(summary.properties.clone()));
     let source = metadata.or(early.as_ref());
-    let family = foveonic::render::family(ProcessingFamily::Quattro);
-    let camera_model = summary.properties.get("CAMMODEL").map(String::as_str);
-    if let Some(source) = source.filter(|_| family.editing_available(metadata, camera_model)) {
+    let family = foveonic::render::family(summary.family);
+    if let Some(source) = source.filter(|_| family.editing_available(metadata)) {
         let mut changed = common::rendering(ui, settings);
         let mono = settings.is_monochrome();
         let defaults = family

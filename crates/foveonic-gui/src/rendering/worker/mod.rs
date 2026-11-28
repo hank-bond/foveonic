@@ -1849,7 +1849,9 @@ pub(crate) mod tests {
         // Reuse existing entries without admitting prefetch or pruning the owner's cache.
         worker.cache.configure(foveonic::decode_cache::Settings {
             max_bytes: u64::MAX,
-            families: foveonic::source::ProcessingFamily::ALL.into(),
+            family_choices: foveonic::source::ProcessingFamily::ALL
+                .map(|family| (family, true))
+                .into(),
             ..Default::default()
         });
         let mut frames = std::collections::HashMap::new();

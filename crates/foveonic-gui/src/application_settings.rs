@@ -110,14 +110,10 @@ pub fn show(
                     "following the visible browser order. Zero disables prefetch in that direction.",
                 ));
                 for family in foveonic::source::ProcessingFamily::ALL {
-                    let mut cached = settings.families.contains(&family);
+                    let mut cached = settings.caches(family);
                     let name = foveonic::render::family(family).name();
                     if widgets::checkbox(ui, &mut cached, name).changed() {
-                        if cached {
-                            settings.families.insert(family);
-                        } else {
-                            settings.families.remove(&family);
-                        }
+                        settings.family_choices.insert(family, cached);
                     }
                 }
             });

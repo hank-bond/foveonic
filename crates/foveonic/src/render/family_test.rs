@@ -735,26 +735,22 @@ fn quattro_editing_defaults_resolve_saved_controls_for_each_rendering() {
 }
 
 #[test]
-fn quattro_capture_panel_support_includes_tiger_and_still_checks_full_geometry() {
-    for (model, expected) in [
-        ("SIGMA dp2 Quattro", true),
-        ("SD QUATTRO", true),
-        ("SIGMA sd Quattro H", true),
-        ("SD QUATTRO H", true),
+fn quattro_editing_waits_for_nothing_but_full_metadata_must_meet_its_geometry() {
+    for model in [
+        "SIGMA dp2 Quattro",
+        "SD QUATTRO",
+        "SIGMA sd Quattro H",
+        "SD QUATTRO H",
     ] {
         let mut metadata = quattro_capture_metadata(&[]);
         metadata.width = 0;
         metadata.height = 0;
         metadata.properties.insert("CAMMODEL".into(), model.into());
         let family = crate::render::family_of(&metadata).unwrap();
-        assert_eq!(
-            family.editing_available(None, Some(model)),
-            expected,
-            "{model}"
-        );
-        // Once full metadata is supplied, the early model hint cannot bypass
-        // the recipe's geometry and processing-version requirements.
-        assert!(!family.editing_available(Some(&metadata), Some(model)));
+        assert!(family.editing_available(None), "{model}");
+        // Full metadata must meet the recipe's geometry and processing-version
+        // requirements.
+        assert!(!family.editing_available(Some(&metadata)));
     }
 }
 
@@ -817,10 +813,51 @@ fn each_family_takes_edits_only_to_fields_it_offers() {
     ] {
         for id in crate::source::ProcessingFamily::ALL {
             assert_eq!(
-                family(id).adjusts_field(pointer),
+                adjusts_field(family(id), pointer),
                 takers.contains(&id),
                 "{id:?} {pointer}"
             );
+        }
+    }
+}
+
+#[test]
+fn every_family_is_listed_and_selects_its_own_implementation() {
+    use crate::source::ProcessingFamily::{self, Classic, Merrill, Quattro};
+    // This match stops compiling when a family is added. Raise the count
+    // with it, and the assertions then require the family in `ALL`.
+    let count = |id: ProcessingFamily| match id {
+        Classic | Merrill | Quattro => 3,
+    };
+    let listed: std::collections::BTreeSet<_> = ProcessingFamily::ALL.into_iter().collect();
+    assert_eq!(listed.len(), ProcessingFamily::ALL.len(), "no duplicates");
+    for id in ProcessingFamily::ALL {
+        assert_eq!(listed.len(), count(id));
+        assert_eq!(family(id).id(), id);
+    }
+}
+
+#[test]
+fn a_family_fits_and_rejects_what_only_the_other_families_offer() {
+    use crate::source::ProcessingFamily::{Classic, Merrill, Quattro};
+    let merrill_only = Settings {
+        merrill_noise_method: MerrillNoiseMethod::MultiscaleRows,
+        ..Default::default()
+    };
+    let quattro_only = Settings {
+        monochrome_smoothness: Some(0.25),
+        ..Default::default()
+    };
+    for (recipe, owner) in [(&merrill_only, Merrill), (&quattro_only, Quattro)] {
+        for id in [Classic, Merrill, Quattro] {
+            let mut fitted = recipe.clone();
+            family(id).normalize(&mut fitted);
+            let kept = fitted.merrill_noise_method == recipe.merrill_noise_method
+                && fitted.monochrome_smoothness == recipe.monochrome_smoothness;
+            assert_eq!(kept, id == owner, "{id:?} fitting {owner:?}'s control");
+            if id != owner {
+                assert!(family(id).validate(recipe).is_err(), "{id:?} {owner:?}");
+            }
         }
     }
 }

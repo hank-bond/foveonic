@@ -961,10 +961,10 @@ fn color_guide(
 ) -> Result<BuiltRecipe> {
     let mut color = settings.clone();
     color.rendering = Rendering::Color;
-    let caps = crate::render::family_of(source.metadata())?;
+    let family = crate::render::family_of(source.metadata())?;
     // The neutral color look is independent of the authored rendering and mono mix:
     // Standard where the camera offers it, otherwise the recorded mode.
-    color.color_mode = if caps
+    color.color_mode = if family
         .color_mode_presets(source.metadata())
         .contains(&"Standard")
     {
@@ -985,11 +985,11 @@ fn color_guide(
     if settings.is_monochrome() {
         color.preview_region = None;
     }
-    let mut noise = caps.default_noise_controls();
+    let mut noise = family.default_noise_controls();
     noise.detail_enabled = false;
     color.reconstruction = Some(noise);
     color.color_dq_gain = None;
-    caps.normalize(&mut color);
+    family.normalize(&mut color);
     super::build_camera(engine, source, &color, &["linear.base"], profile, execution)
 }
 

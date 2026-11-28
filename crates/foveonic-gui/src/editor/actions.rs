@@ -3,7 +3,7 @@
 use super::{menus::Action, recipes::Defaults, Scope};
 use crate::{
     multi_edit_controls::{field, Edit},
-    multi_edit_runtime::{Change, FamilyOf, Runtime},
+    multi_edit_runtime::{Change, FamilyIdOf, Runtime},
     App,
 };
 use foveonic::{
@@ -22,12 +22,8 @@ impl App {
             self.editor_ui.actions.clear();
             return false;
         }
-        let (Some(metadata), Some(family)) = (
-            self.selected_metadata(),
-            self.selected
-                .as_deref()
-                .and_then(|path| self.browser.family(path)),
-        ) else {
+        let (Some(metadata), Some(family)) = (self.selected_metadata(), self.selected_family())
+        else {
             self.editor_ui.actions.clear();
             return false;
         };
@@ -157,7 +153,7 @@ impl App {
 /// Empty unless every photo has been rendered.
 fn reset_baselines(
     photos: &Runtime,
-    family_of: FamilyOf<'_>,
+    family_id_of: FamilyIdOf<'_>,
     defaults: Option<&Defaults>,
     paths: &[PathBuf],
     scope: Scope,
@@ -166,7 +162,7 @@ fn reset_baselines(
     for path in paths {
         let (Some(metadata), Some(family), Some(settings)) = (
             photos.metadata(path),
-            family_of(path),
+            family_id_of(path),
             photos.settings(path),
         ) else {
             return Ok(Vec::new());
@@ -183,13 +179,13 @@ fn reset_baselines(
 
 /// The photos a preset made for `family` applies to.
 fn preset_targets(
-    family_of: FamilyOf<'_>,
+    family_id_of: FamilyIdOf<'_>,
     paths: &[PathBuf],
     family: ProcessingFamily,
 ) -> Vec<PathBuf> {
     paths
         .iter()
-        .filter(|path| family_of(path) == Some(family))
+        .filter(|path| family_id_of(path) == Some(family))
         .cloned()
         .collect()
 }

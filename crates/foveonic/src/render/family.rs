@@ -63,9 +63,9 @@ pub trait Family {
         Ok(defaults)
     }
 
-    /// Whether this camera variant can be edited. Capture properties answer
-    /// before full rendering metadata arrives.
-    fn editing_available(&self, metadata: Option<&Metadata>, camera_model: Option<&str>) -> bool;
+    /// Whether this camera variant can be edited. Before full rendering
+    /// metadata arrives, every camera of the family is taken to be.
+    fn editing_available(&self, metadata: Option<&Metadata>) -> bool;
 
     /// Inactive white balance remains stored while the recipe selects its own calibration.
     fn white_balance_active(&self, settings: &Settings) -> bool;
@@ -92,9 +92,19 @@ pub trait Family {
     /// Whether the noise and detail controls can leave their defaults.
     fn noise_adjustable(&self) -> bool;
 
-    /// Whether this family's photos take an edit to the recipe field at this
-    /// JSON pointer. Several photos edited together share only such fields.
-    fn adjusts_field(&self, pointer: &str) -> bool;
+    /// Whether the Noise section holds the speckle, row and shadow-neutralizing
+    /// controls, which otherwise sit under Corrections.
+    fn noise_holds_speckles(&self) -> bool;
+
+    /// Whether the recipe field at this JSON pointer is one only this family offers.
+    fn owns_field(&self, pointer: &str) -> bool;
+
+    /// Restore the adjustments only this family offers to their defaults, and
+    /// report whether anything changed.
+    fn clear_own_controls(&self, settings: &mut Settings) -> bool;
+
+    /// Reject the adjustments only this family offers.
+    fn reject_own_controls(&self, settings: &Settings) -> Result<()>;
 
     /// The camera stages that can be inspected, in pipeline order. Without
     /// full metadata, only what decoding establishes.
@@ -150,15 +160,39 @@ pub fn option_label(option: &str) -> &str {
     }
 }
 
-/// Whether `family` takes an edit to a field that no family owns.
-pub(super) fn adjusts_shared_field(family: &dyn Family, pointer: &str) -> bool {
-    if pointer == "/color_dq_gain" {
+/// Whether `family`'s photos take an edit to the recipe field at this JSON
+/// pointer. Several photos edited together share only such fields.
+pub fn adjusts_field(family: &dyn Family, pointer: &str) -> bool {
+    let shared = if pointer == "/color_dq_gain" {
         family.color_dq_adjustable()
     } else if pointer.starts_with("/reconstruction/") {
         family.noise_adjustable()
     } else {
         true
+    };
+    shared && other_families(family.id()).all(|other| !other.owns_field(pointer))
+}
+
+fn other_families(own: ProcessingFamily) -> impl Iterator<Item = &'static dyn Family> {
+    ProcessingFamily::ALL
+        .into_iter()
+        .filter(move |&id| id != own)
+        .map(family)
+}
+
+/// Restore what only the other families offer to its defaults, and report
+/// whether anything changed.
+pub(super) fn clear_other_families(own: ProcessingFamily, settings: &mut Settings) -> bool {
+    let mut changed = false;
+    for other in other_families(own) {
+        changed |= other.clear_own_controls(settings);
     }
+    changed
+}
+
+/// Reject what only the other families offer.
+pub(super) fn reject_other_families(own: ProcessingFamily, settings: &Settings) -> Result<()> {
+    other_families(own).try_for_each(|other| other.reject_own_controls(settings))
 }
 
 /// The requests every family rejects.

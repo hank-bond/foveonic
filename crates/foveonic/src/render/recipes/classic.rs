@@ -418,7 +418,7 @@ fn compose(
                 space,
                 white,
                 curve,
-                crate::render::family_of(metadata)?.thumb_scale(),
+                crate::render::Family::thumb_scale(&Classic),
             )?)
         } else {
             None

@@ -106,20 +106,21 @@ fn photographic_shadow_limit_sweep() {
     let directory = PathBuf::from(std::env::var_os("FOVEONIC_TONAL_OUTPUT").unwrap());
     std::fs::create_dir_all(&directory).unwrap();
     let source = Arc::new(Source::open(&path).unwrap());
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = crate::sidecar::load(&path)
         .unwrap()
         .settings()
         .unwrap_or_else(|| {
-            caps.editing_defaults(&source.metadata, Rendering::Color)
+            family
+                .editing_defaults(&source.metadata, Rendering::Color)
                 .unwrap()
         });
     settings.processing_quality = ProcessingQuality::Speed;
     if settings.white_balance.is_empty() {
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     if let Ok(value) = std::env::var("FOVEONIC_TONAL_EXPOSURE") {
         settings.exposure = value.parse().unwrap();
@@ -263,12 +264,14 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_TONAL_SOURCE").unwrap()).unwrap());
     let engine = Engine::new().unwrap();
-    let caps = crate::render::family_of(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata, rendering)
+            .unwrap();
         settings.processing_quality = ProcessingQuality::Speed;
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.highlight_mode = HighlightMode::ColorField;
         settings.color_field.approach = ColorFieldApproach::LocalGradient;
         settings.output_size = Some([320, 480]);
@@ -334,12 +337,12 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
 fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_TONAL_SOURCE").unwrap()).unwrap());
-    let caps = crate::render::family_of(&source.metadata).unwrap();
-    let mut settings = caps
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
         .editing_defaults(&source.metadata, Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     settings.processing_quality = ProcessingQuality::Speed;
     // Keep the positive reuse check below the checkpoint cache capacity. Full
     // admission pressure is a separate cache-policy case, not invalidation.
@@ -501,7 +504,7 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
         assert_eq!(
             before,
             gpu.readback(&output.rgb).unwrap(),
-            "zero caps must not apply Exposure or other edits"
+            "zero family must not apply Exposure or other edits"
         );
     }
     assert!(

@@ -15,12 +15,15 @@ pub(super) fn smooth_crisp_level(value: f32) -> Result<u8> {
     Ok((f64::from(scaled) + 0.1) as u8)
 }
 
+const EXPOSURE_RANGE: [f32; 2] = [-2., 2.];
+const SHARPENING_RANGE: [f32; 2] = [-2., 2.];
+
 /// Validate the supported photographic and reconstruction controls.
 pub(in crate::render) fn validate_photographic(settings: &Settings) -> Result<()> {
     if let Some(controls) = settings.reconstruction {
         smooth_crisp_level(controls.detail)?;
     }
-    if !(-2. ..=2.).contains(&settings.exposure) {
+    if !(EXPOSURE_RANGE[0]..=EXPOSURE_RANGE[1]).contains(&settings.exposure) {
         return Err("Quattro exposure must be in -2..2 EV".into());
     }
     if settings.color_mode != crate::render::AS_SHOT
@@ -75,12 +78,16 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
     supported.corrections_enabled = settings.corrections_enabled;
     supported.color_editor_enabled = settings.color_editor_enabled;
     supported.sharpening_enabled = settings.sharpening_enabled;
-    supported.exposure = settings.exposure.clamp(-2., 2.);
+    supported.exposure = settings
+        .exposure
+        .clamp(EXPOSURE_RANGE[0], EXPOSURE_RANGE[1]);
     supported.tone = settings.tone;
     supported.photographic = settings.photographic;
     supported.tonal_ranges = settings.tonal_ranges;
     supported.saturation = settings.saturation;
-    supported.sharpen_amount = settings.sharpen_amount.map(|v| v.clamp(-2., 2.));
+    supported.sharpen_amount = settings
+        .sharpen_amount
+        .map(|v| v.clamp(SHARPENING_RANGE[0], SHARPENING_RANGE[1]));
     supported.highlight_amount = settings.highlight_amount;
     supported.reconstruction = settings
         .reconstruction
@@ -267,28 +274,6 @@ fn editing_defaults(metadata: &Metadata, rendering: Rendering) -> Result<Setting
     Ok(defaults)
 }
 
-/// Lightweight properties expose ordinary panels; full metadata validates the variant.
-fn editing_available(metadata: Option<&Metadata>, camera_model: Option<&str>) -> bool {
-    if let Some(metadata) = metadata {
-        return super::inspection::outputs(Some(metadata))
-            .iter()
-            .any(|output| output.name == "final");
-    }
-    camera_model.is_some_and(|model| {
-        matches!(
-            model.trim().to_ascii_uppercase().as_str(),
-            "SIGMA DP0 QUATTRO"
-                | "SIGMA DP1 QUATTRO"
-                | "SIGMA DP2 QUATTRO"
-                | "SIGMA DP3 QUATTRO"
-                | "SIGMA SD QUATTRO"
-                | "SD QUATTRO"
-                | "SIGMA SD QUATTRO H"
-                | "SD QUATTRO H"
-        )
-    })
-}
-
 /// Optional channel sharpening follows the saved color or monochrome adjustment.
 pub(in crate::render) fn default_sharpen_amount(
     settings: &Settings,
@@ -325,11 +310,11 @@ impl crate::render::Family for super::Quattro {
     }
 
     fn exposure_range(&self) -> [f32; 2] {
-        [-2., 2.]
+        EXPOSURE_RANGE
     }
 
     fn reference_sharpening_range(&self) -> [f32; 2] {
-        [-2., 2.]
+        SHARPENING_RANGE
     }
 
     fn default_noise_controls(&self) -> crate::noise::Controls {
@@ -363,8 +348,13 @@ impl crate::render::Family for super::Quattro {
         editing_defaults(metadata, rendering)
     }
 
-    fn editing_available(&self, metadata: Option<&Metadata>, camera_model: Option<&str>) -> bool {
-        editing_available(metadata, camera_model)
+    /// Full metadata checks the variant's geometry and processing version.
+    fn editing_available(&self, metadata: Option<&Metadata>) -> bool {
+        metadata.is_none_or(|metadata| {
+            super::inspection::outputs(Some(metadata))
+                .iter()
+                .any(|output| output.name == "final")
+        })
     }
 
     fn white_balance_active(&self, settings: &Settings) -> bool {
@@ -391,9 +381,34 @@ impl crate::render::Family for super::Quattro {
         true
     }
 
-    fn adjusts_field(&self, pointer: &str) -> bool {
-        !super::super::merrill::owns_field(pointer)
-            && crate::render::family::adjusts_shared_field(self, pointer)
+    fn noise_holds_speckles(&self) -> bool {
+        false
+    }
+
+    fn owns_field(&self, pointer: &str) -> bool {
+        pointer == "/monochrome_smoothness"
+    }
+
+    fn clear_own_controls(&self, settings: &mut Settings) -> bool {
+        let changed =
+            settings.highlight_amount.is_some() || settings.monochrome_smoothness.is_some();
+        settings.highlight_amount = None;
+        settings.monochrome_smoothness = None;
+        changed
+    }
+
+    /// Other families also keep sharpening unsigned, which only Quattro's control lets go negative.
+    fn reject_own_controls(&self, settings: &Settings) -> Result<()> {
+        if settings.monochrome_smoothness.is_some() {
+            return Err("monochrome Smooth/Crisp is unavailable for this camera family".into());
+        }
+        if settings.highlight_amount.is_some() {
+            return Err("this recipe uses its existing highlight threshold controls".into());
+        }
+        if settings.sharpen_amount.is_some_and(|value| value < 0.) {
+            return Err("sharpening amount must be nonnegative for this camera".into());
+        }
+        Ok(())
     }
 
     fn inspection_outputs(
@@ -417,41 +432,13 @@ impl crate::render::Family for super::Quattro {
     }
 
     fn normalize(&self, settings: &mut Settings) -> bool {
-        let merrill_changed = super::super::merrill::clear_controls(settings);
-        normalize_photographic(settings) || merrill_changed
+        let others_changed = crate::render::family::clear_other_families(self.id(), settings);
+        normalize_photographic(settings) || others_changed
     }
 
     fn validate(&self, settings: &Settings) -> Result<()> {
         crate::render::family::validate_shared(settings)?;
-        super::super::merrill::reject_controls(settings)?;
+        crate::render::family::reject_other_families(self.id(), settings)?;
         validate_photographic(settings)
     }
-}
-
-/// Restore the adjustments only Quattro offers to their defaults, and report
-/// whether anything changed.
-pub(in crate::render) fn clear_controls(settings: &mut Settings) -> bool {
-    let changed = settings.highlight_amount.is_some() || settings.monochrome_smoothness.is_some();
-    settings.highlight_amount = None;
-    settings.monochrome_smoothness = None;
-    changed
-}
-
-/// Whether the recipe field at this JSON pointer is one only Quattro offers.
-pub(in crate::render) fn owns_field(pointer: &str) -> bool {
-    pointer == "/monochrome_smoothness"
-}
-
-/// Reject the adjustments and the signed sharpening range only Quattro offers.
-pub(in crate::render) fn reject_controls(settings: &Settings) -> Result<()> {
-    if settings.monochrome_smoothness.is_some() {
-        return Err("monochrome Smooth/Crisp is unavailable for this camera family".into());
-    }
-    if settings.highlight_amount.is_some() {
-        return Err("this recipe uses its existing highlight threshold controls".into());
-    }
-    if settings.sharpen_amount.is_some_and(|value| value < 0.) {
-        return Err("sharpening amount must be nonnegative for this camera".into());
-    }
-    Ok(())
 }

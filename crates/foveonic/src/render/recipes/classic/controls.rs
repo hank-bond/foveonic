@@ -43,7 +43,7 @@ impl Family for Classic {
         Default::default()
     }
 
-    fn editing_available(&self, _metadata: Option<&Metadata>, _camera_model: Option<&str>) -> bool {
+    fn editing_available(&self, _metadata: Option<&Metadata>) -> bool {
         true
     }
 
@@ -90,10 +90,20 @@ impl Family for Classic {
         false
     }
 
-    fn adjusts_field(&self, pointer: &str) -> bool {
-        !super::super::merrill::owns_field(pointer)
-            && !super::super::quattro::owns_field(pointer)
-            && crate::render::family::adjusts_shared_field(self, pointer)
+    fn noise_holds_speckles(&self) -> bool {
+        false
+    }
+
+    fn owns_field(&self, _pointer: &str) -> bool {
+        false
+    }
+
+    fn clear_own_controls(&self, _settings: &mut Settings) -> bool {
+        false
+    }
+
+    fn reject_own_controls(&self, _settings: &Settings) -> Result<()> {
+        Ok(())
     }
 
     fn inspection_outputs(
@@ -114,8 +124,7 @@ impl Family for Classic {
     }
 
     fn normalize(&self, settings: &mut Settings) -> bool {
-        let merrill_changed = super::super::merrill::clear_controls(settings);
-        let quattro_changed = super::super::quattro::clear_controls(settings);
+        let others_changed = crate::render::family::clear_other_families(self.id(), settings);
         let fitted = |settings: &Settings| {
             (
                 settings.monochrome,
@@ -137,13 +146,12 @@ impl Family for Classic {
         settings.row_correction = true;
         settings.repair = settings.repair.map(|_| RepairThreshold::Camera);
         settings.color_dq_gain = None;
-        merrill_changed || quattro_changed || before != fitted(settings)
+        others_changed || before != fitted(settings)
     }
 
     fn validate(&self, settings: &Settings) -> Result<()> {
         crate::render::family::validate_shared(settings)?;
-        super::super::merrill::reject_controls(settings)?;
-        super::super::quattro::reject_controls(settings)?;
+        crate::render::family::reject_other_families(self.id(), settings)?;
         if settings.is_monochrome()
             && settings.monochrome != Default::default()
             && settings.monochrome
