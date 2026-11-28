@@ -24,8 +24,10 @@ fn regional_tonal_support_preserves_the_gain_grid_at_each_rotation() {
             },
         };
         for rect in [[0, 0, 400, 300], [600, 800, 1100, 1300]] {
-            let ordinary = super::region::Prepared::new(encode, rect).unwrap();
-            let tonal = super::region::Prepared::with_finish_support(
+            let ordinary =
+                super::region::Prepared::new(encode, rect, super::region::FINISH_SUPPORT, 1)
+                    .unwrap();
+            let tonal = super::region::Prepared::new(
                 encode,
                 rect,
                 2 + super::region::FINISH_SUPPORT,

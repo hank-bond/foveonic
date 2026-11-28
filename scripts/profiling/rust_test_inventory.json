@@ -551,6 +551,7 @@
         "render::recipes::finishing::tests::gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure",
         "render::recipes::finishing::tests::gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels",
         "render::recipes::finishing::tests::gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent",
+        "render::recipes::finishing::tests::gpu_monochrome_color_editor_regions_match_whole_pixels",
         "render::recipes::finishing::tests::gpu_rotated_regions_match_sampled_whole_view",
         "render::recipes::finishing::tests::gpu_shared_finishing_original_color_mono_cache_and_dng",
         "render::recipes::finishing::tests::gpu_shared_spatial_finishing_matches_full_and_regional_views",

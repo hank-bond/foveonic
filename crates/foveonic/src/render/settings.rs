@@ -94,6 +94,11 @@ pub struct Settings {
     /// Transient oriented native-pixel rectangle for regional preview processing.
     #[serde(skip)]
     pub preview_region: Option<[u32; 4]>,
+    /// Rendering whose filter context a regional render reserves, when it must
+    /// share framing with a render of another rendering. Defaults to its own.
+    /// Only Merrill patches reserve context that depends on the rendering.
+    #[serde(skip)]
+    pub context_rendering: Option<Rendering>,
     /// Transient selected-range color preview, excluded from saved recipes and exports.
     #[serde(skip)]
     pub color_range_preview: Option<usize>,
@@ -179,6 +184,7 @@ impl Default for Settings {
             working_scale: Scale::NATIVE,
             processing_quality: Default::default(),
             preview_region: None,
+            context_rendering: None,
             color_range_preview: None,
             adaptive_tone_tuning: Default::default(),
             rendering: Rendering::Color,

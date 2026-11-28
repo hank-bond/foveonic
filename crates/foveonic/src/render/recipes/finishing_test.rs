@@ -621,6 +621,58 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
 }
 
 #[test]
+#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+fn gpu_monochrome_color_editor_regions_match_whole_pixels() {
+    // A Monochrome patch keeps more filter context than the color guide's patch.
+    let source =
+        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let engine = Engine::test_executor();
+    let capabilities = crate::render::family_of(&source.metadata).unwrap();
+    let mut basic = capabilities
+        .editing_defaults(&source.metadata, Rendering::Monochrome)
+        .unwrap();
+    basic.processing_quality = crate::render::ProcessingQuality::Quality;
+    basic.color_editor_enabled = true;
+    basic.photographic.color_editor =
+        crate::render::ColorEditorControls::from_lightness([0.4, 0., 0., -0.3, 0., 0., 0., 0.]);
+    // An Advanced range alone, with no other spatial edit reserving context.
+    let mut advanced = basic.clone();
+    advanced.photographic.color_editor = Default::default();
+    advanced
+        .photographic
+        .color_editor
+        .advanced
+        .push(Default::default());
+    advanced.photographic.color_editor.advanced.ranges[0]
+        .adjustment
+        .lightness = 0.4;
+    advanced.sharpening_enabled = false;
+    for mut settings in [basic, advanced] {
+        let full = engine
+            .render(&source, &settings, &mut Profile::default())
+            .unwrap();
+        let full_bytes = engine.readback_image(&full).unwrap();
+        let [w, h] = full.view().extent;
+        for [x, y] in [[0, 0], [w / 2, h / 2], [w - 320, h - 240]] {
+            settings.preview_region = Some([x, y, x + 320, y + 240]);
+            let region = engine
+                .render(&source, &settings, &mut Profile::default())
+                .unwrap();
+            let bytes = engine.readback_image(&region).unwrap();
+            for yy in 0..240 {
+                for xx in 0..320 {
+                    assert_eq!(
+                        view_pixel(&region, &bytes, xx, yy),
+                        view_pixel(&full, &full_bytes, x + xx, y + yy),
+                        "Monochrome Color Editor region at {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a Merrill X3F"]
 fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent() {
     let source =

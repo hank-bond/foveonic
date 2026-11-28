@@ -458,17 +458,12 @@ pub(super) fn build(
         || settings.advanced_color_active()
         || names.contains(&"color-editor.guide")
     {
-        let mut guide = color_guide(engine, source, settings, profile, execution)?;
+        let mut guide = aligned_color_guide(engine, source, settings, recipe, profile, execution)?;
         let DataType::LinearRgb(guide_space) = guide.graph.outputs[guide.final_id].data else {
             return Err("color guide must be linear RGB".into());
         };
-        if guide_space != space
-            || guide.rgb_extent != extent
-            || guide.params.source[..2] != recipe.params.source[..2]
-            || guide.params.output[..2] != recipe.params.output[..2]
-            || guide.params.crop != recipe.params.crop
-        {
-            return Err("Color Editor guide framing mismatch".into());
+        if guide_space != space {
+            return Err("Color Editor guide color space mismatch".into());
         }
         white_balance(&mut guide, settings, space)?;
         let guide_final = guide.final_id;
@@ -1033,6 +1028,61 @@ fn white_balance(recipe: &mut BuiltRecipe, settings: &Settings, space: ColorSpac
     Ok(())
 }
 
+/// The cleaned color guide on the main image's grid. A guide patch reserves the
+/// main render's filter context, and may keep more, which is cropped away.
+fn aligned_color_guide(
+    engine: &Engine,
+    source: super::RecipeInput<'_>,
+    settings: &Settings,
+    recipe: &BuiltRecipe,
+    profile: &mut Profile,
+    execution: &mut Execution<'_>,
+) -> Result<BuiltRecipe> {
+    let mut guide = color_guide(engine, source, settings, profile, execution)?;
+    let window = grid_window(&guide, recipe).ok_or("Color Editor guide framing mismatch")?;
+    if window != [0, 0, guide.rgb_extent[0], guide.rgb_extent[1]] {
+        guide.final_id = guide.graph.add(
+            Operation::ImageRegion {
+                prepared: crate::nodes::finish::image_region::Prepared::new(
+                    guide.rgb_extent,
+                    window,
+                    3,
+                )?,
+                data: guide.graph.outputs[guide.final_id].data,
+                output: "color-editor.guide-window",
+            },
+            &[guide.final_id],
+        )?;
+    }
+    // Only the graph and its output are read from here on.
+    Ok(guide)
+}
+
+/// Where the main image's grid lies inside the guide's, when the guide covers it
+/// on the same sample lattice.
+fn grid_window(guide: &BuiltRecipe, main: &BuiltRecipe) -> Option<[u32; 4]> {
+    let [[gx, gxy, gox], [gyx, gy, goy]] = guide.rgb_to_native;
+    let [[mx, mxy, mox], [myx, my, moy]] = main.rgb_to_native;
+    if [gx, gxy, gyx, gy] != [mx, mxy, myx, my] || gxy != 0. || gyx != 0. {
+        return None;
+    }
+    let [left, top] = [(mox - gox) / gx, (moy - goy) / gy];
+    let [right, bottom] = [
+        left + f64::from(main.rgb_extent[0]),
+        top + f64::from(main.rgb_extent[1]),
+    ];
+    let inside = left >= 0.
+        && top >= 0.
+        && right <= f64::from(guide.rgb_extent[0])
+        && bottom <= f64::from(guide.rgb_extent[1]);
+    (inside && left.fract() == 0. && top.fract() == 0.).then_some([
+        left as u32,
+        top as u32,
+        right as u32,
+        bottom as u32,
+    ])
+}
+
 fn color_guide(
     engine: &Engine,
     source: super::RecipeInput<'_>,
@@ -1063,9 +1113,7 @@ fn color_guide(
         color.photographic.sharpening.amount = 0.;
     }
     color.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
-    if settings.is_monochrome() {
-        color.preview_region = None;
-    }
+    color.context_rendering = Some(settings.rendering);
     let mut noise = caps.default_noise_controls();
     noise.detail_enabled = false;
     color.reconstruction = Some(noise);

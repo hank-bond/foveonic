@@ -56,23 +56,20 @@ pub(super) fn build(
         .preview_region
         .filter(|_| mode.is_some() && (names == ["final"] || names == ["linear.base"]))
         .map(|rect| {
-            let shared = super::super::linear_edits::support(settings);
-            if shared > 0 || settings.is_monochrome() {
-                let alignment =
-                    if settings.adaptive_tone_active() || !settings.tonal_ranges.is_neutral() {
-                        crate::nodes::finish::tone_equalizer::GUIDE_ALIGNMENT
-                    } else {
-                        1
-                    };
-                region::Prepared::with_finish_support(
-                    params,
-                    rect,
-                    shared + region::FINISH_SUPPORT + super::monochrome::support(settings),
-                    alignment,
-                )
-            } else {
-                region::Prepared::new(params, rect)
-            }
+            let alignment =
+                if settings.adaptive_tone_active() || !settings.tonal_ranges.is_neutral() {
+                    crate::nodes::finish::tone_equalizer::GUIDE_ALIGNMENT
+                } else {
+                    1
+                };
+            region::Prepared::new(
+                params,
+                rect,
+                super::super::linear_edits::support(settings)
+                    + region::FINISH_SUPPORT
+                    + super::monochrome::support(settings),
+                alignment,
+            )
         })
         .transpose()?;
     if let Some(region) = &region {

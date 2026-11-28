@@ -61,7 +61,7 @@ Building the half-size image with the Noise, Detail and Sharpening sections off 
 - [x] Use one analysis reader in both policies and stop the guide filter's residual pass reading beyond its reach.
 - [ ] Express these as a sized whole-photo demand the engine serves, in place of recipe code. Adaptive Tone, Tonal Ranges and Dehaze each repeat the choice between pooling the main image and building from the camera, and each works out its pooling divisor from two scales.
 - [x] Pool the main image for Dehaze's analysis on whole-photo renders, and build the Tonal Ranges guide through the same whole-photo path. The Color Editor guide is a second render of the same patch, not a whole-photo image, so it stays as it is.
-- [ ] Profile the Color Editor guide.
+- [x] Profile the Color Editor guide.
 - [ ] Independent review, maintained GPU checks, and timing on the Intel and Windows machines.
 
 ## Progress
@@ -123,6 +123,14 @@ A Speed whole-photo render with Dehaze built a separate half-size camera image f
 Measuring the patch and whole difference this introduced found a Quattro error. Dehaze analysed the region given by the camera's crop parameters, which on Quattro are sensor coordinates offset from and larger than the RGB grid, so its analysis window ran off the image. It now reads the recipe's declared RGB bounds. Merrill and Classic declare the same bounds as before. On the DP2 Quattro the Speed patch and whole renders then differ by a mean of 0.08 8-bit codes, down from 2.8. The native Quality haze color barely moves, from [0.166, 0.218, 0.304] to [0.166, 0.220, 0.315], while the half-size Quality estimate moves from [0.086, 0.121, 0.179] to [0.143, 0.203, 0.265], close to native.
 
 Tonal Ranges builds its guide through the same whole-photo path. A whole render pools its main image. A patch asks the camera for the whole photo just before Tonal Ranges, with every earlier edit, and builds the guide from it. Both crop the reduced-grid halo, so reduced previews with Tonal Ranges change slightly at the frame edges in both policies.
+
+### Color Editor
+
+The Color Editor's guide is a second camera build of the same patch in the camera's Standard look, whose mode matrix is the identity. With Standard selected it shares the main image and costs nothing. Another mode reruns the camera's color steps, about 66 ms at native on Glossy Leaves. The editing node itself was the larger cost: four full-image passes taking about 71 ms of GPU time at native and requesting about 965 MB of new storage on Glossy Leaves and 1.2 GB on the DP2 Quattro.
+
+The map pass now stores the guide's log brightness beside each adjustment, so smoothing no longer rereads the guide, and the apply pass does the vertical smoothing for its own pixel. Output stayed bit-identical in 84 renders across four cameras, both policies, native, reduced and patch renders, and Lightness, chromatic and Monochrome edits. A native Speed render with a Hue or Saturation edit went from 557 to 537 ms on Glossy Leaves and from 688 to 663 ms on the DP2 Quattro, whose peak memory fell from 2749 to 2224 MiB. Lightness-only edits now store 8 bytes per pixel instead of 4 and were 4–18 ms faster with no measurable peak change.
+
+A Monochrome patch with the Color Editor failed with a guide framing error. The guide covered the whole photo, and on Merrill a Monochrome patch also reserves more filter context than a color one. The guide now renders the same patch with the main render's filter context and is cropped to the main grid.
 
 ## Not in this plan
 
