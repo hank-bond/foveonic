@@ -42,6 +42,8 @@ Read the applicable specifications and selected plan before implementation. Foll
 
 Follow [`docs/contributing.md`](./docs/contributing.md) when writing comments, documentation, or source summaries. Keep `AGENTS.md` focused on operating instructions and `README.md` concise as the human entry point.
 
+Host-specific notes, such as the owner's test machines and how to reach and use them, live in the main checkout's git-ignored `.local/environment/`. Read them before using another machine and record what you learn there, not in the repository.
+
 Record agreed requirements in `docs/specs/`. Use small plans to track implementation progress, discoveries, and corrected assumptions. Capture project-specific knowledge from owner discussions and implementation experience.
 
 After changing indexed documents or source summaries, regenerate indexes and run the checks in [`docs/contributing.md`](./docs/contributing.md#run-checks). Keep handwritten guidance outside generated markers.
