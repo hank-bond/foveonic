@@ -1075,7 +1075,7 @@ impl Operation {
             Self::LinearBrightness { .. } => "linear.brightness",
             Self::LinearLocalContrast { .. } => "linear.local-contrast",
             Self::AdaptiveToneGuide { .. } => "prepare adaptive base guide",
-            Self::AdaptiveToneFit { .. } => "fit regional base response",
+            Self::AdaptiveToneFit { .. } => "fit whole-photo base response",
             Self::AdaptiveTone { .. } => "apply regional base response",
             Self::ToneMask { .. } => "submit tonal brightness mask",
             Self::ExpandBrightnessGuide { .. } => "expand brightness guide for inspection",

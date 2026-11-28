@@ -4,7 +4,7 @@ summary: "Let a node declare that it needs the whole photo at a fraction of its 
 
 # Whole-photo companion
 
-Owner approved the design and the first step on 2026-11-27. Based on `release/0.10.0`.
+Owner approved the design and the first step on 2026-11-27. Based on `release/0.10.0`. On 2026-11-28 the owner moved the engine-served companion to the [coherence cleanup](./coherence-cleanup.md), after its prerequisites. What this plan built and what that work must keep is in [handoff to 0.10.0](#handoff-to-0100).
 
 ## Problem
 
@@ -59,7 +59,7 @@ Building the half-size image with the Noise, Detail and Sharpening sections off 
 - [x] Pool the main image for Adaptive Tone's fit and guide and for the Tonal Ranges guide on whole-photo renders, in every family.
 - [x] Build one whole-photo image per patch render for Adaptive Tone and pool its fit image from it.
 - [x] Use one analysis reader in both policies and stop the guide filter's residual pass reading beyond its reach.
-- [ ] Express these as a sized whole-photo demand the engine serves, in place of recipe code. Adaptive Tone, Tonal Ranges and Dehaze each repeat the choice between pooling the main image and building from the camera, and each works out its pooling divisor from two scales.
+- [ ] Express these as a sized whole-photo demand the engine serves, in place of recipe code. Adaptive Tone, Tonal Ranges and Dehaze each repeat the choice between pooling the main image and building from the camera, and each works out its pooling divisor from two scales. Moved to the [coherence cleanup](./coherence-cleanup.md) on 2026-11-28. A shared recipe helper was considered and dropped, because its main input, the settings each branch resets, disappears once the companion passes through the same nodes as the patch.
 - [x] Pool the main image for Dehaze's analysis on whole-photo renders, and build the Tonal Ranges guide through the same whole-photo path. The Color Editor guide is a second render of the same patch, not a whole-photo image, so it stays as it is.
 - [x] Profile the Color Editor guide.
 - [ ] Independent review, maintained GPU checks, and timing on the Intel and Windows machines.
@@ -128,9 +128,36 @@ Tonal Ranges builds its guide through the same whole-photo path. A whole render 
 
 The Color Editor's guide is a second camera build of the same patch in the camera's Standard look, whose mode matrix is the identity. With Standard selected it shares the main image and costs nothing. Another mode reruns the camera's color steps, about 66 ms at native on Glossy Leaves. The editing node itself was the larger cost: four full-image passes taking about 71 ms of GPU time at native and requesting about 965 MB of new storage on Glossy Leaves and 1.2 GB on the DP2 Quattro.
 
-The map pass now stores the guide's log brightness beside each adjustment, so smoothing no longer rereads the guide, and the apply pass does the vertical smoothing for its own pixel. Output stayed bit-identical in 84 renders across four cameras, both policies, native, reduced and patch renders, and Lightness, chromatic and Monochrome edits. A native Speed render with a Hue or Saturation edit went from 557 to 537 ms on Glossy Leaves and from 688 to 663 ms on the DP2 Quattro, whose peak memory fell from 2749 to 2224 MiB. Lightness-only edits now store 8 bytes per pixel instead of 4 and were 4–18 ms faster with no measurable peak change.
+The map pass now stores the guide's log brightness beside each adjustment, so smoothing no longer rereads the guide, and the apply pass does the vertical smoothing for its own pixel. Output stayed bit-identical in 84 renders across four cameras, both policies, native, reduced and patch renders, and Lightness, chromatic and Monochrome edits. A native Speed render with a Hue or Saturation edit went from 557 to 537 ms on Glossy Leaves and from 688 to 663 ms on the DP2 Quattro, whose peak memory fell from 2749 to 2224 MiB. Lightness-only edits now store 8 bytes per pixel instead of 4 and were 4–18 ms faster. The node's two scratch buffers grow by about 118 MB at native Merrill size, though the render's measured peak did not change; the release memory comparison should confirm it.
 
 A Monochrome patch with the Color Editor failed with a guide framing error. The guide covered the whole photo, and on Merrill a Monochrome patch also reserves more filter context than a color one. The guide now renders the same patch with the main render's filter context and is cropped to the main grid.
+
+## Handoff to 0.10.0
+
+Owner, 2026-11-28: the engine does the resizing. A patch render has one low-resolution companion of the whole photo that renders beside it, and every node that needs the whole photo uses that single image. This restates the owner decisions above. This plan did not reach it.
+
+What exists now, in the [shared linear-edit recipe](../crates/foveonic/src/render/recipes/linear_edits.rs):
+
+- **Whole-photo renders** pool the main image through `WholePhoto` for Adaptive Tone's fit and guide, the Tonal Ranges guide and Dehaze's analysis. They build no extra camera image.
+- **Patch renders** still build one whole photo per consumer from the camera, each with its own settings changes and size:
+  - Adaptive Tone: at its application size, with Dehaze applied and before the base response. Its fit image is pooled from it.
+  - Tonal Ranges: at its guide size, with every edit before Tonal Ranges.
+  - Dehaze: at its analysis size, from `linear.base` plus white balance, before Dehaze and the base response.
+
+  A patch can therefore build three whole photos at three sizes.
+- Each consumer works out its own pooling divisor from two scales.
+
+Why a single companion waits: a companion that passes through each node beside the patch gives every consumer the whole photo at its own input, so the per-consumer settings changes go away. That needs shared edits to run after the camera family and camera stages to stop reading finishing settings. Both are coherence-cleanup items. [Cross-scale reuse](./cross-scale-reuse.md) tried serving these branches from the main render's camera stage and found nothing to reuse for the same reason.
+
+What the engine version must keep:
+
+- **Sensor cells only.** Crop reduced grids to the cells on the sensor (`WorkingGrid::sensor_cells`) before pooling or building a guide. The replicated halo rendered about 0.66 stops darker than the sensor edge on Hazy Coast. Dehaze's analysis does not crop yet and will change slightly in reduced previews when it does.
+- **Pooled edges.** A pooled image keeps only cells wholly inside the photo as valid bounds, and still pools the border beside the photo, because the guide filter reads it (`pooled_frame`).
+- **Valid bounds from the recipe.** Consumers read `BuiltRecipe::rgb_bounds`. Quattro's encode crop is in sensor coordinates. Reading it shifted Dehaze patches from Whole by 2.8 codes.
+- **Quality is exact.** A Quality patch matches Whole exactly, and at native a consumer at the working scale reads the main input itself, not a copy. Reduced grids first copy out the sensor cells, an extra small copy per render. Tests: the Dehaze, Tonal Ranges and Adaptive Tone region checks in `linear_edits_test.rs` and `finishing_test.rs`.
+- **Speed may differ slightly.** Dehaze's pooled and camera-built analyses differ by at most 0.01 (`SPEED_HAZE_DIFFERENCE`). Since the Adaptive Tone Speed change, Hazy Coast Speed patches differ from Whole by a mean of 0.3 and at most 25 8-bit codes at one spot. The owner accepted that.
+- **One sample density.** Quattro's RGB grid is not at the working scale's density. That keeps size-based branches in Adaptive Tone until the coherence item settles it.
+- **The Color Editor guide is not a companion consumer.** It is the same patch rendered in the Standard look. It reserves the main render's filter context through `Settings::context_rendering`, because a Merrill Monochrome patch reserves more context than a color one, and is cropped to the main grid.
 
 ## Not in this plan
 

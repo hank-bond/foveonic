@@ -981,7 +981,10 @@ fn haze_analysis(
                 &[recipe.final_id],
             );
         }
-        // The main image holds the whole photo before Dehaze, so pool it.
+        // The main image holds the whole photo before Dehaze, so pool it. Unlike
+        // the other whole-photo readers it keeps the reduced-grid halo for now:
+        // cropping it changes reduced previews, which waits for the engine-served
+        // companion in the coherence cleanup.
         let whole = WholePhoto::main(recipe, settings.working_scale.factor()).pooled(
             &mut recipe.graph,
             analysis_scale.divisor() / settings.working_scale.divisor(),
@@ -1054,7 +1057,11 @@ fn aligned_color_guide(
             &[guide.final_id],
         )?;
     }
-    // Only the graph and its output are read from here on.
+    // The guide now lies on the main image's grid.
+    guide.rgb_extent = recipe.rgb_extent;
+    guide.rgb_bounds = recipe.rgb_bounds;
+    guide.rgb_to_native = recipe.rgb_to_native;
+    guide.sensor_cells = recipe.sensor_cells;
     Ok(guide)
 }
 
