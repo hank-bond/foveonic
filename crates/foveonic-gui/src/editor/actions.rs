@@ -27,7 +27,6 @@ impl App {
             self.editor_ui.actions.clear();
             return false;
         };
-        let previous_defaults = self.preferences.value.editor.defaults.clone();
         let mut changed = false;
         for action in std::mem::take(&mut self.editor_ui.actions) {
             let settings = self
@@ -104,18 +103,6 @@ impl App {
                 Some(&metadata),
                 Some(family),
             );
-        }
-        if previous_defaults != self.preferences.value.editor.defaults {
-            let defaults = &self.preferences.value.editor.defaults;
-            self.sidecars.set_defaults(defaults);
-            self.worker.cache.configure_photo_defaults(defaults);
-            self.import.set_defaults(
-                defaults,
-                &mut self.browser,
-                self.preferences.value.processing_destination.as_deref(),
-            );
-            self.browser.invalidate_previews();
-            self.previews.invalidate();
         }
         changed
     }

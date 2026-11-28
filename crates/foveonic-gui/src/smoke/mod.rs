@@ -2372,10 +2372,6 @@ impl App {
                             "gamut-romm" => crate::preferences::DisplayGamut::ProPhotoRgb,
                             _ => crate::preferences::DisplayGamut::Monitor,
                         };
-                        crate::viewport::set_gamut(
-                            &self.render_state,
-                            self.preferences.value.display_gamut,
-                        );
                     }
                     "gamut-settings" => self.settings_open = true,
                     "browse-settings" => {

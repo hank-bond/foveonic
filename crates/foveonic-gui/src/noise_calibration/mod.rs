@@ -102,7 +102,7 @@ impl State {
         context: egui::Context,
         slot: &mut Slot,
     ) -> Self {
-        let directory = eframe::storage_dir(crate::preferences::APP_ID);
+        let directory = crate::preferences::storage_directory();
         let mut error = None;
         let user = directory.as_ref().and_then(|d| {
             let path = d.join(PROFILE_FILE);

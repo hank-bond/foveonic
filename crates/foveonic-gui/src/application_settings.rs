@@ -24,7 +24,6 @@ pub fn show(
     let mut capture_action = None;
     let settings = &mut preferences.decode_cache;
     let gamut = &mut preferences.display_gamut;
-    let before = settings.clone();
     egui::Window::new("Settings")
         .open(open)
         .resizable(false)
@@ -152,9 +151,6 @@ pub fn show(
             });
             });
         });
-    if &before != settings {
-        cache.configure(settings.clone());
-    }
     if *open {
         ctx.request_repaint_after(STATUS_REFRESH);
     }

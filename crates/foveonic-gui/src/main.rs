@@ -97,7 +97,6 @@ struct App {
     /// planning carries between frames.
     view_images: rendering::view_images::ViewImages<worker::RenderResult>,
     browser_selection_key: Option<(u64, Option<PathBuf>)>,
-    browser_selection_limit: usize,
     editor_ui: editor::State,
     before: editor::Before,
     actions: Vec<actions::Edit>,
@@ -128,7 +127,6 @@ struct App {
     memory_key: Vec<u64>,
     memory_reply_epoch: u64,
     preferences: preferences::AppSettings,
-    support_preferences: Option<preferences::Preferences>,
     support_photo: Option<(Option<PathBuf>, RequestId)>,
     support_context_due: Option<std::time::Instant>,
     support_log_open: bool,
@@ -207,6 +205,50 @@ impl App {
         multi_photo_overview(&self.browser_selection, self.selected.as_deref())
     }
 
+    /// React to application settings that changed since the last frame. This
+    /// is the one place that compares earlier and current settings. Returns
+    /// whether the change alters how photographs render, which leaves the
+    /// Before view.
+    fn apply_settings_change(
+        &mut self,
+        ctx: &egui::Context,
+        previous: &preferences::Preferences,
+    ) -> bool {
+        let now = &self.preferences.value;
+        if previous.display_gamut != now.display_gamut {
+            viewport::set_gamut(&self.render_state, now.display_gamut);
+        }
+        if previous.decode_cache != now.decode_cache {
+            self.worker.cache.configure(now.decode_cache.clone());
+        }
+        if previous.memory_cache_bytes != now.memory_cache_bytes {
+            self.browser
+                .set_thumbnail_budget(now.thumbnail_cache_bytes());
+        }
+        if previous.multi_edit_limit != now.multi_edit_limit {
+            self.edit_selection
+                .sync_browser(&self.browser_selection, now.multi_edit_limit);
+        }
+        let defaults_changed = previous.editor.defaults != now.editor.defaults;
+        if defaults_changed {
+            let defaults = &now.editor.defaults;
+            self.sidecars.set_defaults(defaults);
+            self.worker.cache.configure_photo_defaults(defaults);
+            self.import.set_defaults(
+                defaults,
+                &mut self.browser,
+                now.processing_destination.as_deref(),
+            );
+        }
+        let tuning_changed = previous.adaptive_tone_tuning != now.adaptive_tone_tuning;
+        if defaults_changed || tuning_changed {
+            self.browser.invalidate_previews();
+            self.previews.invalidate();
+        }
+        self.support_context_due = Some(std::time::Instant::now() + SUPPORT_CONTEXT_DELAY);
+        ctx.request_repaint_after(SUPPORT_CONTEXT_DELAY);
+        tuning_changed
+    }
     fn sync_browser_selection(&mut self) {
         let key = (self.browser.selection_generation(), self.selected.clone());
         let changed = self.browser_selection_key.as_ref() != Some(&key);
@@ -217,12 +259,11 @@ impl App {
                 .into();
             self.browser_selection_key = Some(key);
         }
-        if changed || self.browser_selection_limit != self.preferences.value.multi_edit_limit {
+        if changed {
             self.edit_selection.sync_browser(
                 &self.browser_selection,
                 self.preferences.value.multi_edit_limit,
             );
-            self.browser_selection_limit = self.preferences.value.multi_edit_limit;
         }
     }
     fn prepare(
@@ -302,6 +343,8 @@ impl App {
                 .as_ref()
                 .map(|p| p.signature().to_owned()),
         );
+        // Everything below is set up from these settings, so they are the starting point.
+        preferences.start_from_current();
         let mut app = Self {
             context: context.clone(),
             diagnostics: diagnostics::Controller::default(),
@@ -315,7 +358,6 @@ impl App {
             viewport_selection: Vec::new(),
             view_images: Default::default(),
             browser_selection_key: None,
-            browser_selection_limit: 0,
             editor_ui: Default::default(),
             before: Default::default(),
             actions: Vec::new(),
@@ -348,7 +390,6 @@ impl App {
             memory_key: Vec::new(),
             memory_reply_epoch: 0,
             preferences,
-            support_preferences: None,
             support_photo: None,
             support_context_due: None,
             support_log_open: false,
@@ -1701,8 +1742,6 @@ impl eframe::App for App {
         let toolbar_changed = egui::TopBottomPanel::top("toolbar")
             .show(ctx, |ui| self.toolbar(ui))
             .inner;
-        let previous_gamut = self.preferences.value.display_gamut;
-        let previous_limits = self.preferences.value.adaptive_tone_tuning;
         let capture_action = application_settings::show(
             ctx,
             &mut self.settings_open,
@@ -1738,11 +1777,6 @@ impl eframe::App for App {
             }
         }
         application_settings::adaptive(ctx, &mut self.preferences.value);
-        self.browser
-            .set_thumbnail_budget(self.preferences.value.thumbnail_cache_bytes());
-        if previous_gamut != self.preferences.value.display_gamut {
-            viewport::set_gamut(&self.render_state, self.preferences.value.display_gamut);
-        }
         let mut select = None;
         let screenshot = smoke::screenshot_active().then(smoke::screenshot_recipe);
         let organizer_minimum = browser::minimum_panel_width(&ctx.style());
@@ -1784,12 +1818,7 @@ impl eframe::App for App {
                 self.preferences.value.browser_show_ratings = self.browser.show_ratings;
             });
         let actions_changed = self.dispatch_actions(ctx);
-        let tuning_changed = previous_limits != self.preferences.value.adaptive_tone_tuning;
-        if tuning_changed {
-            self.browser.invalidate_previews();
-            self.previews.invalidate();
-        }
-        let mut changed = actions_changed || tuning_changed || toolbar_changed;
+        let mut changed = actions_changed || toolbar_changed;
         self.sync_browser_selection();
         if self
             .selected
@@ -1858,6 +1887,13 @@ impl eframe::App for App {
             changed = true;
         }
         self.preferences.value.direct_color = editor::direct_color::configuration(ctx);
+        // The values follow a drag every frame. Their files wait for its end.
+        // A window that lost focus may never see the release, so it is not editing.
+        let editing = ctx.input(|input| input.pointer.any_down() && input.focused);
+        // Every control has drawn by now, so this frame's changes take effect in it.
+        if let Some(previous) = self.preferences.commit(editing) {
+            changed |= self.apply_settings_change(ctx, &previous);
+        }
         // A tile click this frame selects next frame; it must not leave Before now.
         let tile_clicked = self.comparison_selection.is_some();
         if changed && !selection_applied && !tile_selected && !tile_clicked {
@@ -1885,14 +1921,10 @@ impl eframe::App for App {
             .support_photo
             .as_ref()
             .is_none_or(|previous| previous.0 != self.selected);
-        if self.support_preferences.as_ref() != Some(&self.preferences.value)
-            || self.support_photo.as_ref() != Some(&support_photo)
-        {
-            self.support_preferences = Some(self.preferences.value.clone());
+        if self.support_photo.as_ref() != Some(&support_photo) {
             self.support_photo = Some(support_photo);
-            self.support_context_due =
-                Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            self.support_context_due = Some(std::time::Instant::now() + SUPPORT_CONTEXT_DELAY);
+            ctx.request_repaint_after(SUPPORT_CONTEXT_DELAY);
         }
         let opened = self.activity.is_open() && !self.support_log_open;
         if source_changed
@@ -1931,13 +1963,11 @@ impl eframe::App for App {
         self.navigator
             .update(navigator_source, mapping, self.busy, ctx);
         self.update_memory();
-        // The values follow a drag every frame. Their files wait for its end.
-        // A window that lost focus may never see the release, so it is not editing.
-        let editing = ctx.input(|input| input.pointer.any_down() && input.focused);
-        self.preferences.commit(editing);
         self.sidecars.commit(editing);
     }
 }
+/// How long the support log waits for settings and the photo to stop changing.
+const SUPPORT_CONTEXT_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 fn multi_photo_overview(paths: &[PathBuf], active: Option<&std::path::Path>) -> bool {
     paths.len() > 1 && active.is_some_and(|active| paths.iter().any(|path| path == active))
 }

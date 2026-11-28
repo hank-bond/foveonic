@@ -324,8 +324,9 @@ impl Preferences {
     }
 }
 /// Owns the application settings and their file. Widgets edit `value` in
-/// place every frame, and `commit` notices the change and saves it once the
-/// edit has settled.
+/// place every frame. `commit` is the one place a change is noticed: it hands
+/// back the earlier value for whatever reacts to the change, and saves the
+/// file once the edit has settled.
 pub struct AppSettings {
     pub value: Preferences,
     /// The value at the last `commit`.
@@ -365,21 +366,28 @@ impl AppSettings {
             writer: path.map(Writer::new),
         }
     }
-    /// Call once a frame. A value changed since the last call is saved as
-    /// soon as `editing` says no drag is still changing it. A drag that ends
-    /// where it began is saved too: telling would need a copy of the drag's
-    /// starting value, and the extra write is harmless.
-    pub fn commit(&mut self, editing: bool) {
-        if self.value != self.seen {
-            self.seen = self.value.clone();
+    /// Call once a frame. Returns the value at the last call when it has
+    /// changed since. A changed value is saved as soon as `editing` says no
+    /// drag is still changing it. A drag that ends where it began is saved
+    /// too: telling would need a copy of the drag's starting value, and the
+    /// extra write is harmless.
+    pub fn commit(&mut self, editing: bool) -> Option<Preferences> {
+        let previous = (self.value != self.seen).then(|| {
             self.unsaved = true;
-        }
+            std::mem::replace(&mut self.seen, self.value.clone())
+        });
         if self.unsaved && !editing {
             self.unsaved = false;
             if let Some(writer) = &self.writer {
                 writer.write(self.value.encode());
             }
         }
+        previous
+    }
+    /// Take the current value as the starting point: changes made while
+    /// starting up are neither reported by `commit` nor saved on their own.
+    pub fn start_from_current(&mut self) {
+        self.seen = self.value.clone();
     }
 }
 impl Drop for AppSettings {
@@ -519,6 +527,46 @@ mod tests {
             7,
             "closing saves a change that never settled"
         );
+    }
+    #[test]
+    fn a_change_is_reported_once_with_the_value_before_it() {
+        let mut settings = AppSettings::at(None);
+        assert_eq!(settings.commit(false), None);
+        settings.value.multi_edit_limit = 3;
+        settings.value.scope = Scope::Parade;
+        assert_eq!(settings.commit(true), Some(Preferences::default()));
+        assert_eq!(settings.commit(true), None, "one report per change");
+        let dragged = settings.value.clone();
+        settings.value.multi_edit_limit = 4;
+        assert_eq!(
+            settings.commit(false),
+            Some(dragged),
+            "each frame of a drag reports the frame before"
+        );
+
+        settings.value.multi_edit_limit = 9;
+        settings.start_from_current();
+        assert_eq!(settings.commit(false), None);
+        assert!(!settings.unsaved, "startup overrides are not saved alone");
+    }
+    #[test]
+    fn startup_overrides_are_saved_only_with_a_later_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value.multi_edit_limit = 9;
+        settings.start_from_current();
+        settings.commit(false);
+        drop(settings);
+        assert!(!path.exists());
+
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value.multi_edit_limit = 9;
+        settings.start_from_current();
+        settings.value.scope = Scope::Parade;
+        drop(settings);
+        let saved = AppSettings::at(Some(path)).value.clone();
+        assert_eq!((saved.multi_edit_limit, saved.scope), (9, Scope::Parade));
     }
     #[test]
     fn unreadable_settings_are_kept_aside_instead_of_replaced() {
