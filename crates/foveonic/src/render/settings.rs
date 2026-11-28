@@ -172,6 +172,21 @@ pub struct RenderParameters {
     /// TIFF-only destination. None preserves the camera's working space.
     pub tiff_color_space: Option<TiffColorSpace>,
 }
+impl RenderParameters {
+    /// The whole photograph at native size and Quality, with nothing that
+    /// only a preview asks for. Output size, destination color space, tone
+    /// tuning and batch section choices are the export's own and stay.
+    pub fn for_export(&self) -> Self {
+        Self {
+            working_scale: Scale::NATIVE,
+            processing_quality: super::ProcessingQuality::Quality,
+            preview_region: None,
+            color_range_preview: None,
+            dehaze_estimate: false,
+            ..self.clone()
+        }
+    }
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -622,13 +637,10 @@ impl Settings {
 
     /// Source exports choose Quality independently of any preview request.
     pub fn for_export(&self) -> Self {
-        let mut settings = self.clone();
-        settings.parameters.processing_quality = super::ProcessingQuality::Quality;
-        settings.parameters.working_scale = Scale::NATIVE;
-        settings.parameters.preview_region = None;
-        settings.parameters.color_range_preview = None;
-        settings.parameters.dehaze_estimate = false;
-        settings
+        Self {
+            parameters: self.parameters.for_export(),
+            ..self.clone()
+        }
     }
 
     /// Select native technical DNG processing. Shared linear edits are baked separately.
