@@ -62,7 +62,7 @@ fn covers_demand(
 }
 
 fn set_background_completion(app: &mut App, enabled: bool) {
-    app.preferences.background_full_image_completion = enabled;
+    app.preferences.value.background_full_image_completion = enabled;
 }
 
 fn native_demand(count: usize, index: usize, step: Step) -> bool {
@@ -423,11 +423,11 @@ impl Driver {
                 self.trace_origin_ns = foveonic::diagnostics::timestamp_at(self.started)
                     .map(|timestamp| timestamp.nanoseconds());
                 self.begin("fit-smart", app);
-                self.initial_quality = Some(app.preferences.processing_quality);
+                self.initial_quality = Some(app.preferences.value.processing_quality);
                 for path in paths {
                     app.viewports.view_mut(Some(path)).reset();
                 }
-                app.preferences.processing_quality = ProcessingQuality::Speed;
+                app.preferences.value.processing_quality = ProcessingQuality::Speed;
                 app.submit_photos();
                 self.step = Step::Fit;
             }
@@ -602,7 +602,7 @@ impl Driver {
                     "elapsed_ms":self.started.elapsed().as_secs_f64()*1000.,
                     "action_elapsed_ms":self.action_started.elapsed().as_secs_f64()*1000.}),
                 );
-                app.preferences.processing_quality =
+                app.preferences.value.processing_quality =
                     self.initial_quality.ok_or("missing initial quality")?;
                 app.submit_photos();
                 self.step = Step::Cleanup;
@@ -651,7 +651,8 @@ impl Driver {
         if index + 1 == EDITS.len() {
             // A finished full-size image covers every region, so the drag after the
             // last edit could pass without a patch. Leave full size to the earlier edits.
-            self.background_completion = Some(app.preferences.background_full_image_completion);
+            self.background_completion =
+                Some(app.preferences.value.background_full_image_completion);
             set_background_completion(app, false);
         }
         self.begin(&format!("exposure-{index}"), app);

@@ -233,7 +233,7 @@ impl Driver {
     fn check_main(&self, app: &App) -> Result<(), String> {
         if app.selected != self.expected_active
             || app.edit_selection.paths() != self.expected_editing
-            || app.preferences.processing_quality != ProcessingQuality::Speed
+            || app.preferences.value.processing_quality != ProcessingQuality::Speed
         {
             return Err(
                 "held loupe changed active photo, editing selection or Speed policy".into(),
@@ -266,7 +266,7 @@ impl Driver {
             .multi_edit
             .settings(self.target())
             .ok_or("loupe settings not resolved")?;
-        let effective = app.preferences.with_workspace_settings(settings);
+        let effective = app.preferences.value.with_workspace_settings(settings);
         let Some(geometry) = app
             .current_image(self.target())
             .filter(|frame| matching::same_image_geometry(&frame.request.settings, &effective))
@@ -294,7 +294,7 @@ impl Driver {
         }
         if frame.request.path != self.target()
             || !(frame.is_current_detail() || (whole && frame.is_photographic()))
-            || frame.processing_quality() != app.preferences.processing_quality
+            || frame.processing_quality() != app.preferences.value.processing_quality
             || frame.comparison.is_some()
             || frame.artifact.settings.output_size.is_some()
             || frame.artifact.settings.working_scale != Scale::NATIVE
@@ -306,7 +306,7 @@ impl Driver {
         }
         let calibration = app
             .noise_calibration
-            .selected(app.preferences.noise_profile);
+            .selected(app.preferences.value.noise_profile);
         if frame.calibration_signature() != calibration.as_ref().map(|profile| profile.signature())
             || app
                 .worker
@@ -442,15 +442,15 @@ impl Driver {
                 self.saved = Some(Saved {
                     active,
                     editing: app.edit_selection.paths().to_vec(),
-                    quality: app.preferences.processing_quality,
-                    limit: app.preferences.multi_edit_limit,
-                    options: app.preferences.loupe,
-                    organizer: app.preferences.organizer,
+                    quality: app.preferences.value.processing_quality,
+                    limit: app.preferences.value.multi_edit_limit,
+                    options: app.preferences.value.loupe,
+                    organizer: app.preferences.value.organizer,
                     settings,
                 });
                 self.target = Some(target.clone());
-                app.preferences.processing_quality = ProcessingQuality::Speed;
-                app.preferences.loupe = Options {
+                app.preferences.value.processing_quality = ProcessingQuality::Speed;
+                app.preferences.value.loupe = Options {
                     size: Size::Small,
                     zoom: Zoom::Percent200,
                     centered: true,
@@ -648,7 +648,7 @@ impl Driver {
                 self.transient_extent = Some(frame.camera_extent());
                 self.events.push(json!({"observed":"composed overview prepared before narrowing the editing selection", "photo":self.target(),"source_extent":frame.camera_extent(),"display_extent":frame.native_display_extent()}));
                 let saved = self.saved.as_ref().unwrap();
-                app.preferences.multi_edit_limit = 1;
+                app.preferences.value.multi_edit_limit = 1;
                 app.sync_browser_selection();
                 select_targets(app, std::slice::from_ref(&saved.active));
                 app.select(saved.active.clone(), false);
@@ -719,7 +719,7 @@ impl Driver {
                     .1;
                 app.sidecars
                     .apply(self.target().to_owned(), settings.clone());
-                app.preferences.multi_edit_limit = saved.limit;
+                app.preferences.value.multi_edit_limit = saved.limit;
                 select_targets(app, paths);
                 app.sync_multi_edit();
                 self.phase = Phase::OwnersRestored;
@@ -808,7 +808,10 @@ impl Driver {
                     return Ok(false);
                 }
                 let frame = app.current_image(&path).unwrap();
-                let effective = app.preferences.with_workspace_settings(app.smoke_recipe());
+                let effective = app
+                    .preferences
+                    .value
+                    .with_workspace_settings(app.smoke_recipe());
                 self.single_whole = (frame.artifact.settings.working_scale == Scale::NATIVE
                     && frame.artifact.settings.output_size.is_none()
                     && frame.comparison.is_none()
@@ -831,7 +834,7 @@ impl Driver {
                     .current_image(self.target())
                     .is_some_and(|frame| image_id(frame) == detail.image);
                 self.events.push(json!({"observed":"active single-photo native loupe preserved the main photograph",
-                    "photo":self.target(),"task":detail.image,"processing_quality":app.preferences.processing_quality,
+                    "photo":self.target(),"task":detail.image,"processing_quality":app.preferences.value.processing_quality,
                     "resource":if reused_main {"overview"} else {"detail"}}));
                 self.first = Some(detail);
                 self.start_motion(app, smoke, "cached", 0.0005)?;
@@ -966,7 +969,7 @@ impl Driver {
                     self.restore_browser(app);
                 } else {
                     self.hold_next(app);
-                    app.preferences.processing_quality = ProcessingQuality::Speed;
+                    app.preferences.value.processing_quality = ProcessingQuality::Speed;
                     photo_tools::pointer(ctx);
                     let view = app.viewports.view_mut(Some(self.target()));
                     let current = view
@@ -1015,7 +1018,7 @@ impl Driver {
                 }
                 self.events.push(json!({"observed":"zoom movement retained overview and native section while replacement held", "overview":overview,"detail":first.image,"region":first.region,"required":required}));
                 self.release();
-                app.preferences.processing_quality = ProcessingQuality::Speed;
+                app.preferences.value.processing_quality = ProcessingQuality::Speed;
                 app.viewports.view_mut(Some(self.target())).reset();
                 app.submit_photos();
                 self.phase = Phase::ZoomReleased;
@@ -1055,7 +1058,7 @@ impl Driver {
         Ok(false)
     }
     fn restore_browser(&mut self, app: &mut App) {
-        app.preferences.organizer = self.saved.as_ref().unwrap().organizer;
+        app.preferences.value.organizer = self.saved.as_ref().unwrap().organizer;
         app.browser.set_actions(vec![(
             crate::shortcuts::BrowserAction::SelectAll,
             egui::Modifiers::COMMAND,
@@ -1085,7 +1088,7 @@ impl Driver {
         } else {
             egui::Key::ArrowUp
         };
-        app.preferences.organizer = crate::preferences::Organizer::List;
+        app.preferences.value.organizer = crate::preferences::Organizer::List;
         app.browser.set_actions(vec![(
             crate::shortcuts::BrowserAction::Arrow(key),
             egui::Modifiers::NONE,
@@ -1102,10 +1105,10 @@ impl Driver {
                 &mut app.sidecars,
             );
         }
-        app.preferences.processing_quality = saved.quality;
-        app.preferences.multi_edit_limit = saved.limit;
-        app.preferences.loupe = saved.options;
-        app.preferences.organizer = saved.organizer;
+        app.preferences.value.processing_quality = saved.quality;
+        app.preferences.value.multi_edit_limit = saved.limit;
+        app.preferences.value.loupe = saved.options;
+        app.preferences.value.organizer = saved.organizer;
         select_targets(app, &saved.editing);
         app.select(saved.active.clone(), false);
         photo_tools::pointer(ctx);
@@ -1127,12 +1130,12 @@ fn thumb_ready(app: &App, path: &Path) -> bool {
         app.multi_edit.settings(path).is_some_and(|settings| {
             matching::same_authored_edits(
                 &frame.request.settings,
-                &app.preferences.with_workspace_settings(settings),
+                &app.preferences.value.with_workspace_settings(settings),
             )
-        }) && frame.processing_quality() == app.preferences.processing_quality
+        }) && frame.processing_quality() == app.preferences.value.processing_quality
             && frame.artifact.settings.working_scale.divisor()
                 <= app
-                    .preview_scale_for(path, app.preferences.processing_quality)
+                    .preview_scale_for(path, app.preferences.value.processing_quality)
                     .map_or(0, |scale| scale.divisor())
     })
 }
@@ -1187,7 +1190,7 @@ fn select_targets(app: &mut App, paths: &[PathBuf]) {
                     Gesture::Toggle
                 },
             },
-            app.preferences.multi_edit_limit,
+            app.preferences.value.multi_edit_limit,
         );
     }
 }

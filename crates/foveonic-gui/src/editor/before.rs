@@ -72,11 +72,11 @@ impl App {
                 .settings(
                     current,
                     metadata.as_deref(),
-                    &self.preferences.editor.defaults,
+                    &self.preferences.value.editor.defaults,
                 )
                 .ok()?
         };
-        Some(self.preferences.with_workspace_settings(&settings))
+        Some(self.preferences.value.with_workspace_settings(&settings))
     }
     /// Show the editing selection with `target`, or return to Current when it is already shown.
     pub(crate) fn toggle_before(&mut self, target: Rendition) {

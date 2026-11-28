@@ -686,7 +686,7 @@ impl crate::App {
         if self.multi_edit.sync(
             self.edit_selection.paths(),
             &viewport,
-            self.preferences.multi_edit_limit,
+            self.preferences.value.multi_edit_limit,
             &mut self.sidecars,
         ) {
             if let Some(path) = self

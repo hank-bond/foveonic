@@ -70,20 +70,6 @@ impl Library {
     }
 }
 
-/// Keep presets in the same JSON representation as photographic sidecars.
-pub mod storage {
-    use super::Library;
-    use serde::{Deserialize, Deserializer, Serializer};
-    pub fn serialize<S: Serializer>(library: &Library, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer
-            .serialize_str(&serde_json::to_string(library).map_err(serde::ser::Error::custom)?)
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Library, D::Error> {
-        let encoded = String::deserialize(deserializer)?;
-        serde_json::from_str(&encoded).map_err(serde::de::Error::custom)
-    }
-}
-
 #[cfg(test)]
 #[path = "recipes_test.rs"]
 mod tests;

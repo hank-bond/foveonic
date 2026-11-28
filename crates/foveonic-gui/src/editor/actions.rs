@@ -27,7 +27,7 @@ impl App {
             self.editor_ui.actions.clear();
             return false;
         };
-        let previous_defaults = self.preferences.editor.defaults.clone();
+        let previous_defaults = self.preferences.value.editor.defaults.clone();
         let mut changed = false;
         for action in std::mem::take(&mut self.editor_ui.actions) {
             let settings = self
@@ -77,17 +77,18 @@ impl App {
                 Action::Default(scope) => {
                     let settings = settings.clone();
                     self.preferences
+                        .value
                         .editor
                         .defaults
                         .set(family, scope, &settings);
                     None
                 }
                 Action::ClearDefaults => {
-                    self.preferences.editor.defaults.clear(family);
+                    self.preferences.value.editor.defaults.clear(family);
                     None
                 }
                 Action::Delete(index) => {
-                    self.preferences.editor.presets.remove(index);
+                    self.preferences.value.editor.presets.remove(index);
                     None
                 }
             };
@@ -104,14 +105,14 @@ impl App {
                 Some(family),
             );
         }
-        if previous_defaults != self.preferences.editor.defaults {
-            let defaults = &self.preferences.editor.defaults;
+        if previous_defaults != self.preferences.value.editor.defaults {
+            let defaults = &self.preferences.value.editor.defaults;
             self.sidecars.set_defaults(defaults);
             self.worker.cache.configure_photo_defaults(defaults);
             self.import.set_defaults(
                 defaults,
                 &mut self.browser,
-                self.preferences.processing_destination.as_deref(),
+                self.preferences.value.processing_destination.as_deref(),
             );
             self.browser.invalidate_previews();
             self.previews.invalidate();
@@ -122,7 +123,7 @@ impl App {
     /// Reset every editing photo to its own camera values or editor defaults.
     fn reset_editing(&mut self, scope: Scope, camera: bool) -> bool {
         let paths = self.edit_selection.paths().to_vec();
-        let defaults = (!camera).then_some(&self.preferences.editor.defaults);
+        let defaults = (!camera).then_some(&self.preferences.value.editor.defaults);
         let baselines = match reset_baselines(
             &self.multi_edit,
             &|path| self.browser.family(path),

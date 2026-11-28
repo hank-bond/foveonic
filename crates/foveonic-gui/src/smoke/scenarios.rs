@@ -633,11 +633,11 @@ impl Scenario {
                 if app.view_busy() || !app.selection_loaded() || app.active_image().is_none() {
                     return;
                 }
-                app.preferences.multi_edit_limit = self.config.photo_count;
-                app.preferences.memory_cache_bytes = self.config.memory_cache_bytes;
-                app.preferences.processing_quality = self.config.quality;
+                app.preferences.value.multi_edit_limit = self.config.photo_count;
+                app.preferences.value.memory_cache_bytes = self.config.memory_cache_bytes;
+                app.preferences.value.processing_quality = self.config.quality;
                 if matches!(self.config.name, Case::ChoiceJourney | Case::BackgroundEdit) {
-                    app.preferences.collapsed = [
+                    app.preferences.value.collapsed = [
                         crate::preferences::Section::Navigator,
                         crate::preferences::Section::Scopes,
                         crate::preferences::Section::Metadata,
@@ -649,9 +649,10 @@ impl Scenario {
                         crate::preferences::EditingSection::Tone
                     };
                     app.preferences
+                        .value
                         .editing_sections
                         .retain(|current| *current != section);
-                    app.preferences.editing_sections.insert(0, section);
+                    app.preferences.value.editing_sections.insert(0, section);
                 }
                 if self.config.name == Case::SliderDrag {
                     let pointer = &self.config.control_pointer;
@@ -675,16 +676,18 @@ impl Scenario {
                     } else {
                         egui::Theme::Dark
                     });
-                    app.preferences.collapsed = [
+                    app.preferences.value.collapsed = [
                         crate::preferences::Section::Navigator,
                         crate::preferences::Section::Scopes,
                         crate::preferences::Section::Metadata,
                     ]
                     .into();
                     app.preferences
+                        .value
                         .editing_sections
                         .retain(|section| *section != self.config.editing_section);
                     app.preferences
+                        .value
                         .editing_sections
                         .insert(0, self.config.editing_section);
                 }
@@ -1219,7 +1222,7 @@ impl Scenario {
                     });
                     serde_json::json!({"source":path,"family":frame.artifact.metadata.processing_family().ok(),
                         "processing_quality":frame.processing_quality(),
-                        "requested_processing_quality":app.preferences.processing_quality,
+                        "requested_processing_quality":app.preferences.value.processing_quality,
                         "display_density":display_density,"display_size_points":display_size_points,
                         "native_extent":native_extent,"pixels_per_point":pixels_per_point,
                         "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
@@ -1336,8 +1339,8 @@ impl Scenario {
                         "input_kind":if self.config.mode == Mode::Off { "baseline" } else { "native-perfetto-scenario" },
                         "scenario":self.manifest["scenario"],
                         "hardware":app.diagnostic_hardware(),
-                        "disk_cache":app.preferences.decode_cache,
-                        "memory_cache_bytes":app.preferences.memory_cache_bytes,
+                        "disk_cache":app.preferences.value.decode_cache,
+                        "memory_cache_bytes":app.preferences.value.memory_cache_bytes,
                         "passed":self.failed.is_none(),
                         "failure":self.failed,
                         "pending":self.failed.as_ref().map(|_|serde_json::json!({
@@ -1808,7 +1811,7 @@ impl Scenario {
                 self.rapid_left = self.config.rapid_edits;
             }
             Action::Pressure => {
-                app.preferences.memory_cache_bytes = self.config.pressure_bytes;
+                app.preferences.value.memory_cache_bytes = self.config.pressure_bytes;
             }
             Action::SliderDrag => {
                 crate::automation::reveal(Some(&self.config.control_pointer));
@@ -1830,7 +1833,7 @@ impl Scenario {
                     .into_iter()
                     .map(|(path, _)| path)
                     .collect();
-                app.preferences.memory_cache_bytes = self.config.pressure_bytes;
+                app.preferences.value.memory_cache_bytes = self.config.pressure_bytes;
             }
             Action::Rebuild => {
                 let index = self

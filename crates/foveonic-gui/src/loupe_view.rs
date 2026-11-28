@@ -120,7 +120,7 @@ impl App {
             gesture.pointer,
             [0.5, 0.5],
             [0, 0, 1, 1],
-            self.preferences.loupe,
+            self.preferences.value.loupe,
             ui.ctx().pixels_per_point(),
             canvas,
         ) {
@@ -164,7 +164,7 @@ impl App {
             gesture.pointer,
             focus,
             window,
-            self.preferences.loupe,
+            self.preferences.value.loupe,
             ui.ctx().pixels_per_point(),
             canvas,
         ) else {

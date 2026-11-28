@@ -66,7 +66,7 @@ impl App {
                 &aspects,
                 paths.len(),
                 available,
-                self.preferences.equal_viewport_grid,
+                self.preferences.value.equal_viewport_grid,
                 freeze,
             )
             .clone();

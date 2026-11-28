@@ -127,7 +127,7 @@ struct App {
     busy: bool,
     memory_key: Vec<u64>,
     memory_reply_epoch: u64,
-    preferences: preferences::Preferences,
+    preferences: preferences::AppSettings,
     support_preferences: Option<preferences::Preferences>,
     support_photo: Option<(Option<PathBuf>, RequestId)>,
     support_context_due: Option<std::time::Instant>,
@@ -184,15 +184,15 @@ impl App {
             .collect();
         serde_json::json!({"workspace_mode":if self.browser.import_mode {"import"} else {"browse"},
             "active_photo":self.selected.as_deref().map(|path|path.to_string_lossy()),"targets":self.edit_selection.paths().iter().map(|path|path.to_string_lossy()).collect::<Vec<_>>(),"photos":photos,
-            "settings":self.selected_settings(),"processing_quality":self.preferences.processing_quality,
+            "settings":self.selected_settings(),"processing_quality":self.preferences.value.processing_quality,
             "displayed":self.active_image().map(|frame|serde_json::json!({"source":frame.request.path.to_string_lossy(),
                 "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
                 "presentation_revision":frame.request.id,"artifact":frame.artifact.name,
                 "scale":frame.artifact.settings.working_scale.divisor(),"purpose":frame.diagnostic_task.purpose})),
             "output":self.output,"rendition":format!("{:?}",self.before.active),
             "render_pending":self.worker.busy(),"opening":self.opening.is_some(),
-            "disk_cache":self.preferences.decode_cache,
-            "background_full_image_completion":self.preferences.background_full_image_completion,"memory_cache_bytes":self.preferences.memory_cache_bytes,"multi_edit_limit":self.preferences.multi_edit_limit,
+            "disk_cache":self.preferences.value.decode_cache,
+            "background_full_image_completion":self.preferences.value.background_full_image_completion,"memory_cache_bytes":self.preferences.value.memory_cache_bytes,"multi_edit_limit":self.preferences.value.multi_edit_limit,
             "render_concurrency":"automatic",
             "hardware":self.diagnostic_hardware()})
     }
@@ -217,10 +217,12 @@ impl App {
                 .into();
             self.browser_selection_key = Some(key);
         }
-        if changed || self.browser_selection_limit != self.preferences.multi_edit_limit {
-            self.edit_selection
-                .sync_browser(&self.browser_selection, self.preferences.multi_edit_limit);
-            self.browser_selection_limit = self.preferences.multi_edit_limit;
+        if changed || self.browser_selection_limit != self.preferences.value.multi_edit_limit {
+            self.edit_selection.sync_browser(
+                &self.browser_selection,
+                self.preferences.value.multi_edit_limit,
+            );
+            self.browser_selection_limit = self.preferences.value.multi_edit_limit;
         }
     }
     fn prepare(
@@ -271,13 +273,13 @@ impl App {
         };
         let smoke = smoke::Smoke::from_env();
         if let Some(smoke) = &smoke {
-            smoke.configure_cache(&mut preferences.decode_cache);
+            smoke.configure_cache(&mut preferences.value.decode_cache);
         }
-        editor::direct_color::configure(&context, preferences.direct_color);
+        editor::direct_color::configure(&context, preferences.value.direct_color);
         if std::env::var_os("FOVEONIC_GUI_SMOKE_SMART").is_some() {
-            preferences.processing_quality = ProcessingQuality::Quality;
+            preferences.value.processing_quality = ProcessingQuality::Quality;
         }
-        viewport::set_gamut(&rs, preferences.display_gamut);
+        viewport::set_gamut(&rs, preferences.value.display_gamut);
         let training_engine = engine.executor();
         let batch_engine = engine.executor();
         let worker = worker::Worker::new(engine, context.clone());
@@ -292,11 +294,11 @@ impl App {
             training_engine,
             worker.cache.clone(),
             context.clone(),
-            &mut preferences.noise_profile,
+            &mut preferences.value.noise_profile,
         );
         worker.cache.configure_noise_calibration(
             noise_calibration
-                .selected(preferences.noise_profile)
+                .selected(preferences.value.noise_profile)
                 .as_ref()
                 .map(|p| p.signature().to_owned()),
         );
@@ -360,25 +362,26 @@ impl App {
         };
         app.import.set_noise_calibration(
             app.noise_calibration
-                .selected(app.preferences.noise_profile),
+                .selected(app.preferences.value.noise_profile),
         );
         app.worker
             .cache
-            .configure(app.preferences.decode_cache.clone());
+            .configure(app.preferences.value.decode_cache.clone());
         app.browser
-            .set_thumbnail_budget(app.preferences.thumbnail_cache_bytes());
-        app.sidecars.set_defaults(&app.preferences.editor.defaults);
+            .set_thumbnail_budget(app.preferences.value.thumbnail_cache_bytes());
+        app.sidecars
+            .set_defaults(&app.preferences.value.editor.defaults);
         app.worker
             .cache
-            .configure_photo_defaults(&app.preferences.editor.defaults);
+            .configure_photo_defaults(&app.preferences.value.editor.defaults);
         app.import.set_defaults(
-            &app.preferences.editor.defaults,
+            &app.preferences.value.editor.defaults,
             &mut app.browser,
-            app.preferences.processing_destination.as_deref(),
+            app.preferences.value.processing_destination.as_deref(),
         );
-        app.viewport_mut().zoom_snap = app.preferences.zoom_snap;
+        app.viewport_mut().zoom_snap = app.preferences.value.zoom_snap;
         app.update_memory();
-        if let Some((path, mode)) = app.preferences.startup_request(path) {
+        if let Some((path, mode)) = app.preferences.value.startup_request(path) {
             app.folder_loader.request(path, mode);
         }
         Ok(app)
@@ -402,8 +405,8 @@ impl App {
                 // family. This also drops Import review's in-memory edits.
                 self.multi_edit.forget_settings(&mut self.sidecars);
                 if let Some(folder) = canonical {
-                    self.preferences.last_folder = Some(folder);
-                    self.preferences.last_folder_mode = mode;
+                    self.preferences.value.last_folder = Some(folder);
+                    self.preferences.value.last_folder_mode = mode;
                 }
                 if let Some(path) = selected {
                     self.select(path, false);
@@ -413,7 +416,7 @@ impl App {
                 }
                 self.import.rescan(
                     &mut self.browser,
-                    self.preferences.processing_destination.as_deref(),
+                    self.preferences.value.processing_destination.as_deref(),
                 );
             }
             Err(error) => self.fail(format!("Cannot open {}: {error}", path.display())),
@@ -425,7 +428,7 @@ impl App {
         self.view_images.issue_request_id();
         self.selected = None;
         self.edit_selection
-            .sync_browser(&[], self.preferences.multi_edit_limit);
+            .sync_browser(&[], self.preferences.value.multi_edit_limit);
         self.multi_edit.clear();
         self.opening = None;
         self.sidecars.resolve_settings(&[]);
@@ -446,14 +449,15 @@ impl App {
     ) -> bool {
         frame.request.path == path
             && frame.is_photographic()
-            && frame.processing_quality() == self.preferences.processing_quality
+            && frame.processing_quality() == self.preferences.value.processing_quality
             && self
                 .preferences
+                .value
                 .renders_edits(&frame.request.settings, settings)
             && frame.calibration_signature()
                 == self
                     .noise_calibration
-                    .selected(self.preferences.noise_profile)
+                    .selected(self.preferences.value.noise_profile)
                     .as_ref()
                     .map(|profile| profile.signature())
             && self
@@ -462,7 +466,7 @@ impl App {
                 .source_origin(path)
                 .is_none_or(|origin| origin == frame.origin)
             && self
-                .working_scale_for(path, self.preferences.processing_quality)
+                .working_scale_for(path, self.preferences.value.processing_quality)
                 .is_some_and(|scale| {
                     rendering::quality::accepts_scale(scale, frame.artifact.settings.working_scale)
                 })
@@ -608,7 +612,7 @@ impl App {
                 && preview.calibration_signature.as_deref()
                     == self
                         .noise_calibration
-                        .selected(self.preferences.noise_profile)
+                        .selected(self.preferences.value.noise_profile)
                         .as_ref()
                         .map(|p| p.signature())
             {
@@ -747,14 +751,14 @@ impl App {
             .as_deref()
             .and_then(|path| self.visible_region(path));
         let detail = self.active_patch().filter(|detail| {
-            self.preferences.scope_viewport
+            self.preferences.value.scope_viewport
                 && visible.is_some_and(|visible| smart::contains(detail.detail_region(), visible))
         });
         let Some(frame) = detail.or_else(|| self.navigator_source()) else {
             self.scope_key = None;
             return;
         };
-        let region = if self.preferences.scope_viewport {
+        let region = if self.preferences.value.scope_viewport {
             if frame.request.framing_preview {
                 // Drafts only move the texture. Analyze the visible part of the saved framing.
                 let foveonic::inspection::Content::Image(image) = &frame.artifact.content else {
@@ -822,13 +826,13 @@ impl App {
     }
     fn process(&mut self) {
         self.import.submit(
-            self.preferences.adaptive_tone_tuning,
+            self.preferences.value.adaptive_tone_tuning,
             &self.browser,
             &self.sidecars,
             if self.browser.import_mode {
-                &self.preferences.import_processing
+                &self.preferences.value.import_processing
             } else {
-                &self.preferences.browse_processing
+                &self.preferences.value.browse_processing
             },
         );
     }
@@ -869,10 +873,10 @@ impl App {
                     toolbar::State {
                         process_blocker,
                         importing: self.browser.import_mode,
-                        destination: self.preferences.processing_destination.as_deref(),
+                        destination: self.preferences.value.processing_destination.as_deref(),
                         destination_unavailable: self.import.destination_unavailable(
                             ui.ctx(),
-                            self.preferences.processing_destination.as_deref(),
+                            self.preferences.value.processing_destination.as_deref(),
                         ),
                     },
                 );
@@ -882,7 +886,7 @@ impl App {
                         FolderMode::Import => "Import from folder",
                     };
                     let mut dialog = rfd::FileDialog::new().set_title(title);
-                    if let Some(folder) = &self.preferences.last_folder {
+                    if let Some(folder) = &self.preferences.value.last_folder {
                         dialog = dialog.set_directory(folder);
                     }
                     if let Some(path) = dialog.pick_folder() {
@@ -891,14 +895,14 @@ impl App {
                 }
                 if actions.destination {
                     let mut dialog = rfd::FileDialog::new().set_title("Processing destination");
-                    if let Some(path) = self.preferences.processing_destination.as_deref() {
+                    if let Some(path) = self.preferences.value.processing_destination.as_deref() {
                         dialog = dialog.set_directory(path);
                     }
                     if let Some(path) = dialog.pick_folder() {
-                        self.preferences.processing_destination = Some(path);
+                        self.preferences.value.processing_destination = Some(path);
                         self.import.rescan(
                             &mut self.browser,
-                            self.preferences.processing_destination.as_deref(),
+                            self.preferences.value.processing_destination.as_deref(),
                         );
                     }
                 }
@@ -923,9 +927,9 @@ impl App {
                 FolderMode::Browse
             },
             if self.browser.import_mode {
-                &mut self.preferences.import_processing
+                &mut self.preferences.value.import_processing
             } else {
-                &mut self.preferences.browse_processing
+                &mut self.preferences.value.browse_processing
             },
         );
         changed
@@ -957,7 +961,7 @@ impl App {
         let clicked = request.path.clone();
         let selection_changed = self.edit_selection.apply_viewport(
             request,
-            self.preferences.multi_edit_limit,
+            self.preferences.value.multi_edit_limit,
             &self.viewport_selection,
         );
         timing::emit("viewport.selection.applied", || {
@@ -1038,8 +1042,8 @@ impl App {
             framing
                 && !self.viewport_selection.is_empty()
                 && targets.len() == self.edit_selection.paths().len(),
-            &mut self.preferences.crop_ratios,
-            &mut self.preferences.loupe,
+            &mut self.preferences.value.crop_ratios,
+            &mut self.preferences.value.loupe,
         ) else {
             return false;
         };
@@ -1075,23 +1079,23 @@ impl App {
                     .filter(|_| !several)
                     .and_then(|p| self.browser.thumbnail(p));
                 let viewport = self.viewports.view_mut(self.selected.as_deref());
-                viewport.zoom_snap = self.preferences.zoom_snap;
+                viewport.zoom_snap = self.preferences.value.zoom_snap;
                 ui.add_enabled_ui(!several, |ui| {
                     viewport.navigator(ui, texture, preview.as_ref(), unavailable);
                 });
-                self.preferences.zoom_snap = viewport.zoom_snap;
+                self.preferences.value.zoom_snap = viewport.zoom_snap;
                 false
             }
             Section::Scopes => {
                 ui.add_enabled_ui(!several, |ui| {
                     scopes::controls(
                         ui,
-                        &mut self.preferences.scope,
-                        &mut self.preferences.scope_viewport,
+                        &mut self.preferences.value.scope,
+                        &mut self.preferences.value.scope_viewport,
                     );
                     scopes::show(
                         ui,
-                        self.preferences.scope,
+                        self.preferences.value.scope,
                         self.scope_snapshot
                             .as_ref()
                             .filter(|_| !several)
@@ -1129,13 +1133,13 @@ impl App {
                             &mut self.range_preview,
                             metadata.as_deref(),
                             summary,
-                            &mut self.preferences.editing_sections,
+                            &mut self.preferences.value.editing_sections,
                             &mut editor::Menus {
                                 exposure_auto_compensation,
                                 prevent_color_clipping,
                                 family,
                                 several_photos: self.multi_edit.multiple(),
-                                library: &self.preferences.editor,
+                                library: &self.preferences.value.editor,
                                 state: &mut self.editor_ui,
                             },
                         );
@@ -1160,10 +1164,10 @@ impl App {
         egui::ScrollArea::vertical()
             .id_salt("tool sections")
             .show(ui, |ui| {
-                for section in self.preferences.sections.clone() {
+                for section in self.preferences.value.sections.clone() {
                     ui.add_space(sections::SECTION_GAP);
                     ui.push_id(section.title(), |ui| {
-                        let collapsed = self.preferences.collapsed.contains(&section);
+                        let collapsed = self.preferences.value.collapsed.contains(&section);
                         let mut response = sections::header(ui, section, collapsed);
                         if section == Section::Navigator {
                             response = help::attach(response, &help::navigator(ui.ctx().os()));
@@ -1180,15 +1184,15 @@ impl App {
                                     .unwrap_or_default(),
                                 family: self.selected_family().filter(|_| self.selection_loaded()),
                                 several_photos: self.multi_edit.multiple(),
-                                library: &self.preferences.editor,
+                                library: &self.preferences.value.editor,
                                 state: &mut self.editor_ui,
                             }
                             .header(ui, editor::Scope::All, header);
                         }
                         if response.clicked() {
-                            self.preferences.toggle(section);
+                            self.preferences.value.toggle(section);
                         }
-                        if !self.preferences.collapsed.contains(&section) {
+                        if !self.preferences.value.collapsed.contains(&section) {
                             ui.add_space(6.);
                             changed |= egui::Frame::new()
                                 .inner_margin(egui::Margin::symmetric(
@@ -1205,7 +1209,7 @@ impl App {
                 }
             });
         if let Some((source, target, after)) = movement {
-            self.preferences.move_section(source, target, after);
+            self.preferences.value.move_section(source, target, after);
         }
         changed |= self.apply_editor_actions(ui.ctx());
         changed
@@ -1263,7 +1267,7 @@ impl App {
             trailing_width,
             |ui| {
                 changed |=
-                    inspect::processing_quality(ui, &mut self.preferences.processing_quality);
+                    inspect::processing_quality(ui, &mut self.preferences.value.processing_quality);
                 widgets::button_group(ui, |ui| {
                     widgets::centered_control_row(ui, |ui| {
                         ui.weak("Inspect");
@@ -1295,9 +1299,9 @@ impl App {
             },
             |ui| {
                 if arranged {
-                    inspect::arrangement(ui, &mut self.preferences.equal_viewport_grid);
+                    inspect::arrangement(ui, &mut self.preferences.value.equal_viewport_grid);
                 }
-                inspect::background(ui, &mut self.preferences.white_viewport_background);
+                inspect::background(ui, &mut self.preferences.value.white_viewport_background);
             },
         );
         if crop_tool::active(ui.ctx()) && !self.framing_preview_active() {
@@ -1393,7 +1397,7 @@ impl App {
                 ui.painter().rect_filled(
                     canvas,
                     0.,
-                    if self.preferences.white_viewport_background {
+                    if self.preferences.value.white_viewport_background {
                         egui::Color32::WHITE
                     } else {
                         egui::Color32::BLACK
@@ -1464,6 +1468,7 @@ impl App {
                     .zip(self.multi_edit.settings(path))
                     .is_some_and(|(image, settings)| {
                         self.preferences
+                            .value
                             .renders_edits(&image.request.settings, settings)
                     });
                 Some(photo_tools::PickTile {
@@ -1492,7 +1497,7 @@ impl App {
                 "No visible photographs"
             };
             ui.label(egui::RichText::new(message).color(
-                if self.preferences.white_viewport_background {
+                if self.preferences.value.white_viewport_background {
                     egui::Color32::DARK_GRAY
                 } else {
                     egui::Color32::LIGHT_GRAY
@@ -1544,7 +1549,7 @@ impl App {
         .map(|preview| (preview.texture.clone(), preview.native_extent));
         let editing = photo_tools::takes_pointer(ui.ctx());
         let group_target = target && self.edit_selection.paths().len() > 1;
-        let (zoom_snap, srgb_target) = (self.preferences.zoom_snap, self.srgb_target);
+        let (zoom_snap, srgb_target) = (self.preferences.value.zoom_snap, self.srgb_target);
         let viewport = self.viewports.view_mut(Some(path));
         viewport.group_target = group_target;
         viewport.framing = framing;
@@ -1619,9 +1624,6 @@ impl eframe::App for App {
         self.capture_actions(ctx, input);
     }
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.preferences.save(storage);
-    }
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         display_image::free_retired(&self.render_state);
         self.pixels_per_point = ctx.pixels_per_point();
@@ -1656,9 +1658,9 @@ impl eframe::App for App {
         self.import.update(&mut self.browser);
         let cache_status = self.worker.cache.status();
         self.browser.decode_states = cache_status.files;
-        self.browser.cache_enabled =
-            self.preferences.decode_cache.enabled && self.preferences.decode_cache.max_bytes > 0;
-        if self.preferences.decode_cache.enabled && !self.browser.files.is_empty() {
+        self.browser.cache_enabled = self.preferences.value.decode_cache.enabled
+            && self.preferences.value.decode_cache.max_bytes > 0;
+        if self.preferences.value.decode_cache.enabled && !self.browser.files.is_empty() {
             ctx.request_repaint_after(if !cache_status.prefetching.is_empty() {
                 CACHE_ACTIVE_POLL
             } else {
@@ -1678,13 +1680,13 @@ impl eframe::App for App {
             self.receive(ctx);
         }
         self.noise_calibration
-            .poll(&mut self.preferences.noise_profile);
+            .poll(&mut self.preferences.value.noise_profile);
         self.noise_calibration
-            .show(ctx, &mut self.preferences.noise_profile);
+            .show(ctx, &mut self.preferences.value.noise_profile);
         if self.noise_calibration.take_changed() {
             let selected = self
                 .noise_calibration
-                .selected(self.preferences.noise_profile);
+                .selected(self.preferences.value.noise_profile);
             self.worker
                 .cache
                 .configure_noise_calibration(selected.as_ref().map(|p| p.signature().to_owned()));
@@ -1699,12 +1701,12 @@ impl eframe::App for App {
         let toolbar_changed = egui::TopBottomPanel::top("toolbar")
             .show(ctx, |ui| self.toolbar(ui))
             .inner;
-        let previous_gamut = self.preferences.display_gamut;
-        let previous_limits = self.preferences.adaptive_tone_tuning;
+        let previous_gamut = self.preferences.value.display_gamut;
+        let previous_limits = self.preferences.value.adaptive_tone_tuning;
         let capture_action = application_settings::show(
             ctx,
             &mut self.settings_open,
-            &mut self.preferences,
+            &mut self.preferences.value,
             &self.worker.cache,
             self.display_target.managed(),
             self.worker.memory_status(),
@@ -1735,11 +1737,11 @@ impl eframe::App for App {
                 self.diagnostics.fail(error);
             }
         }
-        application_settings::adaptive(ctx, &mut self.preferences);
+        application_settings::adaptive(ctx, &mut self.preferences.value);
         self.browser
-            .set_thumbnail_budget(self.preferences.thumbnail_cache_bytes());
-        if previous_gamut != self.preferences.display_gamut {
-            viewport::set_gamut(&self.render_state, self.preferences.display_gamut);
+            .set_thumbnail_budget(self.preferences.value.thumbnail_cache_bytes());
+        if previous_gamut != self.preferences.value.display_gamut {
+            viewport::set_gamut(&self.render_state, self.preferences.value.display_gamut);
         }
         let mut select = None;
         let screenshot = smoke::screenshot_active().then(smoke::screenshot_recipe);
@@ -1768,21 +1770,21 @@ impl eframe::App for App {
                         );
                     });
                 let browser_focus = ui.make_persistent_id("organizer focus");
-                self.browser.sort = self.preferences.browser_sort;
-                self.browser.show_ratings = self.preferences.browser_show_ratings;
+                self.browser.sort = self.preferences.value.browser_sort;
+                self.browser.show_ratings = self.preferences.value.browser_show_ratings;
                 self.browser
-                    .header(ui, &mut self.preferences.organizer, browser_focus);
+                    .header(ui, &mut self.preferences.value.organizer, browser_focus);
                 ui.separator();
                 select = self.browser.organizer(
                     ui,
                     self.selected.as_deref(),
-                    self.preferences.organizer,
+                    self.preferences.value.organizer,
                 );
-                self.preferences.browser_sort = self.browser.sort;
-                self.preferences.browser_show_ratings = self.browser.show_ratings;
+                self.preferences.value.browser_sort = self.browser.sort;
+                self.preferences.value.browser_show_ratings = self.browser.show_ratings;
             });
         let actions_changed = self.dispatch_actions(ctx);
-        let tuning_changed = previous_limits != self.preferences.adaptive_tone_tuning;
+        let tuning_changed = previous_limits != self.preferences.value.adaptive_tone_tuning;
         if tuning_changed {
             self.browser.invalidate_previews();
             self.previews.invalidate();
@@ -1855,7 +1857,7 @@ impl eframe::App for App {
             self.viewport_mut().reset();
             changed = true;
         }
-        self.preferences.direct_color = editor::direct_color::configuration(ctx);
+        self.preferences.value.direct_color = editor::direct_color::configuration(ctx);
         // A tile click this frame selects next frame; it must not leave Before now.
         let tile_clicked = self.comparison_selection.is_some();
         if changed && !selection_applied && !tile_selected && !tile_clicked {
@@ -1870,22 +1872,23 @@ impl eframe::App for App {
         let (_, preparation_paths) = self.worker.cache.preparation_window();
         self.worker
             .configure_preparation(worker::PreparationConfig {
-                processing_quality: self.preferences.processing_quality,
+                processing_quality: self.preferences.value.processing_quality,
                 recipes: self.sidecars.cached_recipes(&preparation_paths),
                 calibration: self
                     .noise_calibration
-                    .selected(self.preferences.noise_profile),
+                    .selected(self.preferences.value.noise_profile),
             });
-        self.editor_ui.dialog(ctx, &mut self.preferences.editor);
+        self.editor_ui
+            .dialog(ctx, &mut self.preferences.value.editor);
         let support_photo = (self.selected.clone(), self.view_images.last_request_id());
         let source_changed = self
             .support_photo
             .as_ref()
             .is_none_or(|previous| previous.0 != self.selected);
-        if self.support_preferences.as_ref() != Some(&self.preferences)
+        if self.support_preferences.as_ref() != Some(&self.preferences.value)
             || self.support_photo.as_ref() != Some(&support_photo)
         {
-            self.support_preferences = Some(self.preferences.clone());
+            self.support_preferences = Some(self.preferences.value.clone());
             self.support_photo = Some(support_photo);
             self.support_context_due =
                 Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
@@ -1898,12 +1901,15 @@ impl eframe::App for App {
                 .support_context_due
                 .is_some_and(|due| std::time::Instant::now() >= due)
         {
-            foveonic::support::update_context("preferences", self.preferences.support_context());
+            foveonic::support::update_context(
+                "preferences",
+                self.preferences.value.support_context(),
+            );
             foveonic::support::update_context(
                 "requested_workspace",
                 serde_json::json!({
                     "source":self.selected.as_deref().map(crate::support::path),"revision":self.view_images.last_request_id(),
-                    "settings":self.selected_settings().map(foveonic::support::settings_snapshot),"range_preview":self.range_preview,"quality":self.preferences.processing_quality,"output":self.output,
+                    "settings":self.selected_settings().map(foveonic::support::settings_snapshot),"range_preview":self.range_preview,"quality":self.preferences.value.processing_quality,"output":self.output,
                 }),
             );
             self.support_context_due = None;
@@ -1925,6 +1931,8 @@ impl eframe::App for App {
         self.navigator
             .update(navigator_source, mapping, self.busy, ctx);
         self.update_memory();
+        self.preferences
+            .commit(ctx.input(|input| input.pointer.any_down()));
     }
 }
 fn multi_photo_overview(paths: &[PathBuf], active: Option<&std::path::Path>) -> bool {

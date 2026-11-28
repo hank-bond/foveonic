@@ -291,7 +291,7 @@ impl LifecycleJourney {
                     return Ok(false);
                 }
                 self.check("import-switch-retains-review", Self::matches(app.smoke_recipe(), self.review.as_ref().unwrap()), json!({"actual_exposure":app.smoke_recipe().exposure,"expected_exposure":self.review.as_ref().unwrap().exposure}))?;
-                app.preferences.processing_destination = None;
+                app.preferences.value.processing_destination = None;
                 app.import.rescan(&mut app.browser, None);
                 self.phase = Phase::NoDestination;
             }
@@ -671,8 +671,8 @@ impl LifecycleJourney {
                     .marks
                     .insert(first.clone(), crate::browser::Mark::Pick);
                 app.browser.refresh_filter();
-                app.preferences.processing_destination = Some(destination.to_owned());
-                app.preferences.import_processing.copy_only = true;
+                app.preferences.value.processing_destination = Some(destination.to_owned());
+                app.preferences.value.import_processing.copy_only = true;
                 app.import.rescan(&mut app.browser, Some(destination));
                 self.phase = Phase::OutputScan;
             }

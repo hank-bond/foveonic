@@ -77,9 +77,9 @@ impl BackgroundEdit {
                     .marks
                     .insert(paths[0].clone(), crate::browser::Mark::Pick);
                 app.browser.refresh_filter();
-                app.preferences.processing_destination = Some(destination.to_owned());
-                app.preferences.import_processing.copy_only = false;
-                app.preferences.import_processing.format = crate::export::ExportFormat::Tiff;
+                app.preferences.value.processing_destination = Some(destination.to_owned());
+                app.preferences.value.import_processing.copy_only = false;
+                app.preferences.value.import_processing.format = crate::export::ExportFormat::Tiff;
                 app.import.rescan(&mut app.browser, Some(destination));
                 self.phase = Phase::Scan;
             }
@@ -137,7 +137,7 @@ impl BackgroundEdit {
                         "completed": progress.completed,
                         "errors": progress.errors,
                         "destination": progress.destination,
-                        "processing":app.preferences.import_processing,
+                        "processing":app.preferences.value.import_processing,
                         "exposure_control":exposure,
                         "expected_export_extent":app.photo_layers(&paths[0])[0]
                             .or_else(||app.active_image().filter(|frame|frame.request.path == paths[0]))

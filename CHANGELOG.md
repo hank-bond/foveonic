@@ -5,6 +5,12 @@ kind: reference
 
 # Changelog
 
+## 0.10.0
+
+### Breaking changes
+
+- Application settings start from their defaults once after updating. They now live in their own `settings.json` and are saved when you change them, so preferences, presets and camera-family defaults saved by earlier versions are not carried over. We are sorry for the lost setup. The earlier values are not deleted; they stay, unused, in the application folder's `app.ron`.
+
 ## 0.9.3
 
 Open photographs faster by decoding them on every processor core, and render and pan Quattro photographs with less waiting.

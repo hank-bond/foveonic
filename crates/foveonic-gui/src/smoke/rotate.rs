@@ -153,12 +153,12 @@ impl App {
                     .pan_to(egui::vec2(0.57, 0.45));
             }
             "rotate-fast" | "rotate-smart" => {
-                self.preferences.processing_quality = if smoke.targets[smoke.index] == "rotate-fast"
-                {
-                    foveonic::render::ProcessingQuality::Speed
-                } else {
-                    foveonic::render::ProcessingQuality::Quality
-                };
+                self.preferences.value.processing_quality =
+                    if smoke.targets[smoke.index] == "rotate-fast" {
+                        foveonic::render::ProcessingQuality::Speed
+                    } else {
+                        foveonic::render::ProcessingQuality::Quality
+                    };
                 self.submit_photos();
             }
             "rotate-first-click" | "rotate-click-applied" => {

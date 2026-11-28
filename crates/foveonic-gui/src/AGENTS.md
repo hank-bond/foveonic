@@ -67,7 +67,7 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[navigator.rs](./navigator.rs)** Keeps navigator previews small and lets the main image reach the screen first.
 - **[photo_tools.rs](./photo_tools.rs)** Owns photograph-tool selection, cancellation and pointer routing, and composes the toolbar.
 - **[photo_views.rs](./photo_views.rs)** Retains per-photo viewing geometry and shares Shift viewing changes across editing targets.
-- **[preferences.rs](./preferences.rs)** Persists workspace, display, cache and per-mode processing preferences separately from image edits.
+- **[preferences.rs](./preferences.rs)** Owns the application settings and their file: workspace, display, cache, processing choices, presets and family defaults.
 - **[preview_image.rs](./preview_image.rs)** Prepares display thumbnails and larger previews from upright images away from the UI thread.
 - **[previews.rs](./previews.rs)** Retains edited GPU previews immediately and persists bounded photographic previews after foreground work yields.
 - **[processing.rs](./processing.rs)** Remembers per-mode output choices and edits them independently of photographic recipes.

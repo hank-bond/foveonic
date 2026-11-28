@@ -387,10 +387,10 @@ impl App {
                         &frame.request.settings,
                         expected,
                     )
-                }) && frame.processing_quality() == self.preferences.processing_quality
+                }) && frame.processing_quality() == self.preferences.value.processing_quality
                     && frame.artifact.settings.working_scale.divisor()
                         <= self
-                            .preview_scale_for(path, self.preferences.processing_quality)
+                            .preview_scale_for(path, self.preferences.value.processing_quality)
                             .map_or(0, |scale| scale.divisor())
             })
         })
@@ -415,12 +415,12 @@ impl App {
                     .unwrap();
                 assert_eq!(
                     frame.processing_quality(),
-                    self.preferences.processing_quality
+                    self.preferences.value.processing_quality
                 );
                 let bound = super::automatic_scale_bound(
                     frame,
                     self.viewports.view(Some(path)),
-                    self.preferences.processing_quality,
+                    self.preferences.value.processing_quality,
                     self.context.pixels_per_point(),
                 )
                 .unwrap();
@@ -506,7 +506,7 @@ impl App {
                     frame.artifact.settings.working_scale, smoke.multi_cached_scales[index],
                     "selecting an unchanged overview photo changed its working scale: target={target}, path={}, scale={:?}, zoom={:?}, explicit_zoom={}, rectangles={:?}, task={}, task_revision={}, purpose={}, app_revision={}, requested_scale={:?}",
                     path.display(),
-                    self.preview_scale_for(path, self.preferences.processing_quality),
+                    self.preview_scale_for(path, self.preferences.value.processing_quality),
                     self.viewports.view(Some(path)).zoom_percent(self.context.pixels_per_point()),
                     self.viewports.view(Some(path)).explicit_zoom(),
                     self.viewports.view(Some(path)).image_rectangles(),
@@ -558,13 +558,15 @@ impl App {
                 self.open(folder, crate::preferences::FolderMode::Import);
             }
             "multi-eight" => {
-                self.preferences.multi_edit_limit = 8;
+                self.preferences.value.multi_edit_limit = 8;
                 // The navigator and scopes stay open: the layout check needs them.
-                self.preferences.collapsed = [Section::Metadata].into();
+                self.preferences.value.collapsed = [Section::Metadata].into();
                 self.preferences
+                    .value
                     .editing_sections
                     .retain(|section| *section != crate::preferences::EditingSection::Tone);
                 self.preferences
+                    .value
                     .editing_sections
                     .insert(0, crate::preferences::EditingSection::Tone);
                 crate::photo_tools::pointer(ctx);

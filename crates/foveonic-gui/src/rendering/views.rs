@@ -111,7 +111,7 @@ impl App {
 
     /// What planning needs about each viewport photo, read from the app.
     fn viewport_photo_facts(&self) -> Vec<PhotoFacts> {
-        let policy = self.preferences.processing_quality;
+        let policy = self.preferences.value.processing_quality;
         self.planned_photos()
             .into_iter()
             .map(|path| {
@@ -187,11 +187,11 @@ impl App {
             selected: self.selected.as_deref(),
             editing: self.edit_selection.paths(),
             history: self.multi_edit.retained_paths(),
-            policy: self.preferences.processing_quality,
+            policy: self.preferences.value.processing_quality,
             calibration: self
                 .noise_calibration
-                .selected(self.preferences.noise_profile),
-            background_completion: self.preferences.background_full_image_completion,
+                .selected(self.preferences.value.noise_profile),
+            background_completion: self.preferences.value.background_full_image_completion,
             now,
         };
         let worker = &self.worker;

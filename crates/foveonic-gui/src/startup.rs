@@ -208,7 +208,7 @@ pub fn compact_window(workspace: egui::ViewportBuilder) -> egui::ViewportBuilder
 pub(crate) struct Inputs {
     pub context: egui::Context,
     pub render_state: egui_wgpu::RenderState,
-    pub preferences: preferences::Preferences,
+    pub preferences: preferences::AppSettings,
     pub target: display::Target,
     pub path: Option<PathBuf>,
 }
@@ -416,7 +416,6 @@ pub(crate) struct Startup {
     display: display::Host,
     window: Window,
     icons: [egui::TextureHandle; 2],
-    preferences: preferences::Preferences,
     capture: Capture,
     observations: Arc<Observations>,
 }
@@ -449,8 +448,8 @@ impl Startup {
         let display = display::Host::new(cc)?;
         let window = Window::new(workspace, cc.storage);
         let icons = crate::icon::startup_icons(&cc.egui_ctx);
-        let preferences = preferences::Preferences::load(cc.storage);
-        foveonic::support::update_context("preferences", preferences.support_context());
+        let preferences = preferences::AppSettings::load();
+        foveonic::support::update_context("preferences", preferences.value.support_context());
         widgets::install_style(&cc.egui_ctx);
         if crate::smoke::screenshot_active() {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
@@ -464,7 +463,7 @@ impl Startup {
         let inputs = Inputs {
             context: cc.egui_ctx.clone(),
             render_state: rs.clone(),
-            preferences: preferences.clone(),
+            preferences,
             target: display.target,
             path,
         };
@@ -502,7 +501,6 @@ impl Startup {
             display,
             window,
             icons,
-            preferences,
             capture,
             observations,
         })
@@ -515,11 +513,6 @@ impl eframe::App for Startup {
         }
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if let Some(app) = &mut self.app {
-            app.save(storage);
-        } else {
-            self.preferences.save(storage);
-        }
         if self.app.is_none() || self.window.resizing_from.is_some() {
             self.window.preserve(storage);
         }

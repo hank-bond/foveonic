@@ -418,11 +418,11 @@ impl TransitionJourney {
             demanded_scale: super::automatic_scale_bound(
                 frame,
                 view,
-                app.preferences.processing_quality,
+                app.preferences.value.processing_quality,
                 ctx.pixels_per_point(),
             )?,
             settings: frame.request.settings.clone(),
-            policy: app.preferences.processing_quality,
+            policy: app.preferences.value.processing_quality,
             origin: frame.origin.clone(),
             native_extent: frame.native_display_extent(),
             detail: app.photo_patch(path).map(|detail| {
@@ -455,7 +455,7 @@ impl TransitionJourney {
             || frame.request.rendition != crate::editor::Rendition::Current
             || !frame.is_photographic()
             || frame.processing_quality() != expected.policy
-            || app.preferences.processing_quality != expected.policy
+            || app.preferences.value.processing_quality != expected.policy
             || frame.origin != expected.origin
             || frame.native_display_extent() != expected.native_extent
             || !crate::rendering::matching::same_authored_edits(
@@ -702,7 +702,7 @@ impl TransitionJourney {
             };
             if frame.request.path != photo.path
                 || frame.request.rendition != expected_rendition
-                || frame.processing_quality() != app.preferences.processing_quality
+                || frame.processing_quality() != app.preferences.value.processing_quality
                 || frame.origin != photo.origin
                 || !crate::rendering::matching::same_authored_edits(
                     &frame.request.settings,
@@ -735,7 +735,7 @@ impl TransitionJourney {
                     if detail.request.path != photo.path
                         || detail.request.rendition != expected_rendition
                         || detail.origin != photo.origin
-                        || detail.processing_quality() != app.preferences.processing_quality
+                        || detail.processing_quality() != app.preferences.value.processing_quality
                         || detail.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
                         || !crate::rendering::matching::same_authored_edits(
                             &detail.request.settings,
@@ -832,7 +832,7 @@ impl TransitionJourney {
                 || frame.request.path != photo.path
                 || frame.origin != photo.origin
                 || frame.request.rendition != crate::editor::Rendition::Current
-                || frame.processing_quality() != app.preferences.processing_quality
+                || frame.processing_quality() != app.preferences.value.processing_quality
                 || !crate::rendering::matching::same_authored_edits(
                     &frame.request.settings,
                     &photo.authored,
@@ -886,7 +886,8 @@ impl TransitionJourney {
                         )
                     }
                     Step::GroupViewSnap
-                        if (zoom - app.preferences.zoom_snap.multiple() * 100.).abs() > 0.01 =>
+                        if (zoom - app.preferences.value.zoom_snap.multiple() * 100.).abs()
+                            > 0.01 =>
                     {
                         return Err(
                             "group double-click did not use the common configured snap".into()
@@ -905,7 +906,8 @@ impl TransitionJourney {
                         if detail.request.path != photo.path
                             || detail.origin != photo.origin
                             || detail.request.rendition != crate::editor::Rendition::Current
-                            || detail.processing_quality() != app.preferences.processing_quality
+                            || detail.processing_quality()
+                                != app.preferences.value.processing_quality
                             || detail.artifact.settings.working_scale
                                 != foveonic::render::Scale::NATIVE
                             || !crate::rendering::matching::same_authored_edits(
@@ -1016,7 +1018,7 @@ impl TransitionJourney {
                 };
                 if frame.request.path != *path
                     || frame.origin != photo.origin
-                    || frame.processing_quality() != app.preferences.processing_quality
+                    || frame.processing_quality() != app.preferences.value.processing_quality
                     || !crate::rendering::matching::same_authored_edits(
                         &frame.request.settings,
                         &photo.camera,
@@ -1026,7 +1028,7 @@ impl TransitionJourney {
                     return Err(format!(
                         "cold target {index} mismatch: path={}, source={}, policy={}, baseline={}, authored={}, actual_request={:?}, expected_baseline={:?}, authored_settings={:?}, expected_authored={:?}",
                         frame.request.path == *path, frame.origin == photo.origin,
-                        frame.processing_quality() == app.preferences.processing_quality,
+                        frame.processing_quality() == app.preferences.value.processing_quality,
                         crate::rendering::matching::same_authored_edits(&frame.request.settings, &photo.camera),
                         app.multi_edit.settings(path) == Some(&photo.authored),
                         frame.request.settings, photo.camera, app.multi_edit.settings(path), photo.authored,
@@ -1039,7 +1041,7 @@ impl TransitionJourney {
         } else {
             if app.edit_selection.paths() != &paths[..2]
                 || app.selected.as_ref() != Some(&paths[0])
-                || app.preferences.multi_edit_limit != group.editing_limit
+                || app.preferences.value.multi_edit_limit != group.editing_limit
             {
                 return Err(
                     "cold journey did not restore A/B selection, retention and technical focus"
@@ -1142,7 +1144,7 @@ impl TransitionJourney {
                 self.release();
                 return Ok(false);
             }
-            app.preferences.processing_quality = ProcessingQuality::Speed;
+            app.preferences.value.processing_quality = ProcessingQuality::Speed;
             self.model.adjust_exposure(self.held_delta);
             super::scenarios::apply_exposure(app, f64::from(self.held_delta));
             self.events.push(serde_json::json!({"action":"newer exposure and Speed", "delta":self.held_delta, "coverage":"direct-command"}));
@@ -1321,12 +1323,15 @@ impl TransitionJourney {
                 };
                 let _ = which;
                 let Some(divisor) = app
-                    .working_scale_for(&frame.request.path, app.preferences.processing_quality)
+                    .working_scale_for(
+                        &frame.request.path,
+                        app.preferences.value.processing_quality,
+                    )
                     .map(|scale| scale.divisor())
                 else {
                     return Ok(false);
                 };
-                if frame.processing_quality() != app.preferences.processing_quality
+                if frame.processing_quality() != app.preferences.value.processing_quality
                     || frame.artifact.settings.working_scale.divisor() > divisor
                     || !crate::rendering::matching::same_authored_edits(
                         &frame.request.settings,
@@ -1344,13 +1349,13 @@ impl TransitionJourney {
                             return Ok(false);
                         };
                         let Some(expected) = app
-                            .working_scale_for(path, app.preferences.processing_quality)
+                            .working_scale_for(path, app.preferences.value.processing_quality)
                             .map(|scale| scale.divisor())
                         else {
                             return Ok(false);
                         };
                         let actual = frame.artifact.settings.working_scale.divisor();
-                        if frame.processing_quality() != app.preferences.processing_quality
+                        if frame.processing_quality() != app.preferences.value.processing_quality
                             || actual > expected
                             || !app.multi_edit.settings(path).is_some_and(|settings| {
                                 crate::rendering::matching::same_authored_edits(
@@ -1415,7 +1420,7 @@ impl TransitionJourney {
                 }
                 let calibration = app
                     .noise_calibration
-                    .selected(app.preferences.noise_profile);
+                    .selected(app.preferences.value.noise_profile);
                 let signature = calibration.as_ref().map(|profile| profile.signature());
                 let origin = app.worker.cache.source_origin(path);
                 let compatible = |frame: &crate::rendering::worker::RenderResult| {
@@ -1424,8 +1429,8 @@ impl TransitionJourney {
                         && frame.request.output == "final"
                         && !frame.request.framing_preview
                         && frame.comparison.is_none()
-                        && frame.processing_quality() == app.preferences.processing_quality
-                        && frame.processing_quality() == app.preferences.processing_quality
+                        && frame.processing_quality() == app.preferences.value.processing_quality
+                        && frame.processing_quality() == app.preferences.value.processing_quality
                         && frame.calibration_signature() == signature
                         && origin.as_ref().is_none_or(|origin| &frame.origin == origin)
                         && crate::rendering::matching::same_authored_edits(
@@ -1517,7 +1522,7 @@ impl TransitionJourney {
                     }
                     _ => return Ok(false),
                 };
-                if frame.processing_quality() != app.preferences.processing_quality
+                if frame.processing_quality() != app.preferences.value.processing_quality
                     || !crate::rendering::matching::same_authored_edits(
                         &frame.request.settings,
                         app.smoke_recipe(),
@@ -1539,7 +1544,7 @@ impl TransitionJourney {
             if step == Step::Before
                 && app.active_image().is_none_or(|frame| {
                     frame.request.rendition != crate::editor::Rendition::Camera
-                        || frame.processing_quality() != app.preferences.processing_quality
+                        || frame.processing_quality() != app.preferences.value.processing_quality
                 })
             {
                 return Ok(false);
@@ -1632,7 +1637,7 @@ impl TransitionJourney {
             }
             if step == Step::After && app.output != "final" {
                 let frame = app.active_image().ok_or("missing restored inspector")?;
-                if app.preferences.processing_quality != ProcessingQuality::Speed
+                if app.preferences.value.processing_quality != ProcessingQuality::Speed
                     || frame.processing_quality() != ProcessingQuality::Quality
                     || frame.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
                     || Some(frame.request.output.as_str()) != self.inspection_output.as_deref()
@@ -1711,7 +1716,7 @@ impl TransitionJourney {
                 for path in paths {
                     app.viewports.view_mut(Some(path)).reset();
                 }
-                app.preferences.processing_quality = ProcessingQuality::Speed;
+                app.preferences.value.processing_quality = ProcessingQuality::Speed;
                 self.model.select((0..paths.len()).collect());
                 // Change viewport editing targets through their ordinary command API.
                 for (path, gesture) in [
@@ -1726,7 +1731,7 @@ impl TransitionJourney {
                             path: path.clone(),
                             gesture,
                         },
-                        app.preferences.multi_edit_limit,
+                        app.preferences.value.multi_edit_limit,
                     );
                 }
                 app.sync_multi_edit();
@@ -1763,7 +1768,7 @@ impl TransitionJourney {
                             path: paths[index].clone(),
                             gesture,
                         },
-                        app.preferences.multi_edit_limit,
+                        app.preferences.value.multi_edit_limit,
                     );
                 }
                 self.model.select(vec![0, 1]);
@@ -1772,12 +1777,12 @@ impl TransitionJourney {
                 self.group_before = Some(GroupBefore {
                     original_b,
                     photos: Vec::new(),
-                    idle_completion: app.preferences.background_full_image_completion,
-                    editing_limit: app.preferences.multi_edit_limit,
+                    idle_completion: app.preferences.value.background_full_image_completion,
+                    editing_limit: app.preferences.value.multi_edit_limit,
                     cold_began: None,
                     zoom_pan: egui::Vec2::ZERO,
                 });
-                app.preferences.background_full_image_completion = false;
+                app.preferences.value.background_full_image_completion = false;
                 app.submit_photos();
             }
             Step::GroupCamera => {
@@ -1797,6 +1802,7 @@ impl TransitionJourney {
                             .map_err(|e| e.to_string())?;
                     let mut defaults = app
                         .preferences
+                        .value
                         .editor
                         .defaults
                         .for_metadata(&frame.artifact.metadata)
@@ -1817,8 +1823,8 @@ impl TransitionJourney {
                             .0
                             .max(app.browser.rendered_revision(path).unwrap_or(0)),
                         origin: frame.origin.clone(),
-                        camera: app.preferences.with_workspace_settings(&camera),
-                        defaults: app.preferences.with_workspace_settings(&defaults),
+                        camera: app.preferences.value.with_workspace_settings(&camera),
+                        defaults: app.preferences.value.with_workspace_settings(&defaults),
                     });
                 }
                 if photos[0].authored.crop == photos[1].authored.crop
@@ -1834,12 +1840,12 @@ impl TransitionJourney {
                 // Viewport photos keep their settings, so C and D leave the viewport
                 // before history beyond the limit can evict them.
                 app.browser.highlight_paths(&paths[..2]);
-                app.preferences.multi_edit_limit = 2;
+                app.preferences.value.multi_edit_limit = 2;
                 app.sync_browser_selection();
                 app.sync_multi_edit();
             }
             Step::GroupColdAddFocus => {
-                app.preferences.multi_edit_limit = 4;
+                app.preferences.value.multi_edit_limit = 4;
                 // Highlighting all four again makes them the editing selection.
                 app.browser.highlight_paths(&paths[..4]);
                 app.sync_browser_selection();
@@ -1866,7 +1872,7 @@ impl TransitionJourney {
             }
             Step::GroupColdReturn => {
                 let limit = self.group_before.as_ref().unwrap().editing_limit;
-                app.preferences.multi_edit_limit = limit;
+                app.preferences.value.multi_edit_limit = limit;
                 // Restore evicted white owners through ordinary selection/retention, then
                 // leave only A/B blue before the next frame can request their renditions.
                 for (index, gesture) in [
@@ -2012,7 +2018,7 @@ impl TransitionJourney {
                     &|path| app.browser.family(path),
                     &mut app.sidecars,
                 );
-                app.preferences.background_full_image_completion = group.idle_completion;
+                app.preferences.value.background_full_image_completion = group.idle_completion;
                 for path in paths {
                     app.viewports.view_mut(Some(path)).reset();
                 }
@@ -2025,7 +2031,7 @@ impl TransitionJourney {
                             path: paths[index].clone(),
                             gesture,
                         },
-                        app.preferences.multi_edit_limit,
+                        app.preferences.value.multi_edit_limit,
                     );
                 }
                 self.model.select((0..paths.len()).collect());
@@ -2086,7 +2092,7 @@ impl TransitionJourney {
                         path: paths[index].clone(),
                         gesture: crate::viewport_selection::Gesture::Replace,
                     },
-                    app.preferences.multi_edit_limit,
+                    app.preferences.value.multi_edit_limit,
                 );
                 app.sync_multi_edit();
             }
@@ -2226,7 +2232,7 @@ impl TransitionJourney {
             }
             Step::Quality(which) => {
                 app.viewport_mut().reset();
-                app.preferences.processing_quality =
+                app.preferences.value.processing_quality =
                     [ProcessingQuality::Quality, ProcessingQuality::Speed][which as usize];
                 app.submit_photos();
             }
@@ -2244,9 +2250,9 @@ impl TransitionJourney {
                 app.viewport_mut().zoom_by(4.);
             }
             Step::Pan => app.viewport_mut().pan_to(egui::vec2(0.7, 0.3)),
-            Step::ViewportScopes => app.preferences.scope_viewport = true,
+            Step::ViewportScopes => app.preferences.value.scope_viewport = true,
             Step::Fit => app.viewport_mut().reset(),
-            Step::WholeScopes => app.preferences.scope_viewport = false,
+            Step::WholeScopes => app.preferences.value.scope_viewport = false,
             Step::HeldSupersession => {
                 let index = self.single.ok_or("no single photo for delivery hold")?;
                 let revision = app.view_images.last_request_id().next().0;
@@ -2297,7 +2303,7 @@ impl TransitionJourney {
                 }
             }
             Step::BeforeZoom => {
-                app.preferences.processing_quality = ProcessingQuality::Speed;
+                app.preferences.value.processing_quality = ProcessingQuality::Speed;
                 app.viewport_mut().zoom_by(20.);
                 app.submit_photos();
             }
@@ -2341,7 +2347,7 @@ impl TransitionJourney {
                 app.submit_photos();
             }
             Step::Restore => {
-                app.preferences.processing_quality = ProcessingQuality::Speed;
+                app.preferences.value.processing_quality = ProcessingQuality::Speed;
                 app.browser.set_actions(vec![(
                     crate::shortcuts::BrowserAction::SelectAll,
                     egui::Modifiers::COMMAND,

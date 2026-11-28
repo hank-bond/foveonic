@@ -142,7 +142,7 @@ pub fn frame_key(frame: &worker::RenderResult, key: &mut Vec<u64>) {
 impl crate::App {
     pub(crate) fn update_memory(&mut self) {
         let mut key = vec![
-            self.preferences.memory_cache_bytes,
+            self.preferences.value.memory_cache_bytes,
             self.memory_reply_epoch,
             self.browser.resource_revision(),
             self.navigator.resource_revision(),
@@ -183,7 +183,7 @@ impl crate::App {
             inventory.cpu((snapshot.data.counts.capacity() * size_of::<u32>()) as u64);
         }
         self.worker
-            .set_memory_target(self.preferences.memory_cache_bytes, inventory);
+            .set_memory_target(self.preferences.value.memory_cache_bytes, inventory);
     }
 }
 

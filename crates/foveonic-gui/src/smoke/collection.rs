@@ -80,7 +80,7 @@ impl CollectionJourney {
                 }
                 self.pending = None;
                 self.events.push(json!({"action":"stage", "aliases":self.aliases.iter().enumerate().map(|(i,path)| json!({"path":path,"original_source_index":i % LIMIT})).collect::<Vec<_>>(), "independent_originals":LIMIT}));
-                app.preferences.multi_edit_limit = LIMIT;
+                app.preferences.value.multi_edit_limit = LIMIT;
                 app.open(self.directory.clone(), FolderMode::Import);
                 self.phase = Phase::Folder;
             }
