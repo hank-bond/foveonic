@@ -52,14 +52,14 @@ fn wall_collects_current_host_stages_and_serializable_settings() {
 #[test]
 fn render_settings_snapshot_preserves_transient_render_inputs() {
     let mut settings = crate::render::Settings::new("Sunlight", "Standard");
-    settings.processing_quality = crate::render::ProcessingQuality::Speed;
+    settings.parameters.processing_quality = crate::render::ProcessingQuality::Speed;
     settings.exposure = -0.75;
-    settings.working_scale = crate::render::Scale::new(8).unwrap();
-    settings.preview_region = Some([1, 2, 3, 4]);
-    settings.color_range_preview = Some(2);
-    settings.dehaze_estimate = true;
-    settings.processing_sections.noise = false;
-    settings.adaptive_tone_tuning.natural.blacks = 0.2;
+    settings.parameters.working_scale = crate::render::Scale::new(8).unwrap();
+    settings.parameters.preview_region = Some([1, 2, 3, 4]);
+    settings.parameters.color_range_preview = Some(2);
+    settings.parameters.dehaze_estimate = true;
+    settings.parameters.processing_sections.noise = false;
+    settings.parameters.adaptive_tone_tuning.natural.blacks = 0.2;
     let json = serde_json::to_vec(&RenderSettingsSnapshot::from(&settings)).unwrap();
     let restored: RenderSettingsSnapshot = serde_json::from_slice(&json).unwrap();
     assert_eq!(restored.into_settings(), settings);

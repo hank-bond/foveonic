@@ -39,9 +39,9 @@ impl Adaptive {
                 white,
                 space,
                 settings.photographic.base_response,
-                settings.adaptive_tone_tuning,
+                settings.parameters.adaptive_tone_tuning,
                 &curve,
-                settings.processing_quality,
+                settings.parameters.processing_quality,
             )?
             .with_exposure(settings.exposure)?,
             curve,
@@ -53,15 +53,18 @@ impl Adaptive {
 /// Profiles select a target grid. Preparation never requests finer data than
 /// the main working grid, including explicit scales coarser than Thumb.
 fn adaptive_analysis_scale(settings: &Settings, thumb_scale: Scale) -> Result<Scale> {
-    if settings.processing_quality == crate::render::ProcessingQuality::Quality {
-        return Ok(settings.working_scale);
+    if settings.parameters.processing_quality == crate::render::ProcessingQuality::Quality {
+        return Ok(settings.parameters.working_scale);
     }
     let divisor = if settings.photographic.base_response == crate::render::BaseResponse::Strong {
         (thumb_scale.divisor() / 2).max(1)
     } else {
         thumb_scale.divisor()
     };
-    Ok(settings.working_scale.coarsest(Scale::new(divisor)?))
+    Ok(settings
+        .parameters
+        .working_scale
+        .coarsest(Scale::new(divisor)?))
 }
 
 /// Camera recipes supply code units and geometry. Numerical nodes do not identify cameras.
@@ -186,8 +189,9 @@ pub(super) fn build(
         scale,
     } = context;
     let haze_scale = settings
+        .parameters
         .processing_quality
-        .guide_scale(settings.working_scale);
+        .guide_scale(settings.parameters.working_scale);
     let extent = recipe.rgb_extent;
     white_balance(recipe, settings, space)?;
     alias(recipe, space, "linear.edits-input")?;
@@ -248,11 +252,12 @@ pub(super) fn build(
         let params = params.with_geometry(extent, recipe.rgb_bounds, scale)?;
         let input = recipe.final_id;
         recipe.graph.retain_for_session(input);
-        let regional = settings.preview_region.is_some();
+        let regional = settings.parameters.preview_region.is_some();
         let application_scale = settings
+            .parameters
             .processing_quality
-            .guide_scale(settings.working_scale);
-        let separate_guide = regional || application_scale != settings.working_scale;
+            .guide_scale(settings.parameters.working_scale);
+        let separate_guide = regional || application_scale != settings.parameters.working_scale;
         let mask = if separate_guide {
             None
         } else {
@@ -267,7 +272,7 @@ pub(super) fn build(
             Some((mask, guide))
         };
         let (analysis_rgb, analysis_mask, analysis, analysis_mapping) =
-            if analysis_scale == settings.working_scale && !separate_guide {
+            if analysis_scale == settings.parameters.working_scale && !separate_guide {
                 let (mask, guide) = mask.expect("whole-photo application prepared its guide");
                 let rgb = recipe.graph.add(
                     Operation::ImageAlias {
@@ -347,7 +352,7 @@ pub(super) fn build(
                 params.with_application_guide(
                     application,
                     guide_mapping(recipe.rgb_to_native, application_mapping)?,
-                    application_scale == settings.working_scale,
+                    application_scale == settings.parameters.working_scale,
                 )?,
             )
         } else {
@@ -492,10 +497,11 @@ pub(super) fn build(
         let input = recipe.final_id;
         recipe.graph.retain_for_session(input);
         let guide_scale = settings
+            .parameters
             .processing_quality
-            .guide_scale(settings.working_scale);
-        let (mask, sampling) = if settings.preview_region.is_some()
-            || guide_scale != settings.working_scale
+            .guide_scale(settings.parameters.working_scale);
+        let (mask, sampling) = if settings.parameters.preview_region.is_some()
+            || guide_scale != settings.parameters.working_scale
         {
             let (mask, sampling) =
                 dynamic_range_guide(engine, source, settings, recipe, profile, execution)?;
@@ -590,7 +596,7 @@ pub(super) fn build(
             guide_white,
             settings.exposure,
             settings.is_monochrome(),
-            settings.color_range_preview,
+            settings.parameters.color_range_preview,
         )
         .with_clipping_protection(settings.prevent_color_clipping);
         recipe.final_id = recipe.graph.add(
@@ -621,9 +627,9 @@ fn whole_photo_rgb(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<(Settings, BuiltRecipe)> {
-    settings.working_scale = scale;
-    settings.preview_region = None;
-    settings.output_size = None;
+    settings.parameters.working_scale = scale;
+    settings.parameters.preview_region = None;
+    settings.parameters.output_size = None;
     let recipe = super::build_camera(
         engine,
         source,
@@ -646,12 +652,13 @@ fn dynamic_range_guide(
     execution: &mut Execution<'_>,
 ) -> Result<(usize, tone_equalizer::GuideSampling)> {
     let mut overview = settings.clone();
-    overview.working_scale = settings
+    overview.parameters.working_scale = settings
+        .parameters
         .processing_quality
-        .guide_scale(settings.working_scale);
-    overview.preview_region = None;
-    overview.output_size = None;
-    overview.dehaze_estimate = false;
+        .guide_scale(settings.parameters.working_scale);
+    overview.parameters.preview_region = None;
+    overview.parameters.output_size = None;
+    overview.parameters.dehaze_estimate = false;
     let branch = super::build_camera(
         engine,
         source,
@@ -673,7 +680,7 @@ fn dynamic_range_guide(
     };
     // Same-grid Whole gains also read padding anchors beside the active crop.
     // Keep those cells available when only the RGB backing becomes regional.
-    let guide_bounds = if overview.working_scale == settings.working_scale {
+    let guide_bounds = if overview.parameters.working_scale == settings.parameters.working_scale {
         [0, 0, branch.rgb_extent[0], branch.rgb_extent[1]]
     } else {
         branch.rgb_bounds
@@ -732,7 +739,7 @@ fn adaptive_rgb(
 ) -> Result<BuiltRecipe> {
     let mut overview = settings.clone();
     overview.photographic.base_response = Default::default();
-    overview.dehaze_estimate = false;
+    overview.parameters.dehaze_estimate = false;
     let output = if settings.dehaze_active() {
         "dehaze.rgb"
     } else {
@@ -905,17 +912,18 @@ fn haze_analysis(
     let mut overview = settings.clone();
     overview.dehaze = Default::default();
     overview.photographic.base_response = Default::default();
-    let mut branch =
-        if analysis_scale != settings.working_scale || settings.preview_region.is_some() {
-            // The adapter supplies analysis sampling in physical sensor units.
-            // Stop before shared edits so estimating the color never feeds back into itself.
-            let (_, mut branch) =
-                whole_photo_rgb(engine, source, overview, analysis_scale, profile, execution)?;
-            white_balance(&mut branch, settings, space)?;
-            Some(branch)
-        } else {
-            None
-        };
+    let mut branch = if analysis_scale != settings.parameters.working_scale
+        || settings.parameters.preview_region.is_some()
+    {
+        // The adapter supplies analysis sampling in physical sensor units.
+        // Stop before shared edits so estimating the color never feeds back into itself.
+        let (_, mut branch) =
+            whole_photo_rgb(engine, source, overview, analysis_scale, profile, execution)?;
+        white_balance(&mut branch, settings, space)?;
+        Some(branch)
+    } else {
+        None
+    };
     let target = branch.as_mut().unwrap_or(recipe);
     let analysis = target.graph.add(
         Operation::DehazeEstimate {
@@ -925,7 +933,7 @@ fn haze_analysis(
                 white,
                 settings.is_monochrome(),
                 target.params.crop,
-                settings.processing_quality,
+                settings.parameters.processing_quality,
             )
             .with_color_estimation(settings.dehaze.shadow.is_none()),
             space,
@@ -973,8 +981,8 @@ fn color_guide(
         crate::render::AS_SHOT.into()
     };
     let mut color = color.with_camera_choices(source.metadata()).into_owned();
-    color.processing_sections.noise = true;
-    color.processing_sections.detail = true;
+    color.parameters.processing_sections.noise = true;
+    color.parameters.processing_sections.detail = true;
     color.sharpen_amount = Some(0.);
     // Keep the main recipe's spatial support, while requesting the technical
     // boundary before shared edits. Universal also omits native creative sharpening.
@@ -983,7 +991,7 @@ fn color_guide(
     }
     color.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
     if settings.is_monochrome() {
-        color.preview_region = None;
+        color.parameters.preview_region = None;
     }
     let mut noise = family.default_noise_controls();
     noise.detail_enabled = false;
@@ -1055,7 +1063,7 @@ pub(super) fn support(settings: &Settings) -> u32 {
         0
     };
     let adaptive = if settings.adaptive_tone_active() {
-        if settings.preview_region.is_some() {
+        if settings.parameters.preview_region.is_some() {
             crate::nodes::finish::adaptive_tone::REGIONAL_SUPPORT
         } else {
             crate::nodes::finish::adaptive_tone::support()
@@ -1065,7 +1073,7 @@ pub(super) fn support(settings: &Settings) -> u32 {
     };
     let tonal = if settings.tonal_ranges.is_neutral() {
         0
-    } else if settings.preview_region.is_some() {
+    } else if settings.parameters.preview_region.is_some() {
         2
     } else {
         tone_equalizer::support()
@@ -1082,10 +1090,10 @@ pub(super) fn bake(
     execution: &mut Execution<'_>,
 ) -> Result<()> {
     let mut settings = authored.resolved_exposure(source.metadata()).into_owned();
-    settings.working_scale = Scale::NATIVE;
-    settings.preview_region = None;
-    settings.color_range_preview = None;
-    settings.output_size = None;
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = None;
+    settings.parameters.color_range_preview = None;
+    settings.parameters.output_size = None;
     let effective = settings.processing_settings(source.metadata().processing_family()?);
     let active = effective.active_tone_settings();
     if !baked_active(&active) {

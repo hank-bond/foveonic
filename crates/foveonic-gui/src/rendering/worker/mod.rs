@@ -106,7 +106,7 @@ pub struct RenderResult {
 impl RenderResult {
     /// The processing quality the render actually used.
     pub fn processing_quality(&self) -> ProcessingQuality {
-        self.artifact.settings.processing_quality
+        self.artifact.settings.parameters.processing_quality
     }
     pub fn calibration_signature(&self) -> Option<&str> {
         self.request
@@ -119,8 +119,13 @@ impl RenderResult {
         self.request.rendition == crate::editor::Rendition::Current
             && self.request.output == "final"
             && !self.request.framing_preview
-            && self.artifact.settings.color_range_preview.is_none()
-            && self.artifact.settings.preview_region.is_none()
+            && self
+                .artifact
+                .settings
+                .parameters
+                .color_range_preview
+                .is_none()
+            && self.artifact.settings.parameters.preview_region.is_none()
             && !self.request.detail
     }
     pub fn is_current_detail(&self) -> bool {
@@ -128,12 +133,18 @@ impl RenderResult {
             && self.request.output == "final"
             && !self.request.framing_preview
             && self.comparison.is_none()
-            && self.artifact.settings.color_range_preview.is_none()
+            && self
+                .artifact
+                .settings
+                .parameters
+                .color_range_preview
+                .is_none()
             && self.request.detail
     }
     pub fn detail_region(&self) -> [u32; 4] {
         self.artifact
             .settings
+            .parameters
             .preview_region
             .unwrap_or_else(|| self.display_window(false))
     }
@@ -149,7 +160,7 @@ impl RenderResult {
                 } else {
                     self.artifact.name
                 },
-                self.artifact.settings.working_scale.divisor(),
+                self.artifact.settings.parameters.working_scale.divisor(),
             )
         })
     }
@@ -186,17 +197,17 @@ impl RenderResult {
         }
         if self.request.output == "final"
             && !input
-            && self.artifact.settings.output_size.is_none()
-            && self.artifact.settings.preview_region.is_none()
+            && self.artifact.settings.parameters.output_size.is_none()
+            && self.artifact.settings.parameters.preview_region.is_none()
         {
             let extent = self.uncropped_extent();
             return self.artifact.settings.crop.pixels(extent);
         }
         let extent = self.view(input).description().extent;
-        if self.artifact.settings.working_scale.is_reduced()
-            && self.artifact.settings.output_size.is_none()
+        if self.artifact.settings.parameters.working_scale.is_reduced()
+            && self.artifact.settings.parameters.output_size.is_none()
         {
-            let divisor = self.artifact.settings.working_scale.divisor();
+            let divisor = self.artifact.settings.parameters.working_scale.divisor();
             [0, 0, extent[0] * divisor, extent[1] * divisor]
         } else {
             [0, 0, extent[0], extent[1]]
@@ -348,14 +359,14 @@ fn resolve_settings(
 ) -> foveonic::source::Result<Settings> {
     let mut settings = request.settings.clone();
     // The request's quality is the authority; `quality::for_view` decides it.
-    settings.processing_quality = request.processing_quality;
+    settings.parameters.processing_quality = request.processing_quality;
     if let Some(scale) = existing_scale {
-        settings.working_scale = scale;
-        settings.preview_region = None;
+        settings.parameters.working_scale = scale;
+        settings.parameters.preview_region = None;
     } else {
         request.apply_preview(&mut settings, metadata)?;
     }
-    settings.dehaze_estimate = request.output == "final"
+    settings.parameters.dehaze_estimate = request.output == "final"
         && request.rendition == crate::editor::Rendition::Current
         && settings.dehaze_auto();
     Ok(settings)
@@ -393,8 +404,8 @@ fn interruption(
         return Interruption::Continue;
     }
     if !same_request_context(&task.request, pending)
-        || settings.working_scale != next.working_scale
-        || settings.preview_region != next.preview_region
+        || settings.parameters.working_scale != next.parameters.working_scale
+        || settings.parameters.preview_region != next.parameters.preview_region
         || (!edit.is_empty()
             && settings
                 .changed_parameters(&next)
@@ -710,10 +721,10 @@ fn pick_color(
         return Err("color selection canceled".into());
     }
     let mut settings = request.settings.clone();
-    settings.preview_region = None;
-    settings.output_size = None;
+    settings.parameters.preview_region = None;
+    settings.parameters.output_size = None;
     // Sampling native coordinates gives Full, Fast and Smart the same subject selection.
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     let artifacts = engine
         .render_native_photo(
             session,
@@ -1027,9 +1038,9 @@ pub(crate) mod tests {
         assert_eq!(reply.request.id, RequestId(22));
         assert_eq!(reply.settings.white_balance, foveonic::render::AS_SHOT);
         assert_eq!(reply.settings.color_mode, foveonic::render::AS_SHOT);
-        assert_eq!(reply.settings.working_scale, Scale::NATIVE);
-        assert!(reply.settings.preview_region.is_none());
-        assert!(!reply.settings.dehaze_estimate);
+        assert_eq!(reply.settings.parameters.working_scale, Scale::NATIVE);
+        assert!(reply.settings.parameters.preview_region.is_none());
+        assert!(!reply.settings.parameters.dehaze_estimate);
         assert!(reply
             .metadata
             .as_ref()
@@ -1529,7 +1540,7 @@ pub(crate) mod tests {
             let frame = reply.result.unwrap_rendered();
             assert_eq!(frame.request.path, paths[index]);
             assert_eq!(
-                frame.artifact.settings.working_scale.divisor(),
+                frame.artifact.settings.parameters.working_scale.divisor(),
                 quality.divisor()
             );
             frame
@@ -1636,7 +1647,7 @@ pub(crate) mod tests {
                 assert_eq!(reply.request.id, RequestId(round as u64 + 1));
                 let frame = reply.result.unwrap_rendered();
                 assert_eq!(frame.request.path, paths[index]);
-                assert_eq!(frame.artifact.settings.working_scale, quality);
+                assert_eq!(frame.artifact.settings.parameters.working_scale, quality);
                 assert_eq!(
                     worker.checks.source_loads.load(Ordering::Relaxed),
                     [1, 2, 2][round]
@@ -1725,7 +1736,7 @@ pub(crate) mod tests {
                 super::Update::Image(reply) => {
                     let frame = reply.result.unwrap_rendered();
                     assert_eq!(
-                        frame.artifact.settings.working_scale,
+                        frame.artifact.settings.parameters.working_scale,
                         foveonic::render::Scale::NATIVE
                     );
                     assert!(!rendered.contains(&reply.request.rendition));
@@ -1763,7 +1774,7 @@ pub(crate) mod tests {
         let (release, resume) = crossbeam_channel::bounded(1);
         *worker.checks.speculative_hold.lock().unwrap() = Some((reached, resume));
         let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-        settings.preview_region = Some([100, 100, 512, 512]);
+        settings.parameters.preview_region = Some([100, 100, 512, 512]);
         let first = super::RenderRequest {
             detail: true,
             framing_preview: false,
@@ -1780,7 +1791,7 @@ pub(crate) mod tests {
         let mut whole = first.clone();
         whole.id = RequestId(2);
         whole.detail = false;
-        whole.settings.preview_region = None;
+        whole.settings.parameters.preview_region = None;
         worker.plan_images(vec![(first.clone(), false), (whole.clone(), true)]);
         let regional = receive(&worker);
         assert_eq!(regional.request.id, RequestId(1));
@@ -1789,6 +1800,7 @@ pub(crate) mod tests {
             .unwrap_rendered()
             .artifact
             .settings
+            .parameters
             .preview_region
             .is_some());
         waiting.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -1826,7 +1838,7 @@ pub(crate) mod tests {
             "yield must preserve the continuation"
         );
         let image = completed.result.unwrap_rendered();
-        assert!(image.artifact.settings.preview_region.is_none());
+        assert!(image.artifact.settings.parameters.preview_region.is_none());
         assert_eq!(worker.checks.yielded.0.lock().unwrap().len(), 1);
     }
 
@@ -1883,7 +1895,10 @@ pub(crate) mod tests {
             for _ in &paths {
                 let reply = receive(&worker);
                 let frame = reply.result.unwrap_rendered();
-                assert_eq!(frame.artifact.settings.working_scale.divisor(), 8);
+                assert_eq!(
+                    frame.artifact.settings.parameters.working_scale.divisor(),
+                    8
+                );
                 eprintln!(
                     "CACHED_SELECTION revision={revision} photo={} worker_ms={:.3} group_elapsed_ms={:.3}",
                     reply.request.path.display(),
@@ -1972,7 +1987,10 @@ pub(crate) mod tests {
                 assert_eq!(numeric.dehaze.shadow, frame.artifact.dehaze_estimate);
                 assert!(numeric.dehaze.shadow.is_some());
             }
-            assert_eq!(frame.artifact.settings.working_scale.divisor(), 8);
+            assert_eq!(
+                frame.artifact.settings.parameters.working_scale.divisor(),
+                8
+            );
             assert!(
                 (frame.request.settings.exposure - (12. * 0.03 + index as f32 * 0.2)).abs() < 1e-6
             );
@@ -2021,7 +2039,7 @@ pub(crate) mod tests {
             let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
             settings.exposure = revision as f32 * 0.1;
             if detail {
-                settings.preview_region = Some([256, 256, 768, 768]);
+                settings.parameters.preview_region = Some([256, 256, 768, 768]);
             }
             super::RenderRequest {
                 detail,
@@ -2095,7 +2113,7 @@ pub(crate) mod tests {
                     let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
                     settings.exposure = revision as f32 * 0.05;
                     if detail {
-                        settings.preview_region = Some([256, 256, 768, 768]);
+                        settings.parameters.preview_region = Some([256, 256, 768, 768]);
                     }
                     super::RenderRequest {
                         detail,
@@ -2224,7 +2242,7 @@ pub(crate) mod tests {
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
         worker.set_memory_target(4 * 1024 * 1024 * 1024, Default::default());
         let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-        settings.preview_region = Some([100, 100, 612, 612]);
+        settings.parameters.preview_region = Some([100, 100, 612, 612]);
         let refine = |revision: u64, settings: &foveonic::render::Settings| {
             let mut first = merrill_request(revision, settings.clone());
             first.detail = true;
@@ -2250,7 +2268,7 @@ pub(crate) mod tests {
         let mut whole = first.clone();
         whole.id = RequestId(4);
         whole.detail = false;
-        whole.settings.preview_region = None;
+        whole.settings.parameters.preview_region = None;
         worker.plan_images(vec![(first, false), (whole, true)]);
         loop {
             let reply = receive(&worker);
@@ -2354,7 +2372,7 @@ mod color_pick_tests {
                 settings.photographic.color_editor.master.lightness = 0.7;
             }
             if token == 3 {
-                settings.working_scale = Scale::new(2).unwrap();
+                settings.parameters.working_scale = Scale::new(2).unwrap();
             }
             if token == 4 {
                 settings.white_balance.clear();

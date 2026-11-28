@@ -308,7 +308,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
                 .collect();
             assert_eq!(stored, expected, "packaging changed the uint16 samples");
             let mut photo_settings = settings.clone();
-            photo_settings.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
+            photo_settings.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
             let photo = engine
                 .render_artifacts(
                     &source,
@@ -451,7 +451,7 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
             assert!(!exported
                 .windows(b"\"mono_noise\"".len())
                 .any(|w| w == b"\"mono_noise\""));
-            settings.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
+            settings.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
             let artifact = engine
                 .render_artifacts(&source, &settings, &["final"], &mut Profile::default())
                 .unwrap()

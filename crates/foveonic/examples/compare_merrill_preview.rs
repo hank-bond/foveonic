@@ -27,9 +27,9 @@ const JPEG_QUALITY: u8 = 100;
 fn settings(variant: &str) -> Settings {
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
-    settings.tiff_color_space = Some(TiffColorSpace::Srgb);
+    settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     if variant != "full" {
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
     }
     settings.despeckle = variant != "skip-speckle";
     settings

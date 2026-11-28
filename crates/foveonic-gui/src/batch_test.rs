@@ -288,7 +288,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let active = cache.priority().demand(Priority::Viewport);
     let mut requested = Settings::new("Sunlight", "Standard");
     requested.exposure = 0.35;
-    requested.output_size = Some([600, 400]);
+    requested.parameters.output_size = Some([600, 400]);
     let encoding = foveonic::output::EncodingOptions {
         tiff_compression: foveonic::output::TiffCompression::Zip,
         jpeg_quality: 81,
@@ -299,7 +299,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let frozen = requested.clone();
     let output_space = Some(foveonic::render::TiffColorSpace::AdobeRgb);
     let mut output_settings = frozen.clone();
-    output_settings.tiff_color_space = output_space;
+    output_settings.parameters.tiff_color_space = output_space;
     let identity = Identity::read(&path).unwrap();
     let failed = directory.path().join("missing.x3f");
     fs::write(&failed, b"will disappear").unwrap();

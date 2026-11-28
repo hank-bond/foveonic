@@ -197,7 +197,7 @@ pub(super) fn reject_other_families(own: ProcessingFamily, settings: &Settings) 
 
 /// The requests every family rejects.
 pub(super) fn validate_shared(settings: &Settings) -> Result<()> {
-    if settings.adaptive_tone_active() && settings.preview_region.is_some() {
+    if settings.adaptive_tone_active() && settings.parameters.preview_region.is_some() {
         return Err("adaptive base responses require whole-photo processing".into());
     }
     Ok(())

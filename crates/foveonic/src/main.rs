@@ -776,13 +776,13 @@ mod tests {
             assert_eq!(settings.reconstruction.unwrap().banding, banding);
             assert!(settings.row_correction);
         }
-        assert!(neutral.output_size.is_none());
+        assert!(neutral.parameters.output_size.is_none());
         let (settings, paths, _) = parse("a.x3f --wb Auto --mode Vivid --contrast 0.5 --shadows -1 --highlights 1 --saturation 1.2 --color-dq-gain 1.5 --repair-badness 8 --sharpen 0.5 --size 600x400 b.x3f").unwrap();
         assert_eq!(paths, [PathBuf::from("a.x3f"), PathBuf::from("b.x3f")]);
         assert_eq!(settings.tone.contrast, 0.5);
         assert_eq!(settings.tone.shadows, -1.);
         assert_eq!(settings.tone.highlights, 1.);
-        assert_eq!(settings.output_size, Some([600, 400]));
+        assert_eq!(settings.parameters.output_size, Some([600, 400]));
         assert_eq!(settings.color_dq_gain, Some(1.5));
         assert_eq!(
             parse("--wb Sunlight --mode Standard --color-dq-gain 0")
@@ -814,7 +814,7 @@ mod tests {
             ))
             .unwrap()
             .0;
-            assert_eq!(settings.tiff_color_space, destination);
+            assert_eq!(settings.parameters.tiff_color_space, destination);
         }
         for invalid in [
             "--sharpen invalid",

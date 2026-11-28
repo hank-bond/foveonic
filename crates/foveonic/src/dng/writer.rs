@@ -267,7 +267,7 @@ pub(super) fn write<W: Write + Seek>(
     }
     let mut history = serde_json::json!({
         "format": "foveonic-dng-history", "version": 1, "settings": settings,
-        "processing_sections": settings.processing_sections,
+        "processing_sections": settings.parameters.processing_sections,
         "baked_controls": baked_controls,
         "metadata_controls": metadata_controls,
         "levels": {"black": 0, "white": 65535, "negative_samples": "clamped", "common_scale": scale},

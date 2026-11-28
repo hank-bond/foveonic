@@ -316,7 +316,7 @@ impl Review {
                         identity: source.identity.clone(),
                         settings: {
                             let mut frozen = settings.clone();
-                            frozen.adaptive_tone_tuning = limits;
+                            frozen.parameters.adaptive_tone_tuning = limits;
                             frozen
                         },
                         rating: browser.changed_rating(path).unwrap_or(source.rating),

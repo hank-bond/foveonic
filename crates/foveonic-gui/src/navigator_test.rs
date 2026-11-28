@@ -254,7 +254,10 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
             } else {
                 0.
             },
-            output_size: Some([32, 48]),
+            parameters: foveonic::render::RenderParameters {
+                output_size: Some([32, 48]),
+                ..Default::default()
+            },
             ..Default::default()
         };
         worker.submit(RenderRequest {

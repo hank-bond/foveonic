@@ -90,7 +90,7 @@ fn scope_region(
     if !viewport {
         return None;
     }
-    if let Some(region) = frame.artifact.settings.preview_region {
+    if let Some(region) = frame.artifact.settings.parameters.preview_region {
         let visible = visible.expect("visible native bounds for regional scopes");
         assert!(covers_visible(region, Some(visible)));
         return Some([
@@ -846,7 +846,8 @@ impl App {
                     && frame.request.rendition == crate::editor::Rendition::Current
                     && frame.request.output == "final"
                     && self.selected.as_ref() == Some(&frame.request.path)
-                    && frame.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
+                    && frame.artifact.settings.parameters.working_scale
+                        == foveonic::render::Scale::NATIVE
                     && self.matches_selected(&frame.request.settings)
             })
         {
@@ -856,7 +857,12 @@ impl App {
             let content_revision = feedback.request.id;
             let texture = feedback.texture.clone();
             let requested = feedback.request.settings.clone();
-            let regional = feedback.artifact.settings.preview_region.is_some();
+            let regional = feedback
+                .artifact
+                .settings
+                .parameters
+                .preview_region
+                .is_some();
             // Either the regional result or its whole-image continuation may already be visible.
             // Changing settings and submitting must preserve the exact completed feedback.
             for exposure in [0.625, 0.75] {
@@ -889,7 +895,8 @@ impl App {
                         && frame.request.rendition == crate::editor::Rendition::Current
                         && !frame.request.framing_preview
                         && frame.comparison.is_none()
-                        && frame.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
+                        && frame.artifact.settings.parameters.working_scale
+                            == foveonic::render::Scale::NATIVE
                         && self.matches_selected(&frame.request.settings)
                 });
         let current_native_whole = self.active_image().is_some_and(|frame| {
@@ -897,8 +904,9 @@ impl App {
                 && frame.request.output == "final"
                 && frame.request.rendition == crate::editor::Rendition::Current
                 && frame.processing_quality() == self.preferences.value.processing_quality
-                && frame.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
-                && frame.artifact.settings.preview_region.is_none()
+                && frame.artifact.settings.parameters.working_scale
+                    == foveonic::render::Scale::NATIVE
+                && frame.artifact.settings.parameters.preview_region.is_none()
                 && !frame.request.detail
                 && !frame.request.framing_preview
                 && frame.comparison.is_none()
@@ -939,7 +947,7 @@ impl App {
                     ctx.pixels_per_point(),
                 )
                 .is_ok_and(|demand| {
-                    frame.artifact.settings.working_scale.divisor() <= demand.divisor()
+                    frame.artifact.settings.parameters.working_scale.divisor() <= demand.divisor()
                 })
         });
         let comparison_stage = self
@@ -961,7 +969,7 @@ impl App {
                         && frame.is_photographic()
                         && frame.processing_quality() == self.preferences.value.processing_quality
                         && crate::rendering::matching::same_authored_edits(&frame.request.settings, expected)
-                        && frame.artifact.settings.working_scale.divisor() <= demand.divisor()
+                        && frame.artifact.settings.parameters.working_scale.divisor() <= demand.divisor()
                         && self.shows_current_view(frame)
                         && self.worker.cache.source_origin(path)
                             .is_none_or(|origin| origin == frame.origin)
@@ -972,7 +980,7 @@ impl App {
                 (ready, serde_json::json!({"source":path,"ready":ready,
                     "expected_scale_divisor":demand.map(|scale|scale.divisor()),
                     "frame":frame.map(|frame|serde_json::json!({"revision":frame.request.id,
-                        "content_revision":frame.request.id,"scale_divisor":frame.artifact.settings.working_scale.divisor(),
+                        "content_revision":frame.request.id,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),
                         "quality":frame.quality_label(),"exposure":frame.request.settings.exposure})),
                 }))
             }).collect::<Vec<_>>();
@@ -1116,7 +1124,7 @@ impl App {
                         if target == "crop-smart" {
                             let feedback = self.active_patch().unwrap_or(frame);
                             assert_eq!(
-                                feedback.artifact.settings.working_scale,
+                                feedback.artifact.settings.parameters.working_scale,
                                 foveonic::render::Scale::NATIVE
                             );
                             smoke.zoom_retained = Some(ZoomRetention::capture(feedback));
@@ -1128,7 +1136,7 @@ impl App {
                             } else {
                                 frame
                             };
-                            let region = feedback.artifact.settings.preview_region;
+                            let region = feedback.artifact.settings.parameters.preview_region;
                             if let Some(region) = region {
                                 let visible = self
                                     .viewports
@@ -1145,7 +1153,7 @@ impl App {
                                     [region[2] - region[0], region[3] - region[1]]
                                 );
                                 assert_eq!(
-                                    feedback.artifact.settings.working_scale,
+                                    feedback.artifact.settings.parameters.working_scale,
                                     foveonic::render::Scale::NATIVE
                                 );
                             } else {
@@ -1194,7 +1202,7 @@ impl App {
                     let evidence = frame.map(|frame| serde_json::json!({
                     "target":target,"path":frame.request.path,"rendition":format!("{:?}",frame.request.rendition),
                     "presentation_revision":frame.request.id,"content_revision":frame.request.id,
-                    "scale":frame.artifact.settings.working_scale.divisor(),"region":frame.artifact.settings.preview_region,
+                    "scale":frame.artifact.settings.parameters.working_scale.divisor(),"region":frame.artifact.settings.parameters.preview_region,
                     "exposure":frame.request.settings.exposure,"authored_exposure":self.smoke_recipe().exposure,
                     "matches_authored":self.matches_selected(&frame.request.settings),
                     "current_view":self.shows_current_view(frame),
@@ -1383,7 +1391,7 @@ impl App {
                         self.preferences.value.processing_quality
                     );
                     let native = frame.display_extent(false);
-                    let divisor = frame.artifact.settings.working_scale.divisor();
+                    let divisor = frame.artifact.settings.parameters.working_scale.divisor();
                     assert_eq!(
                         frame.texture.description().extent,
                         native.map(|value| value / divisor)
@@ -1427,7 +1435,7 @@ impl App {
                     if progress.request_id == frame.request.id.0 {
                         assert!(progress.milliseconds() >= frame.milliseconds);
                     }
-                    let report = serde_json::json!({"foreground_progress_revision":progress.request_id,"source_revision":frame.request.id,"source_preview_region":frame.artifact.settings.preview_region,"total_ms":progress.milliseconds(),"progress":progress.fraction,"target":target,"quality":frame.quality_label(),"rendered_extent":frame.texture.description().extent,"native_extent":native,"visible_native":[visible.top_left,visible.bottom_right],"scope_region":self.scope_key.unwrap().region,"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds});
+                    let report = serde_json::json!({"foreground_progress_revision":progress.request_id,"source_revision":frame.request.id,"source_preview_region":frame.artifact.settings.parameters.preview_region,"total_ms":progress.milliseconds(),"progress":progress.fraction,"target":target,"quality":frame.quality_label(),"rendered_extent":frame.texture.description().extent,"native_extent":native,"visible_native":[visible.top_left,visible.bottom_right],"scope_region":self.scope_key.unwrap().region,"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds});
                     std::fs::write(
                         smoke.directory.join(format!("{target}.json")),
                         serde_json::to_vec_pretty(&report).unwrap(),
@@ -1458,10 +1466,11 @@ impl App {
                     )
                     .unwrap();
                     assert!(
-                        frame.artifact.settings.working_scale.divisor() <= demanded_scale.divisor(),
+                        frame.artifact.settings.parameters.working_scale.divisor()
+                            <= demanded_scale.divisor(),
                         "automatic preview is coarser than physical display demand"
                     );
-                    let region = frame.artifact.settings.preview_region;
+                    let region = frame.artifact.settings.parameters.preview_region;
                     let regional = region.is_some();
                     if !quattro_smart || !matches!(target, "final" | "cache-reopen") {
                         assert!(self.smoke_recipe().reconstruction.is_some());
@@ -1488,7 +1497,7 @@ impl App {
                             [rect[2] - rect[0], rect[3] - rect[1]]
                         );
                         assert_eq!(
-                            frame.artifact.settings.working_scale,
+                            frame.artifact.settings.parameters.working_scale,
                             foveonic::render::Scale::NATIVE
                         );
                     } else {
@@ -1522,18 +1531,21 @@ impl App {
                                 frame.diagnostic_task, retained.task,
                                 "same-photo selection replaced the delivered task"
                             );
-                            assert_eq!(frame.artifact.settings.working_scale, retained.scale);
+                            assert_eq!(
+                                frame.artifact.settings.parameters.working_scale,
+                                retained.scale
+                            );
                             assert_eq!(
                                 self.browser.rendered_revision(&frame.request.path),
                                 retained.thumbnail_revision
                             );
                         } else if full {
                             assert_eq!(
-                                frame.artifact.settings.working_scale,
+                                frame.artifact.settings.parameters.working_scale,
                                 foveonic::render::Scale::NATIVE
                             );
                         }
-                        assert_eq!(frame.artifact.settings.preview_region, None);
+                        assert_eq!(frame.artifact.settings.parameters.preview_region, None);
                         if target == "smart-pan" {
                             assert_eq!(
                                 smoke.smart_full_revision,
@@ -1622,10 +1634,11 @@ impl App {
                         )
                         .unwrap();
                         assert!(
-                            frame.artifact.settings.working_scale.divisor() <= bound.divisor(),
+                            frame.artifact.settings.parameters.working_scale.divisor()
+                                <= bound.divisor(),
                             "Dehaze preview is coarser than physical display demand"
                         );
-                        assert_eq!(frame.artifact.settings.preview_region, None);
+                        assert_eq!(frame.artifact.settings.parameters.preview_region, None);
                         assert_eq!(frame.artifact.settings.dehaze, self.smoke_recipe().dehaze);
                     }
                     let estimated = crate::editor::dehaze::auto_color(ctx, self.smoke_recipe());
@@ -2579,7 +2592,7 @@ impl App {
                         smoke.smart_reopen = Some(SmartReopen {
                             texture: std::sync::Arc::downgrade(&frame.texture),
                             task: frame.diagnostic_task,
-                            scale: frame.artifact.settings.working_scale,
+                            scale: frame.artifact.settings.parameters.working_scale,
                             thumbnail_revision,
                         });
                         let path = self.selected.clone().unwrap();
@@ -2919,7 +2932,7 @@ impl App {
                             && navigator_ready
                             && (frame.request.rendition != crate::editor::Rendition::Current
                                 || frame.request.output != "final"
-                                || frame.artifact.settings.color_range_preview.is_some()
+                                || frame.artifact.settings.parameters.color_range_preview.is_some()
                                 || frame.request.framing_preview
                                 || self.browser.rendered_revision(&frame.request.path)
                                     // Thumbnails identify the delivered image, even when
@@ -3030,9 +3043,9 @@ impl App {
                         || smoke.targets[smoke.index] != "advanced-selection"
                         || (smoke.direct_events.is_empty()
                             && self.range_preview == Some(0)
-                            && self.smoke_recipe().color_range_preview.is_none()
+                            && self.smoke_recipe().parameters.color_range_preview.is_none()
                             && self.active_image().is_some_and(|frame| {
-                                frame.request.settings.color_range_preview == Some(0)
+                                frame.request.settings.parameters.color_range_preview == Some(0)
                             })));
                 let ready = ready
                     && (smoke.targets != ADVANCED_COLOR_TARGETS
@@ -3120,7 +3133,7 @@ impl App {
                                 "crop-smart" | "crop-tile" => current_native_feedback,
                                 "crop-detail" => self.active_image().is_some_and(|f| {
                                     self.shows_current_view(f)
-                                        && f.artifact.settings.working_scale
+                                        && f.artifact.settings.parameters.working_scale
                                             == foveonic::render::Scale::NATIVE
                                 }),
                                 _ => true,

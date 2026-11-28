@@ -27,7 +27,7 @@ fn original_tiger_modes_masks_and_retained_results() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([600, 400]);
+    settings.parameters.output_size = Some([600, 400]);
     let results = engine
         .render_native_photo(
             &mut session,
@@ -137,7 +137,7 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
         assert_eq!(engine.readback_image(&warm_native).unwrap(), expected);
         drop(warm_native);
 
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         let started = Instant::now();
         let fast = session_image(&engine, &mut session, &settings, &mut Profile::default());
         let fast_bytes = engine.readback_image(&fast).unwrap();
@@ -195,10 +195,10 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
             }),
             "native highlight restoration was not retained before detail"
         );
-        settings.working_scale = Scale::NATIVE;
+        settings.parameters.working_scale = Scale::NATIVE;
         let tiles = [[0, 0], [width / 2, height / 2], [width - 480, height - 320]];
         for (index, [x, y]) in tiles.into_iter().enumerate() {
-            settings.preview_region = Some([x, y, x + 480, y + 320]);
+            settings.parameters.preview_region = Some([x, y, x + 480, y + 320]);
             let started = Instant::now();
             let mut profile = Profile::new(crate::profile::Mode::Wall);
             let tile = session_image(&engine, &mut session, &settings, &mut profile);
@@ -228,7 +228,7 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
                 started.elapsed()
             );
         }
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         let before = engine.gpu_activity();
         let mut profile = Profile::new(crate::profile::Mode::Wall);
         let completed = session_image(&engine, &mut session, &settings, &mut profile);

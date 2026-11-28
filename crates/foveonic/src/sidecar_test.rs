@@ -28,11 +28,9 @@ fn edited() -> Settings {
     settings.highlight_restoration = false;
     settings.highlight_threshold_ev = Some(1.25);
     settings.sharpen_amount = Some(0.25);
-    settings.tiff_color_space = Some(crate::render::TiffColorSpace::ProPhotoRgb);
     settings.highlight_mode = crate::render::HighlightMode::ColorField;
     settings.color_field.selectivity = 0.5;
     settings.color_field.approach = crate::render::ColorFieldApproach::LocalGradient;
-    settings.output_size = Some([313, 470]);
     settings.crop = crate::crop::Crop {
         bounds: [0.1, 0.2, 0.8, 0.9],
         aspect: crate::crop::Aspect::Ratio([4., 5.]),
@@ -423,12 +421,15 @@ fn restored_recipe_replays_exact_photographic_pixels() {
     let mut settings = edited();
     settings.white_balance = "Sunlight".into();
     settings.color_mode = "Standard".into();
-    settings.output_size = Some([96, 144]);
+    settings.parameters.output_size = Some([96, 144]);
     settings.highlight_restoration = true;
     crate::render::family_of(&source.metadata)
         .unwrap()
         .normalize(&mut settings);
-    let restored = decode(&encode(&settings).unwrap()).unwrap();
+    let mut restored = decode(&encode(&settings).unwrap()).unwrap();
+    // The export size belongs to this render, not to the saved recipe.
+    assert_eq!(restored.parameters, Default::default());
+    restored.parameters = settings.parameters.clone();
     let original = engine
         .render(&source, &settings, &mut Profile::default())
         .unwrap();

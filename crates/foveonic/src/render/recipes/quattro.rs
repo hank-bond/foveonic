@@ -207,12 +207,12 @@ fn compose(
 ) -> Result<BuiltRecipe> {
     let metadata = source.metadata();
     let mut selected = settings.clone();
-    if !settings.processing_sections.corrections {
+    if !settings.parameters.processing_sections.corrections {
         selected.highlight_amount = Some(0.);
     }
-    let noise_enabled = settings.processing_sections.noise
+    let noise_enabled = settings.parameters.processing_sections.noise
         && settings.reconstruction.is_none_or(|c| c.noise_enabled);
-    let detail_enabled = settings.processing_sections.detail
+    let detail_enabled = settings.parameters.processing_sections.detail
         && settings.reconstruction.is_none_or(|c| c.detail_enabled);
     if !noise_enabled || !detail_enabled {
         let mut controls = selected
@@ -245,7 +245,7 @@ fn compose(
     let grid = if dng {
         WorkingGrid::NATIVE
     } else {
-        settings.working_scale
+        settings.parameters.working_scale
     };
     let reduced = grid.is_reduced();
     let early_reduction = grid.divisor() >= 4;
@@ -688,7 +688,7 @@ fn compose(
                 metadata,
                 controls.chroma as u8,
                 grid,
-                settings.processing_quality,
+                settings.parameters.processing_quality,
             )?)),
             &[noise_input],
         )?
@@ -747,6 +747,7 @@ fn compose(
     let reference_sharpening = settings.sharpening_enabled
         && settings.photographic.sharpening.method == crate::render::PhotographicMethod::Reference;
     let region = settings
+        .parameters
         .preview_region
         .filter(|_| {
             !dng && (names == ["final"] || names == ["linear.base"]) && fast_available(metadata)
@@ -785,7 +786,7 @@ fn compose(
         detail: 1.,
         residual_level,
         grid,
-        quality: settings.processing_quality,
+        quality: settings.parameters.processing_quality,
     };
     let reconstruction = if settings.is_monochrome() {
         monochrome::prepare_stage2b(metadata, reconstruction_controls, color_mode)?
@@ -804,7 +805,7 @@ fn compose(
     // A full native render lets doubled reconstruction retire before residual RGB
     // allocates. Reference sharpening already runs mask and detail work in between.
     let wait_for_reconstruction = grid.is_native()
-        && settings.preview_region.is_none()
+        && settings.parameters.preview_region.is_none()
         && !reference_sharpening
         && reconstruction.reconstruct.doubles_output();
     let (reconstructed, detail) = stage2b::build(
@@ -1056,7 +1057,7 @@ fn compose(
             space,
             white: appearance::LINEAR_CODE_WHITE as f32,
             guide_white: appearance::LINEAR_CODE_WHITE as f32,
-            scale: if settings.preview_region.is_some() {
+            scale: if settings.parameters.preview_region.is_some() {
                 1.
             } else {
                 let native = crate::nodes::sensor::calibration::encode(metadata, space)?;

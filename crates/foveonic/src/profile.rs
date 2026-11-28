@@ -110,13 +110,13 @@ impl From<&crate::render::Settings> for RenderSettingsSnapshot {
     fn from(settings: &crate::render::Settings) -> Self {
         Self {
             settings: settings.clone(),
-            working_scale: settings.working_scale,
-            processing_quality: settings.processing_quality,
-            preview_region: settings.preview_region,
-            color_range_preview: settings.color_range_preview,
-            dehaze_estimate: settings.dehaze_estimate,
-            processing_sections: settings.processing_sections,
-            adaptive_tone_tuning: settings.adaptive_tone_tuning,
+            working_scale: settings.parameters.working_scale,
+            processing_quality: settings.parameters.processing_quality,
+            preview_region: settings.parameters.preview_region,
+            color_range_preview: settings.parameters.color_range_preview,
+            dehaze_estimate: settings.parameters.dehaze_estimate,
+            processing_sections: settings.parameters.processing_sections,
+            adaptive_tone_tuning: settings.parameters.adaptive_tone_tuning,
         }
     }
 }
@@ -124,13 +124,16 @@ impl From<&crate::render::Settings> for RenderSettingsSnapshot {
 impl RenderSettingsSnapshot {
     pub fn into_settings(self) -> crate::render::Settings {
         crate::render::Settings {
-            working_scale: self.working_scale,
-            processing_quality: self.processing_quality,
-            preview_region: self.preview_region,
-            color_range_preview: self.color_range_preview,
-            dehaze_estimate: self.dehaze_estimate,
-            processing_sections: self.processing_sections,
-            adaptive_tone_tuning: self.adaptive_tone_tuning,
+            parameters: crate::render::RenderParameters {
+                working_scale: self.working_scale,
+                processing_quality: self.processing_quality,
+                preview_region: self.preview_region,
+                color_range_preview: self.color_range_preview,
+                dehaze_estimate: self.dehaze_estimate,
+                processing_sections: self.processing_sections,
+                adaptive_tone_tuning: self.adaptive_tone_tuning,
+                ..self.settings.parameters
+            },
             ..self.settings
         }
     }

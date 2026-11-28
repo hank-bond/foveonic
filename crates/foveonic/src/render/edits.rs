@@ -127,28 +127,28 @@ impl Scope {
         match self {
             Self::All => {
                 let (quality, region, size, space, output) = (
-                    target.working_scale,
-                    target.preview_region,
-                    target.output_size,
-                    target.tiff_color_space,
-                    target.processing_sections,
+                    target.parameters.working_scale,
+                    target.parameters.preview_region,
+                    target.parameters.output_size,
+                    target.parameters.tiff_color_space,
+                    target.parameters.processing_sections,
                 );
-                let color_preview = target.color_range_preview;
-                let dehaze_estimate = target.dehaze_estimate;
-                let adaptive_limits = target.adaptive_tone_tuning;
+                let color_preview = target.parameters.color_range_preview;
+                let dehaze_estimate = target.parameters.dehaze_estimate;
+                let adaptive_limits = target.parameters.adaptive_tone_tuning;
                 let crop = target.crop;
                 let rotation = target.rotation;
                 *target = source.clone();
                 target.crop = crop;
                 target.rotation = rotation;
-                target.color_range_preview = color_preview;
-                target.dehaze_estimate = dehaze_estimate;
-                target.adaptive_tone_tuning = adaptive_limits;
-                target.working_scale = quality;
-                target.preview_region = region;
-                target.output_size = size;
-                target.tiff_color_space = space;
-                target.processing_sections = output;
+                target.parameters.color_range_preview = color_preview;
+                target.parameters.dehaze_estimate = dehaze_estimate;
+                target.parameters.adaptive_tone_tuning = adaptive_limits;
+                target.parameters.working_scale = quality;
+                target.parameters.preview_region = region;
+                target.parameters.output_size = size;
+                target.parameters.tiff_color_space = space;
+                target.parameters.processing_sections = output;
             }
             Self::Tool(Section::Mix) => target.monochrome.mix = source.monochrome.mix,
             Self::Tool(Section::WhiteBalance) => {
@@ -247,14 +247,7 @@ fn merge_reconstruction(source: &Settings, target: &mut Settings, detail: bool) 
 
 pub(super) fn snapshot(settings: &Settings) -> Settings {
     Settings {
-        dehaze_estimate: false,
-        working_scale: Default::default(),
-        preview_region: None,
-        color_range_preview: None,
-        adaptive_tone_tuning: Default::default(),
-        output_size: None,
-        tiff_color_space: None,
-        processing_sections: Default::default(),
+        parameters: Default::default(),
         ..settings.clone()
     }
 }

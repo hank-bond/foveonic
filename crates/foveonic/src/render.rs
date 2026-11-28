@@ -111,9 +111,9 @@ use recipes::Recipe;
 pub use settings::{
     AutoExposureCompensation, ColorEditorControls, ColorFieldApproach, ColorFieldControls,
     DehazeControls, HighlightMode, MerrillNoiseMethod, MonochromeControls, PerceptualControls,
-    PhotographicControls, PhotographicMethod, ProcessingSections, Rendering, RepairThreshold,
-    Settings, TiffColorSpace, TonalRanges, ToneControls, UniversalSharpening, WhiteBalanceBias,
-    AS_SHOT,
+    PhotographicControls, PhotographicMethod, ProcessingSections, RenderParameters, Rendering,
+    RepairThreshold, Settings, TiffColorSpace, TonalRanges, ToneControls, UniversalSharpening,
+    WhiteBalanceBias, AS_SHOT,
 };
 
 /// A completed working-photo render or a request to recover missing reduced-photo inputs.
@@ -567,7 +567,7 @@ impl Engine {
             if result.is_ok() {
                 session
                     .cache
-                    .commit(settings.preview_region.is_some(), None);
+                    .commit(settings.parameters.preview_region.is_some(), None);
             }
             session.cache.finish()
         });
@@ -674,11 +674,15 @@ impl Engine {
             &[],
         )?;
         // The camera's output preference is independent of working primaries.
-        let destination = image.settings.tiff_color_space.unwrap_or_else(|| {
-            crate::image::ColorSpace::from_metadata(&image.metadata)
-                .unwrap_or(crate::image::ColorSpace::Srgb)
-                .into()
-        });
+        let destination = image
+            .settings
+            .parameters
+            .tiff_color_space
+            .unwrap_or_else(|| {
+                crate::image::ColorSpace::from_metadata(&image.metadata)
+                    .unwrap_or(crate::image::ColorSpace::Srgb)
+                    .into()
+            });
         params.output[2] = destination.encoding_code(native_jxl);
         // Neutral mono has the same white in every destination. Avoid adding
         // rounding differences between its otherwise equal channels.

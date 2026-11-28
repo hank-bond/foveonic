@@ -126,13 +126,13 @@ pub(super) fn build(
     } else {
         mix
     };
-    let (mono, neighbors) = if settings.processing_sections.noise && prepared.params.filter[1] > 0.
-    {
-        let filtered = node!(Stage::Histogram, &[column, directional]);
-        (filtered, filtered)
-    } else {
-        (column, directional)
-    };
+    let (mono, neighbors) =
+        if settings.parameters.processing_sections.noise && prepared.params.filter[1] > 0. {
+            let filtered = node!(Stage::Histogram, &[column, directional]);
+            (filtered, filtered)
+        } else {
+            (column, directional)
+        };
     let (mono, neighbors) = if let Some(region) = region {
         // Column blocks and histogram recurrences retain the native strip geometry.
         // Extract their results only after those whole-frame operations have completed.
@@ -176,7 +176,7 @@ pub(super) fn build(
         corrected = recipe.graph.add(
             Operation::MonoTexture {
                 controls: texture,
-                scale: settings.working_scale.factor(),
+                scale: settings.parameters.working_scale.factor(),
             },
             &[corrected],
         )?;

@@ -218,7 +218,12 @@ impl Drag {
                                             .pointer(&self.pointer)
                                             .and_then(|value| value.as_f64())
                                     }),
-                                scale_divisor: frame.artifact.settings.working_scale.divisor(),
+                                scale_divisor: frame
+                                    .artifact
+                                    .settings
+                                    .parameters
+                                    .working_scale
+                                    .divisor(),
                             })
                     })
                     .collect(),

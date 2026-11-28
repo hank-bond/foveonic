@@ -186,7 +186,7 @@ fn a_zoomed_photo_plans_its_patch_before_its_whole_image() {
     };
     assert!(patch.request.detail && patch.state == ImageState::Render);
     assert_eq!(
-        patch.request.settings.preview_region,
+        patch.request.settings.parameters.preview_region,
         Some(patch_region([100, 100, 500, 400], WINDOW))
     );
     assert!(!whole.request.detail);
@@ -252,7 +252,7 @@ fn the_loupe_on_a_photo_with_nothing_to_place_its_lens_on_renders_a_placement_pa
     );
     let placement = &publication.planned[0];
     assert!(placement.request.detail && placement.state == ImageState::Render);
-    assert_eq!(placement.request.settings.preview_region, None);
+    assert_eq!(placement.request.settings.parameters.preview_region, None);
 }
 
 #[test]
@@ -271,7 +271,10 @@ fn a_placed_loupe_plans_a_patch_for_its_regions() {
     let publication = run(vec![loupe], None);
     let patch = &publication.planned[0];
     assert!(patch.request.detail);
-    assert_eq!(patch.request.settings.preview_region, Some(regions.patch));
+    assert_eq!(
+        patch.request.settings.parameters.preview_region,
+        Some(regions.patch)
+    );
 }
 
 #[test]

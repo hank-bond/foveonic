@@ -34,11 +34,12 @@ fn save_patch(
             _ => panic!("unsupported camera orientation"),
         }
     };
-    let domain =
-        image
-            .settings()
-            .preview_region
-            .unwrap_or([0, 0, photo_extent[0], photo_extent[1]]);
+    let domain = image.settings().parameters.preview_region.unwrap_or([
+        0,
+        0,
+        photo_extent[0],
+        photo_extent[1],
+    ]);
     let size = [
         f64::from(domain[2] - domain[0]),
         f64::from(domain[3] - domain[1]),
@@ -127,7 +128,7 @@ fn capture_views(adaptive_variants: bool) {
     assert!(
         initial.crop == Default::default()
             && initial.rotation.is_neutral()
-            && initial.output_size.is_none()
+            && initial.parameters.output_size.is_none()
     );
     if adaptive_variants {
         assert!(initial.adaptive_tone_active());
@@ -141,8 +142,8 @@ fn capture_views(adaptive_variants: bool) {
     if initial.color_mode.is_empty() {
         initial.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
-    initial.preview_region = None;
-    initial.working_scale = Scale::NATIVE;
+    initial.parameters.preview_region = None;
+    initial.parameters.working_scale = Scale::NATIVE;
     let photo_extent = super::super::native_extent(&source.metadata).unwrap();
     let rect = if let Ok(value) = std::env::var("FOVEONIC_FINISH_REGION") {
         let values: Vec<u32> = value.split(',').map(|v| v.parse().unwrap()).collect();
@@ -181,8 +182,8 @@ fn capture_views(adaptive_variants: bool) {
             continue;
         }
         let mut settings = initial.clone();
-        settings.working_scale = Scale::new(divisor).unwrap();
-        settings.preview_region = regional.then_some(rect);
+        settings.parameters.working_scale = Scale::new(divisor).unwrap();
+        settings.parameters.preview_region = regional.then_some(rect);
         let resolved = settings.resolved_exposure(&source.metadata);
         let effective = resolved.processing_settings(source.metadata.processing_family().unwrap());
         let mut execution = Execution::default();
@@ -245,7 +246,7 @@ fn capture_views(adaptive_variants: bool) {
                 .with_application_guide(
                     *analysis,
                     mapping,
-                    analysis_scale == effective.working_scale,
+                    analysis_scale == effective.parameters.working_scale,
                 )
                 .unwrap();
             node.inputs[1] = node.inputs[3];
@@ -283,8 +284,8 @@ fn capture_views(adaptive_variants: bool) {
             panic!("expected RGB")
         };
         assert_eq!(
-            image.settings().preview_region,
-            settings.preview_region,
+            image.settings().parameters.preview_region,
+            settings.parameters.preview_region,
             "unexpected whole fallback"
         );
         let patch = save_patch(
@@ -295,7 +296,7 @@ fn capture_views(adaptive_variants: bool) {
             &output.join(format!("{label}.f32")),
         );
         rows.push(serde_json::json!({"label":label,"scale_divisor":divisor,"shared_guide":shared,"regional":regional,"patch":patch}));
-        let report = serde_json::json!({"source":source_path,"settings":RenderSettingsSnapshot::from(&initial),"photo_extent":photo_extent,"rect":rect,"adapter":engine.adapter_name(),"processing_quality":initial.processing_quality,"application_guide_divisor":initial.processing_quality.guide_scale(initial.working_scale).divisor(),"variants":rows,"timing":"quality attribution only; graph preparation, fresh GPU execution and diagnostic readback are not latency comparisons"});
+        let report = serde_json::json!({"source":source_path,"settings":RenderSettingsSnapshot::from(&initial),"photo_extent":photo_extent,"rect":rect,"adapter":engine.adapter_name(),"processing_quality":initial.parameters.processing_quality,"application_guide_divisor":initial.parameters.processing_quality.guide_scale(initial.parameters.working_scale).divisor(),"variants":rows,"timing":"quality attribution only; graph preparation, fresh GPU execution and diagnostic readback are not latency comparisons"});
         fs::write(
             output.join("report.json"),
             serde_json::to_vec_pretty(&report).unwrap(),

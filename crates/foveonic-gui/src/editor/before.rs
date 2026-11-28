@@ -31,8 +31,8 @@ impl Before {
             Rendition::Defaults => defaults.for_metadata(metadata)?,
             _ => foveonic::render::camera_settings(metadata, None)?,
         };
-        baseline.working_scale = current.working_scale;
-        baseline.output_size = current.output_size;
+        baseline.parameters.working_scale = current.parameters.working_scale;
+        baseline.parameters.output_size = current.parameters.output_size;
         baseline.crop = current.crop;
         baseline.rotation = current.rotation;
         Ok(baseline)
@@ -63,7 +63,7 @@ impl App {
         let settings = if look == Rendition::Current {
             let mut settings = current.clone();
             if self.selected.as_deref() == Some(path) {
-                settings.color_range_preview = self.range_preview;
+                settings.parameters.color_range_preview = self.range_preview;
             }
             settings
         } else {
@@ -115,11 +115,11 @@ mod tests {
             ..Default::default()
         };
         current.white_balance_bias.warmth = 0.3;
-        current.working_scale = foveonic::render::Scale::new(2).unwrap();
+        current.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
         current.crop.bounds = [0.1, 0.2, 0.9, 0.8];
         current.rotation.turns = 1;
         current.rotation.degrees = 3.;
-        current.output_size = Some([1200, 800]);
+        current.parameters.output_size = Some([1200, 800]);
         let mut defaults = RecipeDefaults::default();
         let mut default = Settings::default();
         default.photographic.tone_method = PhotographicMethod::Universal;
@@ -140,7 +140,10 @@ mod tests {
         assert_eq!(baseline.exposure, 0.);
         assert_eq!(baseline.white_balance, "");
         assert_eq!(baseline.white_balance_bias.warmth, 0.);
-        assert_eq!(baseline.working_scale, current.working_scale);
+        assert_eq!(
+            baseline.parameters.working_scale,
+            current.parameters.working_scale
+        );
         before.active = Rendition::Defaults;
         let baseline = before
             .settings(&current, Some(&metadata), &defaults)
@@ -181,11 +184,11 @@ mod tests {
         ];
         currents[0].crop.bounds = [0.1, 0.2, 0.8, 0.9];
         currents[0].rotation.turns = 1;
-        currents[0].output_size = Some([1200, 800]);
+        currents[0].parameters.output_size = Some([1200, 800]);
         currents[0].exposure = 1.2;
         currents[1].crop.bounds = [0.2, 0.1, 0.9, 0.7];
         currents[1].rotation.turns = 3;
-        currents[1].output_size = Some([900, 600]);
+        currents[1].parameters.output_size = Some([900, 600]);
         currents[1].exposure = -0.5;
         let authored = currents.clone();
         for rendition in [Rendition::Camera, Rendition::Defaults] {

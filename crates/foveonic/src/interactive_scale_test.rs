@@ -21,7 +21,7 @@ fn session_scale_switch_diagnostic() {
             .unwrap();
         if look != "camera" {
             settings.dehaze.shadow = None;
-            settings.dehaze_estimate = true;
+            settings.parameters.dehaze_estimate = true;
         }
         if adaptive {
             settings.photographic.tone_method = PhotographicMethod::Universal;
@@ -45,7 +45,7 @@ fn session_scale_switch_diagnostic() {
         .into_iter()
         .enumerate()
         {
-            settings.working_scale = quality;
+            settings.parameters.working_scale = quality;
             settings.exposure = exposure;
             settings.exposure_auto = false;
             let mut profile = Profile::new(Mode::Wall);
@@ -75,7 +75,7 @@ fn session_scale_switch_diagnostic() {
             let executed: Vec<_> = profile.nodes.iter().filter(|node| node.executed).map(|node| serde_json::json!({"operation":node.operation,"outputs":node.outputs.iter().map(|o|o.name.as_str()).collect::<Vec<_>>(),"activity":node.activity,"host_ms":node.host_milliseconds})).collect();
             println!(
                 "{}",
-                serde_json::json!({"event":"session_scale","look":look,"adaptive":adaptive,"step":step,"requested":quality,"effective":artifact.settings.working_scale,"extent":image.description().extent,"view_extent":image.view().extent,"texture_extent":texture.description().extent,"completed_ms":completed_ms,"cache_bytes":session.cached_bytes(),"activity":activity,"executed":executed,"host":profile.host})
+                serde_json::json!({"event":"session_scale","look":look,"adaptive":adaptive,"step":step,"requested":quality,"effective":artifact.settings.parameters.working_scale,"extent":image.description().extent,"view_extent":image.view().extent,"texture_extent":texture.description().extent,"completed_ms":completed_ms,"cache_bytes":session.cached_bytes(),"activity":activity,"executed":executed,"host":profile.host})
             );
             let bytes = engine.readback_image(&image).unwrap();
             let fresh = engine

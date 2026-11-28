@@ -100,7 +100,7 @@ pub(super) fn expand_shared_edits(
     if names != ["final"] {
         return Ok(None);
     }
-    let Some(rect) = settings.preview_region else {
+    let Some(rect) = settings.parameters.preview_region else {
         return Ok(None);
     };
     let margin = super::super::linear_edits::support(settings);
@@ -124,7 +124,7 @@ pub(super) fn expand_shared_edits(
             .saturating_mul(alignment)
             .min(encode.output[1]),
     ];
-    settings.preview_region = Some(expanded);
+    settings.parameters.preview_region = Some(expanded);
     Ok(Some([
         rect[0] - expanded[0],
         rect[1] - expanded[1],

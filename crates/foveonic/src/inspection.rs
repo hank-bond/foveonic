@@ -326,7 +326,7 @@ mod tests {
             super::comparison_input(&s, ProcessingFamily::Merrill, "tonal-ranges.rgb", None),
             Some("dehaze.rgb")
         );
-        s.processing_sections.corrections = false;
+        s.parameters.processing_sections.corrections = false;
         assert!(!super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"dehaze.rgb"));
     }
     #[test]
@@ -501,7 +501,7 @@ mod tests {
             !super::output_names(&settings, ProcessingFamily::Merrill, None)
                 .contains(&"mono.column")
         );
-        settings.processing_sections.noise = false;
+        settings.parameters.processing_sections.noise = false;
         for name in [
             "row-guard.layers",
             "multiscale.layers",
@@ -853,7 +853,7 @@ mod multiscale_inspection_test {
             ),
             Some("row-guard.layers")
         );
-        settings.processing_sections.noise = false;
+        settings.parameters.processing_sections.noise = false;
         assert!(!output_names(&settings, ProcessingFamily::Merrill, None)
             .contains(&"multiscale.layers"));
         assert_eq!(
@@ -874,7 +874,7 @@ mod multiscale_inspection_test {
             super::output_names(&settings, ProcessingFamily::Merrill, None)
                 .contains(&"shadow-neutralize.rgb")
         );
-        settings.processing_sections.noise = false;
+        settings.parameters.processing_sections.noise = false;
         let names = super::output_names(&settings, ProcessingFamily::Merrill, None);
         assert!(!names.contains(&"shadow-neutralize.rgb"));
         assert!(!names.contains(&"despeckle.layers"));

@@ -25,10 +25,10 @@ pub(crate) fn same_render_settings(a: &Settings, b: &Settings) -> bool {
 
 fn authored_edits(settings: &Settings) -> Settings {
     let mut edits = settings.clone();
-    edits.working_scale = Scale::NATIVE;
-    edits.processing_quality = ProcessingQuality::Quality;
-    edits.preview_region = None;
-    edits.dehaze_estimate = false;
+    edits.parameters.working_scale = Scale::NATIVE;
+    edits.parameters.processing_quality = ProcessingQuality::Quality;
+    edits.parameters.preview_region = None;
+    edits.parameters.dehaze_estimate = false;
     edits.photographic.color_editor.advanced.clear_names();
     edits
 }
@@ -36,13 +36,15 @@ fn authored_edits(settings: &Settings) -> Settings {
 /// A detail tile's mapping remains valid across artistic edits, but not across
 /// changes to crop, rotation or output size.
 pub(crate) fn same_image_geometry(a: &Settings, b: &Settings) -> bool {
-    a.crop == b.crop && a.rotation == b.rotation && a.output_size == b.output_size
+    a.crop == b.crop
+        && a.rotation == b.rotation
+        && a.parameters.output_size == b.parameters.output_size
 }
 
 /// Crop and rotation can reframe existing pixels. Output size remains numerical.
 /// Source, processing grid and consumer context must be checked by the caller.
 pub(crate) fn same_pixel_settings(a: &Settings, b: &Settings) -> bool {
-    if a.processing_quality != b.processing_quality {
+    if a.parameters.processing_quality != b.parameters.processing_quality {
         return false;
     }
     let a = authored_edits(a);
@@ -89,7 +91,7 @@ pub(crate) fn can_share_pixel_work(a: &RenderRequest, b: &RenderRequest) -> bool
         && same_pixel_settings(&a.settings, &b.settings)
         && (presentation_changed(a, b)
             || (a.preview_scale == b.preview_scale
-                && a.settings.preview_region == b.settings.preview_region))
+                && a.settings.parameters.preview_region == b.settings.parameters.preview_region))
 }
 
 /// Coalescing an unchanged delivery also requires the same requested settings,
@@ -151,17 +153,17 @@ mod tests {
     fn transient_processing_requests_preserve_edits_but_not_identical_delivery() {
         let a = request();
         let mut b = a.clone();
-        b.settings.working_scale = Scale::new(8).unwrap();
+        b.settings.parameters.working_scale = Scale::new(8).unwrap();
         b.detail = true;
-        b.settings.preview_region = Some([100, 100, 400, 300]);
-        b.settings.dehaze_estimate = true;
+        b.settings.parameters.preview_region = Some([100, 100, 400, 300]);
+        b.settings.parameters.dehaze_estimate = true;
         assert!(same_authored_edits(&a.settings, &b.settings));
         assert!(same_pixel_settings(&a.settings, &b.settings));
         assert!(same_image_geometry(&a.settings, &b.settings));
         assert!(!can_share_pixel_work(&a, &b));
         assert!(!same_delivery_request(&a, &b));
         b.detail = false;
-        b.settings.preview_region = None;
+        b.settings.parameters.preview_region = None;
         assert!(can_share_pixel_work(&a, &b));
         assert!(!same_delivery_request(&a, &b));
     }
@@ -181,7 +183,7 @@ mod tests {
         assert!(same_pixel_settings(&a.settings, &b.settings));
         assert!(can_share_pixel_work(&a, &b));
         assert!(!same_delivery_request(&a, &b));
-        b.settings.output_size = Some([640, 480]);
+        b.settings.parameters.output_size = Some([640, 480]);
         assert!(!same_pixel_settings(&a.settings, &b.settings));
         assert!(!can_share_pixel_work(&a, &b));
     }

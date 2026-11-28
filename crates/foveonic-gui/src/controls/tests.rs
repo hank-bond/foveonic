@@ -417,7 +417,7 @@ fn merrill_noise_methods_remain_saved_when_noise_is_disabled_or_rendering_change
 fn editing_hides_export_controls_and_preserves_the_selected_tiff_space() {
     let ctx = egui::Context::default();
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.tiff_color_space = Some(foveonic::render::TiffColorSpace::ProPhotoRgb);
+    settings.parameters.tiff_color_space = Some(foveonic::render::TiffColorSpace::ProPhotoRgb);
     let before = settings.clone();
     let output = ctx.run(
         egui::RawInput {

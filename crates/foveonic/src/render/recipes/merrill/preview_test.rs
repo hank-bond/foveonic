@@ -241,7 +241,7 @@ fn native_regions_support_color_monochrome_and_camera_rotations() {
     settings.rendering = crate::render::Rendering::Monochrome;
     assert!(settings.regional_preview_available(&metadata));
     settings.rendering = crate::render::Rendering::Color;
-    settings.output_size = Some([1200, 800]);
+    settings.parameters.output_size = Some([1200, 800]);
     assert!(!settings.regional_preview_available(&metadata));
 }
 
@@ -265,7 +265,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
         .render(&source, &settings, &mut Profile::default())
         .unwrap();
     let full_bytes = engine.readback_image(&full).unwrap();
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     let mut profile = Profile::new(Mode::Wall);
     let fast = engine.render(&source, &settings, &mut profile).unwrap();
     let fast_bytes = engine.readback_image(&fast).unwrap();
@@ -327,8 +327,8 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
                 settings.saturation = 0.7;
                 settings.reconstruction.as_mut().unwrap().texture.fine = 0.9;
             }
-            2 => settings.working_scale = Scale::NATIVE,
-            3 => settings.working_scale = Scale::new(2).unwrap(),
+            2 => settings.parameters.working_scale = Scale::NATIVE,
+            3 => settings.parameters.working_scale = Scale::new(2).unwrap(),
             _ => {}
         }
         let mut artifacts = engine
@@ -399,7 +399,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
             settings.reconstruction = Some(Default::default());
             settings.rendering = rendering;
             settings.despeckle = false;
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             let recipe = crate::render::recipes::merrill::technical::build(
                 &engine,
                 crate::render::recipes::RecipeInput::Original(&source),
@@ -463,7 +463,7 @@ fn speckle_inputs_share_the_requested_working_grid() {
         ] {
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.rendering = rendering;
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             settings.merrill_speckles.method = method;
             let recipe = super::super::technical::build(
                 &engine,
@@ -507,7 +507,10 @@ fn speckle_inputs_share_the_requested_working_grid() {
                         prepared: reduced, ..
                     } => {
                         assert!(divisor > 1);
-                        assert_eq!(reduced.working_scale(), Some(settings.working_scale));
+                        assert_eq!(
+                            reduced.working_scale(),
+                            Some(settings.parameters.working_scale)
+                        );
                         assert_eq!(reduced.output_extent(), prepared.params.source[..2]);
                     }
                     Operation::Highlights(highlights) => {
@@ -620,7 +623,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
             let full_bytes = engine.readback_image(&full).unwrap();
             let full_pixels: &[f32] = bytemuck::cast_slice(&full_bytes);
             let mut session = NativePhoto::new(source.clone());
-            settings.working_scale = Scale::new(2).unwrap();
+            settings.parameters.working_scale = Scale::new(2).unwrap();
             let overview = engine
                 .render_native_photo(
                     &mut session,
@@ -631,14 +634,14 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                 )
                 .unwrap()
                 .unwrap();
-            settings.working_scale = Scale::NATIVE;
+            settings.parameters.working_scale = Scale::NATIVE;
             // A central region crosses both native tile seams. A corner exercises sensor support.
             let [w, h] = full.view().extent;
             for rect in [
                 [w / 2 - 150, h / 2 - 150, w / 2 + 150, h / 2 + 150],
                 [0, 0, 200, 220],
             ] {
-                settings.preview_region = Some(rect);
+                settings.parameters.preview_region = Some(rect);
                 let geometry = super::super::region::Prepared::new(
                     crate::nodes::sensor::calibration::encode(
                         &source.metadata,
@@ -681,7 +684,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                         );
                     }
                 }
-                settings.preview_region = None;
+                settings.parameters.preview_region = None;
                 let mut continuation = Profile::new(Mode::Wall);
                 let artifacts = engine
                     .render_native_photo(
@@ -825,7 +828,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             );
         }
         if !noise && detail {
-            settings.preview_region = Some([1000, 900, 1300, 1200]);
+            settings.parameters.preview_region = Some([1000, 900, 1300, 1200]);
             let region = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
@@ -835,7 +838,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
                     crate::color_space::ColorSpace::from_metadata(&source.metadata).unwrap(),
                 )
                 .unwrap(),
-                settings.preview_region.unwrap(),
+                settings.parameters.preview_region.unwrap(),
             )
             .unwrap();
             let bytes = engine.readback_image(&region).unwrap();
@@ -856,10 +859,10 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
                     );
                 }
             }
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
         }
     }
-    settings.preview_region = None;
+    settings.parameters.preview_region = None;
     settings.exposure = 0.7;
     settings.saturation = 1.2;
     settings.tone.contrast = 0.3;
@@ -954,7 +957,7 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
             for divisor in [1, 2, 4, 8, 16, 64] {
                 let mut settings = Settings::new("Sunlight", "Standard");
                 settings.rendering = rendering;
-                settings.working_scale = Scale::new(divisor).unwrap();
+                settings.parameters.working_scale = Scale::new(divisor).unwrap();
                 settings.highlight_mode = HighlightMode::ColorField;
                 settings.color_field.approach = approach;
                 let result = crate::render::recipes::merrill::technical::build(
@@ -991,7 +994,10 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
                     match &recipe.graph.nodes[output.producer].operation {
                         Operation::ReduceLayers { prepared, .. } => {
                             assert!(divisor > 1);
-                            assert_eq!(prepared.working_scale(), Some(settings.working_scale));
+                            assert_eq!(
+                                prepared.working_scale(),
+                                Some(settings.parameters.working_scale)
+                            );
                             assert_eq!(prepared.output_extent(), p.params.size[..2]);
                             assert!(matches!(prepared.signal(), pool::Signal::Rgb));
                         }

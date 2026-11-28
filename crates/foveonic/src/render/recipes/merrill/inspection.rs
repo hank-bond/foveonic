@@ -35,7 +35,7 @@ pub(super) fn outputs(settings: &Settings) -> Vec<&'static str> {
         if settings.reference_banding_selected() {
             names.push("mono.column");
         }
-        if settings.processing_sections.noise && settings.monochrome.noise > 0 {
+        if settings.parameters.processing_sections.noise && settings.monochrome.noise > 0 {
             names.push("mono.filtered");
         }
         if settings.despeckle {
@@ -117,7 +117,8 @@ pub(super) fn comparison(settings: &Settings, output: &str) -> Option<&'static s
         } else {
             "mono.mix"
         };
-        let filtered = settings.processing_sections.noise && settings.monochrome.noise > 0;
+        let filtered =
+            settings.parameters.processing_sections.noise && settings.monochrome.noise > 0;
         let clean = if filtered { "mono.filtered" } else { column };
         return match output {
             "column.layers" if settings.directional_banding_selected() => Some(input),

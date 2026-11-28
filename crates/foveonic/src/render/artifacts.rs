@@ -55,7 +55,7 @@ impl Engine {
         }
         execution.check()?;
         let mut roots = targets.clone();
-        let estimate = if settings.dehaze_estimate && settings.dehaze_auto() {
+        let estimate = if settings.parameters.dehaze_estimate && settings.dehaze_auto() {
             graph
                 .outputs
                 .iter()
@@ -72,7 +72,7 @@ impl Engine {
             let demands: Vec<_> = roots
                 .iter()
                 .map(|&id| {
-                    let demand = if id == final_id && settings.preview_region.is_some() {
+                    let demand = if id == final_id && settings.parameters.preview_region.is_some() {
                         graph.outputs[id]
                             .view
                             .map_or(crate::graph::Demand::Whole, |view| {
@@ -129,7 +129,7 @@ impl Engine {
             .map(|(value, id)| {
                 let output = &graph.outputs[id];
                 let mut actual = settings.clone();
-                actual.working_scale = value.working_scale;
+                actual.parameters.working_scale = value.working_scale;
                 let settings = &actual;
                 let content = if let Some(description) = value.description {
                     Content::Image(Box::new(RenderedImage {

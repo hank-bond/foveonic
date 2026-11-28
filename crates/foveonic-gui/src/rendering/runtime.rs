@@ -159,7 +159,7 @@ impl Handle {
                     .iter()
                     .map(|planned| {
                         serde_json::json!({"source":planned.request.path,
-                        "region":planned.request.settings.preview_region,
+                        "region":planned.request.settings.parameters.preview_region,
                         "scale":planned.request.preview_scale.divisor(),
                         "detail":planned.request.detail,
                         "speculative":planned.speculative,"state":format!("{:?}",planned.state)})
@@ -191,7 +191,7 @@ impl Handle {
                     && planned.request.detail
                     && planned.request.path == path
             })
-            .and_then(|planned| planned.request.settings.preview_region)
+            .and_then(|planned| planned.request.settings.parameters.preview_region)
     }
     pub fn scopes(&self, request: ScopeRequest) {
         self.send(Command::Scopes(Box::new(request)), true);

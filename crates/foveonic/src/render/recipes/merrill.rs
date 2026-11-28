@@ -98,7 +98,7 @@ impl FamilyRecipe for Merrill {
     }
 
     fn regional_available(&self, settings: &Settings, metadata: &Metadata) -> bool {
-        settings.output_size.is_none() && region::available(metadata)
+        settings.parameters.output_size.is_none() && region::available(metadata)
     }
 }
 
@@ -118,5 +118,5 @@ fn applied_sharpen_amount(settings: &Settings, metadata: &Metadata) -> Result<f3
     };
     Ok(settings.effective_sharpen_amount(metadata)?
         * resolution
-        * settings.working_scale.factor().sqrt())
+        * settings.parameters.working_scale.factor().sqrt())
 }

@@ -123,7 +123,7 @@ impl CollectionJourney {
                         "unexpected frame for a photo the viewport does not draw: {} request {:?} scale {}",
                         path.display(),
                         frame.request.id,
-                        frame.artifact.settings.working_scale.divisor()
+                        frame.artifact.settings.parameters.working_scale.divisor()
                     ));
                 }
                 let progress = app

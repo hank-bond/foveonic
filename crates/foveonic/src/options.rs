@@ -139,23 +139,23 @@ pub(crate) fn parse_settings(
             }
             "--adaptive-black-limit" => {
                 let amount = value.parse()?;
-                settings.adaptive_tone_tuning.natural.blacks = amount;
-                settings.adaptive_tone_tuning.strong.blacks = amount;
+                settings.parameters.adaptive_tone_tuning.natural.blacks = amount;
+                settings.parameters.adaptive_tone_tuning.strong.blacks = amount;
             }
             "--adaptive-shadow-limit" => {
                 let amount = value.parse()?;
-                settings.adaptive_tone_tuning.natural.shadows = amount;
-                settings.adaptive_tone_tuning.strong.shadows = amount;
+                settings.parameters.adaptive_tone_tuning.natural.shadows = amount;
+                settings.parameters.adaptive_tone_tuning.strong.shadows = amount;
             }
             "--adaptive-highlight-limit" => {
                 let amount = value.parse()?;
-                settings.adaptive_tone_tuning.natural.highlights = amount;
-                settings.adaptive_tone_tuning.strong.highlights = amount;
+                settings.parameters.adaptive_tone_tuning.natural.highlights = amount;
+                settings.parameters.adaptive_tone_tuning.strong.highlights = amount;
             }
             "--adaptive-white-limit" => {
                 let amount = value.parse()?;
-                settings.adaptive_tone_tuning.natural.whites = amount;
-                settings.adaptive_tone_tuning.strong.whites = amount;
+                settings.parameters.adaptive_tone_tuning.natural.whites = amount;
+                settings.parameters.adaptive_tone_tuning.strong.whites = amount;
             }
             "--saturation-highlights" => {
                 settings.photographic.perceptual.bands[2].saturation = value.parse()?
@@ -289,7 +289,7 @@ pub(crate) fn parse_settings(
                 }
             }
             "--tiff-color-space" => {
-                settings.tiff_color_space = match value.as_str() {
+                settings.parameters.tiff_color_space = match value.as_str() {
                     "camera" => None,
                     "srgb" => Some(TiffColorSpace::Srgb),
                     "adobe-rgb" => Some(TiffColorSpace::AdobeRgb),
@@ -303,7 +303,7 @@ pub(crate) fn parse_settings(
                 }
             }
             "--processing-quality" => {
-                settings.processing_quality = match value.as_str() {
+                settings.parameters.processing_quality = match value.as_str() {
                     "quality" => foveonic::render::ProcessingQuality::Quality,
                     "speed" => foveonic::render::ProcessingQuality::Speed,
                     _ => return Err("processing quality must be quality or speed".into()),
@@ -311,7 +311,7 @@ pub(crate) fn parse_settings(
             }
             "--size" => {
                 let (width, height) = value.split_once('x').ok_or("size requires WIDTHxHEIGHT")?;
-                settings.output_size = Some([width.parse()?, height.parse()?]);
+                settings.parameters.output_size = Some([width.parse()?, height.parse()?]);
             }
             _ => return Err(format!("unknown option {flag}").into()),
         }

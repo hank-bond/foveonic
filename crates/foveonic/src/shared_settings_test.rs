@@ -172,7 +172,10 @@ fn library_replaces_named_scopes_and_shares_universal_tools_only() {
     let mut library = Library::default();
     let mut source = Settings {
         exposure: 1.,
-        working_scale: Scale::new(2).unwrap(),
+        parameters: crate::render::RenderParameters {
+            working_scale: Scale::new(2).unwrap(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     library
@@ -202,7 +205,10 @@ fn library_replaces_named_scopes_and_shares_universal_tools_only() {
             .count(),
         1
     );
-    assert_eq!(library.presets[0].settings.working_scale, Scale::NATIVE);
+    assert_eq!(
+        library.presets[0].settings.parameters.working_scale,
+        Scale::NATIVE
+    );
     library
         .save(ProcessingFamily::Merrill, EditScope::All, "All", &source)
         .unwrap();

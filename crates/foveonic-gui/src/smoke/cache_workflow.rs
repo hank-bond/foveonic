@@ -181,16 +181,18 @@ impl Driver {
             "source":frame.request.path,"elapsed_ms":now,"action_elapsed_ms":action_ms,
             "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
             "presentation_revision":frame.request.id,"rendition":format!("{:?}",frame.request.rendition),
-            "effective_scale":frame.artifact.settings.working_scale.divisor(),
-            "requested_region":frame.request.settings.preview_region,"actual_region":frame.artifact.settings.preview_region,
+            "effective_scale":frame.artifact.settings.parameters.working_scale.divisor(),
+            "requested_region":frame.request.settings.parameters.preview_region,"actual_region":frame.artifact.settings.parameters.preview_region,
             "available_region":frame.detail_region(),
             "exposure":frame.artifact.settings.exposure,"current":current,
             "visible_region":visible,"reuse":null,
             "referenced_resources":referenced_resources(frame)});
         self.rows.push(row.clone());
-        if let (Step::Drag(Drag::Holding(last_move)), 0, Some(region)) =
-            (self.step, index, frame.artifact.settings.preview_region)
-        {
+        if let (Step::Drag(Drag::Holding(last_move)), 0, Some(region)) = (
+            self.step,
+            index,
+            frame.artifact.settings.parameters.preview_region,
+        ) {
             // A patch that lands after the view settled must cover where it settled.
             let since = last_move.elapsed();
             let mut milestone = row.clone();
@@ -220,14 +222,14 @@ impl Driver {
         }
         if index < self.native_photo_count
             && !self.regional[index]
-            && frame.artifact.settings.preview_region.is_some()
+            && frame.artifact.settings.parameters.preview_region.is_some()
         {
             let mut milestone = row.clone();
             milestone["event"] = "regional-accepted".into();
             self.rows.push(milestone);
             self.regional[index] = true;
         }
-        if frame.artifact.settings.preview_region.is_none() {
+        if frame.artifact.settings.parameters.preview_region.is_none() {
             let mut milestone = row;
             milestone["event"] = "whole-current-accepted".into();
             self.rows.push(milestone);
@@ -254,7 +256,7 @@ impl Driver {
                 .map_or(u32::MAX, |scales| scales[index])
         };
         covers_demand(
-            frame.artifact.settings.working_scale.divisor(),
+            frame.artifact.settings.parameters.working_scale.divisor(),
             maximum,
             native,
             frame.detail_region(),
@@ -280,9 +282,9 @@ impl Driver {
             "action_elapsed_ms":self.action_started.elapsed().as_secs_f64()*1000.,
             "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
             "presentation_revision":frame.request.id,"rendition":format!("{:?}",frame.request.rendition),
-            "effective_scale":frame.artifact.settings.working_scale.divisor(),
-            "requested_region":frame.request.settings.preview_region,
-            "actual_region":frame.artifact.settings.preview_region,
+            "effective_scale":frame.artifact.settings.parameters.working_scale.divisor(),
+            "requested_region":frame.request.settings.parameters.preview_region,
+            "actual_region":frame.artifact.settings.parameters.preview_region,
             "available_region":frame.detail_region(),"visible_region":visible,
             "exposure":frame.artifact.settings.exposure,
             "referenced_resources":referenced_resources(frame),
@@ -336,7 +338,7 @@ impl Driver {
             }
             if index < self.native_photo_count
                 && !self.regional[index]
-                && frame.artifact.settings.preview_region.is_some()
+                && frame.artifact.settings.parameters.preview_region.is_some()
             {
                 self.observation("regional-observed", index, frame, Self::visible(app, path));
                 self.regional[index] = true;
@@ -441,7 +443,7 @@ impl Driver {
                     demanded_scales[index] = scale.divisor();
                     if !crate::rendering::quality::accepts_scale(
                         scale,
-                        frame.artifact.settings.working_scale,
+                        frame.artifact.settings.parameters.working_scale,
                     ) {
                         return Err(format!(
                             "Smart Fit used an insufficient scale for {}",
@@ -556,11 +558,12 @@ impl Driver {
                         let Some(frame) = self.current(app, path, 0) else {
                             return Ok(false);
                         };
-                        let covered_by = if frame.artifact.settings.preview_region.is_some() {
-                            "patch"
-                        } else {
-                            "full-size"
-                        };
+                        let covered_by =
+                            if frame.artifact.settings.parameters.preview_region.is_some() {
+                                "patch"
+                            } else {
+                                "full-size"
+                            };
                         let visible = Self::visible(app, path);
                         self.rows.push(
                             serde_json::json!({"event":"drag-patch-current","action":"drag",
@@ -622,7 +625,8 @@ impl Driver {
                     if frame.artifact.settings.exposure != self.model.exposures()[index]
                         || !app.reusable_photograph(path, frame, settings)
                         || frame.processing_quality() != quality
-                        || frame.artifact.settings.working_scale.divisor() > scale.divisor()
+                        || frame.artifact.settings.parameters.working_scale.divisor()
+                            > scale.divisor()
                     {
                         return Ok(false);
                     }

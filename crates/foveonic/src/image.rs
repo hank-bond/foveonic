@@ -235,13 +235,15 @@ impl RenderedImage {
                 ..self.view
             }
         } else if self.description.space.uses_full_sensor_view()
-            || self.settings.preview_region.is_some()
+            || self.settings.parameters.preview_region.is_some()
         {
             self.view
         } else {
-            self.settings
-                .rotation
-                .view(self.view, self.settings.crop, self.settings.output_size)
+            self.settings.rotation.view(
+                self.view,
+                self.settings.crop,
+                self.settings.parameters.output_size,
+            )
         }
     }
     /// The prepared camera view before the authored crop.
@@ -257,7 +259,9 @@ impl RenderedImage {
     ) -> crate::source::Result<Self> {
         crop.validate()?;
         rotation.validate()?;
-        if self.settings.preview_region.is_some() || self.settings.output_size.is_some() {
+        if self.settings.parameters.preview_region.is_some()
+            || self.settings.parameters.output_size.is_some()
+        {
             return Err("composition requires an unresized whole-frame image".into());
         }
         let mut image = self.clone();
@@ -269,7 +273,7 @@ impl RenderedImage {
     pub fn without_composition(&self) -> Self {
         let mut image = self.without_crop();
         image.settings.rotation = Default::default();
-        image.settings.output_size = None;
+        image.settings.parameters.output_size = None;
         image
     }
     /// Expand crop editing to the complete rotated photograph.
@@ -328,7 +332,7 @@ impl RenderedImage {
                     _ => [add(x, l), add(y, t)],
                 }
             } else if self.description.space.uses_full_sensor_view()
-                || self.settings.preview_region.is_some()
+                || self.settings.parameters.preview_region.is_some()
             {
                 [[0.; 4]; 2]
             } else {
@@ -416,10 +420,10 @@ mod composition_tests {
         let activity = engine.gpu_activity().since(before);
         assert_eq!(activity.dispatches, 0);
         assert_eq!(activity.allocations, 0);
-        image.settings.output_size = Some([1, 1]);
+        image.settings.parameters.output_size = Some([1, 1]);
         assert!(image.with_composition(crop, Default::default()).is_err());
-        image.settings.output_size = None;
-        image.settings.preview_region = Some([0, 0, 1, 1]);
+        image.settings.parameters.output_size = None;
+        image.settings.parameters.preview_region = Some([0, 0, 1, 1]);
         assert!(image.with_composition(crop, Default::default()).is_err());
     }
 }

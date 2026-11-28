@@ -25,7 +25,7 @@ fn classic_original_inspection_session_and_tiff() {
     let source = Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
-    settings.tiff_color_space = Some(TiffColorSpace::Srgb);
+    settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     // The recovered neutral request adds one unit of signed root-space detail.
     settings.sharpen_amount = Some(1.);
     let engine = Engine::test_executor();
@@ -351,7 +351,7 @@ fn classic_monochrome_original_matches_reference_and_ignores_color_wb() {
     settings.rendering = Rendering::Monochrome;
     settings.reconstruction = Some(Default::default());
     settings.sharpen_amount = Some(1.);
-    settings.tiff_color_space = Some(TiffColorSpace::Srgb);
+    settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     let high_iso = source.metadata.scalar("CaptureISO").unwrap() >= 400.;
     let codes_name = if high_iso {
         "reconstruction.codes"

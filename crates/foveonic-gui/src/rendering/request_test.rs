@@ -55,7 +55,7 @@ fn preview_scale_and_processing_policy_resolve_independently() {
             request.processing_quality = policy;
             let mut settings = request.settings.clone();
             request.apply_preview(&mut settings, &metadata()).unwrap();
-            assert_eq!(settings.working_scale, request.preview_scale);
+            assert_eq!(settings.parameters.working_scale, request.preview_scale);
             assert!(super::super::matching::same_authored_edits(
                 &settings,
                 &request.settings
@@ -71,18 +71,18 @@ fn native_detail_and_whole_continuation_preserve_selected_policy() {
         let mut first = request();
         first.processing_quality = policy;
         first.detail = true;
-        first.settings.preview_region = Some([100, 100, 400, 300]);
+        first.settings.parameters.preview_region = Some([100, 100, 400, 300]);
         let mut settings = first.settings.clone();
         first.apply_preview(&mut settings, &metadata()).unwrap();
-        assert_eq!(settings.working_scale, Scale::NATIVE);
-        assert_eq!(settings.output_size, None);
+        assert_eq!(settings.parameters.working_scale, Scale::NATIVE);
+        assert_eq!(settings.parameters.output_size, None);
         assert!(!first.uses_reduced_photo());
         let mut whole = first.clone();
         whole.detail = false;
         whole.preview_scale = Scale::NATIVE;
-        whole.settings.preview_region = None;
+        whole.settings.parameters.preview_region = None;
         whole.apply_preview(&mut settings, &metadata()).unwrap();
-        assert_eq!(settings.working_scale, Scale::NATIVE);
+        assert_eq!(settings.parameters.working_scale, Scale::NATIVE);
     }
 }
 
@@ -97,8 +97,8 @@ fn inspection_and_comparison_use_native_quality() {
         }
         let mut settings = request.settings.clone();
         request.apply_preview(&mut settings, &metadata()).unwrap();
-        assert_eq!(settings.working_scale, Scale::NATIVE);
-        assert_eq!(settings.preview_region, None);
+        assert_eq!(settings.parameters.working_scale, Scale::NATIVE);
+        assert_eq!(settings.parameters.preview_region, None);
         assert!(!request.uses_reduced_photo());
         assert_eq!(
             crate::rendering::quality::for_view(
@@ -166,7 +166,7 @@ fn consumer_purpose_preserves_export_before_inspection_and_detail_precedence() {
     let mut r = request();
     assert_eq!(r.purpose(), Purpose::Current);
     r.detail = true;
-    r.settings.preview_region = Some([100, 100, 400, 300]);
+    r.settings.parameters.preview_region = Some([100, 100, 400, 300]);
     assert_eq!(
         r.purpose(),
         Purpose::Current,
@@ -186,7 +186,7 @@ fn consumer_purpose_preserves_export_before_inspection_and_detail_precedence() {
 #[test]
 fn output_resize_and_photographic_options_preserve_resolved_preview_grid() {
     let mut request = request();
-    request.settings.output_size = Some([640, 480]);
+    request.settings.parameters.output_size = Some([640, 480]);
     request.settings.rendering = foveonic::render::Rendering::Monochrome;
     request.settings.dehaze.amount = 35.;
     request.settings.photographic.tone_method = foveonic::render::PhotographicMethod::Universal;
@@ -199,6 +199,6 @@ fn output_resize_and_photographic_options_preserve_resolved_preview_grid() {
     request.detail = true;
     let mut settings = request.settings.clone();
     request.apply_preview(&mut settings, &metadata()).unwrap();
-    assert_eq!(settings.output_size, None);
-    assert_eq!(settings.working_scale, Scale::NATIVE);
+    assert_eq!(settings.parameters.output_size, None);
+    assert_eq!(settings.parameters.working_scale, Scale::NATIVE);
 }

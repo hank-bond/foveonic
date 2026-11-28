@@ -205,7 +205,7 @@ pub(super) fn build(
     let defect_map = engine
         .noise_calibration
         .as_ref()
-        .filter(|_| settings.processing_sections.noise && settings.despeckle)
+        .filter(|_| settings.parameters.processing_sections.noise && settings.despeckle)
         .and_then(|profile| profile.matching_defects(metadata))
         .filter(|map| !map.points.is_empty());
     let working = if let Some(map) = defect_map {
@@ -330,7 +330,8 @@ pub(super) fn build(
                 crate::nodes::sensor::highlight::deferred(metadata, settings.highlight_threshold_ev)
             })?,
         };
-        let donor_limit = (settings.processing_quality == crate::render::ProcessingQuality::Speed)
+        let donor_limit = (settings.parameters.processing_quality
+            == crate::render::ProcessingQuality::Speed)
             .then_some(SPEED_HIGHLIGHT_DONORS);
         Some(Highlights::Standard(
             prepared.on_grid(grid).with_donor_limit(donor_limit),
@@ -417,11 +418,11 @@ mod tests {
             Scale::new(4).unwrap(),
             Scale::new(8).unwrap(),
         ] {
-            settings.working_scale = quality;
+            settings.parameters.working_scale = quality;
             let policy = Policy::new(&settings, false);
             assert!(policy.reference_rows);
         }
-        settings.processing_sections.noise = false;
+        settings.parameters.processing_sections.noise = false;
         assert!(!Policy::new(&settings, false).reference_rows);
     }
 }

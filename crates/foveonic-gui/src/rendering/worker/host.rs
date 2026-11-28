@@ -516,8 +516,8 @@ impl WorkerHost {
         reporter.loaded(foveonic::source::LoadStage::Decoded);
         let mut settings = resolve_settings(request, &metadata, None)?;
         if let Some(quality) = composition_quality {
-            settings.working_scale = quality;
-            settings.preview_region = None;
+            settings.parameters.working_scale = quality;
+            settings.parameters.preview_region = None;
         }
         if let Some(loaded) = reduced_loaded {
             let slot = self.slot.clone();
@@ -737,9 +737,9 @@ impl WorkerHost {
             || request.settings.clone(),
             |started| started.settings.clone(),
         );
-        settings.working_scale = Scale::NATIVE;
-        settings.preview_region = None;
-        settings.dehaze_estimate = false;
+        settings.parameters.working_scale = Scale::NATIVE;
+        settings.parameters.preview_region = None;
+        settings.parameters.dehaze_estimate = false;
         let prepare_defaults = matches!(
             task.stamp.target.purpose,
             crate::rendering::request::Purpose::Current

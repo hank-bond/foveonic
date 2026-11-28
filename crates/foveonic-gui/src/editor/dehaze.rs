@@ -53,10 +53,10 @@ pub fn source(ctx: &egui::Context, path: Option<&Path>) {
 pub(crate) fn estimate_settings(settings: &Settings) -> Settings {
     let mut basis = settings.clone();
     basis.dehaze = Default::default();
-    basis.dehaze_estimate = false;
-    basis.working_scale = foveonic::render::Scale::NATIVE;
-    basis.preview_region = None;
-    basis.color_range_preview = None;
+    basis.parameters.dehaze_estimate = false;
+    basis.parameters.working_scale = foveonic::render::Scale::NATIVE;
+    basis.parameters.preview_region = None;
+    basis.parameters.color_range_preview = None;
     basis
 }
 pub fn set_estimate(ctx: &egui::Context, settings: &Settings, color: Option<[f32; 3]>) {
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(auto_color(&ctx, &settings), Some(rgb));
         settings.dehaze.shadow = Some([0.5; 3]);
         settings.dehaze.amount = 45.;
-        settings.working_scale = foveonic::render::Scale::new(2).unwrap();
+        settings.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
         assert_eq!(auto_color(&ctx, &settings), Some(rgb));
         settings.white_balance = "Shade".into();
         assert_eq!(auto_color(&ctx, &settings), None);

@@ -166,7 +166,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
                 if composed {
                     detail.crop.bounds = [0.1, 0.2, 0.9, 0.8];
                     detail.rotation.degrees = 17.;
-                    detail.output_size = Some([700, 1050]);
+                    detail.parameters.output_size = Some([700, 1050]);
                 }
                 let baseline = if composed {
                     engine
@@ -175,14 +175,14 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
                 } else {
                     image.clone()
                 };
-                detail.preview_region = Some([32, 32, 160, 160]);
+                detail.parameters.preview_region = Some([32, 32, 160, 160]);
                 assert!(!detail.regional_preview_available(&source.metadata));
                 let whole = engine
                     .render(&source, &detail, &mut Profile::default())
                     .unwrap();
                 assert_eq!(whole.view(), baseline.view());
                 assert_eq!(whole.params().mapping, baseline.params().mapping);
-                assert_eq!(whole.settings().preview_region, None);
+                assert_eq!(whole.settings().parameters.preview_region, None);
                 assert_eq!(
                     engine.readback_image(&whole).unwrap(),
                     engine.readback_image(&baseline).unwrap()
@@ -191,15 +191,15 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         }
         for divisor in preview_divisors(&[2, 4, 8, 16, 64, 1 << 31]) {
             let mut reduced = settings.clone();
-            reduced.working_scale = Scale::new(divisor).unwrap();
-            reduced.preview_region = None;
+            reduced.parameters.working_scale = Scale::new(divisor).unwrap();
+            reduced.parameters.preview_region = None;
             let result = engine
                 .render(&source, &reduced, &mut Profile::default())
                 .unwrap();
             let native = crate::render::native_extent(&source.metadata).unwrap();
             assert_eq!(
                 result.description().extent,
-                reduced.working_scale.extent(native)
+                reduced.parameters.working_scale.extent(native)
             );
             let bytes = engine.readback_image(&result).unwrap();
             let pixels: &[f32] = bytemuck::cast_slice(&bytes);
@@ -243,7 +243,7 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
     settings.color_mode = cap.default_color_mode(&source.metadata).unwrap();
     let mut expected = None;
     for quality in [Scale::NATIVE, Scale::new(2).unwrap()] {
-        settings.working_scale = quality;
+        settings.parameters.working_scale = quality;
         let mut profile = Profile::default();
         let mut execution = Execution::default();
         let mut recipe = Quattro
@@ -346,7 +346,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             "Checking HIGH {:?} color histories and retained edits",
             quality
         );
-        settings.working_scale = quality;
+        settings.parameters.working_scale = quality;
         let recipe = Quattro
             .build(
                 &engine,
@@ -459,7 +459,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
-        assert_eq!(image.settings().working_scale, quality);
+        assert_eq!(image.settings().parameters.working_scale, quality);
         assert_eq!(image.source_metadata().width, source.metadata.width);
         assert_eq!(image.source_metadata().height, source.metadata.height);
         let expected = quality.extent(crate::render::native_extent(&source.metadata).unwrap());
@@ -543,7 +543,7 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
     let engine = Engine::test_executor();
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         let mut settings = Settings::new("Auto", "Standard");
-        settings.working_scale = quality;
+        settings.parameters.working_scale = quality;
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -553,7 +553,7 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
         let composed = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
-        assert_eq!(composed.settings().working_scale, quality);
+        assert_eq!(composed.settings().parameters.working_scale, quality);
         assert_eq!(composed.source_metadata().width, source.metadata.width);
         assert_eq!(composed.source_metadata().height, source.metadata.height);
         assert_eq!(composed.uncropped_view(), image.uncropped_view());
@@ -572,7 +572,7 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
             .unwrap()
             .pop()
             .unwrap();
-        assert_eq!(artifact.settings.working_scale, Scale::NATIVE);
+        assert_eq!(artifact.settings.parameters.working_scale, Scale::NATIVE);
         let Content::Image(native) = artifact.content else {
             panic!("native inspection image")
         };
@@ -593,7 +593,7 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         for (noise_edit, combined_edit) in [(false, false), (true, false), (true, true)] {
             let mut settings = Settings::new("Auto", "Standard");
-            settings.working_scale = quality;
+            settings.parameters.working_scale = quality;
             settings.reconstruction = Some(controls::default_noise_controls());
             // Equal-resolution Draft retains more reduced color samples than
             // the doubled route. Several working histories can exceed one

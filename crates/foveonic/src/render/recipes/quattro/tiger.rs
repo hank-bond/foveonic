@@ -227,7 +227,7 @@ mod tests {
             cell[2..].fill(flat_code);
         }
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         let blue_for_reduction = |source: &Source| {
             let built = super::super::Quattro
                 .build(

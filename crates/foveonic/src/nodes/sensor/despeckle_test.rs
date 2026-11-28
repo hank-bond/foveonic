@@ -997,7 +997,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
                 .unwrap();
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
             settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             settings.merrill_speckles.method = method;
             let artifacts = engine
                 .render_artifacts(
@@ -1021,7 +1021,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
                 images[1].description().extent
             );
             let [width, _] = images[0].description().extent;
-            let expected_crop = settings.working_scale.bounds(native.crop);
+            let expected_crop = settings.parameters.working_scale.bounds(native.crop);
             let actual_crop = images[0].view().crop;
             let origin = [
                 actual_crop[0] - expected_crop[0],
@@ -1126,7 +1126,7 @@ fn reduced_flower_repair_preserves_yellow_detail() {
     ] {
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
-        settings.working_scale = Scale::new(8).unwrap();
+        settings.parameters.working_scale = Scale::new(8).unwrap();
         settings.merrill_speckles.method = method;
         let artifact = engine
             .render_artifacts(&source, &settings, &["final"], &mut Profile::default())

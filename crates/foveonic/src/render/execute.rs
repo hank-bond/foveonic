@@ -733,7 +733,7 @@ impl Traversal {
                 }
                 Operation::Source | Operation::SourcePhaseCells => super::Scale::NATIVE,
                 Operation::RenderedInput { .. } => match &context {
-                    Input::Rendered(image) => image.settings.working_scale,
+                    Input::Rendered(image) => image.settings.parameters.working_scale,
                     _ => super::Scale::NATIVE,
                 },
                 Operation::ReduceLayers { prepared, .. } => {

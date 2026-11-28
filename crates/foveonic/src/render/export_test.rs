@@ -215,10 +215,10 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
                 .extent,
             [r - l, b - t]
         );
-        image.settings.output_size = Some([12, 8]);
+        image.settings.parameters.output_size = Some([12, 8]);
         assert_eq!(read(&image, &format!("resized-{rotation}.tiff")).0, (12, 8));
         assert_eq!(image.without_crop().settings.crop, Default::default());
-        image.settings.output_size = None;
+        image.settings.parameters.output_size = None;
         assert_eq!(
             engine.readback_image(&image).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&pixels)
@@ -307,7 +307,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
         .into_iter()
         .enumerate()
         {
-            image.settings.tiff_color_space = destination;
+            image.settings.parameters.tiff_color_space = destination;
             let resolved = destination.unwrap_or(TiffColorSpace::Srgb);
             let path = directory.0.join(format!("{source:?}-{index}.tiff"));
             engine
@@ -367,7 +367,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
         image.view.crop = [0, 0, 6, 1];
         image.view.extent = [6, 1];
         for destination in TiffColorSpace::ALL {
-            image.settings.tiff_color_space = Some(destination);
+            image.settings.parameters.tiff_color_space = Some(destination);
             let path = directory
                 .0
                 .join(format!("mono-{source:?}-{destination:?}.tiff"));
@@ -504,7 +504,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
     };
     for route in 0..3 {
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.output_size = Some([64, 96]);
+        settings.parameters.output_size = Some([64, 96]);
         settings.sharpen_amount = None;
         if route == 1 {
             settings.reconstruction = Some(Default::default());
@@ -531,15 +531,15 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
                 "Auto/manual differ route {route} preset {choice}"
             );
             drop(matched);
-            settings.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
+            settings.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
             let export_choice = render(&mut session, &settings);
             assert!(
                 engine.readback_image(&export_choice).unwrap() == before,
                 "TIFF setting changed working pixels"
             );
             assert_eq!(
-                export_choice.settings().tiff_color_space,
-                settings.tiff_color_space
+                export_choice.settings().parameters.tiff_color_space,
+                settings.parameters.tiff_color_space
             );
             drop(export_choice);
             let fresh = engine
@@ -567,7 +567,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
                 .effective_sharpen_amount(&session.source.metadata)
                 .unwrap(),
         );
-        manual.tiff_color_space = Some(TiffColorSpace::Srgb);
+        manual.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
         let matched = engine
             .render_dng_base(&session.source, &manual, &mut Profile::default())
             .unwrap();
@@ -598,7 +598,7 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
         .enumerate()
     {
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
+        settings.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
         let image = RenderedImage {
             buffer: engine
                 .gpu
@@ -748,7 +748,7 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                     rotation: camera_rotation,
                     extent: [r - l, b - t],
                 };
-                detail.settings.preview_region = Some(rect);
+                detail.settings.parameters.preview_region = Some(rect);
                 detail.regional = Some(region);
                 let read = |image: &RenderedImage| {
                     let extent = image.view().extent;

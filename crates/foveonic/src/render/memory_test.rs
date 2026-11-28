@@ -81,7 +81,7 @@ fn shared_reservations_and_processing_owners_are_counted_once() {
     let source = Arc::new(Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap());
     let engine = Engine::test_executor();
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
-    settings.working_scale = super::super::Scale::new(8).unwrap();
+    settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
     let mut native = NativePhoto::new(source.clone());
     let Content::Image(image) = engine
         .render_native_photo(
@@ -181,7 +181,7 @@ fn target_evicts_the_least_recent_photo_first() {
     let engine = Engine::test_executor();
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
-    settings.working_scale = super::super::Scale::new(8).unwrap();
+    settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
     let mut reduced = WorkingSet::new();
     for id in [1, 2] {
         let super::super::ReducedPreparation::Prepared(session) = engine

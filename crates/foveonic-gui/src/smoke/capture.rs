@@ -102,7 +102,7 @@ impl Smoke {
                     fields.u64("presentation_revision", frame.request.id.0);
                     fields.u64(
                         "scale_divisor",
-                        frame.artifact.settings.working_scale.divisor() as u64,
+                        frame.artifact.settings.parameters.working_scale.divisor() as u64,
                     );
                     fields.str("artifact", &frame.request.output);
                     if let Some(identity) = frame.diagnostic_identity(false) {

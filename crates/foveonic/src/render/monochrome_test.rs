@@ -18,7 +18,7 @@ fn settings() -> Settings {
     let mut s = Settings::new("Sunlight", "Vivid");
     s.rendering = Rendering::Monochrome;
     s.monochrome.mix = [0., 0., 1.];
-    s.output_size = Some([80, 120]);
+    s.parameters.output_size = Some([80, 120]);
     s
 }
 fn image(artifact: Artifact) -> RenderedImage {
@@ -91,7 +91,7 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
             let expected = engine.readback_image(&full).unwrap();
             let [width, height] = full.view().extent;
             for [x, y] in [[0, 0], [width / 2, height / 2], [width - 480, height - 320]] {
-                settings.preview_region = Some([x, y, x + 480, y + 320]);
+                settings.parameters.preview_region = Some([x, y, x + 480, y + 320]);
                 let tile = session_image(&engine, &mut session, &settings);
                 assert_eq!(tile.view().extent, [480, 320]);
                 assert_eq!(tile.description().extent, [480, 320]);
@@ -105,7 +105,7 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
                     );
                 }
             }
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             let completed = session_image(&engine, &mut session, &settings);
             same(
                 &engine.readback_image(&completed).unwrap(),

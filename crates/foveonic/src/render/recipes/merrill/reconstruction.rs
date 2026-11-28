@@ -183,7 +183,7 @@ pub(super) fn append(
         crate::nodes::color::texture::Color::new(color.matrix, request.space, active)?;
     let prepared = crate::nodes::color::texture::Prepared::new(
         controls,
-        request.settings.working_scale.factor(),
+        request.settings.parameters.working_scale.factor(),
         texture_color,
     )?;
     let mut texture_inputs = vec![conditioned];

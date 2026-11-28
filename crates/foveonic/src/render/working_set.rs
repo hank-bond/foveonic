@@ -798,7 +798,7 @@ mod tests {
         let engine = Engine::new().unwrap();
         let mut working = WorkingSet::new();
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(8).unwrap();
+        settings.parameters.working_scale = Scale::new(8).unwrap();
         let mut images = Vec::new();
         for (photo, name) in [(1, "blue-parking-sign.x3f"), (2, "merrill-hazy-coast.x3f")] {
             let source = Arc::new(Source::open(root.join(name)).unwrap());
@@ -946,7 +946,7 @@ mod tests {
         let engine = Engine::new().unwrap();
         let mut working = WorkingSet::new();
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(8).unwrap();
+        settings.parameters.working_scale = Scale::new(8).unwrap();
         working
             .insert_native(1, NativePhoto::new(source.clone()), &engine, Purpose::Edit)
             .unwrap();

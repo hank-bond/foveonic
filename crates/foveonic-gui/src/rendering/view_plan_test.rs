@@ -109,11 +109,11 @@ fn an_edit_while_zoomed_needs_the_patch_and_the_reduced_image() {
     let patch = needed(&plan.patch).expect("patch");
     assert!(patch.detail);
     assert_eq!(patch.preview_scale, Scale::NATIVE);
-    assert_eq!(patch.settings.preview_region, Some(REGION));
+    assert_eq!(patch.settings.parameters.preview_region, Some(REGION));
     let whole = needed(&plan.whole).expect("whole");
     assert!(!whole.detail);
     assert_eq!(whole.preview_scale, quarter());
-    assert_eq!(whole.settings.preview_region, None);
+    assert_eq!(whole.settings.parameters.preview_region, None);
     assert!(
         plan.full.is_none(),
         "full size waits for patch and whole image"
@@ -135,7 +135,11 @@ fn a_patch_that_no_longer_covers_the_view_is_replaced() {
         patch(0., 2, [300, 300, 700, 600]),
     );
     assert_eq!(
-        needed(&plan.patch).expect("patch").settings.preview_region,
+        needed(&plan.patch)
+            .expect("patch")
+            .settings
+            .parameters
+            .preview_region,
         Some(REGION)
     );
     assert!(plan.whole.as_ref().is_some_and(|whole| whole.ready));
@@ -153,7 +157,10 @@ fn ready_images_are_identified_by_the_work_that_made_them() {
     );
     let patch = plan.patch.expect("patch");
     assert!(patch.ready);
-    assert_eq!(patch.request.settings.preview_region, Some(covering));
+    assert_eq!(
+        patch.request.settings.parameters.preview_region,
+        Some(covering)
+    );
     let whole = plan.whole.expect("whole");
     assert!(whole.ready);
     assert_eq!(whole.request.preview_scale, quarter());
@@ -164,7 +171,7 @@ fn full_size_follows_once_patch_and_whole_image_are_current() {
     let plan = plan_for(&ZOOMED, &request(0.), reduced(0., 1), patch(0., 2, REGION));
     let full = needed(&plan.full).expect("full");
     assert_eq!(full.preview_scale, Scale::NATIVE);
-    assert_eq!(full.settings.preview_region, None);
+    assert_eq!(full.settings.parameters.preview_region, None);
     assert!(!full.detail);
 }
 
@@ -233,7 +240,11 @@ fn the_loupe_uses_only_its_patch_and_the_tile_s_own_image() {
     };
     let plan = plan_for(&lens, &request(0.), reduced(0., 1), None);
     assert_eq!(
-        needed(&plan.patch).expect("patch").settings.preview_region,
+        needed(&plan.patch)
+            .expect("patch")
+            .settings
+            .parameters
+            .preview_region,
         Some(REGION)
     );
     assert!(plan.whole.is_some_and(|whole| whole.ready));
@@ -261,7 +272,7 @@ fn a_loupe_without_any_image_places_itself_with_a_whole_photo_patch() {
     let plan = plan_for(&placing, &request(0.), None, None);
     let patch = needed(&plan.patch).expect("placement patch");
     assert!(patch.detail);
-    assert_eq!(patch.settings.preview_region, None);
+    assert_eq!(patch.settings.parameters.preview_region, None);
     assert_eq!(patch.preview_scale, quarter());
     assert!(
         plan.whole.is_some(),

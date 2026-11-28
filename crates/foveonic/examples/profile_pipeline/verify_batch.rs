@@ -140,12 +140,12 @@ fn render(engine: &Engine, request: &Request, settings: &Settings) -> Result<()>
         (
             "session",
             json!({"frontend":"independent_verification","source":request.source,
-            "adapter":engine.adapter_name(),"settings":settings,"processing_quality":settings.processing_quality}),
+            "adapter":engine.adapter_name(),"settings":settings,"processing_quality":settings.parameters.processing_quality}),
         ),
         (
             "processing",
             json!({"source":request.source,"settings":settings,"execution":"fresh",
-            "effective_scale_divisor":image.settings().working_scale.divisor()}),
+            "effective_scale_divisor":image.settings().parameters.working_scale.divisor()}),
         ),
         (
             "validation",

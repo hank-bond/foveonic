@@ -207,7 +207,7 @@ impl Engine {
                 metadata: source.metadata.clone(),
                 origin: source.origin().clone(),
                 owner: self.owner.clone(),
-                scale: settings.working_scale,
+                scale: settings.parameters.working_scale,
                 cache,
                 preparation,
                 last_settings: None,
@@ -295,7 +295,7 @@ impl Engine {
             Ok(()) => {
                 session.metadata_bytes = source.metadata.retained_bytes();
                 session.metadata = source.metadata.clone();
-                session.scale = settings.working_scale;
+                session.scale = settings.parameters.working_scale;
                 Ok(Some(()))
             }
             Err(error) if error.downcast_ref::<Superseded>().is_some() => Ok(None),
@@ -380,12 +380,12 @@ impl Engine {
         if result.is_ok() {
             session
                 .cache
-                .commit(settings.preview_region.is_some(), None);
+                .commit(settings.parameters.preview_region.is_some(), None);
         }
         session.cache.finish();
         match result {
             Ok(artifacts) => {
-                session.scale = settings.working_scale;
+                session.scale = settings.parameters.working_scale;
                 session.last_settings = Some(Box::new(settings.clone()));
                 Ok(PhotoRender::Rendered(artifacts))
             }

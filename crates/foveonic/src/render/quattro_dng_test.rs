@@ -200,7 +200,7 @@ fn quattro_dng_exports_native_oriented_review_pairs() {
         .to_string();
     for case in selected.split(',') {
         let mut settings = base.clone();
-        settings.tiff_color_space = Some(TiffColorSpace::Srgb);
+        settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
         match case {
             "standard" => {}
             "recorded" => {
@@ -212,7 +212,7 @@ fn quattro_dng_exports_native_oriented_review_pairs() {
                 family
                     .apply_capture_defaults(&mut settings, &source.metadata)
                     .unwrap();
-                settings.tiff_color_space = Some(TiffColorSpace::Srgb);
+                settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
             }
             "adjusted" => {
                 settings.exposure = 0.75;

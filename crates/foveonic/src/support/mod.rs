@@ -33,13 +33,13 @@ pub fn settings_snapshot(settings: &crate::render::Settings) -> Value {
     }
     serde_json::to_value(SettingsSnapshot {
         authored: settings,
-        dehaze_estimate: settings.dehaze_estimate,
-        processing_sections: settings.processing_sections,
-        working_scale: settings.working_scale,
-        processing_quality: settings.processing_quality,
-        preview_region: settings.preview_region,
-        color_range_preview: settings.color_range_preview,
-        adaptive_tone_tuning: settings.adaptive_tone_tuning,
+        dehaze_estimate: settings.parameters.dehaze_estimate,
+        processing_sections: settings.parameters.processing_sections,
+        working_scale: settings.parameters.working_scale,
+        processing_quality: settings.parameters.processing_quality,
+        preview_region: settings.parameters.preview_region,
+        color_range_preview: settings.parameters.color_range_preview,
+        adaptive_tone_tuning: settings.parameters.adaptive_tone_tuning,
     })
     .unwrap_or_else(|error| {
         serde_json::json!({"status":"unavailable","reason":format!("Settings snapshot failed: {error}")})

@@ -37,7 +37,7 @@ pub(crate) fn fixture() -> Arc<Source> {
 
 pub(crate) fn settings() -> Settings {
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.working_scale = Scale::new(8).unwrap();
+    settings.parameters.working_scale = Scale::new(8).unwrap();
     settings.exposure_auto = false;
     settings
         .reconstruction
@@ -245,7 +245,7 @@ fn an_edit_replaces_its_stages_and_keeps_no_earlier_values() {
 fn stages_for_a_whole_image_edit(patch_between: bool) -> usize {
     let engine = Engine::new().unwrap();
     let mut whole = settings();
-    whole.working_scale = Scale::NATIVE;
+    whole.parameters.working_scale = Scale::NATIVE;
     let mut working = WorkingSet::new();
     working
         .insert_native(
@@ -275,7 +275,7 @@ fn stages_for_a_whole_image_edit(patch_between: bool) -> usize {
     render(&mut working, &whole);
     if patch_between {
         let mut patch = whole.clone();
-        patch.preview_region = Some([600, 600, 800, 800]);
+        patch.parameters.preview_region = Some([600, 600, 800, 800]);
         render(&mut working, &patch);
     }
     whole.exposure = 0.25;
@@ -296,7 +296,7 @@ fn an_edited_patch_keeps_the_stages_its_whole_image_restarts_from() {
 fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
     let engine = Engine::new().unwrap();
     let mut whole = settings();
-    whole.working_scale = Scale::NATIVE;
+    whole.parameters.working_scale = Scale::NATIVE;
     whole.reconstruction = Some(Default::default());
     let mut working = WorkingSet::new();
     working
@@ -312,7 +312,7 @@ fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
     for chroma in [1, 3, 0, 4] {
         whole.reconstruction.as_mut().unwrap().chroma = chroma;
         let mut patch = whole.clone();
-        patch.preview_region = Some([600, 600, 800, 800]);
+        patch.parameters.preview_region = Some([600, 600, 800, 800]);
         for settings in [&patch, &whole] {
             engine
                 .render_native(
@@ -681,14 +681,14 @@ fn native_final_matches_ordinary_pixels_geometry_progress_and_reuses_retained_in
         super::super::ProcessingQuality::Speed,
     ] {
         let mut base = settings();
-        base.working_scale = Scale::NATIVE;
-        base.preview_region = Some([600, 600, 800, 800]);
-        base.processing_quality = quality;
+        base.parameters.working_scale = Scale::NATIVE;
+        base.parameters.preview_region = Some([600, 600, 800, 800]);
+        base.parameters.processing_quality = quality;
         let mut edited = base.clone();
         edited.exposure = 0.25;
         edited.reconstruction.as_mut().unwrap().chroma = 1;
         let mut panned = edited.clone();
-        panned.preview_region = Some([900, 700, 1100, 900]);
+        panned.parameters.preview_region = Some([900, 700, 1100, 900]);
         let mut ordinary = super::super::NativePhoto::new(source.clone());
         let mut working = WorkingSet::new();
         working
@@ -765,8 +765,8 @@ fn native_final_missing_failure_and_submitted_cancel_preserve_attempted_settings
     let engine = Engine::new().unwrap();
     let source = fixture();
     let mut settings = settings();
-    settings.working_scale = Scale::NATIVE;
-    settings.preview_region = Some([600, 600, 800, 800]);
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = Some([600, 600, 800, 800]);
     let mut working = WorkingSet::new();
     let mut profile = profile();
     let before = engine.gpu_activity();
@@ -996,14 +996,14 @@ fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
         let source = Arc::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut views = vec![(Scale::new(4).unwrap(), None)];
         let mut regional = Settings::new("Sunlight", "Standard");
-        regional.preview_region = Some([256, 256, 768, 768]);
+        regional.parameters.preview_region = Some([256, 256, 768, 768]);
         if regional.regional_preview_available(&source.metadata) {
-            views.push((Scale::NATIVE, regional.preview_region));
+            views.push((Scale::NATIVE, regional.parameters.preview_region));
         }
         for (scale, region) in views {
             let mut settings = Settings::new("Sunlight", "Standard");
-            settings.working_scale = scale;
-            settings.preview_region = region;
+            settings.parameters.working_scale = scale;
+            settings.parameters.preview_region = region;
             let mut estimates = Vec::new();
             for mode in [Mode::Off, Mode::Wall] {
                 let mut working = WorkingSet::new();

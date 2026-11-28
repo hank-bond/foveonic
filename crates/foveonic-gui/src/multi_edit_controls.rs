@@ -172,12 +172,12 @@ pub fn apply(settings: &mut Settings, edits: &[Edit]) -> bool {
     let Ok(mut result) = serde_json::from_value::<Settings>(encoded) else {
         return false;
     };
-    result.working_scale = settings.working_scale;
-    result.preview_region = settings.preview_region;
-    result.dehaze_estimate = settings.dehaze_estimate;
-    result.processing_sections = settings.processing_sections;
-    result.color_range_preview = settings.color_range_preview;
-    result.adaptive_tone_tuning = settings.adaptive_tone_tuning;
+    result.parameters.working_scale = settings.parameters.working_scale;
+    result.parameters.preview_region = settings.parameters.preview_region;
+    result.parameters.dehaze_estimate = settings.parameters.dehaze_estimate;
+    result.parameters.processing_sections = settings.parameters.processing_sections;
+    result.parameters.color_range_preview = settings.parameters.color_range_preview;
+    result.parameters.adaptive_tone_tuning = settings.parameters.adaptive_tone_tuning;
     if result.validate_values().is_err() {
         return false;
     }
@@ -939,9 +939,9 @@ mod tests {
     #[test]
     fn assign_preserves_workspace_policy() {
         let mut s = Settings::new("Sunlight", "Standard");
-        s.working_scale = foveonic::render::Scale::new(8).unwrap();
-        s.preview_region = Some([1, 2, 30, 40]);
-        s.dehaze_estimate = true;
+        s.parameters.working_scale = foveonic::render::Scale::new(8).unwrap();
+        s.parameters.preview_region = Some([1, 2, 30, 40]);
+        s.parameters.dehaze_estimate = true;
         assert!(apply(
             &mut s,
             &[Edit::Assign {
@@ -950,9 +950,9 @@ mod tests {
             }]
         ));
         assert_eq!(s.color_mode, "Vivid");
-        assert_eq!(s.working_scale.divisor(), 8);
-        assert_eq!(s.preview_region, Some([1, 2, 30, 40]));
-        assert!(s.dehaze_estimate);
+        assert_eq!(s.parameters.working_scale.divisor(), 8);
+        assert_eq!(s.parameters.preview_region, Some([1, 2, 30, 40]));
+        assert!(s.parameters.dehaze_estimate);
     }
     #[test]
     fn live_group_drag_moves_other_photos_when_active_is_already_at_limit() {

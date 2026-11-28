@@ -260,9 +260,10 @@ fn render(
     group: Instant,
 ) -> Result<serde_json::Value> {
     let _scope = diagnostics::scope_with(Category::Cpu, "editing.photo", |fields| {
-        fields
-            .str("source", &photo.source.to_string_lossy())
-            .u64("scale_divisor", settings.working_scale.divisor() as u64);
+        fields.str("source", &photo.source.to_string_lossy()).u64(
+            "scale_divisor",
+            settings.parameters.working_scale.divisor() as u64,
+        );
     });
     let began = Instant::now();
     let started_ms = group.elapsed().as_secs_f64() * 1000.;
@@ -363,7 +364,7 @@ fn render(
         }
     };
     let artifact = artifacts.pop().ok_or("missing final image")?;
-    let effective = artifact.settings.working_scale;
+    let effective = artifact.settings.parameters.working_scale;
     let Content::Image(image) = artifact.content else {
         return Err("image expected".into());
     };
@@ -394,8 +395,8 @@ fn render(
     Ok(serde_json::json!({
         "source": photo.source, "execution":"session", "reduced_reloaded":reduced_reloaded, "started_ms":started_ms,
         "finished_ms":finished_ms, "completed_ms":completed_ms, "profile_started_ms":profile_started_ms,
-        "requested_scale_divisor":settings.working_scale.divisor(), "effective_scale_divisor":effective.divisor(), "extent":extent,
-        "settings":settings,"processing_quality":settings.processing_quality, "cache_before_bytes":cache_before,
+        "requested_scale_divisor":settings.parameters.working_scale.divisor(), "effective_scale_divisor":effective.divisor(), "extent":extent,
+        "settings":settings,"processing_quality":settings.parameters.processing_quality, "cache_before_bytes":cache_before,
         "cache_after_bytes":photo.session.cached_bytes(),
         "preparation_bytes":photo.session.cached_preparation_bytes(),
         "engine_preparation_bytes":photo.engine.cached_preparation_bytes(),
@@ -485,7 +486,7 @@ fn main() -> Result<()> {
                 initial,
                 family.default_noise_controls_for_metadata(&source.metadata)?,
             )?;
-            base.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
+            base.parameters.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
             if !paths.is_empty() || control_mode != Mode::Off {
                 return Err("render options must contain only photographic controls. Select profiling with the runner's --mode".into());
             }
@@ -494,7 +495,7 @@ fn main() -> Result<()> {
                     .get_or_insert_with(Default::default)
                     .chroma = 0;
             }
-            base.working_scale = if run.thumb {
+            base.parameters.working_scale = if run.thumb {
                 family.thumb_scale()
             } else {
                 run.scale
@@ -587,7 +588,7 @@ fn main() -> Result<()> {
                                 "editing.task.enqueued",
                                 false,
                                 "edit",
-                                photo.base.working_scale,
+                                photo.base.parameters.working_scale,
                             );
                         },
                     );
@@ -607,7 +608,7 @@ fn main() -> Result<()> {
                                     "editing.task.started",
                                     false,
                                     "edit",
-                                    photo.base.working_scale,
+                                    photo.base.parameters.working_scale,
                                 );
                                 let settings = edit(&photo.base, &run.edit, round, run.sweep);
                                 let rendered = render(photo, &settings, run.mode, began);
@@ -620,7 +621,7 @@ fn main() -> Result<()> {
                                     },
                                     true,
                                     "edit",
-                                    photo.base.working_scale,
+                                    photo.base.parameters.working_scale,
                                 );
                                 let mut result = rendered?;
                                 result["photo_index"] = index.into();
@@ -696,14 +697,14 @@ fn main() -> Result<()> {
                     "editing.task.enqueued",
                     false,
                     "verification",
-                    photo.base.working_scale,
+                    photo.base.parameters.working_scale,
                 );
                 task_flow(
                     &photo.source,
                     "editing.task.started",
                     false,
                     "verification",
-                    photo.base.working_scale,
+                    photo.base.parameters.working_scale,
                 );
                 let image = photo.image.as_ref().ok_or("missing linear image")?;
                 let bytes = photo.engine.readback_image(image)?;
@@ -726,14 +727,14 @@ fn main() -> Result<()> {
                     &mut file,
                     "editing_verification",
                     run.mode,
-                    serde_json::json!({"source":photo.source,"scale_divisor":settings.working_scale.divisor(),"thumb_policy":run.thumb,"matches_fresh":true,"crc32":format!("{:08x}",crc32fast::hash(&bytes))}),
+                    serde_json::json!({"source":photo.source,"scale_divisor":settings.parameters.working_scale.divisor(),"thumb_policy":run.thumb,"matches_fresh":true,"crc32":format!("{:08x}",crc32fast::hash(&bytes))}),
                 )?;
                 task_flow(
                     &photo.source,
                     "editing.task.completed",
                     true,
                     "verification",
-                    photo.base.working_scale,
+                    photo.base.parameters.working_scale,
                 );
             }
         }

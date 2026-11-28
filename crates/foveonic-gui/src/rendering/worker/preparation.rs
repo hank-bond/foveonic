@@ -124,7 +124,7 @@ impl Preparation {
                     return Ok(false);
                 };
                 let mut settings = config.recipes.resolve(&path, selection)?;
-                settings.processing_quality = config.processing_quality;
+                settings.parameters.processing_quality = config.processing_quality;
                 let Some(source) = photos
                     .shared_source(working, &path, &origin)
                     .or_else(|| cache.open_cached(&path, |_| {}))
@@ -137,13 +137,13 @@ impl Preparation {
                 if settings.validate_for_camera(&source.metadata).is_err() {
                     return Ok(false);
                 }
-                settings.working_scale = camera_preview_scale(
+                settings.parameters.working_scale = camera_preview_scale(
                     foveonic::render::Scale::new(8).unwrap(),
                     &source.metadata,
                 )?;
-                settings.preview_region = None;
-                settings.color_range_preview = None;
-                settings.dehaze_estimate = settings.dehaze_auto();
+                settings.parameters.preview_region = None;
+                settings.parameters.color_range_preview = None;
+                settings.parameters.dehaze_estimate = settings.dehaze_auto();
                 engine.set_noise_calibration(config.calibration.clone());
                 photos.prefetch(
                     working,

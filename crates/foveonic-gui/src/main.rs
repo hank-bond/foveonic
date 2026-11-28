@@ -186,7 +186,7 @@ impl App {
             "displayed":self.active_image().map(|frame|serde_json::json!({"source":frame.request.path.to_string_lossy(),
                 "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
                 "presentation_revision":frame.request.id,"artifact":frame.artifact.name,
-                "scale":frame.artifact.settings.working_scale.divisor(),"purpose":frame.diagnostic_task.purpose})),
+                "scale":frame.artifact.settings.parameters.working_scale.divisor(),"purpose":frame.diagnostic_task.purpose})),
             "output":self.output,"rendition":format!("{:?}",self.before.active),
             "render_pending":self.worker.busy(),"opening":self.opening.is_some(),
             "disk_cache":self.preferences.value.decode_cache,
@@ -509,7 +509,10 @@ impl App {
             && self
                 .working_scale_for(path, self.preferences.value.processing_quality)
                 .is_some_and(|scale| {
-                    rendering::quality::accepts_scale(scale, frame.artifact.settings.working_scale)
+                    rendering::quality::accepts_scale(
+                        scale,
+                        frame.artifact.settings.parameters.working_scale,
+                    )
                 })
     }
 
@@ -737,7 +740,7 @@ impl App {
                 );
                 timing::task(&reply.stamp, "image_accepted", || {
                     serde_json::json!({"current":handling.current,
-                    "scale":frame.artifact.settings.working_scale.divisor(),"artifact":frame.artifact.name,
+                    "scale":frame.artifact.settings.parameters.working_scale.divisor(),"artifact":frame.artifact.name,
                     "extent":frame.texture.description().extent})
                 });
                 if self.smoke.is_some() {
@@ -749,7 +752,7 @@ impl App {
                 if handling.current
                     && self.selected.as_ref() == Some(&frame.request.path)
                     && frame.request.rendition == editor::Rendition::Current
-                    && frame.artifact.settings.dehaze_estimate
+                    && frame.artifact.settings.parameters.dehaze_estimate
                 {
                     if let Some(settings) = self.selected_settings() {
                         editor::dehaze::set_estimate(ctx, settings, frame.artifact.dehaze_estimate);
@@ -825,7 +828,7 @@ impl App {
                     ((max.x * w as f32).ceil() as u32).min(w),
                     ((max.y * h as f32).ceil() as u32).min(h),
                 ])
-            } else if let Some(rect) = frame.artifact.settings.preview_region {
+            } else if let Some(rect) = frame.artifact.settings.parameters.preview_region {
                 let visible = visible.unwrap();
                 Some([
                     visible[0] - rect[0],

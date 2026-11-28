@@ -90,8 +90,8 @@ fn preview_settings(
     let mut settings = shared
         .preview_recipe(metadata)
         .or_else(|_| camera_settings(metadata, None))?;
-    settings.processing_quality = shared.finder_preview.quality;
-    settings.working_scale = preview_scale(shared.finder_preview.resolution, native)?;
+    settings.parameters.processing_quality = shared.finder_preview.quality;
+    settings.parameters.working_scale = preview_scale(shared.finder_preview.resolution, native)?;
     Ok(settings)
 }
 
@@ -395,8 +395,11 @@ mod tests {
         let metadata = merrill();
         let mut shared = SharedSettings::default();
         let saved = Settings {
-            processing_quality: ProcessingQuality::Quality,
-            working_scale: Scale::new(4).unwrap(),
+            parameters: foveonic::render::RenderParameters {
+                processing_quality: ProcessingQuality::Quality,
+                working_scale: Scale::new(4).unwrap(),
+                ..Default::default()
+            },
             saturation: 1.3,
             // Named, since this bare photograph records no As Shot choices.
             white_balance: "Sunlight".into(),
@@ -408,14 +411,20 @@ mod tests {
         recipes.insert(Merrill, PreviewRecipe::FamilyDefault);
         let settings = preview_settings(&metadata, &shared, MERRILL_HIGH).unwrap();
         assert_eq!(settings.saturation, 1.3, "the family default is in use");
-        assert_eq!(settings.processing_quality, ProcessingQuality::Speed);
-        assert_eq!(settings.working_scale, Scale::new(2).unwrap());
+        assert_eq!(
+            settings.parameters.processing_quality,
+            ProcessingQuality::Speed
+        );
+        assert_eq!(settings.parameters.working_scale, Scale::new(2).unwrap());
 
         shared.finder_preview.quality = ProcessingQuality::Quality;
         shared.finder_preview.resolution = PreviewResolution::Full;
         let settings = preview_settings(&metadata, &shared, MERRILL_HIGH).unwrap();
-        assert_eq!(settings.processing_quality, ProcessingQuality::Quality);
-        assert_eq!(settings.working_scale, Scale::NATIVE);
+        assert_eq!(
+            settings.parameters.processing_quality,
+            ProcessingQuality::Quality
+        );
+        assert_eq!(settings.parameters.working_scale, Scale::NATIVE);
     }
 
     #[test]

@@ -24,14 +24,14 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
             let mut settings = family
                 .editing_defaults(&source.metadata, rendering)
                 .unwrap();
-            settings.processing_quality = policy;
+            settings.parameters.processing_quality = policy;
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
             settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
             let neutral = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
             let neutral = engine.readback_image(&neutral).unwrap();
-            settings.dehaze_estimate = true;
+            settings.parameters.dehaze_estimate = true;
             let mut session = NativePhoto::new(source.clone());
             let mut automatic_pixels = None;
             let mut color = None;
@@ -105,7 +105,7 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
     ] {
-        settings.processing_quality = policy;
+        settings.parameters.processing_quality = policy;
         let mut full_extent = None;
         let mut whole_frame_analysis = std::collections::HashMap::new();
         let mut fast_pixels = None;
@@ -114,8 +114,8 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             (Scale::new(2).unwrap(), None),
             (Scale::NATIVE, Some([10, 10, 200, 200])),
         ] {
-            settings.working_scale = quality;
-            settings.preview_region = region;
+            settings.parameters.working_scale = quality;
+            settings.parameters.preview_region = region;
             let mut profile = Profile::default();
             let mut execution = Execution::default();
             let mut built = super::super::build_camera(
@@ -181,8 +181,8 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             }
         }
         let mut session = NativePhoto::new(source.clone());
-        settings.working_scale = Scale::new(2).unwrap();
-        settings.preview_region = None;
+        settings.parameters.working_scale = Scale::new(2).unwrap();
+        settings.parameters.preview_region = None;
         for amount in [35., 45., 35.] {
             settings.dehaze.amount = amount;
             let mut profile = Profile::new(Mode::Wall);
@@ -299,7 +299,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
         drop(expected);
         // Quality analysis follows the working grid. Seed Half independently
         // so this section tests amount-only reuse, without also changing scale.
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         let mut session = NativePhoto::new(source.clone());
         let mut profile = Profile::new(Mode::Wall);
         let mut artifacts = engine
@@ -408,7 +408,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
             .unwrap();
         let actual = engine.readback_image(&image).unwrap();
         drop(image);
-        settings.color_range_preview = None;
+        settings.parameters.color_range_preview = None;
         let statistics = super::super::estimated_white_balance(
             &engine,
             &source,
@@ -594,16 +594,16 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
             "tone bypass changes baked samples"
         );
         drop(bypass);
-        s.working_scale = Scale::new(2).unwrap();
-        s.preview_region = Some([10, 10, 200, 200]);
+        s.parameters.working_scale = Scale::new(2).unwrap();
+        s.parameters.preview_region = Some([10, 10, 200, 200]);
         let full = engine
             .render_dng_base(&source, &s, &mut Profile::default())
             .unwrap();
         assert_eq!(full.description().extent, native_extent);
         engine.readback_image(&full).unwrap();
         drop(full);
-        s.working_scale = Scale::NATIVE;
-        s.preview_region = None;
+        s.parameters.working_scale = Scale::NATIVE;
+        s.parameters.preview_region = None;
         let mut session = NativePhoto::new(source.clone());
         let render = |session: &mut NativePhoto, s: &Settings, p: &mut Profile| {
             let mut a = engine
@@ -671,9 +671,9 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
         let native_extent = expected_image.view().extent;
         let expected = engine.readback_image(&expected_image).unwrap();
         drop(expected_image);
-        settings.processing_sections.tone = false;
-        settings.processing_sections.saturation = false;
-        settings.processing_sections.sharpening = false;
+        settings.parameters.processing_sections.tone = false;
+        settings.parameters.processing_sections.saturation = false;
+        settings.parameters.processing_sections.sharpening = false;
         let output = engine
             .render_dng_base(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -693,7 +693,7 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
                 ..Default::default()
             },
         ] {
-            settings.processing_sections = sections;
+            settings.parameters.processing_sections = sections;
             let output = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap_or_else(|error| panic!("{rendering:?} {sections:?}: {error}"));
@@ -974,9 +974,9 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
             );
         }
     }
-    settings.working_scale = Scale::new(2).unwrap();
-    settings.preview_region = Some([10, 10, 320, 240]);
-    settings.output_size = Some([120, 80]);
+    settings.parameters.working_scale = Scale::new(2).unwrap();
+    settings.parameters.preview_region = Some([10, 10, 320, 240]);
+    settings.parameters.output_size = Some([120, 80]);
     let native = engine
         .render_dng_base(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -1035,7 +1035,7 @@ fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
             "Tone bypass must leave Color Editor active"
         );
         let mut excluded = settings.clone();
-        excluded.processing_sections.color_editor = false;
+        excluded.parameters.processing_sections.color_editor = false;
         assert_eq!(render(&excluded).0, expected);
         assert_eq!(disabled.photographic.color_editor, authored);
         assert_eq!(excluded.photographic.color_editor, authored);
@@ -1176,8 +1176,8 @@ fn original_advanced_color_builds_full_fast_and_regional_previews() {
         if region.is_some() && !settings.regional_preview_available(&source.metadata) {
             continue;
         }
-        settings.working_scale = quality;
-        settings.preview_region = region;
+        settings.parameters.working_scale = quality;
+        settings.parameters.preview_region = region;
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -1217,7 +1217,7 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
             manual.photographic.base_response = crate::render::BaseResponse::Natural;
         }
         manual.exposure = choice.inverse(compensation).unwrap();
-        manual.output_size = Some([320, 213]);
+        manual.parameters.output_size = Some([320, 213]);
         let baseline = engine
             .render(&source, &manual, &mut Profile::default())
             .unwrap();
@@ -1298,12 +1298,12 @@ fn adaptive_analysis_policy_caps_profile_targets_at_the_working_grid() {
             for divisor in [1, 2, 4, 8, 16, 64, 1 << 31] {
                 let mut settings = Settings::new("Sunlight", "Standard");
                 settings.photographic.base_response = profile;
-                settings.working_scale = Scale::new(divisor).unwrap();
+                settings.parameters.working_scale = Scale::new(divisor).unwrap();
                 for processing_quality in [
                     crate::render::ProcessingQuality::Quality,
                     crate::render::ProcessingQuality::Speed,
                 ] {
-                    settings.processing_quality = processing_quality;
+                    settings.parameters.processing_quality = processing_quality;
                     let analysis = super::adaptive_analysis_scale(&settings, thumb).unwrap();
                     let expected =
                         if processing_quality == crate::render::ProcessingQuality::Quality {
@@ -1338,7 +1338,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
             let mut settings = family
                 .editing_defaults(&source.metadata, rendering)
                 .unwrap();
-            settings.processing_quality = policy;
+            settings.parameters.processing_quality = policy;
             settings.photographic.tone_method = PhotographicMethod::Universal;
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
             settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -1353,8 +1353,8 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                 }
                 let mut expected = std::collections::HashMap::new();
                 for (quality, region) in qualities {
-                    settings.working_scale = quality;
-                    settings.preview_region = region;
+                    settings.parameters.working_scale = quality;
+                    settings.parameters.preview_region = region;
                     let mut profile = Profile::default();
                     let mut execution = Execution::default();
                     let mut built = super::super::build_camera(
@@ -1423,9 +1423,15 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                     };
                     let expected_scale =
                         super::adaptive_analysis_scale(&settings, family.thumb_scale()).unwrap();
-                    assert_eq!(analysis_rgb.settings.working_scale, expected_scale);
-                    assert_eq!(analysis_mask.settings.working_scale, expected_scale);
-                    assert_eq!(input.settings.working_scale, quality);
+                    assert_eq!(
+                        analysis_rgb.settings.parameters.working_scale,
+                        expected_scale
+                    );
+                    assert_eq!(
+                        analysis_mask.settings.parameters.working_scale,
+                        expected_scale
+                    );
+                    assert_eq!(input.settings.parameters.working_scale, quality);
                     if quality == expected_scale && region.is_none() {
                         assert_eq!(analysis_rgb.description.extent, input.description.extent);
                         assert_eq!(analysis_rgb.buffer.identity(), input.buffer.identity());
@@ -1518,7 +1524,7 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.photographic.saturation_method = PhotographicMethod::Reference;
         settings.saturation = 2.;
-        settings.output_size = Some([400, 400]);
+        settings.parameters.output_size = Some([400, 400]);
         let mut session = NativePhoto::new(source.clone());
         let mut outputs = Vec::new();
         for protect in [false, true, false] {
@@ -1623,8 +1629,8 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
     settings.photographic.tone_method = PhotographicMethod::Universal;
     settings.tonal_ranges.shadows = 0.5;
     settings.tonal_ranges.highlights = -0.5;
-    settings.working_scale = Scale::NATIVE;
-    settings.output_size = None;
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.output_size = None;
     assert!(settings.regional_preview_available(&source.metadata));
     let extent = crate::render::native_extent(&source.metadata).unwrap();
     assert!(extent[0] >= 1024 && extent[1] >= 512);
@@ -1634,11 +1640,11 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
     ] {
-        settings.processing_quality = policy;
+        settings.parameters.processing_quality = policy;
         for whole_first in [false, true] {
             let mut session = NativePhoto::new(source.clone());
             if whole_first {
-                settings.preview_region = None;
+                settings.parameters.preview_region = None;
                 engine
                     .render_native_photo(
                         &mut session,
@@ -1653,7 +1659,7 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
             for step in 0..4 {
                 let x = origin[0] + step * 128;
                 let region = [x, origin[1], x + 512, origin[1] + 512];
-                settings.preview_region = Some(region);
+                settings.parameters.preview_region = Some(region);
                 let mut profile = Profile::new(Mode::Wall);
                 let mut artifacts = engine
                     .render_native_photo(
@@ -1668,7 +1674,7 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
                 let Content::Image(image) = artifacts.remove(0).content else {
                     panic!("image")
                 };
-                assert_eq!(image.settings().preview_region, Some(region));
+                assert_eq!(image.settings().parameters.preview_region, Some(region));
                 let built_guide = profile
                     .host
                     .iter()

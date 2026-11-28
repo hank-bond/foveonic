@@ -199,19 +199,20 @@ fn compose(
                 settings,
                 route.defer_color_mode(dng),
             )
-            .map(|controls| controls.on_grid(settings.working_scale))
+            .map(|controls| controls.on_grid(settings.parameters.working_scale))
         })
         .transpose()?;
     let halo = range_controls
         .as_ref()
         .map_or(8, |controls| controls.required_halo());
     let preview = settings
+        .parameters
         .working_scale
         .is_reduced()
         .then(|| {
             preview::Grid::new(
                 params,
-                settings.working_scale,
+                settings.parameters.working_scale,
                 settings.processing_output_size(),
                 halo,
             )
@@ -244,9 +245,12 @@ fn compose(
         finish!();
     } else {
         if route.small_chroma()? {
-            for p in
-                prepare::prepare_chroma(metadata, gains, route.monochrome, settings.working_scale)?
-            {
+            for p in prepare::prepare_chroma(
+                metadata,
+                gains,
+                route.monochrome,
+                settings.parameters.working_scale,
+            )? {
                 let p = if let Some(grid) = &preview {
                     p.on_grid(grid.extent(), grid.divisor)?
                 } else {
@@ -308,9 +312,11 @@ fn compose(
             }
         }
         if route.recursive_chroma()? {
-            if let Some(chroma) =
-                prepare::prepare_recursive_chroma(metadata, gains, settings.working_scale)?
-            {
+            if let Some(chroma) = prepare::prepare_recursive_chroma(
+                metadata,
+                gains,
+                settings.parameters.working_scale,
+            )? {
                 let chroma = if let Some(grid) = &preview {
                     chroma.on_grid(grid.extent(), grid.divisor)?
                 } else {
@@ -429,7 +435,7 @@ fn compose(
             space,
             white: crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT as f32,
             guide_white: crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT as f32,
-            scale: settings.working_scale.factor(),
+            scale: settings.parameters.working_scale.factor(),
         };
         let context_white = context.white;
         super::linear_edits::build(

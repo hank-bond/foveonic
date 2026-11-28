@@ -1141,7 +1141,7 @@ impl Scenario {
                         .filter(|frame| self.matches(app, path, frame))
                     {
                         if !self.observed.contains_key(path) {
-                            self.marker("current",serde_json::json!({"source":path,"task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,"photo":frame.diagnostic_identity(false).map(|identity|identity.context.photo),"presentation_revision":frame.request.id,"scale_divisor":frame.artifact.settings.working_scale.divisor(),"expected_scale_divisor":app.working_scale_for(path, self.expected_frame_quality()).map(|scale|scale.divisor())}));
+                            self.marker("current",serde_json::json!({"source":path,"task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,"photo":frame.diagnostic_identity(false).map(|identity|identity.context.photo),"presentation_revision":frame.request.id,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),"expected_scale_divisor":app.working_scale_for(path, self.expected_frame_quality()).map(|scale|scale.divisor())}));
                             self.observed.insert(path.clone(), frame.diagnostic_task.id);
                         }
                     }
@@ -1226,7 +1226,7 @@ impl Scenario {
                         "display_density":display_density,"display_size_points":display_size_points,
                         "native_extent":native_extent,"pixels_per_point":pixels_per_point,
                         "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
-                        "presentation_revision":frame.request.id,"scale_divisor":frame.artifact.settings.working_scale.divisor(),
+                        "presentation_revision":frame.request.id,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),
                         "settings":self.settings(app,path)})
                 }).collect::<Vec<_>>();
                 self.results.push(serde_json::json!({"step":self.step,"action":self.action.unwrap().name(),"coverage":self.action.unwrap().coverage(),"baseline_elapsed_ms":if self.config.mode==Mode::Off && !matches!(self.action,Some(Action::CacheWorkflow)) {Some(self.began.elapsed().as_secs_f64()*1000.)}else{None},"photos":photos,"retained":app.worker.memory_status().resources}));
@@ -1353,7 +1353,7 @@ impl Scenario {
                                 "frame":self.frame(app,path).map(|frame|serde_json::json!({
                                     "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
                                     "presentation_revision":frame.request.id,"requested":frame.request.settings,
-                                    "scale_divisor":frame.artifact.settings.working_scale.divisor(),
+                                    "scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),
                                     "current_view":app.shows_current_view(frame),
                                     "matches_expected_final":self.matches(app,path,frame),
                                 })),
@@ -1616,7 +1616,7 @@ impl Scenario {
             && (matches!(self.action, Some(Action::CacheWorkflow)) || app.shows_current_view(frame))
             && (matches!(self.action, Some(Action::CacheWorkflow))
                 || frame.processing_quality() == self.expected_frame_quality()
-                    && frame.artifact.settings.working_scale.divisor()
+                    && frame.artifact.settings.parameters.working_scale.divisor()
                         <= app
                             .preview_scale_for(path, self.expected_frame_quality())
                             .map_or(0, |scale| scale.divisor()))

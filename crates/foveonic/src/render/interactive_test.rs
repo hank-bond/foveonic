@@ -203,7 +203,7 @@ fn recovery_threshold_edits_match_fresh_outputs_and_keep_retained_images() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(Source::open(dir.join("sunlit-red-flower.x3f")).unwrap());
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([313, 470]);
+    settings.parameters.output_size = Some([313, 470]);
     for reconstruction in [false, true] {
         settings.reconstruction = reconstruction.then(Default::default);
         settings.highlight_threshold_ev = None;
@@ -335,7 +335,7 @@ fn active_inputs_match_fresh_outputs_and_keep_retained_images_immutable() {
         settings.tone.highlights = -0.2;
         settings.saturation = 1.2;
         settings.sharpen_amount = Some(0.75);
-        settings.output_size = Some(if session.metadata().rotation % 180 == 90 {
+        settings.parameters.output_size = Some(if session.metadata().rotation % 180 == 90 {
             [800, 1200]
         } else {
             [1200, 800]
@@ -642,16 +642,16 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
     let region = Some([width / 4, height / 4, width / 2, height / 2]);
     // Smart initializes Fast, a native detail tile, and then whole Full. Each
     // subsequent exposure edit must reuse both native finishing boundaries.
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     session_image(&engine, &mut session, &settings);
-    settings.working_scale = Scale::NATIVE;
-    settings.preview_region = region;
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = region;
     session_image(&engine, &mut session, &settings);
-    settings.preview_region = None;
+    settings.parameters.preview_region = None;
     session_image(&engine, &mut session, &settings);
     for (exposure, rect) in [(0.5, region), (0.5, None), (0.75, region), (0.75, None)] {
         settings.exposure = exposure;
-        settings.preview_region = rect;
+        settings.parameters.preview_region = rect;
         let mut profile = Profile::new(crate::profile::Mode::Gpu);
         let results = engine
             .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
@@ -684,7 +684,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
     // A cancelled reconstruction edit in one grid must not poison either
     // grid's generations. Resuming both must use the new noise settings.
     settings.reconstruction.as_mut().unwrap().chroma = 4;
-    settings.preview_region = region;
+    settings.parameters.preview_region = region;
     let before = engine.gpu_activity();
     assert!(engine
         .render_native_photo(
@@ -697,7 +697,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
         .unwrap()
         .is_none());
     for rect in [region, None] {
-        settings.preview_region = rect;
+        settings.parameters.preview_region = rect;
         let cached = session_image(&engine, &mut session, &settings);
         let fresh = engine
             .render(&session.source, &settings, &mut Profile::default())

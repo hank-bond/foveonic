@@ -47,9 +47,9 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
     // Transient UI requests participate in validation equality too. Dropping
     // them would reject a supported photograph before it can render.
     supported.dehaze = settings.dehaze;
-    supported.dehaze_estimate = settings.dehaze_estimate;
-    supported.color_range_preview = settings.color_range_preview;
-    supported.adaptive_tone_tuning = settings.adaptive_tone_tuning;
+    supported.parameters.dehaze_estimate = settings.parameters.dehaze_estimate;
+    supported.parameters.color_range_preview = settings.parameters.color_range_preview;
+    supported.parameters.adaptive_tone_tuning = settings.parameters.adaptive_tone_tuning;
     supported.exposure_auto = settings.exposure_auto;
     supported.exposure_auto_compensation = settings.exposure_auto_compensation;
     supported.prevent_color_clipping = settings.prevent_color_clipping;
@@ -58,16 +58,16 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
     {
         supported.color_mode.clone_from(&settings.color_mode);
     }
-    supported.processing_sections = settings.processing_sections;
+    supported.parameters.processing_sections = settings.parameters.processing_sections;
     supported.white_balance_bias = settings.white_balance_bias;
-    if !settings.processing_sections.corrections {
+    if !settings.parameters.processing_sections.corrections {
         supported.repair = settings.repair;
         supported.despeckle = settings.despeckle;
         supported.highlight_restoration = settings.highlight_restoration;
     }
-    supported.working_scale = settings.working_scale;
-    supported.processing_quality = settings.processing_quality;
-    supported.preview_region = settings.preview_region;
+    supported.parameters.working_scale = settings.parameters.working_scale;
+    supported.parameters.processing_quality = settings.parameters.processing_quality;
+    supported.parameters.preview_region = settings.parameters.preview_region;
     supported.rendering = settings.rendering;
     supported.monochrome.noise = settings.monochrome.noise;
     supported.monochrome.detail_enabled = settings.monochrome.detail_enabled;
@@ -99,8 +99,8 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
             detail_enabled: controls.detail_enabled,
             ..default_noise_controls()
         });
-    supported.tiff_color_space = settings.tiff_color_space;
-    supported.output_size = settings.output_size;
+    supported.parameters.tiff_color_space = settings.parameters.tiff_color_space;
+    supported.parameters.output_size = settings.parameters.output_size;
     supported.crop = settings.crop;
     supported.rotation = settings.rotation;
     if supported == *settings {

@@ -89,7 +89,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
             image.view.extent = std::array::from_fn(|i| case["target"][i].as_u64().unwrap() as u32);
             let expected = floats(&case["pixels"]);
             for destination in TiffColorSpace::ALL {
-                image.settings.tiff_color_space = Some(destination);
+                image.settings.parameters.tiff_color_space = Some(destination);
                 let path = directory
                     .0
                     .join(format!("{space:?}-{index}-{destination:?}.tiff"));
@@ -141,7 +141,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
             .upload("Neutral mono resize", &vec![0.25_f32; 12 * 10 * 3])
             .unwrap();
         for destination in TiffColorSpace::ALL {
-            image.settings.tiff_color_space = Some(destination);
+            image.settings.parameters.tiff_color_space = Some(destination);
             let path = directory
                 .0
                 .join(format!("mono-{space:?}-{destination:?}.tiff"));

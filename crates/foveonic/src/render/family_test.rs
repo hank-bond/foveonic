@@ -341,8 +341,8 @@ fn classic_normalizes_saved_merrill_monochrome_adjustments() {
 fn quattro_preserves_photographic_edits_and_resets_unsupported_controls() {
     let family = camera("SIGMA dp2 Quattro");
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.tiff_color_space = Some(crate::render::TiffColorSpace::ProPhotoRgb);
-    settings.output_size = Some([1356, 904]);
+    settings.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::ProPhotoRgb);
+    settings.parameters.output_size = Some([1356, 904]);
     assert!(family.validate(&settings).is_ok());
     settings.white_balance = "Auto".into();
     settings.exposure = 1.;
@@ -782,13 +782,13 @@ fn quattro_accepts_shared_edits_and_transient_gui_analysis_requests() {
     let family = camera("SIGMA dp2 Quattro");
     let mut settings = Settings::new("Sunlight", "Standard");
     // The editor asks for the Auto swatch even when Amount is zero.
-    settings.dehaze_estimate = true;
+    settings.parameters.dehaze_estimate = true;
     assert!(family.validate(&settings).is_ok());
     assert!(!family.normalize(&mut settings));
     settings.dehaze.amount = 35.;
     settings.dehaze.shadow = Some([0.1, 0.2, 0.3]);
-    settings.color_range_preview = Some(0);
-    settings.adaptive_tone_tuning.natural.blacks = 0.02;
+    settings.parameters.color_range_preview = Some(0);
+    settings.parameters.adaptive_tone_tuning.natural.blacks = 0.02;
     settings.exposure_auto = true;
     settings.exposure_auto_compensation = crate::render::AutoExposureCompensation::Dial;
     settings.prevent_color_clipping = false;

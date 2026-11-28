@@ -25,7 +25,7 @@ fn full_option_cases(
     let mut s = base.clone();
     s.dehaze.amount = 0.5;
     s.dehaze.shadow = None;
-    s.dehaze_estimate = true;
+    s.parameters.dehaze_estimate = true;
     cases.push(("auto-haze", s));
     let mut s = base.clone();
     s.dehaze.amount = 0.5;
@@ -78,7 +78,7 @@ fn full_option_cases(
     cases.push(("monochrome", s));
     let mut s = cases[1].1.clone();
     s.dehaze = cases[2].1.dehaze;
-    s.dehaze_estimate = true;
+    s.parameters.dehaze_estimate = true;
     s.photographic.color_editor = cases[4].1.photographic.color_editor;
     s.photographic.color_editor.advanced = cases[5].1.photographic.color_editor.advanced;
     s.tonal_ranges = cases[6].1.tonal_ranges;
@@ -199,7 +199,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
     let selected = std::env::var("SMALL_PREVIEW_CASE").ok();
     let mut exercised = 0;
     for divisor in scales.split(',').map(|s| s.parse::<u32>().unwrap()) {
-        base.working_scale = Scale::new(divisor).unwrap();
+        base.parameters.working_scale = Scale::new(divisor).unwrap();
         for (name, mut settings) in full_option_cases(&base, family) {
             if selected.as_ref().is_some_and(|selected| selected != name) {
                 continue;
@@ -287,7 +287,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     panic!("fresh image");
                 };
                 assert_eq!(
-                    image.settings.working_scale, settings.working_scale,
+                    image.settings.parameters.working_scale, settings.parameters.working_scale,
                     "actual scale {name} scale{divisor}"
                 );
                 assert_eq!(
@@ -398,7 +398,7 @@ fn shared_working_set_orders_native_reduced_and_speculative_owners() {
     let source = Arc::new(Source::open(&path).unwrap());
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.working_scale = Scale::new(8).unwrap();
+    settings.parameters.working_scale = Scale::new(8).unwrap();
     let ReducedPreparation::Prepared(session) = engine
         .prepare_reduced_photo(source.clone(), &settings, || false, &mut Profile::default())
         .unwrap()
@@ -510,7 +510,7 @@ fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
     let weak = Arc::downgrade(&source);
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     let ReducedPreparation::Prepared(session) = engine
         .prepare_reduced_photo(source, &settings, || false, &mut Profile::default())
         .unwrap()
@@ -558,7 +558,10 @@ fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
                 .unwrap()
                 .unwrap(),
         );
-        assert_eq!(image.settings.working_scale, settings.working_scale);
+        assert_eq!(
+            image.settings.parameters.working_scale,
+            settings.parameters.working_scale
+        );
         let trim = engine.trim_memory(&mut working, 1, &MemoryReservation::default());
         assert!(trim.over_target_bytes > 0);
         assert!(working.contains(key));
@@ -591,7 +594,7 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
         .unwrap();
     settings.white_balance = family.default_white_balance(&original.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
-    settings.working_scale = Scale::new(8).unwrap();
+    settings.parameters.working_scale = Scale::new(8).unwrap();
     settings
         .reconstruction
         .get_or_insert_with(Default::default)
@@ -708,10 +711,10 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
-    settings.working_scale = Scale::new(8).unwrap();
+    settings.parameters.working_scale = Scale::new(8).unwrap();
     settings.photographic.color_editor.master.lightness = 0.2;
     let mut region = settings.clone();
-    region.preview_region = Some([100, 100, 300, 300]);
+    region.parameters.preview_region = Some([100, 100, 300, 300]);
     let engine = Engine::test_executor();
     let native_names: &[&str] = match source.metadata.processing_family().unwrap() {
         crate::source::ProcessingFamily::Merrill | crate::source::ProcessingFamily::Classic => {
@@ -730,9 +733,12 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         .render_artifacts(&source, &region, &names, &mut Profile::default())
         .unwrap();
     let artifact = artifacts.pop().unwrap();
-    assert_eq!(artifact.settings.working_scale, settings.working_scale);
+    assert_eq!(
+        artifact.settings.parameters.working_scale,
+        settings.parameters.working_scale
+    );
     assert!(
-        artifact.settings.preview_region.is_none(),
+        artifact.settings.parameters.preview_region.is_none(),
         "reduced ROI hint reports whole-grid coverage"
     );
     let linear = artifacts.pop().unwrap();
@@ -753,7 +759,10 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     else {
         panic!("linear images")
     };
-    assert_eq!(linear.settings.working_scale, settings.working_scale);
+    assert_eq!(
+        linear.settings.parameters.working_scale,
+        settings.parameters.working_scale
+    );
     assert_eq!(
         linear.view(),
         expected_linear.view(),
@@ -764,7 +773,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         engine.readback_image(&expected_linear).unwrap()
     );
     let mut native_settings = settings.clone();
-    native_settings.working_scale = Scale::NATIVE;
+    native_settings.parameters.working_scale = Scale::NATIVE;
     let native_expected = engine
         .render_artifacts(
             &source,
@@ -775,7 +784,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         .unwrap();
     for (native, expected) in artifacts.into_iter().zip(native_expected) {
         assert_eq!(
-            native.settings.working_scale,
+            native.settings.parameters.working_scale,
             Scale::NATIVE,
             "{} reports its own grid",
             native.name
@@ -812,14 +821,14 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     let mut cropped_native = native_settings;
     cropped_native.crop.bounds = [0.1, 0.1, 0.9, 0.9];
     let mut mixed_region = cropped_native.clone();
-    mixed_region.preview_region = Some([100, 100, 300, 300]);
+    mixed_region.parameters.preview_region = Some([100, 100, 300, 300]);
     let mixed = engine
         .render_artifacts(&source, &mixed_region, &names, &mut Profile::default())
         .unwrap()
         .pop()
         .unwrap();
     assert!(
-        mixed.settings.preview_region.is_none(),
+        mixed.settings.parameters.preview_region.is_none(),
         "a whole mixed-output graph cannot claim regional coverage"
     );
     let crate::inspection::Content::Image(mixed) = mixed.content else {
@@ -855,8 +864,11 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
             )
             .unwrap(),
     );
-    assert_eq!(retained.settings.working_scale, settings.working_scale);
-    assert!(retained.settings.preview_region.is_none());
+    assert_eq!(
+        retained.settings.parameters.working_scale,
+        settings.parameters.working_scale
+    );
+    assert!(retained.settings.parameters.preview_region.is_none());
     assert_eq!(
         engine.readback_image(&retained).unwrap(),
         engine.readback_image(&expected).unwrap()
@@ -884,7 +896,7 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
     let engine = Engine::test_executor();
     let scales = std::env::var("WHITE_BALANCE_SCALES").unwrap_or_else(|_| "1,2,8,64".into());
     for divisor in scales.split(',').map(|s| s.parse::<u32>().unwrap()) {
-        settings.working_scale = Scale::new(divisor).unwrap();
+        settings.parameters.working_scale = Scale::new(divisor).unwrap();
         for white_balance in &choices {
             settings.white_balance = white_balance.clone();
             let source = Arc::new(Source::open(&path).unwrap());
@@ -912,7 +924,10 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
                         panic!("source-free white balance {white_balance} scale{divisor}: {error}")
                     }),
             );
-            assert_eq!(image.settings.working_scale, settings.working_scale);
+            assert_eq!(
+                image.settings.parameters.working_scale,
+                settings.parameters.working_scale
+            );
             let verifier = engine.executor();
             let fresh = verifier
                 .render(
@@ -939,7 +954,7 @@ fn reduced_as_shot_renders_the_recorded_presets() {
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let metadata = Source::open(&path).unwrap().metadata.clone();
     let mut as_shot = crate::render::camera_settings(&metadata, None).unwrap();
-    as_shot.working_scale = Scale::new(4).unwrap();
+    as_shot.parameters.working_scale = Scale::new(4).unwrap();
     let named = as_shot.with_camera_choices(&metadata).into_owned();
     assert_ne!(as_shot, named, "fixture must record its choices");
     let engine = Engine::test_executor();

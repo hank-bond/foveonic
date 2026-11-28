@@ -103,7 +103,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
             "cached HDR"
         );
         let rect = [600, 800, 1100, 1300];
-        settings.preview_region = Some(rect);
+        settings.parameters.preview_region = Some(rect);
         let regional = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -133,7 +133,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
         // Sections share a reduced whole-photo guide. Check their common native
         // samples rather than requiring the approximation to equal native guidance.
         let shifted_rect = [620, 820, 1120, 1320];
-        settings.preview_region = Some(shifted_rect);
+        settings.parameters.preview_region = Some(shifted_rect);
         let shifted = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -151,7 +151,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
             }
         }
         assert!(maximum < 0.00001, "overlapping regional HDR: {maximum}");
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         let mut exposure_profile = Profile::new(Mode::Wall);
         settings.exposure = 0.5;
         let _ = session_image(&engine, &mut session, &settings, &mut exposure_profile);
@@ -160,7 +160,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
             .iter()
             .any(|t| t.stage == "submit tonal brightness mask"));
         settings.exposure = 0.;
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         let reduced = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -169,7 +169,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
         assert!(
             engine.readback_image(&cached).unwrap() == engine.readback_image(&reduced).unwrap()
         );
-        settings.working_scale = Scale::NATIVE;
+        settings.parameters.working_scale = Scale::NATIVE;
         settings.tonal_ranges.shadows = 0.;
         settings.tonal_ranges.highlights = 0.;
     }

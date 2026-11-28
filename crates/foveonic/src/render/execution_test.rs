@@ -306,8 +306,8 @@ fn native_key(photo: u64) -> PhotoKey {
 
 fn native_base() -> Settings {
     let mut base = settings();
-    base.working_scale = crate::render::Scale::NATIVE;
-    base.preview_region = Some([600, 600, 800, 800]);
+    base.parameters.working_scale = crate::render::Scale::NATIVE;
+    base.parameters.preview_region = Some([600, 600, 800, 800]);
     base
 }
 
@@ -391,19 +391,22 @@ fn native_regions_width_one_and_two_match_ordinary_pixels_and_geometry() {
         crate::render::ProcessingQuality::Speed,
     ] {
         let mut base = native_base();
-        base.processing_quality = quality;
+        base.parameters.processing_quality = quality;
         let mut same_region = base.clone();
         same_region.exposure = 0.5;
         same_region.reconstruction.as_mut().unwrap().chroma = 1;
         let mut panned = same_region.clone();
-        panned.preview_region = Some([900, 700, 1100, 900]);
+        panned.parameters.preview_region = Some([900, 700, 1100, 900]);
         let requests = [same_region, panned];
         let expected: Vec<_> = requests
             .iter()
             .map(|request| {
                 let mut ordinary = warm_native(&engine, &source, &base);
                 let output = native_image(&engine, &mut ordinary, request);
-                assert_eq!(output.settings.preview_region, request.preview_region);
+                assert_eq!(
+                    output.settings.parameters.preview_region,
+                    request.parameters.preview_region
+                );
                 (
                     engine.readback_image(&output).unwrap(),
                     output.description,
@@ -455,8 +458,8 @@ fn native_regions_width_one_and_two_match_ordinary_pixels_and_geometry() {
                 assert_eq!(output.description, expected[index].1);
                 assert_eq!(output.view, expected[index].2);
                 assert_eq!(
-                    output.settings.preview_region,
-                    requests[index].preview_region
+                    output.settings.parameters.preview_region,
+                    requests[index].parameters.preview_region
                 );
             }
             working.clear().unwrap();

@@ -35,14 +35,14 @@ pub(super) fn build(
     let mut params = calibration::encode(source.metadata(), space)?;
     let native_params = params;
     // Working scale sets sensor sampling. Native DNG requests select identity sampling.
-    let preview = (settings.working_scale.is_reduced()
+    let preview = (settings.parameters.working_scale.is_reduced()
         && mode.is_some()
-        && settings.preview_region.is_none())
+        && settings.parameters.preview_region.is_none())
     .then(|| {
         preview::Grid::new(
             params,
             settings.processing_output_size(),
-            settings.working_scale,
+            settings.parameters.working_scale,
         )
     })
     .transpose()?;
@@ -53,6 +53,7 @@ pub(super) fn build(
         params.output[..2].copy_from_slice(&size);
     }
     let region = settings
+        .parameters
         .preview_region
         .filter(|_| mode.is_some() && (names == ["final"] || names == ["linear.base"]))
         .map(|rect| {
@@ -83,7 +84,7 @@ pub(super) fn build(
         settings,
         mode.is_some()
             && (names == ["final"] || names == ["linear.base"])
-            && settings.working_scale.is_native(),
+            && settings.parameters.working_scale.is_native(),
     );
     let (recipe, highlights, calibration_gains, sensor_codes, multiscale, guarded_rows) =
         match native_layers::build(
@@ -348,7 +349,7 @@ pub(super) fn build(
             if region.is_some() {
                 1.
             } else {
-                settings.working_scale.factor()
+                settings.parameters.working_scale.factor()
             },
         );
         let guide = graph.add(
@@ -370,7 +371,7 @@ pub(super) fn build(
     // Final sharpening uses the actual reconstructed RGB, independently of
     // denoising and texture restoration. Inspection can request it without sharpening.
     let signal = if settings.sharpen_selected() || names.contains(&"detail.signal") {
-        let scale = settings.working_scale.factor();
+        let scale = settings.parameters.working_scale.factor();
         let signal = graph.add(Operation::SharpSignal { space, scale }, &[linear])?;
         finish!();
         Some(signal)

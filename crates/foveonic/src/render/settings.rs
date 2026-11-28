@@ -79,27 +79,9 @@ pub struct Settings {
     pub crop: crate::crop::Crop,
     pub rotation: crate::rotation::Rotation,
     pub dehaze: DehazeControls,
-    /// Request the automatic shadow tone as transient control metadata, even at zero Amount.
+    /// How this render is done. Being lifted out of the recipe; never saved.
     #[serde(skip)]
-    pub dehaze_estimate: bool,
-    /// Batch-only section choices, excluded from editing sidecars.
-    #[serde(skip)]
-    pub processing_sections: ProcessingSections,
-    /// Sensor sampling for this render, excluded from per-photo editing sidecars.
-    #[serde(skip)]
-    pub working_scale: Scale,
-    /// Transient processing policy, independent of image resolution and authored edits.
-    #[serde(skip)]
-    pub processing_quality: super::ProcessingQuality,
-    /// Transient oriented native-pixel rectangle for regional preview processing.
-    #[serde(skip)]
-    pub preview_region: Option<[u32; 4]>,
-    /// Transient selected-range color preview, excluded from saved recipes and exports.
-    #[serde(skip)]
-    pub color_range_preview: Option<usize>,
-    /// Shared estimator tuning snapshot. This is not a per-photo edit.
-    #[serde(skip)]
-    pub adaptive_tone_tuning: super::AdaptiveToneTuning,
+    pub parameters: RenderParameters,
     pub rendering: Rendering,
     pub monochrome: MonochromeControls,
     /// Monochrome Smooth/Crisp selection. None follows the file or recipe default.
@@ -164,23 +146,38 @@ pub struct Settings {
     /// None selects the recipe base. Some is a manual amount. Zero skips final
     /// sharpening in Classic/Merrill and retains baseline proportional detail in Quattro.
     pub sharpen_amount: Option<f32>,
-    /// TIFF-only destination. None preserves the camera's working space.
-    pub tiff_color_space: Option<TiffColorSpace>,
+}
+
+/// How one render is done, chosen by its caller: the viewport, an export or
+/// a Finder preview. It is not part of what the photographer authored, so a
+/// saved recipe never holds it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RenderParameters {
+    /// Sensor sampling for this render.
+    pub working_scale: Scale,
+    /// Processing policy, independent of image resolution and authored edits.
+    pub processing_quality: super::ProcessingQuality,
+    /// Oriented native-pixel rectangle for regional preview processing.
+    pub preview_region: Option<[u32; 4]>,
+    /// Selected-range color preview.
+    pub color_range_preview: Option<usize>,
+    /// Shared estimator tuning from the application's settings.
+    pub adaptive_tone_tuning: super::AdaptiveToneTuning,
+    /// Also return the automatic shadow tone as control metadata, even at zero Amount.
+    pub dehaze_estimate: bool,
+    /// Batch-only section choices.
+    pub processing_sections: ProcessingSections,
     /// Final dimensions after orientation. None keeps the active crop's native size.
     pub output_size: Option<[u32; 2]>,
+    /// TIFF-only destination. None preserves the camera's working space.
+    pub tiff_color_space: Option<TiffColorSpace>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             dehaze: DehazeControls::default(),
-            dehaze_estimate: false,
-            processing_sections: Default::default(),
-            working_scale: Scale::NATIVE,
-            processing_quality: Default::default(),
-            preview_region: None,
-            color_range_preview: None,
-            adaptive_tone_tuning: Default::default(),
+            parameters: RenderParameters::default(),
             rendering: Rendering::Color,
             monochrome: MonochromeControls::default(),
             monochrome_smoothness: None,
@@ -216,8 +213,6 @@ impl Default for Settings {
             merrill_banding: MerrillBandingControls::default(),
             reconstruction: None,
             sharpen_amount: None,
-            tiff_color_space: None,
-            output_size: None,
             crop: Default::default(),
             rotation: Default::default(),
         }
@@ -265,14 +260,15 @@ impl Settings {
 
     /// Supported camera recipes can process native visible detail with neighboring context.
     pub fn regional_preview_available(&self, metadata: &crate::source::Metadata) -> bool {
-        ((self.crop.is_full() && self.rotation.is_neutral()) || self.output_size.is_none())
+        ((self.crop.is_full() && self.rotation.is_neutral())
+            || self.parameters.output_size.is_none())
             && super::recipes::family_recipe_of(metadata)
                 .is_ok_and(|recipe| recipe.regional_available(self, metadata))
     }
 
     pub fn adaptive_tone_active(&self) -> bool {
         self.tone_enabled
-            && self.processing_sections.tone
+            && self.parameters.processing_sections.tone
             && self.photographic.tone_method == PhotographicMethod::Universal
             && self.photographic.base_response.is_adaptive()
     }
@@ -280,18 +276,20 @@ impl Settings {
     /// An authored crop must precede resizing, including recipes that bake camera framing.
     pub(crate) fn processing_output_size(&self) -> Option<[u32; 2]> {
         (self.crop.is_full() && self.rotation.is_neutral())
-            .then_some(self.output_size)
+            .then_some(self.parameters.output_size)
             .flatten()
     }
 
     pub fn dehaze_auto(&self) -> bool {
         self.corrections_enabled
-            && self.processing_sections.corrections
+            && self.parameters.processing_sections.corrections
             && self.dehaze.shadow.is_none()
     }
 
     pub fn dehaze_active(&self) -> bool {
-        self.corrections_enabled && self.processing_sections.corrections && self.dehaze.amount != 0.
+        self.corrections_enabled
+            && self.parameters.processing_sections.corrections
+            && self.dehaze.amount != 0.
     }
 
     pub fn is_monochrome(&self) -> bool {
@@ -402,7 +400,7 @@ impl Settings {
                 .color_editor
                 .advanced
                 .is_active(self.is_monochrome())
-                || self.color_range_preview.is_some())
+                || self.parameters.color_range_preview.is_some())
     }
 
     pub(crate) fn color_editor_chromatic_active(&self) -> bool {
@@ -446,7 +444,7 @@ impl Settings {
     }
 
     fn merrill_noise_active(&self) -> bool {
-        self.processing_sections.noise
+        self.parameters.processing_sections.noise
             && (self.is_monochrome()
                 || self
                     .reconstruction
@@ -489,24 +487,24 @@ impl Settings {
     ) -> std::borrow::Cow<'_, Self> {
         let noise_holds_speckles = super::family(family).noise_holds_speckles();
         let speckles_enabled = if noise_holds_speckles {
-            self.processing_sections.noise
+            self.parameters.processing_sections.noise
                 && (self.is_monochrome() || self.reconstruction.is_none_or(|c| c.noise_enabled))
         } else {
-            self.corrections_enabled && self.processing_sections.corrections
+            self.corrections_enabled && self.parameters.processing_sections.corrections
         };
         if self.tone_enabled
             && self.corrections_enabled
             && self.saturation_enabled
             && self.sharpening_enabled
-            && self.processing_sections == ProcessingSections::default()
+            && self.parameters.processing_sections == ProcessingSections::default()
             && (speckles_enabled || (!self.despeckle && self.neutralize_shadows.is_neutral()))
         {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut effective = self.clone();
-        let mut sections = self.processing_sections;
+        let mut sections = self.parameters.processing_sections;
         sections.corrections &= self.corrections_enabled;
-        effective.processing_sections = sections;
+        effective.parameters.processing_sections = sections;
         effective.despeckle &= speckles_enabled;
         if noise_holds_speckles && !speckles_enabled {
             effective.neutralize_shadows.strength = 0.;
@@ -625,11 +623,11 @@ impl Settings {
     /// Source exports choose Quality independently of any preview request.
     pub fn for_export(&self) -> Self {
         let mut settings = self.clone();
-        settings.processing_quality = super::ProcessingQuality::Quality;
-        settings.working_scale = Scale::NATIVE;
-        settings.preview_region = None;
-        settings.color_range_preview = None;
-        settings.dehaze_estimate = false;
+        settings.parameters.processing_quality = super::ProcessingQuality::Quality;
+        settings.parameters.working_scale = Scale::NATIVE;
+        settings.parameters.preview_region = None;
+        settings.parameters.color_range_preview = None;
+        settings.parameters.dehaze_estimate = false;
         settings
     }
 
@@ -638,13 +636,13 @@ impl Settings {
         // Resolve the selected method before removing shared photographic controls,
         // so inactive Reference Shadows/Highlights cannot reappear in DNG metadata.
         let mut settings = self.active_tone_settings().into_owned();
-        settings.working_scale = Scale::NATIVE;
-        settings.processing_quality = super::ProcessingQuality::Quality;
-        settings.preview_region = None;
-        settings.color_range_preview = None;
-        settings.output_size = None;
+        settings.parameters.working_scale = Scale::NATIVE;
+        settings.parameters.processing_quality = super::ProcessingQuality::Quality;
+        settings.parameters.preview_region = None;
+        settings.parameters.color_range_preview = None;
+        settings.parameters.output_size = None;
         settings.dehaze = Default::default();
-        settings.dehaze_estimate = false;
+        settings.parameters.dehaze_estimate = false;
         settings.photographic = PhotographicControls {
             // The selection is retained for appearance range policy. Its spatial
             // gain is baked through the shared linear edit reference.
@@ -675,7 +673,7 @@ impl Settings {
         self.tonal_ranges.validate()?;
         self.photographic.validate()?;
         self.monochrome.validate()?;
-        self.adaptive_tone_tuning.validate()?;
+        self.parameters.adaptive_tone_tuning.validate()?;
         self.color_field.validate()?;
         if !self.exposure.is_finite()
             || !self.exposure.exp2().is_finite()
@@ -711,7 +709,11 @@ impl Settings {
         if let Some(controls) = self.reconstruction {
             controls.validate()?;
         }
-        if self.output_size.is_some_and(|size| size.contains(&0)) {
+        if self
+            .parameters
+            .output_size
+            .is_some_and(|size| size.contains(&0))
+        {
             return Err("output dimensions must be nonzero".into());
         }
         self.crop.validate()?;

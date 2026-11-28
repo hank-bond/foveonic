@@ -115,7 +115,7 @@ fn photographic_shadow_limit_sweep() {
                 .editing_defaults(&source.metadata, Rendering::Color)
                 .unwrap()
         });
-    settings.processing_quality = ProcessingQuality::Speed;
+    settings.parameters.processing_quality = ProcessingQuality::Speed;
     if settings.white_balance.is_empty() {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
@@ -127,7 +127,7 @@ fn photographic_shadow_limit_sweep() {
     }
     settings.photographic.base_response = BaseResponse::Natural;
     settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
-    settings.output_size = Some([864, 1296]);
+    settings.parameters.output_size = Some([864, 1296]);
     let engine = Engine::new().unwrap();
     let mut session = NativePhoto::new(source.clone());
     let mut artifacts = engine
@@ -155,14 +155,14 @@ fn photographic_shadow_limit_sweep() {
     let mut records = Vec::new();
     let mut previous: Option<(Vec<f32>, f64)> = None;
     for hundredths in 0..=100 {
-        settings.adaptive_tone_tuning.natural.shadows = hundredths as f32 / 100.;
+        settings.parameters.adaptive_tone_tuning.natural.shadows = hundredths as f32 / 100.;
         let params = Params::new(
             input.description.extent,
             input.view.crop,
             input.description.linear_white as f32,
             space,
             BaseResponse::Natural,
-            settings.adaptive_tone_tuning,
+            settings.parameters.adaptive_tone_tuning,
             &curve,
             ProcessingQuality::Speed,
         )
@@ -215,7 +215,7 @@ fn photographic_shadow_limit_sweep() {
                 )
                 .unwrap();
         }
-        records.push(serde_json::json!({"cap":settings.adaptive_tone_tuning.natural.shadows,"chosen":chosen,"mean_linear_rgb":mean}));
+        records.push(serde_json::json!({"cap":settings.parameters.adaptive_tone_tuning.natural.shadows,"chosen":chosen,"mean_linear_rgb":mean}));
     }
     std::fs::write(
         directory.join("metrics.json"),
@@ -228,12 +228,15 @@ fn photographic_shadow_limit_sweep() {
 #[test]
 fn limits_are_shared_runtime_inputs_and_profile_is_a_photo_edit() {
     let settings = Settings {
-        adaptive_tone_tuning: Tuning {
-            natural: Limits {
-                blacks: 0.03,
-                shadows: 0.9,
-                highlights: 0.8,
-                whites: 0.7,
+        parameters: crate::render::RenderParameters {
+            adaptive_tone_tuning: Tuning {
+                natural: Limits {
+                    blacks: 0.03,
+                    shadows: 0.9,
+                    highlights: 0.8,
+                    whites: 0.7,
+                },
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -246,8 +249,11 @@ fn limits_are_shared_runtime_inputs_and_profile_is_a_photo_edit() {
     let encoded = crate::sidecar::encode(&settings).unwrap();
     let decoded = crate::sidecar::decode(&encoded).unwrap();
     assert_eq!(decoded.photographic.base_response, BaseResponse::Strong);
-    assert_eq!(decoded.adaptive_tone_tuning, Tuning::default());
-    assert_eq!(settings.adaptive_tone_tuning.natural.shadows, 0.9);
+    assert_eq!(decoded.parameters.adaptive_tone_tuning, Tuning::default());
+    assert_eq!(
+        settings.parameters.adaptive_tone_tuning.natural.shadows,
+        0.9
+    );
     for value in [f32::NAN, -0.1, 1.1] {
         assert!(Limits {
             shadows: value,
@@ -269,12 +275,12 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
         let mut settings = family
             .editing_defaults(&source.metadata, rendering)
             .unwrap();
-        settings.processing_quality = ProcessingQuality::Speed;
+        settings.parameters.processing_quality = ProcessingQuality::Speed;
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.highlight_mode = HighlightMode::ColorField;
         settings.color_field.approach = ColorFieldApproach::LocalGradient;
-        settings.output_size = Some([320, 480]);
+        settings.parameters.output_size = Some([320, 480]);
         let original = engine
             .render_dng_base(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -343,11 +349,11 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
-    settings.processing_quality = ProcessingQuality::Speed;
+    settings.parameters.processing_quality = ProcessingQuality::Speed;
     // Keep the positive reuse check below the checkpoint cache capacity. Full
     // admission pressure is a separate cache-policy case, not invalidation.
-    settings.working_scale = crate::render::Scale::new(2).unwrap();
-    settings.output_size = Some([320, 480]);
+    settings.parameters.working_scale = crate::render::Scale::new(2).unwrap();
+    settings.parameters.output_size = Some([320, 480]);
     settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
     let engine = Engine::new().unwrap();
     let camera = engine
@@ -383,7 +389,7 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
         !profile.gpu.iter().any(|t| t.stage == "reduced tonal guide"),
         "Exposure rebuilt the guide"
     );
-    settings.adaptive_tone_tuning.natural.shadows = 0.9;
+    settings.parameters.adaptive_tone_tuning.natural.shadows = 0.9;
     let mut profile = Profile::new(Mode::Gpu);
     let mut cached = engine
         .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)

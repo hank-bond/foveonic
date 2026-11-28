@@ -118,7 +118,7 @@ fn original_result_outlives_source_and_another_render() {
     files.sort();
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([64, 96]);
+    settings.parameters.output_size = Some([64, 96]);
     let retained = {
         let source = Source::open(&files[0]).unwrap();
         let mut histogram_profile = Profile::new(crate::profile::Mode::Gpu);
@@ -798,7 +798,7 @@ fn pattern_conditioning_runs_only_when_it_blends() {
         let pattern = crate::noise::pattern_parameters(&source.metadata, parameters).unwrap();
         assert_eq!(pattern.blends(), blends, "{file}");
         for divisor in [1, 2] {
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             let mut profile = Profile::new(crate::profile::Mode::Gpu);
             engine.render(&source, &settings, &mut profile).unwrap();
             let ran = |stage: &str| profile.gpu.iter().any(|t| t.stage == stage);
@@ -815,7 +815,7 @@ fn pattern_conditioning_runs_only_when_it_blends() {
     }
     // Inspecting the conditioned ratio runs the node without changing a zero-blend image.
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     // Only the widest detail supports reach the tile margins the node still permutes.
     let texture = &mut settings.reconstruction.as_mut().unwrap().texture;
     (texture.fine, texture.coarse) = (3., 3.);

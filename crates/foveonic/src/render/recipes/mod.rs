@@ -202,12 +202,12 @@ fn execution_settings<'a>(
     names: &[&str],
 ) -> std::borrow::Cow<'a, Settings> {
     let mut request = std::borrow::Cow::Borrowed(settings);
-    if settings.preview_region.is_some()
-        && (settings.working_scale.is_reduced()
+    if settings.parameters.preview_region.is_some()
+        && (settings.parameters.working_scale.is_reduced()
             || !matches!(names, ["final"] | ["linear.base"])
             || !settings.regional_preview_available(metadata))
     {
-        request.to_mut().preview_region = None;
+        request.to_mut().parameters.preview_region = None;
     }
     request
 }
@@ -290,11 +290,12 @@ impl Engine {
         // whole-frame fallback still applies saved crop and rotation.
         let mut request = execution_settings(source.metadata(), settings, names);
         if matches!(recipe, Recipe::DngBase) {
-            request.to_mut().working_scale = super::Scale::NATIVE;
-            request.to_mut().preview_region = None;
+            request.to_mut().parameters.working_scale = super::Scale::NATIVE;
+            request.to_mut().parameters.preview_region = None;
         }
         let requested = request.as_ref();
         let regional = if let Some(rect) = requested
+            .parameters
             .preview_region
             .filter(|_| !requested.rotation.is_neutral())
         {
@@ -308,7 +309,7 @@ impl Engine {
         };
         let camera_settings = regional.map(|region| {
             let mut camera_settings = requested.clone();
-            camera_settings.preview_region = Some(region.camera);
+            camera_settings.parameters.preview_region = Some(region.camera);
             camera_settings.crop = Default::default();
             camera_settings.rotation = Default::default();
             camera_settings
@@ -336,7 +337,7 @@ impl Engine {
                 execution,
             )?,
         };
-        if planned.preview_region.is_some() {
+        if planned.parameters.preview_region.is_some() {
             built
                 .graph
                 .set_view(built.final_id, camera_view(built.params));
@@ -387,7 +388,7 @@ fn build_photographic(
     let camera = finishing::camera_settings(&effective);
     let built = build_camera(engine, source, &camera, names, profile, execution)?;
     let mut built = finishing::build(&effective, built, names, execution)?;
-    if authored.dehaze_estimate
+    if authored.parameters.dehaze_estimate
         && effective.dehaze_auto()
         && !built
             .graph
@@ -432,7 +433,7 @@ pub(super) fn sensor_data_graph(
         execution,
     )?;
     let mut roots = vec![built.final_id];
-    if settings.dehaze_estimate && effective.dehaze_auto() {
+    if settings.parameters.dehaze_estimate && effective.dehaze_auto() {
         if let Some(estimate) = built
             .graph
             .outputs

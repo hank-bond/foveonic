@@ -211,12 +211,12 @@ mod tests {
         let mut source = Settings::new("Shade", "Vivid");
         source.exposure = 0.7;
         source.tone_enabled = false;
-        source.working_scale = foveonic::render::Scale::new(2).unwrap();
-        source.preview_region = Some([10, 20, 100, 200]);
+        source.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
+        source.parameters.preview_region = Some([10, 20, 100, 200]);
         let encoded = String::from_utf8(sidecar::encode(&source).unwrap()).unwrap();
         let copied = clipboard_settings(&encoded).unwrap();
-        source.working_scale = foveonic::render::Scale::NATIVE;
-        source.preview_region = None;
+        source.parameters.working_scale = foveonic::render::Scale::NATIVE;
+        source.parameters.preview_region = None;
         assert_eq!(copied, source);
         assert!(clipboard_settings("ordinary clipboard text").is_err());
         assert!(

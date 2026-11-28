@@ -86,7 +86,7 @@ fn compare_portable_tiger_methods_on_ordinary_quattro() {
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.highlight_amount = Some(1.);
-    settings.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
+    settings.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
     let normalization = calibration::normalization(&source.metadata).unwrap();
     let mut baseline = Vec::<f32>::new();
     let mut receipt = Vec::new();

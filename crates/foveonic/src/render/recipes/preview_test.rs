@@ -64,7 +64,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
         Scale::new(4).unwrap(),
         Scale::new(8).unwrap(),
     ] {
-        settings.working_scale = quality;
+        settings.parameters.working_scale = quality;
         for (exposure, chroma) in [(0., 0), (0.75, 0), (0.75, 2)] {
             settings.exposure = exposure;
             settings.reconstruction.as_mut().unwrap().chroma = chroma;
@@ -83,7 +83,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
             let Content::Image(image) = artifact.content else {
                 panic!("expected image")
             };
-            assert_eq!(artifact.settings.working_scale, quality);
+            assert_eq!(artifact.settings.parameters.working_scale, quality);
             assert_eq!(image.view().extent, native.map(|v| v / quality.divisor()));
             let texture = engine
                 .view_texture(&image, None, &mut Profile::default())
@@ -121,14 +121,14 @@ fn working_scale_survives_output_views_monochrome_and_inspection() {
     let engine = Engine::test_executor();
     for case in 0..4 {
         let mut settings = base.clone();
-        settings.working_scale = Scale::new(4).unwrap();
+        settings.parameters.working_scale = Scale::new(4).unwrap();
         let names = match case {
             0 => {
-                settings.output_size = Some([64, 96]);
+                settings.parameters.output_size = Some([64, 96]);
                 &["final"][..]
             }
             1 => {
-                settings.preview_region = Some([100, 100, 164, 196]);
+                settings.parameters.preview_region = Some([100, 100, 164, 196]);
                 &["final"][..]
             }
             2 => {
@@ -151,7 +151,7 @@ fn working_scale_survives_output_views_monochrome_and_inspection() {
         assert!(
             artifacts
                 .iter()
-                .all(|a| a.settings.working_scale == settings.working_scale),
+                .all(|a| a.settings.parameters.working_scale == settings.parameters.working_scale),
             "case {case}"
         );
     }
@@ -182,7 +182,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
         base.color_mode = cap.default_color_mode(&source.metadata).unwrap();
         let mut session = NativePhoto::new(source.clone());
         for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
-            base.working_scale = quality;
+            base.parameters.working_scale = quality;
             let neutral = engine
                 .render_native_photo(
                     &mut session,
@@ -230,7 +230,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                         .unwrap()
                         .pop()
                         .unwrap();
-                    assert_eq!(artifact.settings.working_scale, quality);
+                    assert_eq!(artifact.settings.parameters.working_scale, quality);
                     let Content::Image(image) = artifact.content else {
                         panic!("expected image")
                     };
@@ -263,12 +263,12 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                 .unwrap()
                 .pop()
                 .unwrap();
-            assert_eq!(inspection.settings.working_scale, quality);
+            assert_eq!(inspection.settings.parameters.working_scale, quality);
             let Content::Image(image) = inspection.content else {
                 panic!("expected image")
             };
             let mut native_request = base.clone();
-            native_request.working_scale = Scale::NATIVE;
+            native_request.parameters.working_scale = Scale::NATIVE;
             let native = verifier
                 .render_artifacts(
                     &source,
@@ -279,7 +279,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                 .unwrap()
                 .pop()
                 .unwrap();
-            assert_eq!(native.settings.working_scale, Scale::NATIVE);
+            assert_eq!(native.settings.parameters.working_scale, Scale::NATIVE);
             let Content::Image(native) = native.content else {
                 panic!("expected image")
             };

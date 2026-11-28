@@ -350,10 +350,10 @@ fn view_request(
     let key = looks.key();
     let preview_scale = preview_scale?;
     let mut settings = looks.shown().1?.clone();
-    settings.working_scale = Scale::NATIVE;
-    settings.preview_region = None;
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = None;
     let quality = quality::for_view(round.policy, key.look, &key.output, key.comparison);
-    settings.processing_quality = quality;
+    settings.parameters.processing_quality = quality;
     Some(RenderRequest {
         detail: false,
         framing_preview: key.framing,

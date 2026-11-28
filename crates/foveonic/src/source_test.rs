@@ -509,7 +509,7 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                 crate::render::Scale::new(2).unwrap(),
             ] {
                 let mut settings = crate::render::Settings::new("Auto", "Standard");
-                settings.working_scale = working_scale;
+                settings.parameters.working_scale = working_scale;
                 settings.rendering = rendering;
                 settings.merrill_noise_method = method;
                 settings.reconstruction = Some(crate::noise::Controls::default());
@@ -550,7 +550,7 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                         if composed {
                             detail.crop.bounds = [0.1, 0.2, 0.9, 0.8];
                             detail.rotation.degrees = 17.;
-                            detail.output_size = Some([700, 1050]);
+                            detail.parameters.output_size = Some([700, 1050]);
                         }
                         let baseline = if composed {
                             engine
@@ -559,14 +559,14 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                         } else {
                             image.as_ref().clone()
                         };
-                        detail.preview_region = Some([32, 32, 160, 160]);
+                        detail.parameters.preview_region = Some([32, 32, 160, 160]);
                         assert!(!detail.regional_preview_available(&source.metadata));
                         let whole = engine
                             .render(&source, &detail, &mut Default::default())
                             .unwrap();
                         assert_eq!(whole.view(), baseline.view());
                         assert_eq!(whole.params().mapping, baseline.params().mapping);
-                        assert_eq!(whole.settings().preview_region, None);
+                        assert_eq!(whole.settings().parameters.preview_region, None);
                         assert_eq!(
                             engine.readback_image(&whole).unwrap(),
                             engine.readback_image(&baseline).unwrap()

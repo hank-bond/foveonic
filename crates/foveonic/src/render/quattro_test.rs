@@ -925,7 +925,7 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([678, 452]);
+    settings.parameters.output_size = Some([678, 452]);
     let mut render = |settings: &Settings| {
         let results = engine
             .render_native_photo(
@@ -1032,7 +1032,7 @@ fn every_camera_white_balance_renders_and_restores_defaults() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([339, 226]);
+    settings.parameters.output_size = Some([339, 226]);
     let mut render = |settings: &Settings| {
         let results = engine
             .render_native_photo(
@@ -1088,7 +1088,7 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([678, 452]);
+    settings.parameters.output_size = Some([678, 452]);
     settings.reconstruction = Some(
         crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls(),
     );
@@ -1198,7 +1198,7 @@ fn missing_white_balance_uses_the_recorded_file_choice() {
     let recorded = source.metadata.recorded_white_balance().unwrap();
     let engine = Engine::test_executor();
     let mut automatic = Settings::new("", "Standard");
-    automatic.output_size = Some([678, 452]);
+    automatic.parameters.output_size = Some([678, 452]);
     let mut explicit = automatic.clone();
     explicit.white_balance = recorded.clone();
     let render = |settings: &Settings| {
@@ -1278,7 +1278,7 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
         let mut retained = None;
         let mut retained_bytes = Vec::new();
         for step in 0..6 {
-            full.working_scale = if step == 0 || step == 4 {
+            full.parameters.working_scale = if step == 0 || step == 4 {
                 Scale::NATIVE
             } else {
                 Scale::new(2).unwrap()
@@ -1319,7 +1319,7 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
             );
             assert_eq!(
                 cached.view().extent,
-                if full.working_scale == Scale::new(2).unwrap() {
+                if full.parameters.working_scale == Scale::new(2).unwrap() {
                     native.map(|v| v / 2)
                 } else {
                     native
@@ -1349,9 +1349,9 @@ fn supported_preview_policy_survives_photographic_control_normalization() {
         crate::render::ProcessingQuality::Speed,
     ] {
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(2).unwrap();
-        settings.processing_quality = processing_quality;
-        settings.preview_region = Some([100, 120, 400, 420]);
+        settings.parameters.working_scale = Scale::new(2).unwrap();
+        settings.parameters.processing_quality = processing_quality;
+        settings.parameters.preview_region = Some([100, 120, 400, 420]);
         let expected = settings.clone();
         assert!(
             !crate::render::family(crate::source::ProcessingFamily::Quattro)
@@ -1386,7 +1386,7 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
     ] {
         let source = std::sync::Arc::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.processing_quality = quality;
+        settings.parameters.processing_quality = quality;
         settings.sharpening_enabled = sharpening.is_some();
         if sharpening == Some(Universal) {
             settings.photographic.sharpening.method = Universal;
@@ -1398,7 +1398,7 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
         let [width, height] = full.view().extent;
         let bytes = engine.readback_image(&full).unwrap();
         let mut session = NativePhoto::new(source);
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         engine
             .render_native_photo(
                 &mut session,
@@ -1408,14 +1408,14 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
                 &mut Profile::default(),
             )
             .unwrap();
-        settings.working_scale = Scale::NATIVE;
+        settings.parameters.working_scale = Scale::NATIVE;
         let center = [width / 2, height / 2];
         let mut positions = vec![[0, 0], center, [width - 480, height - 320]];
         if sharpening != Some(Reference) {
             positions.splice(2..2, [[center[0] + 129, center[1] + 1], center]);
         }
         for (index, [x, y]) in positions.into_iter().enumerate() {
-            settings.preview_region = Some([x, y, x + 480, y + 320]);
+            settings.parameters.preview_region = Some([x, y, x + 480, y + 320]);
             let before = engine.gpu_activity();
             let mut result = engine
                 .render_native_photo(
@@ -1438,7 +1438,10 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
                 panic!("image expected")
             };
             assert_eq!(regional.view().extent, [480, 320]);
-            assert_eq!(regional.settings().preview_region, settings.preview_region);
+            assert_eq!(
+                regional.settings().parameters.preview_region,
+                settings.parameters.preview_region
+            );
             let actual = engine.readback_image(&regional).unwrap();
             let mut expected = Vec::with_capacity(actual.len());
             for row in y..y + 320 {
@@ -1463,7 +1466,7 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
                 "regional Full mismatch {name} {quality:?}, sharpening {sharpening:?} at {x},{y}, maximum {max}"
             );
         }
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         let mut completed = engine
             .render_native_photo(
                 &mut session,
@@ -1509,7 +1512,7 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
         (Scale::new(2).unwrap(), 0.),
         (Scale::new(2).unwrap(), 0.5),
     ] {
-        settings.working_scale = quality;
+        settings.parameters.working_scale = quality;
         settings.exposure = exposure;
         let stages = RefCell::new(Vec::new());
         let mut artifacts = engine

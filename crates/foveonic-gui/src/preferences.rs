@@ -210,7 +210,7 @@ impl Preferences {
         authored: &foveonic::render::Settings,
     ) -> foveonic::render::Settings {
         let mut settings = authored.clone();
-        settings.adaptive_tone_tuning = self.adaptive_tone_tuning;
+        settings.parameters.adaptive_tone_tuning = self.adaptive_tone_tuning;
         settings
     }
 

@@ -130,7 +130,7 @@ fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
         for degrees in [0., 13., -17.] {
             image.settings.rotation = crate::rotation::Rotation { turns, degrees };
             for output in [None, Some([9, 7])] {
-                image.settings.output_size = output;
+                image.settings.parameters.output_size = output;
                 let extent = image.view().extent;
                 let texture = engine
                     .view_texture(&image, None, &mut Profile::default())

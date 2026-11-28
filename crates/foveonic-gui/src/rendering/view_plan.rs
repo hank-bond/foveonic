@@ -229,13 +229,13 @@ impl Rendered for super::worker::RenderResult {
         self.request.id
     }
     fn scale(&self) -> Scale {
-        self.artifact.settings.working_scale
+        self.artifact.settings.parameters.working_scale
     }
     fn region(&self) -> Option<[u32; 4]> {
-        self.artifact.settings.preview_region
+        self.artifact.settings.parameters.preview_region
     }
     fn requested_region(&self) -> Option<[u32; 4]> {
-        self.request.settings.preview_region
+        self.request.settings.parameters.preview_region
     }
 }
 
@@ -307,8 +307,8 @@ fn derive(request: &RenderRequest, scale: Scale, region: Option<[u32; 4]>) -> Re
     let mut derived = request.clone();
     derived.detail = region.is_some();
     derived.preview_scale = scale;
-    derived.settings.working_scale = Scale::NATIVE;
-    derived.settings.preview_region = region;
+    derived.settings.parameters.working_scale = Scale::NATIVE;
+    derived.settings.parameters.preview_region = region;
     derived
 }
 

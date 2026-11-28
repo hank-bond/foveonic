@@ -207,7 +207,7 @@ fn session_node_phases_preserve_work_and_exact_pixels() {
         let engine = engine.executor();
         let mut session = crate::interactive::NativePhoto::new(source.clone());
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = crate::render::Scale::new(8).unwrap();
+        settings.parameters.working_scale = crate::render::Scale::new(8).unwrap();
         engine
             .render_native_photo(
                 &mut session,

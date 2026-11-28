@@ -75,14 +75,14 @@ fn request_settings(
 ) -> Result<Settings> {
     // Validate authored choices before applying the transient view request.
     settings.validate_for_camera(&source.metadata)?;
-    settings.working_scale = scale;
-    settings.preview_region = region;
+    settings.parameters.working_scale = scale;
+    settings.parameters.preview_region = region;
     Ok(settings)
 }
 fn image_data(image: &RenderedImage) -> Value {
     let d = image.description();
     let v = image.view();
-    json!({"extent":d.extent,"layout":format!("{:?}",d.layout),"space":format!("{:?}",d.space),"linear_white":d.linear_white,"view_baked":d.view_baked,"byte_len":d.byte_len(),"view_extent":v.extent,"view_crop":v.crop,"view_rotation":v.rotation,"actual_region":image.settings().preview_region})
+    json!({"extent":d.extent,"layout":format!("{:?}",d.layout),"space":format!("{:?}",d.space),"linear_white":d.linear_white,"view_baked":d.view_baked,"byte_len":d.byte_len(),"view_extent":v.extent,"view_crop":v.crop,"view_rotation":v.rotation,"actual_region":image.settings().parameters.preview_region})
 }
 fn render(
     engine: &Engine,
@@ -168,7 +168,7 @@ fn main() -> Result<()> {
         let mut initial = foveonic::render::camera_settings(&source.metadata, None)?;
         initial.white_balance = "Sunlight".into();
         initial.color_mode = "Standard".into();
-        initial.processing_quality = processing_quality;
+        initial.parameters.processing_quality = processing_quality;
         let authored = patch_settings(&initial, &case.settings)?;
         let region = if regional {
             Some(
@@ -216,7 +216,7 @@ fn main() -> Result<()> {
             &mut out,
             "checkpoint_session",
             mode,
-            json!({"case":case.label,"source":case.source,"source_identity":source_identity,"settings":RenderSettingsSnapshot::from(&initial),"processing_quality":processing_quality,"scale_divisor":scale.divisor(),"region":initial.preview_region,"adapter":warm.adapter_name(),"repeats":repeats,"verify":verify,"timing_usable":!verify && mode == Mode::Off,"source_loaded_outside_timing":true,"snapshots_outside_timing":true,"controls":controls}),
+            json!({"case":case.label,"source":case.source,"source_identity":source_identity,"settings":RenderSettingsSnapshot::from(&initial),"processing_quality":processing_quality,"scale_divisor":scale.divisor(),"region":initial.parameters.preview_region,"adapter":warm.adapter_name(),"repeats":repeats,"verify":verify,"timing_usable":!verify && mode == Mode::Off,"source_loaded_outside_timing":true,"snapshots_outside_timing":true,"controls":controls}),
         )?;
         for (control, a, b) in edits {
             for trial in 0..repeats {

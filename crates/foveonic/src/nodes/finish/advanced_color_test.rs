@@ -39,15 +39,21 @@ fn ranges_follow_section_scopes_and_preview_is_not_authored() {
         },
         ..Default::default()
     });
-    settings.color_range_preview = Some(0);
+    settings.parameters.color_range_preview = Some(0);
     let json = serde_json::to_string(&settings).unwrap();
     let restored: Settings = serde_json::from_str(&json).unwrap();
-    assert_eq!(restored.color_range_preview, None);
+    assert_eq!(restored.parameters.color_range_preview, None);
     assert_eq!(
         restored.photographic.color_editor,
         settings.photographic.color_editor
     );
-    assert_eq!(settings.photographic_recipe().color_range_preview, None);
+    assert_eq!(
+        settings
+            .photographic_recipe()
+            .parameters
+            .color_range_preview,
+        None
+    );
     assert!(settings.color_editor_active());
     assert!(settings.color_editor_chromatic_active());
     let mut target = Settings::default();
@@ -60,11 +66,11 @@ fn ranges_follow_section_scopes_and_preview_is_not_authored() {
         target.photographic.color_editor,
         settings.photographic.color_editor
     );
-    assert_eq!(target.color_range_preview, None);
+    assert_eq!(target.parameters.color_range_preview, None);
     target.color_editor_enabled = false;
     assert!(!target.color_editor_active());
     assert!(!target.advanced_color_active());
-    assert_eq!(settings.dng_settings().color_range_preview, None);
+    assert_eq!(settings.dng_settings().parameters.color_range_preview, None);
 }
 
 fn run(

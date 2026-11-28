@@ -295,7 +295,7 @@ fn planned_patch(path: &str) -> Planned {
     let mut patch = request(path, 2, 0.);
     patch.detail = true;
     patch.preview_scale = foveonic::render::Scale::NATIVE;
-    patch.settings.preview_region = Some([32, 32, 160, 160]);
+    patch.settings.parameters.preview_region = Some([32, 32, 160, 160]);
     Planned {
         request: patch,
         speculative: false,

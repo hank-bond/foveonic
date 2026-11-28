@@ -272,7 +272,7 @@ fn main() -> Result<()> {
         });
         base.highlight_mode = HighlightMode::ColorField;
         base.highlight_restoration = true;
-        base.output_size = None;
+        base.parameters.output_size = None;
         let directory = output.join(&stem);
         fs::create_dir(&directory)?;
         fs::write(

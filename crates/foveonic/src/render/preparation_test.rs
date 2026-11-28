@@ -388,7 +388,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(first.clone());
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.working_scale = Scale::new(8).unwrap();
+    settings.parameters.working_scale = Scale::new(8).unwrap();
     settings.reconstruction = Some(Default::default());
     let retained = compare(&engine, &mut session, &settings, "initial");
     let retained_bytes = engine.readback_image(&retained).unwrap();
@@ -457,7 +457,10 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         &engine,
         &mut other,
         &Settings {
-            working_scale: Scale::new(8).unwrap(),
+            parameters: crate::render::RenderParameters {
+                working_scale: Scale::new(8).unwrap(),
+                ..Default::default()
+            },
             ..Settings::new("Sunlight", "Standard")
         },
         "second source",

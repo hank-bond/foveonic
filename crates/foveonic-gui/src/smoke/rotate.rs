@@ -92,7 +92,7 @@ pub(super) fn check(
                 ProcessingQuality::Quality
             }
         );
-        assert!(frame.artifact.settings.preview_region.is_none());
+        assert!(frame.artifact.settings.parameters.preview_region.is_none());
     }
     if target == "rotate-shared-zoom" {
         smoke.name_revision = Some(frame.request.id.0);

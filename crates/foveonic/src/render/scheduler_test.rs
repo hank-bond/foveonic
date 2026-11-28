@@ -62,7 +62,7 @@ impl Host<TestJob> for RecordingHost {
             return Start::Deferred;
         }
         let mut settings = settings();
-        settings.preview_region = Some([0, 0, 64, 64]);
+        settings.parameters.preview_region = Some([0, 0, 64, 64]);
         Start::Render(Box::new(Render {
             key: job.key,
             settings,

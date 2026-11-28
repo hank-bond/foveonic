@@ -231,9 +231,9 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     settings.despeckle = false;
     assert!(render(&engine, &mut session, &settings) == baseline);
     settings.despeckle = true;
-    settings.processing_sections.noise = false;
+    settings.parameters.processing_sections.noise = false;
     assert!(render(&engine, &mut session, &settings) == baseline);
-    settings.processing_sections.noise = true;
+    settings.parameters.processing_sections.noise = true;
     let mut other = source::Source::open(
         PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f"),

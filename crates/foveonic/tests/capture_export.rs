@@ -95,7 +95,7 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.rotation.turns = 1;
     settings.crop.bounds = [0.25, 0.25, 0.75, 0.75];
-    settings.output_size = Some([96, 64]);
+    settings.parameters.output_size = Some([96, 64]);
     let engine = Engine::new().unwrap();
     let destination = directory
         .path()

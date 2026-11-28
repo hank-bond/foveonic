@@ -348,13 +348,15 @@ impl TransitionJourney {
                 let window = base.display_window(false);
                 let visible = visible.native_bounds(window);
                 current(detail)
-                    && detail.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
+                    && detail.artifact.settings.parameters.working_scale
+                        == foveonic::render::Scale::NATIVE
                     && crate::rendering::smart::contains(detail.detail_region(), visible)
             })
             .or_else(|| {
                 (current(base)
                     && (!native
-                        || base.artifact.settings.working_scale == foveonic::render::Scale::NATIVE))
+                        || base.artifact.settings.parameters.working_scale
+                            == foveonic::render::Scale::NATIVE))
                     .then_some(base)
             })
     }
@@ -377,11 +379,11 @@ impl TransitionJourney {
                             .map(|(_, scale)| *scale)
                             .ok_or("missing Fit scale")?
                     };
-                    if frame.artifact.settings.working_scale != expected {
+                    if frame.artifact.settings.parameters.working_scale != expected {
                         return Err(format!(
                             "Smart changed {} to scale {} instead of {}",
                             path.display(),
-                            frame.artifact.settings.working_scale.divisor(),
+                            frame.artifact.settings.parameters.working_scale.divisor(),
                             expected.divisor()
                         ));
                     }
@@ -389,8 +391,8 @@ impl TransitionJourney {
                 let event = serde_json::json!({"phase":"current","zoomed":self.smart_zoomed,"editing_count":app.edit_selection.paths().len(),"source":path,
                     "elapsed_ms":self.smart_began.unwrap().elapsed().as_secs_f64()*1000.,
                     "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
-                    "scale_divisor":frame.artifact.settings.working_scale.divisor(),
-                    "region":frame.artifact.settings.preview_region});
+                    "scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),
+                    "region":frame.artifact.settings.parameters.preview_region});
                 crate::timing::emit("scenario.smart_edit", || event.clone());
                 self.events.push(event);
                 self.smart_observed.push(path.clone());
@@ -414,7 +416,7 @@ impl TransitionJourney {
         Ok(ViewSnapshot {
             task: (frame.diagnostic_task.id, frame.diagnostic_task.revision),
             texture: std::sync::Arc::downgrade(&frame.texture),
-            scale: frame.artifact.settings.working_scale,
+            scale: frame.artifact.settings.parameters.working_scale,
             demanded_scale: super::automatic_scale_bound(
                 frame,
                 view,
@@ -431,6 +433,7 @@ impl TransitionJourney {
                     detail
                         .artifact
                         .settings
+                        .parameters
                         .preview_region
                         .unwrap_or_else(|| detail.display_window(false)),
                 )
@@ -481,7 +484,8 @@ impl TransitionJourney {
                     &detail.request.settings,
                     &expected.settings,
                 )
-                || detail.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                || detail.artifact.settings.parameters.working_scale
+                    != foveonic::render::Scale::NATIVE
             {
                 return Err(
                     "detail does not match its photographic policy, source and edits".into(),
@@ -494,11 +498,12 @@ impl TransitionJourney {
                 detail
                     .artifact
                     .settings
+                    .parameters
                     .preview_region
                     .unwrap_or_else(|| detail.display_window(false)),
             )
         });
-        if frame.artifact.settings.working_scale.divisor() > demanded
+        if frame.artifact.settings.parameters.working_scale.divisor() > demanded
             && !detail_snapshot
                 .is_some_and(|(_, coverage)| crate::rendering::smart::contains(coverage, visible))
         {
@@ -513,7 +518,7 @@ impl TransitionJourney {
             .is_some_and(|texture| std::sync::Arc::ptr_eq(&texture, &frame.texture));
         let prior_refinement = expected.scale.divisor() > expected.demanded_scale.divisor()
             || expected.detail.is_some();
-        let finer_needed = frame.artifact.settings.working_scale.divisor()
+        let finer_needed = frame.artifact.settings.parameters.working_scale.divisor()
             < expected.scale.divisor()
             && (expected.scale.divisor() > demanded || prior_refinement);
         // Relaxing demand reuses immutable finer pixels. A prior regional pass may
@@ -526,7 +531,9 @@ impl TransitionJourney {
         {
             if old_task != new_task
                 && crate::rendering::smart::contains(old_coverage, visible)
-                && detail.is_some_and(|detail| detail.artifact.settings.preview_region.is_some())
+                && detail.is_some_and(|detail| {
+                    detail.artifact.settings.parameters.preview_region.is_some()
+                })
             {
                 return Err(
                     "viewing recomputed native detail already covering the visible region".into(),
@@ -535,7 +542,7 @@ impl TransitionJourney {
         }
         expected.task = task;
         expected.texture = std::sync::Arc::downgrade(&frame.texture);
-        expected.scale = frame.artifact.settings.working_scale;
+        expected.scale = frame.artifact.settings.parameters.working_scale;
         expected.demanded_scale = demanded_scale;
         expected.detail = detail_snapshot;
         Ok((same_pixels, !same_pixels && finer_needed))
@@ -628,7 +635,8 @@ impl TransitionJourney {
                 .is_some_and(|saved| std::sync::Arc::ptr_eq(&saved, &current.texture));
             let native_replacement = after
                 && index == 1
-                && current.artifact.settings.working_scale == foveonic::render::Scale::NATIVE;
+                && current.artifact.settings.parameters.working_scale
+                    == foveonic::render::Scale::NATIVE;
             if !same_pixels && !native_replacement {
                 return Err(format!(
                     "group Before replaced saved Current pixels for {}",
@@ -736,7 +744,8 @@ impl TransitionJourney {
                         || detail.request.rendition != expected_rendition
                         || detail.origin != photo.origin
                         || detail.processing_quality() != app.preferences.value.processing_quality
-                        || detail.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                        || detail.artifact.settings.parameters.working_scale
+                            != foveonic::render::Scale::NATIVE
                         || !crate::rendering::matching::same_authored_edits(
                             &detail.request.settings,
                             expected,
@@ -746,7 +755,8 @@ impl TransitionJourney {
                     }
                 }
                 coverage = detail.map(|detail| detail.detail_region());
-                if frame.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                if frame.artifact.settings.parameters.working_scale
+                    != foveonic::render::Scale::NATIVE
                     && !coverage.is_some_and(|coverage| {
                         crate::rendering::smart::contains(coverage, visible)
                     })
@@ -757,7 +767,7 @@ impl TransitionJourney {
                     return Err("group Before image did not pan".into());
                 }
             }
-            observations.push(serde_json::json!({"source":photo.path,"rendition":format!("{expected_rendition:?}"),"task":frame.diagnostic_task.id,"crop":frame.request.settings.crop,"rotation":frame.request.settings.rotation,"scale_divisor":frame.artifact.settings.working_scale.divisor(),"detail_coverage":coverage}));
+            observations.push(serde_json::json!({"source":photo.path,"rendition":format!("{expected_rendition:?}"),"task":frame.diagnostic_task.id,"crop":frame.request.settings.crop,"rotation":frame.request.settings.rotation,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),"detail_coverage":coverage}));
         }
         let event = serde_json::json!({"group_before":step,"photos":observations,"scopes_suppressed":true,"multiple_editing_targets":true,"authored_settings_preserved":true});
         crate::timing::emit("scenario.group_before", || event.clone());
@@ -908,7 +918,7 @@ impl TransitionJourney {
                             || detail.request.rendition != crate::editor::Rendition::Current
                             || detail.processing_quality()
                                 != app.preferences.value.processing_quality
-                            || detail.artifact.settings.working_scale
+                            || detail.artifact.settings.parameters.working_scale
                                 != foveonic::render::Scale::NATIVE
                             || !crate::rendering::matching::same_authored_edits(
                                 &detail.request.settings,
@@ -919,7 +929,8 @@ impl TransitionJourney {
                         }
                     }
                     coverage = detail.map(|detail| detail.detail_region());
-                    if frame.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                    if frame.artifact.settings.parameters.working_scale
+                        != foveonic::render::Scale::NATIVE
                         && !coverage.is_some_and(|region| {
                             crate::rendering::smart::contains(region, visible)
                         })
@@ -1240,7 +1251,10 @@ impl TransitionJourney {
                                 .filter(|frame| frame.request.path == *path)
                                 .or_else(|| app.photo_layers(path)[0])
                                 .ok_or("missing settled Fit photograph")?;
-                            Ok((path.clone(), frame.artifact.settings.working_scale))
+                            Ok((
+                                path.clone(),
+                                frame.artifact.settings.parameters.working_scale,
+                            ))
                         })
                         .collect::<Result<_, String>>()?;
                 }
@@ -1332,7 +1346,7 @@ impl TransitionJourney {
                     return Ok(false);
                 };
                 if frame.processing_quality() != app.preferences.value.processing_quality
-                    || frame.artifact.settings.working_scale.divisor() > divisor
+                    || frame.artifact.settings.parameters.working_scale.divisor() > divisor
                     || !crate::rendering::matching::same_authored_edits(
                         &frame.request.settings,
                         app.smoke_recipe(),
@@ -1354,7 +1368,7 @@ impl TransitionJourney {
                         else {
                             return Ok(false);
                         };
-                        let actual = frame.artifact.settings.working_scale.divisor();
+                        let actual = frame.artifact.settings.parameters.working_scale.divisor();
                         if frame.processing_quality() != app.preferences.value.processing_quality
                             || actual > expected
                             || !app.multi_edit.settings(path).is_some_and(|settings| {
@@ -1450,10 +1464,12 @@ impl TransitionJourney {
                     step == Step::ViewportScopes
                         && compatible(frame)
                         && frame.request.detail
-                        && frame.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
+                        && frame.artifact.settings.parameters.working_scale
+                            == foveonic::render::Scale::NATIVE
                         && frame
                             .artifact
                             .settings
+                            .parameters
                             .preview_region
                             .is_some_and(|region| {
                                 crate::rendering::smart::contains(region, visible)
@@ -1465,13 +1481,13 @@ impl TransitionJourney {
                     .into_iter()
                     .flatten()
                     .filter(|frame| compatible(frame) && frame.is_photographic())
-                    .min_by_key(|frame| frame.artifact.settings.working_scale.divisor());
+                    .min_by_key(|frame| frame.artifact.settings.parameters.working_scale.divisor());
                 let Some(source) = detail.or(whole) else {
                     return Ok(false);
                 };
                 let region = if step == Step::WholeScopes {
                     None
-                } else if let Some(patch) = source.artifact.settings.preview_region {
+                } else if let Some(patch) = source.artifact.settings.parameters.preview_region {
                     Some([
                         visible[0] - patch[0],
                         visible[1] - patch[1],
@@ -1511,8 +1527,8 @@ impl TransitionJourney {
                 self.events.push(
                     serde_json::json!({"scope_revision":key.request_id,"scope_region":key.region,
                     "scope_source":source.request.path,"scope_source_task":source.diagnostic_task.id,
-                    "scope_source_scale":source.artifact.settings.working_scale.divisor(),
-                    "scope_source_patch":source.artifact.settings.preview_region}),
+                    "scope_source_scale":source.artifact.settings.parameters.working_scale.divisor(),
+                    "scope_source_patch":source.artifact.settings.parameters.preview_region}),
                 );
             }
             if step == Step::HeldSupersession {
@@ -1561,7 +1577,8 @@ impl TransitionJourney {
                 // Current patch can stand in until the Camera patch arrives.
                 let detail = app.active_patch().unwrap_or(frame);
                 if detail.request.rendition != crate::editor::Rendition::Camera
-                    || detail.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                    || detail.artifact.settings.parameters.working_scale
+                        != foveonic::render::Scale::NATIVE
                     || !app.shows_current_view(detail)
                 {
                     return Ok(false);
@@ -1588,7 +1605,8 @@ impl TransitionJourney {
                     return Ok(false);
                 }
                 if frame.processing_quality() != ProcessingQuality::Quality
-                    || frame.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                    || frame.artifact.settings.parameters.working_scale
+                        != foveonic::render::Scale::NATIVE
                 {
                     return Err("pipeline inspection did not use native Quality".into());
                 }
@@ -1639,7 +1657,8 @@ impl TransitionJourney {
                 let frame = app.active_image().ok_or("missing restored inspector")?;
                 if app.preferences.value.processing_quality != ProcessingQuality::Speed
                     || frame.processing_quality() != ProcessingQuality::Quality
-                    || frame.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                    || frame.artifact.settings.parameters.working_scale
+                        != foveonic::render::Scale::NATIVE
                     || Some(frame.request.output.as_str()) != self.inspection_output.as_deref()
                     || Some((frame.diagnostic_task.id, frame.diagnostic_task.revision))
                         != self.inspection_task
@@ -1809,8 +1828,8 @@ impl TransitionJourney {
                         .for_metadata(&frame.artifact.metadata)
                         .map_err(|e| e.to_string())?;
                     for baseline in [&mut camera, &mut defaults] {
-                        baseline.working_scale = current.working_scale;
-                        baseline.output_size = current.output_size;
+                        baseline.parameters.working_scale = current.parameters.working_scale;
+                        baseline.parameters.output_size = current.parameters.output_size;
                         baseline.crop = current.crop;
                         baseline.rotation = current.rotation;
                     }

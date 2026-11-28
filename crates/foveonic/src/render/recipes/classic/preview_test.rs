@@ -133,7 +133,7 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
         let mut session = NativePhoto::new(source.clone());
         for divisor in [2, 4, 8, 16] {
             let scale = Scale::new(divisor).unwrap();
-            settings.working_scale = scale;
+            settings.parameters.working_scale = scale;
             supported += 1;
             eprintln!("Classic {scale:?} original: {}", path.display());
             let full = super::super::prepare::geometry(&source.metadata).unwrap();
@@ -216,7 +216,12 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
                 else {
                     panic!("missing photograph")
                 };
-                assert_eq!(cached.settings.working_scale, scale, "{}", path.display());
+                assert_eq!(
+                    cached.settings.parameters.working_scale,
+                    scale,
+                    "{}",
+                    path.display()
+                );
                 assert_eq!(cached.settings.reconstruction, settings.reconstruction);
                 assert_eq!(
                     cached.view().extent,

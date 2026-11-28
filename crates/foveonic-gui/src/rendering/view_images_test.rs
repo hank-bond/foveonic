@@ -29,10 +29,10 @@ impl Rendered for Image {
         self.request.preview_scale
     }
     fn region(&self) -> Option<[u32; 4]> {
-        self.request.settings.preview_region
+        self.request.settings.parameters.preview_region
     }
     fn requested_region(&self) -> Option<[u32; 4]> {
-        self.request.settings.preview_region
+        self.request.settings.parameters.preview_region
     }
 }
 impl Stored for Image {
@@ -256,7 +256,7 @@ fn a_zoomed_photo_draws_its_patch_once_both_layers_arrive() {
     );
     assert!(rendering[0].detail, "the patch comes first");
     assert_eq!(
-        rendering[0].settings.preview_region,
+        rendering[0].settings.parameters.preview_region,
         Some(regions(100, 100).patch)
     );
     let stale = app.drawn(&looks("a.x3f", 1.));
@@ -295,7 +295,10 @@ fn a_moving_view_plans_only_the_region_it_rests_on() {
     let [patch] = &app.to_render()[..] else {
         panic!("expected one patch");
     };
-    assert_eq!(patch.settings.preview_region, Some(regions(400, 100).patch));
+    assert_eq!(
+        patch.settings.parameters.preview_region,
+        Some(regions(400, 100).patch)
+    );
     assert!(!app.view_images.waiting());
 }
 
@@ -346,7 +349,7 @@ fn the_loupe_on_an_unedited_photo_places_its_lens_then_renders_its_patch() {
         .into_iter()
         .find(|request| request.path == Path::new("a.x3f") && request.detail)
         .expect("a whole-photo patch places the lens");
-    assert_eq!(placement.settings.preview_region, None);
+    assert_eq!(placement.settings.parameters.preview_region, None);
     assert_eq!(placement.preview_scale, quarter());
     app.render();
 
@@ -355,7 +358,7 @@ fn the_loupe_on_an_unedited_photo_places_its_lens_then_renders_its_patch() {
     let [patch] = &app.to_render()[..] else {
         panic!("expected the lens patch");
     };
-    assert_eq!(patch.settings.preview_region, Some(placed.patch));
+    assert_eq!(patch.settings.parameters.preview_region, Some(placed.patch));
     let id = patch.id;
     app.render();
     assert_eq!(app.drawn(&looks("a.x3f", 0.))[1], Some(id));
@@ -436,14 +439,14 @@ fn the_loupe_keeps_its_view_after_a_crop_change_until_a_placeable_image_arrives(
         .into_iter()
         .find(|request| request.detail)
         .expect("a whole-photo patch places the lens");
-    assert_eq!(placement.settings.preview_region, None);
+    assert_eq!(placement.settings.parameters.preview_region, None);
     app.render();
 
     app.plan(vec![loupe(recropped.clone(), Some(placed))]);
     assert!(app
         .to_render()
         .iter()
-        .any(|request| request.settings.preview_region == Some(placed.patch)));
+        .any(|request| request.settings.parameters.preview_region == Some(placed.patch)));
 }
 
 #[test]

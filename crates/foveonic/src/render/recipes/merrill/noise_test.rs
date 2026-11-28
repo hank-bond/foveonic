@@ -91,7 +91,7 @@ fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
     let mut settings = settings();
-    settings.output_size = Some([240, 160]);
+    settings.parameters.output_size = Some([240, 160]);
     let retained = cached(&engine, &mut session, &settings);
     let retained_pixels = engine.readback_image(&retained).unwrap();
     for method in [
@@ -148,7 +148,7 @@ fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
         &pixels(&engine, &source, &settings),
         &reference,
     );
-    settings.processing_sections.noise = false;
+    settings.parameters.processing_sections.noise = false;
     let bypass = pixels(&engine, &source, &settings);
     for method in METHODS {
         settings.merrill_noise_method = method;
@@ -387,7 +387,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
     let mut settings = settings();
     for method in METHODS {
         settings.merrill_noise_method = method;
-        settings.working_scale = Scale::NATIVE;
+        settings.parameters.working_scale = Scale::NATIVE;
         let full = photographic(&engine, &source, &settings);
         let shield = position(&full, |op| matches!(op, Operation::ShieldNoise(_)));
         let filter = position(&full, |op| matches!(op, Operation::Multiscale(_)));
@@ -434,7 +434,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
         for rendering in [Rendering::Color, Rendering::Monochrome] {
             for divisor in [2, 4, 8, 64] {
                 let mut reduced = settings.clone();
-                reduced.working_scale = Scale::new(divisor).unwrap();
+                reduced.parameters.working_scale = Scale::new(divisor).unwrap();
                 reduced.rendering = rendering;
                 let recipe = photographic(&engine, &source, &reduced);
                 let filter = position(&recipe, |op| matches!(op, Operation::Multiscale(_)));
@@ -445,7 +445,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
                 let Operation::Multiscale(p) = &recipe.graph.nodes[filter].operation else {
                     unreachable!()
                 };
-                assert_eq!(p.grid().unwrap().scale, reduced.working_scale);
+                assert_eq!(p.grid().unwrap().scale, reduced.parameters.working_scale);
                 let input = &recipe.graph.outputs[recipe.graph.nodes[filter].inputs[0]];
                 assert_eq!(input.data, crate::graph::DataType::CalibratedLayers);
             }
@@ -493,7 +493,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         settings.rendering = rendering;
         for divisor in [2, 4, 8, 64] {
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             let reduced = photographic(&engine, &source, &settings);
             let guard = position(&reduced, |op| matches!(op, Operation::RowGuard(_)));
             let filter = position(&reduced, |op| matches!(op, Operation::Multiscale(_)));
@@ -527,8 +527,8 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
         }
     }
     settings.rendering = Rendering::Color;
-    settings.working_scale = Scale::NATIVE;
-    settings.output_size = Some([240, 160]);
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.output_size = Some([240, 160]);
     let mut session = NativePhoto::new(source.clone());
     let retained = cached(&engine, &mut session, &settings);
     let retained_bytes = engine.readback_image(&retained).unwrap();
@@ -673,12 +673,12 @@ fn multiscale_regional_views_match_whole_frame() {
         settings.merrill_banding.columns.bands[1].strength = if banding { 1. } else { 0. };
         settings.merrill_banding.rows.bands[1].strength = if banding { 1. } else { 0. };
         settings.neutralize_shadows.strength = if banding { 0.8 } else { 0. };
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         let full = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         let full_bytes = engine.readback_image(&full).unwrap();
-        settings.preview_region = Some(rect);
+        settings.parameters.preview_region = Some(rect);
         let regional = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -750,7 +750,7 @@ fn monochrome_regional_views_match_whole_frame() {
                 [w / 2 - 150, h / 2 - 150, w / 2 + 150, h / 2 + 150],
                 [w - 200, h - 220, w, h],
             ] {
-                settings.preview_region = Some(rect);
+                settings.parameters.preview_region = Some(rect);
                 let regional = cached(&engine, &mut session, &settings);
                 assert_eq!(
                     regional.view().extent,
@@ -790,7 +790,7 @@ fn monochrome_regional_views_match_whole_frame() {
                     }
                 }
             }
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             assert_same(
                 "monochrome Full continuation",
                 &engine

@@ -43,7 +43,7 @@ fn native_named_outputs_match_ordinary_order_samples_and_warm_root_changes() {
     let engine = Engine::new().unwrap();
     let source = fixture();
     let mut settings = settings();
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     settings.reconstruction.as_mut().unwrap().chroma = 1;
     let mut ordinary = NativePhoto::new(source.clone());
     let mut working = WorkingSet::new();
@@ -121,7 +121,7 @@ fn native_named_failure_and_submitted_cancel_preserve_attempts_profile_and_exact
     let engine = Engine::new().unwrap();
     let source = fixture();
     let mut settings = settings();
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     settings.reconstruction.as_mut().unwrap().chroma = 1;
     let names = ["color-dq.rgb", "color.rgb"];
     let mut working = WorkingSet::new();

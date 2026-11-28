@@ -63,7 +63,7 @@ fn dehaze_settings_validate_roundtrip_and_follow_corrections_scope() {
     next = settings.clone();
     next.dehaze.shadow = None;
     assert_eq!(settings.changed_parameters(&next), vec!["dehaze-shadow"]);
-    target.processing_sections.corrections = false;
+    target.parameters.processing_sections.corrections = false;
     assert!(!target.dehaze_active());
     assert_eq!(
         target
@@ -74,12 +74,12 @@ fn dehaze_settings_validate_roundtrip_and_follow_corrections_scope() {
     );
     assert_eq!(target.dehaze, settings.dehaze);
     assert_eq!(settings.dng_settings().dehaze, Controls::default());
-    settings.dehaze_estimate = true;
-    assert!(!settings.photographic_recipe().dehaze_estimate);
-    assert!(!settings.dng_settings().dehaze_estimate);
+    settings.parameters.dehaze_estimate = true;
+    assert!(!settings.photographic_recipe().parameters.dehaze_estimate);
+    assert!(!settings.dng_settings().parameters.dehaze_estimate);
     let restored: Settings =
         serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
-    assert!(!restored.dehaze_estimate);
+    assert!(!restored.parameters.dehaze_estimate);
     for bad in [f32::NAN, f32::INFINITY, -101., 101.] {
         assert!(Controls {
             amount: bad,

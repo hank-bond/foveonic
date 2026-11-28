@@ -282,7 +282,7 @@ impl Driver {
         // A current full-size image covers the lens without a separate patch.
         let frame = if whole {
             app.loupe_image(self.target(), required)
-                .filter(|frame| frame.artifact.settings.working_scale == Scale::NATIVE)
+                .filter(|frame| frame.artifact.settings.parameters.working_scale == Scale::NATIVE)
         } else {
             app.photo_patch(self.target())
         };
@@ -296,9 +296,9 @@ impl Driver {
             || !(frame.is_current_detail() || (whole && frame.is_photographic()))
             || frame.processing_quality() != app.preferences.value.processing_quality
             || frame.comparison.is_some()
-            || frame.artifact.settings.output_size.is_some()
-            || frame.artifact.settings.working_scale != Scale::NATIVE
-            || frame.artifact.settings.preview_region.is_none() != whole
+            || frame.artifact.settings.parameters.output_size.is_some()
+            || frame.artifact.settings.parameters.working_scale != Scale::NATIVE
+            || frame.artifact.settings.parameters.preview_region.is_none() != whole
         {
             return Err(
                 "loupe did not receive matching native pixels with the expected coverage".into(),
@@ -683,6 +683,7 @@ impl Driver {
                     || frame
                         .request
                         .settings
+                        .parameters
                         .preview_region
                         .is_some_and(|region| !contains(region, detail.required))
                 {
@@ -739,7 +740,7 @@ impl Driver {
                     self.target = Some(target.clone());
                     let mut settings = app.multi_edit.settings(target).unwrap().clone();
                     settings.tone_enabled = true;
-                    settings.processing_sections.tone = true;
+                    settings.parameters.processing_sections.tone = true;
                     settings.photographic.tone_method = PhotographicMethod::Universal;
                     settings.photographic.base_response = BaseResponse::Natural;
                     app.multi_edit.replace(
@@ -812,8 +813,9 @@ impl Driver {
                     .preferences
                     .value
                     .with_workspace_settings(app.smoke_recipe());
-                self.single_whole = (frame.artifact.settings.working_scale == Scale::NATIVE
-                    && frame.artifact.settings.output_size.is_none()
+                self.single_whole = (frame.artifact.settings.parameters.working_scale
+                    == Scale::NATIVE
+                    && frame.artifact.settings.parameters.output_size.is_none()
                     && frame.comparison.is_none()
                     && matching::same_authored_edits(&frame.request.settings, &effective))
                     || !effective.regional_preview_available(&frame.artifact.metadata);
@@ -1133,7 +1135,7 @@ fn thumb_ready(app: &App, path: &Path) -> bool {
                 &app.preferences.value.with_workspace_settings(settings),
             )
         }) && frame.processing_quality() == app.preferences.value.processing_quality
-            && frame.artifact.settings.working_scale.divisor()
+            && frame.artifact.settings.parameters.working_scale.divisor()
                 <= app
                     .preview_scale_for(path, app.preferences.value.processing_quality)
                     .map_or(0, |scale| scale.divisor())

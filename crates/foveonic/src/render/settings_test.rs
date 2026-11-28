@@ -47,7 +47,7 @@ fn base_response_is_saved_scoped_and_deferred_to_dng_with_tone_bypass() {
         BaseResponse::Camera
     );
     target.tone_enabled = true;
-    target.processing_sections.tone = false;
+    target.parameters.processing_sections.tone = false;
     assert_eq!(
         target
             .processing_settings(ProcessingFamily::Merrill)
@@ -245,11 +245,11 @@ fn monochrome_native_methods_follow_mono_noise_and_independent_banding_policy() 
     assert!(!settings.directional_banding_selected());
     settings.merrill_banding.enabled = true;
     settings.merrill_noise_method = MerrillNoiseMethod::MultiscaleRows;
-    settings.processing_sections.noise = false;
+    settings.parameters.processing_sections.noise = false;
     assert!(!settings.multiscale_noise_selected());
     assert!(!settings.directional_banding_selected());
     assert!(!settings.reference_rows_selected());
-    settings.processing_sections.noise = true;
+    settings.parameters.processing_sections.noise = true;
     settings.merrill_banding.method = crate::render::MerrillBandingMethod::Reference;
     assert_eq!(settings.sensor_noise_controls().banding, 4);
 }
@@ -265,18 +265,18 @@ fn saturation_is_independent_of_tone_method_and_section_bypass() {
     assert!(settings.universal_saturation_active());
     assert_eq!(settings.reference_saturation(), 1.);
     assert_eq!(settings.active_tone_settings().tone.shadows, 0.4);
-    settings.processing_sections.tone = false;
+    settings.parameters.processing_sections.tone = false;
     let active = settings.processing_settings(crate::source::ProcessingFamily::Classic);
     assert!(active.universal_saturation_active());
     assert_eq!(active.tone, Default::default());
     drop(active);
-    settings.processing_sections.tone = true;
-    settings.processing_sections.saturation = false;
+    settings.parameters.processing_sections.tone = true;
+    settings.parameters.processing_sections.saturation = false;
     let active = settings.processing_settings(crate::source::ProcessingFamily::Classic);
     assert!(!active.universal_saturation_active());
     assert_eq!(active.tone.shadows, 0.4);
     drop(active);
-    settings.processing_sections.saturation = true;
+    settings.parameters.processing_sections.saturation = true;
     settings.photographic.saturation_method = PhotographicMethod::Reference;
     assert_eq!(settings.reference_saturation(), 1.8);
     assert_eq!(
@@ -405,8 +405,8 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
         });
         let base = camera_base(&settings, &metadata);
         assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), base);
-        settings.output_size = Some([9, 17]);
-        settings.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
+        settings.parameters.output_size = Some([9, 17]);
+        settings.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
         assert_eq!(
             settings.effective_sharpen_amount(&metadata).unwrap(),
             base,
@@ -463,9 +463,14 @@ fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recip
         ] {
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.sharpen_amount = amount;
-            settings.tiff_color_space = destination;
-            let bytes = crate::sidecar::encode(&settings).unwrap();
-            assert_eq!(crate::sidecar::decode(&bytes).unwrap(), settings);
+            let mut exported = settings.clone();
+            exported.parameters.tiff_color_space = destination;
+            let bytes = crate::sidecar::encode(&exported).unwrap();
+            assert_eq!(
+                crate::sidecar::decode(&bytes).unwrap(),
+                settings,
+                "an export's destination is not saved with the recipe"
+            );
         }
     }
     let numeric =
@@ -512,7 +517,7 @@ fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recip
     edited.sharpen_amount = Some(0.);
     assert_eq!(settings.changed_parameters(&edited), ["sharpen"]);
     edited = settings.clone();
-    edited.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
+    edited.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
     assert_eq!(settings.changed_parameters(&edited), ["tiff-color-space"]);
 }
 
@@ -556,7 +561,7 @@ fn camera_validation_accepts_recorded_as_shot_and_ignores_inactive_choices() {
 fn working_scale_is_transient_and_invalidates_active_rendering() {
     let full = Settings::new("Sunlight", "Standard");
     let mut fast = full.clone();
-    fast.working_scale = Scale::new(2).unwrap();
+    fast.parameters.working_scale = Scale::new(2).unwrap();
     assert_eq!(full.changed_parameters(&fast), ["working-scale"]);
     assert_eq!(
         crate::sidecar::encode(&full).unwrap(),
@@ -565,6 +570,7 @@ fn working_scale_is_transient_and_invalidates_active_rendering() {
     assert_eq!(
         crate::sidecar::decode(&crate::sidecar::encode(&fast).unwrap())
             .unwrap()
+            .parameters
             .working_scale,
         Scale::NATIVE
     );
@@ -574,7 +580,7 @@ fn working_scale_is_transient_and_invalidates_active_rendering() {
 fn preview_region_is_transient_and_invalidates_only_regional_work() {
     let full = Settings::new("Sunlight", "Standard");
     let mut region = full.clone();
-    region.preview_region = Some([100, 200, 500, 600]);
+    region.parameters.preview_region = Some([100, 200, 500, 600]);
     assert_eq!(full.changed_parameters(&region), ["preview-region"]);
     assert_eq!(
         crate::sidecar::encode(&full).unwrap(),
@@ -652,8 +658,8 @@ fn color_editor_roundtrips_and_stays_separate_from_technical_dng_settings() {
     settings.photographic.tone_method = super::PhotographicMethod::Universal;
     settings.tone.shadows = 0.3;
     settings.tone.highlights = -0.2;
-    settings.working_scale = super::Scale::new(2).unwrap();
-    settings.preview_region = Some([10, 10, 200, 200]);
+    settings.parameters.working_scale = super::Scale::new(2).unwrap();
+    settings.parameters.preview_region = Some([10, 10, 200, 200]);
     let stored = serde_json::to_value(&settings).unwrap();
     assert!(stored["photographic"]
         .get("monochrome_sensitivity")
@@ -671,8 +677,8 @@ fn color_editor_roundtrips_and_stays_separate_from_technical_dng_settings() {
     assert_eq!(dng.tone.highlights, 0.);
     assert_eq!(settings.tone.shadows, 0.3);
     assert_eq!(settings.tone.highlights, -0.2);
-    assert_eq!(dng.working_scale, super::Scale::NATIVE);
-    assert!(dng.preview_region.is_none());
+    assert_eq!(dng.parameters.working_scale, super::Scale::NATIVE);
+    assert!(dng.parameters.preview_region.is_none());
 }
 
 #[test]
@@ -686,7 +692,7 @@ fn batch_section_exclusions_leave_authored_sidecars_and_values_unchanged() {
     settings.photographic.sharpening.amount = 1.2;
     settings.reconstruction = Some(Default::default());
     let authored = serde_json::to_vec(&settings).unwrap();
-    settings.processing_sections = ProcessingSections {
+    settings.parameters.processing_sections = ProcessingSections {
         tone: false,
         saturation: false,
         color_editor: false,
@@ -722,14 +728,14 @@ fn color_editor_bypass_is_independent_and_retains_authored_values() {
         effective.photographic.color_editor,
         settings.photographic.color_editor
     );
-    settings.processing_sections.color_editor = false;
+    settings.parameters.processing_sections.color_editor = false;
     let effective = settings.processing_settings(crate::source::ProcessingFamily::Classic);
     assert!(!effective.color_editor_enabled);
     assert_eq!(
         effective.photographic.color_editor,
         settings.photographic.color_editor
     );
-    settings.processing_sections = Default::default();
+    settings.parameters.processing_sections = Default::default();
     settings.tone_enabled = true;
     settings.color_editor_enabled = false;
     let stored = serde_json::to_value(&settings).unwrap();
@@ -751,10 +757,10 @@ fn merrill_speckles_follow_noise_scope_and_validate_controls() {
     use crate::source::ProcessingFamily;
     let mut s = Settings::default();
     let original = s.clone();
-    s.processing_sections.corrections = false;
+    s.parameters.processing_sections.corrections = false;
     assert!(s.processing_settings(ProcessingFamily::Merrill).despeckle);
     assert!(!s.processing_settings(ProcessingFamily::Classic).despeckle);
-    s.processing_sections.noise = false;
+    s.parameters.processing_sections.noise = false;
     assert!(!s.processing_settings(ProcessingFamily::Merrill).despeckle);
     assert!(s.despeckle);
     for threshold in [0., f32::NAN, 5.] {
@@ -851,7 +857,7 @@ fn auto_exposure_defaults_resolve_each_photos_compensation_without_saving_the_re
             assert!(!effective.exposure_auto);
             assert_eq!(effective.resolved_exposure(&metadata).exposure, expected);
             let mut bypass = recipe.clone();
-            bypass.processing_sections.tone = false;
+            bypass.parameters.processing_sections.tone = false;
             let resolved = bypass.resolved_exposure(&metadata);
             assert_eq!(resolved.processing_settings(family).exposure, 0.);
         }
@@ -970,7 +976,7 @@ fn corrections_bypass_is_saved_scoped_and_preserves_noise_and_authored_values() 
         ProcessingFamily::Quattro,
     ] {
         let effective = settings.processing_settings(family);
-        assert!(!effective.processing_sections.corrections);
+        assert!(!effective.parameters.processing_sections.corrections);
         assert_eq!(effective.dehaze.amount, 0.);
         assert!(!effective.highlight_restoration);
         assert!(effective.repair.is_none());

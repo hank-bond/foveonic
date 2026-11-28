@@ -425,7 +425,7 @@ impl Photos {
             |fields| {
                 fields.str("source", &loaded.path.to_string_lossy());
                 fields.u64("session", loaded.id);
-                fields.u64("scale", settings.working_scale.divisor() as u64);
+                fields.u64("scale", settings.parameters.working_scale.divisor() as u64);
             },
         );
         self.prune(working);
@@ -675,7 +675,7 @@ mod tests {
         let cache = Cache::new();
         let mut photos = TestPhotos::default();
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(8).unwrap();
+        settings.parameters.working_scale = Scale::new(8).unwrap();
         let original = Arc::new(Source::open(&path).unwrap());
         let source_lifetime = Arc::downgrade(&original);
         let mut acquired = Some(original);
@@ -764,7 +764,7 @@ mod tests {
         let cache = Cache::new();
         let mut photos = TestPhotos::default();
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(8).unwrap();
+        settings.parameters.working_scale = Scale::new(8).unwrap();
         let loaded = photos
             .load_reduced(&paths[0], 0, &cache, &engine, &mut |path, _| {
                 cache.open(path, |_| {}).map(Some)
@@ -902,9 +902,9 @@ mod tests {
         });
         let mut photos = TestPhotos::default();
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(8).unwrap();
+        settings.parameters.working_scale = Scale::new(8).unwrap();
         settings.reconstruction = Some(Default::default());
-        settings.dehaze_estimate = true;
+        settings.parameters.dehaze_estimate = true;
         settings.dehaze.shadow = None;
         for (round, index) in [0, 1, 0, 1, 0].into_iter().enumerate() {
             let path = &paths[index];
@@ -977,7 +977,7 @@ mod tests {
             )
             .unwrap());
         let mut full = settings.clone();
-        full.working_scale = Scale::NATIVE;
+        full.parameters.working_scale = Scale::NATIVE;
         photos
             .with_native(&paths[0], |session| {
                 engine.render_native_photo(
@@ -1142,7 +1142,7 @@ mod tests {
         assert!(Arc::ptr_eq(loaded.source.as_ref().unwrap(), &native_source));
         drop(native_source);
         let mut reduced = settings.clone();
-        reduced.working_scale = Scale::new(8).unwrap();
+        reduced.parameters.working_scale = Scale::new(8).unwrap();
         assert!(photos
             .render_reduced(
                 &engine,

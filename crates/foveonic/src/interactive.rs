@@ -130,12 +130,18 @@ impl Settings {
         }
         changed!(self.dehaze.amount != next.dehaze.amount, "dehaze-amount");
         changed!(self.dehaze.shadow != next.dehaze.shadow, "dehaze-shadow");
-        changed!(self.working_scale != next.working_scale, "working-scale");
-        changed!(self.preview_region != next.preview_region, "preview-region");
+        changed!(
+            self.parameters.working_scale != next.parameters.working_scale,
+            "working-scale"
+        );
+        changed!(
+            self.parameters.preview_region != next.parameters.preview_region,
+            "preview-region"
+        );
         changed!(self.rendering != next.rendering, "rendering");
         changed!(self.photographic != next.photographic, "photographic");
         changed!(
-            self.adaptive_tone_tuning != next.adaptive_tone_tuning,
+            self.parameters.adaptive_tone_tuning != next.parameters.adaptive_tone_tuning,
             "adaptive-tone-limits"
         );
         changed!(self.monochrome.mix != next.monochrome.mix, "mono-mix");
@@ -239,10 +245,13 @@ impl Settings {
             self.tonal_ranges.whites != next.tonal_ranges.whites,
             "tonal-whites"
         );
-        changed!(self.output_size != next.output_size, "output-size");
+        changed!(
+            self.parameters.output_size != next.parameters.output_size,
+            "output-size"
+        );
         changed!(self.rotation != next.rotation, "rotation");
         changed!(
-            self.tiff_color_space != next.tiff_color_space,
+            self.parameters.tiff_color_space != next.parameters.tiff_color_space,
             "tiff-color-space"
         );
         changed!(self.tone_enabled != next.tone_enabled, "tone-enabled");

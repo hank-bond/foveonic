@@ -67,8 +67,8 @@ pub fn write(
     let operation_id = format!("export-{}", NEXT_EXPORT.fetch_add(1, Ordering::Relaxed));
     let requested = support::settings_snapshot(settings);
     let mut settings = settings.for_export();
-    settings.processing_sections = export.sections;
-    settings.tiff_color_space = export.tiff_color_space;
+    settings.parameters.processing_sections = export.sections;
+    settings.parameters.tiff_color_space = export.tiff_color_space;
     let checked = settings.validate_for_camera(session.metadata());
     let mut phase = "validate-recipe";
     let mut context = OperationContext {

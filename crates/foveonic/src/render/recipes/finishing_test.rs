@@ -111,7 +111,7 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
             settings.exposure = edit as f32 * 0.35;
             settings.photographic.local_contrast = edit as f32 * 0.2;
             settings.tonal_ranges.shadows = edit as f32 * 0.15;
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             let full = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
@@ -119,10 +119,14 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
             let [w, h] = full.uncropped_view().extent;
             for [x, y] in [[0, 0], [w / 2 + 3, h / 2 + 5], [w - 321, h - 239]] {
                 let rect = [x, y, x + 321, y + 239];
-                settings.preview_region = Some(rect);
+                settings.parameters.preview_region = Some(rect);
                 let region =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
-                assert_eq!(region.settings.preview_region, Some(rect), "Whole fallback");
+                assert_eq!(
+                    region.settings.parameters.preview_region,
+                    Some(rect),
+                    "Whole fallback"
+                );
                 assert_eq!(region.view().extent, [321, 239]);
                 let [l, t, r, b] = region.view().crop;
                 let crop_extent = if region.view().rotation.is_multiple_of(180) {
@@ -275,7 +279,7 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
             "DNG boundary"
         );
         drop(dng);
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -321,7 +325,7 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                 settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
                 settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
                 settings.photographic.tone_method = PhotographicMethod::Universal;
-                settings.processing_quality = policy;
+                settings.parameters.processing_quality = policy;
                 settings.photographic.base_response = response;
                 settings.tonal_ranges.blacks = 0.23;
                 settings.tonal_ranges.whites = -1.;
@@ -335,7 +339,7 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                 let [width, height] = whole.view().extent;
                 let check_region = |region: &crate::image::RenderedImage, rect: [u32; 4]| {
                     assert_eq!(
-                        region.settings().preview_region,
+                        region.settings().parameters.preview_region,
                         Some(rect),
                         "Whole fallback"
                     );
@@ -369,23 +373,23 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                     width / 2 + 324,
                     height / 2 + 244,
                 ];
-                settings.preview_region = Some(first_rect);
+                settings.parameters.preview_region = Some(first_rect);
                 let first =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
                 let first_bytes = check_region(&first, first_rect);
                 for [x, y] in [[0, 0], [width - 321, height - 239]] {
                     let rect = [x, y, x + 321, y + 239];
-                    settings.preview_region = Some(rect);
+                    settings.parameters.preview_region = Some(rect);
                     let region =
                         session_image(&engine, &mut session, &settings, &mut Profile::default());
                     check_region(&region, rect);
                 }
-                settings.preview_region = None;
+                settings.parameters.preview_region = None;
                 let continuation =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
                 assert_eq!(continuation.view(), whole.view());
                 assert!(engine.readback_image(&continuation).unwrap() == whole_bytes);
-                settings.preview_region = Some(first_rect);
+                settings.parameters.preview_region = Some(first_rect);
                 let revisited =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
                 check_region(&revisited, first_rect);
@@ -440,19 +444,19 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
     let full_bytes = engine.readback_image(&full).unwrap();
     let [w, h] = full.view().extent;
     let mut session = NativePhoto::new(source.clone());
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     let overview = session_image(&engine, &mut session, &settings, &mut Profile::default());
     engine
         .view_texture(&overview, None, &mut Profile::default())
         .unwrap();
     drop(overview);
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     for (index, [x, y]) in [[0, 0], [w / 2, h / 2], [w - 320, h - 240]]
         .into_iter()
         .enumerate()
     {
         let rect = [x, y, x + 320, y + 240];
-        settings.preview_region = Some(rect);
+        settings.parameters.preview_region = Some(rect);
         let region = session_image(&engine, &mut session, &settings, &mut Profile::default());
         assert_eq!(region.view().extent, [320, 240]);
         let bytes = engine.readback_image(&region).unwrap();
@@ -482,7 +486,7 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
             sum / count as f64
         );
         if index == 0 {
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             let mut profile = Profile::new(crate::profile::Mode::Wall);
             let continuation = session_image(&engine, &mut session, &settings, &mut profile);
             assert!(
@@ -500,14 +504,14 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
         }
     }
     if source.metadata.processing_family().unwrap() == ProcessingFamily::Merrill {
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         settings.tonal_ranges = Default::default();
         settings.photographic.local_contrast = 0.;
         let full = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         let bytes = engine.readback_image(&full).unwrap();
-        settings.preview_region = Some([w / 2, h / 2, w / 2 + 320, h / 2 + 240]);
+        settings.parameters.preview_region = Some([w / 2, h / 2, w / 2 + 320, h / 2 + 240]);
         let region = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -645,7 +649,7 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
         settings.color_editor_enabled = true;
         if rendering == Rendering::Color {
             settings.tone_enabled = true;
-            settings.working_scale = Scale::new(2).unwrap();
+            settings.parameters.working_scale = Scale::new(2).unwrap();
             let image = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
@@ -720,7 +724,7 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
             },
         ] {
             settings.rotation = rotation;
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             assert!(settings.regional_preview_available(&source.metadata));
             let whole = session_image(&engine, &mut session, &settings, &mut Profile::default());
             let camera = whole.uncropped_view().extent;
@@ -735,10 +739,10 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
                     window[0] + x + 128,
                     window[1] + y + 96,
                 ];
-                settings.preview_region = Some(rect);
+                settings.parameters.preview_region = Some(rect);
                 let detail =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
-                assert_eq!(detail.settings().preview_region, Some(rect));
+                assert_eq!(detail.settings().parameters.preview_region, Some(rect));
                 assert_eq!(detail.view().extent, [128, 96]);
                 let (tile, tile_pitch) = read(&detail);
                 let sample = |bytes: &[u8], offset| {
@@ -775,10 +779,10 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
             }
         }
     }
-    settings.output_size = Some([320, 240]);
-    settings.preview_region = Some([10, 10, 128, 96]);
+    settings.parameters.output_size = Some([320, 240]);
+    settings.parameters.preview_region = Some([10, 10, 128, 96]);
     assert!(!settings.regional_preview_available(&source.metadata));
     let resized = session_image(&engine, &mut session, &settings, &mut Profile::default());
-    assert!(resized.settings().preview_region.is_none());
+    assert!(resized.settings().parameters.preview_region.is_none());
     assert_eq!(resized.view().extent, [320, 240]);
 }

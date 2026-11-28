@@ -702,7 +702,7 @@ impl RenderExecution {
                     if result.is_ok() {
                         session
                             .cache
-                            .commit(requested.preview_region.is_some(), edit_use);
+                            .commit(requested.parameters.preview_region.is_some(), edit_use);
                     }
                     session.cache.finish();
                 });
@@ -711,8 +711,8 @@ impl RenderExecution {
                 if result.is_ok() {
                     session
                         .cache
-                        .commit(requested.preview_region.is_some(), edit_use);
-                    session.scale = requested.working_scale;
+                        .commit(requested.parameters.preview_region.is_some(), edit_use);
+                    session.scale = requested.parameters.working_scale;
                     session.last_settings = Some(requested);
                 }
                 session.cache.finish();

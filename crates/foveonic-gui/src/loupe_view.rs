@@ -31,6 +31,7 @@ fn coverage(frame: &RenderResult) -> [u32; 4] {
     frame
         .artifact
         .settings
+        .parameters
         .preview_region
         .unwrap_or_else(|| frame.request.settings.crop.pixels(frame.uncropped_extent()))
 }
@@ -65,7 +66,12 @@ impl App {
                 (
                     smart::contains(coverage(frame), visible),
                     matching::same_authored_edits(&frame.request.settings, settings),
-                    !frame.artifact.settings.working_scale.is_reduced(),
+                    !frame
+                        .artifact
+                        .settings
+                        .parameters
+                        .working_scale
+                        .is_reduced(),
                     frame.request.id,
                 )
             })

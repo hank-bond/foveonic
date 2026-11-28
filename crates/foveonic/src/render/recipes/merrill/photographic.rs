@@ -40,7 +40,7 @@ pub(super) fn build(
     let space = ColorSpace::from_metadata(source.metadata())?;
     linear_edits::alias(&mut recipe, space, "linear.base")?;
     if requested(&recipe.graph, names) {
-        if settings.preview_region.is_some() {
+        if settings.parameters.preview_region.is_some() {
             recipe
                 .graph
                 .set_view(recipe.final_id, super::super::camera_view(recipe.params));
@@ -102,10 +102,10 @@ pub(super) fn build(
         space,
         white: LINEAR_CODE_WHITE,
         guide_white: CLASSIFIER_CODE_UNIT,
-        scale: if settings.preview_region.is_some() {
+        scale: if settings.parameters.preview_region.is_some() {
             1.
         } else {
-            settings.working_scale.factor()
+            settings.parameters.working_scale.factor()
         },
     };
     linear_edits::build(
@@ -124,7 +124,7 @@ pub(super) fn build(
         profile,
         execution,
     )?;
-    if settings.preview_region.is_some() {
+    if settings.parameters.preview_region.is_some() {
         // Shared filters use all valid active samples, while presentation shows
         // only the requested rectangle inside that supported backing buffer.
         recipe

@@ -156,7 +156,7 @@ impl Family for Classic {
             && settings.monochrome != Default::default()
             && settings.monochrome
                 != (MonochromeControls {
-                    detail_enabled: settings.processing_sections.detail,
+                    detail_enabled: settings.parameters.processing_sections.detail,
                     ..Default::default()
                 })
         {
@@ -192,8 +192,8 @@ impl Family for Classic {
             controls != crate::noise::Controls::default()
                 && controls
                     != crate::noise::Controls {
-                        noise_enabled: settings.processing_sections.noise,
-                        detail_enabled: settings.processing_sections.detail,
+                        noise_enabled: settings.parameters.processing_sections.noise,
+                        detail_enabled: settings.parameters.processing_sections.detail,
                         ..Default::default()
                     }
         }) {

@@ -171,7 +171,7 @@ impl App {
                             .unwrap();
                         (
                             std::sync::Arc::downgrade(&frame.texture),
-                            frame.artifact.settings.working_scale,
+                            frame.artifact.settings.parameters.working_scale,
                         )
                     })
                     .unzip();
@@ -212,7 +212,7 @@ impl App {
                     serde_json::json!({"path":path,"requested":self.multi_edit.settings(path),
                     "delivered":frame.map(|frame| &frame.request.settings),
                     "revision":frame.map(|frame| frame.request.id),
-                    "scale":frame.map(|frame| frame.artifact.settings.working_scale.divisor()),
+                    "scale":frame.map(|frame| frame.artifact.settings.parameters.working_scale.divisor()),
                     "extent":frame.map(|frame| frame.texture.description().extent),
                     "same_cached_texture":frame.zip(cached.as_ref()).map(|(frame,cached)| std::sync::Arc::ptr_eq(&frame.texture,cached))})
                 })
@@ -388,7 +388,7 @@ impl App {
                         expected,
                     )
                 }) && frame.processing_quality() == self.preferences.value.processing_quality
-                    && frame.artifact.settings.working_scale.divisor()
+                    && frame.artifact.settings.parameters.working_scale.divisor()
                         <= self
                             .preview_scale_for(path, self.preferences.value.processing_quality)
                             .map_or(0, |scale| scale.divisor())
@@ -425,7 +425,7 @@ impl App {
                 )
                 .unwrap();
                 assert!(
-                    frame.artifact.settings.working_scale.divisor() <= bound.divisor(),
+                    frame.artifact.settings.parameters.working_scale.divisor() <= bound.divisor(),
                     "multi-photo preview is coarser than physical display demand"
                 );
             }
@@ -503,7 +503,7 @@ impl App {
                     .or_else(|| self.photo_layers(path)[0])
                     .unwrap();
                 assert_eq!(
-                    frame.artifact.settings.working_scale, smoke.multi_cached_scales[index],
+                    frame.artifact.settings.parameters.working_scale, smoke.multi_cached_scales[index],
                     "selecting an unchanged overview photo changed its working scale: target={target}, path={}, scale={:?}, zoom={:?}, explicit_zoom={}, rectangles={:?}, task={}, task_revision={}, purpose={}, app_revision={}, requested_scale={:?}",
                     path.display(),
                     self.preview_scale_for(path, self.preferences.value.processing_quality),
@@ -514,7 +514,7 @@ impl App {
                     frame.diagnostic_task.revision,
                     frame.diagnostic_task.purpose,
                     self.view_images.last_request_id(),
-                    frame.request.settings.working_scale,
+                    frame.request.settings.parameters.working_scale,
                 );
                 assert!(
                     std::sync::Arc::ptr_eq(&cached, &frame.texture),
