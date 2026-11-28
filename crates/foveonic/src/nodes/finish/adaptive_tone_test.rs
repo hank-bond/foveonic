@@ -5,10 +5,69 @@ use super::*;
 use crate::{
     inspection::Content,
     profile::Mode,
-    render::{ColorFieldApproach, Engine, HighlightMode, NativePhoto, Rendering, Settings},
+    render::{
+        ColorFieldApproach, Engine, HighlightMode, NativePhoto, ProcessingQuality, Rendering,
+        Settings,
+    },
     source::Source,
 };
 use std::sync::Arc;
+
+struct Output {
+    rgb: ReadGuard,
+    /// The fitted responses, starting with the selected amounts.
+    fit: ReadGuard,
+}
+
+/// Inspection expands the guide to one value per pixel. The node reads one per cell.
+fn compact_guide(gpu: &Gpu, expanded: &crate::image::RenderedImage) -> ReadGuard {
+    let bytes = gpu.readback(&expanded.buffer).unwrap();
+    let values: &[f32] = bytemuck::cast_slice(&bytes);
+    let [width, height] = expanded.description.extent;
+    let step = tone_equalizer::GUIDE_SCALE as usize;
+    let cells: Vec<f32> = (0..height)
+        .step_by(step)
+        .flat_map(|y| {
+            (0..width)
+                .step_by(step)
+                .map(move |x| values[(y * width + x) as usize])
+        })
+        .collect();
+    gpu.upload("Inspected brightness cells", &cells).unwrap()
+}
+
+fn apply(
+    gpu: &Gpu,
+    input: &ReadGuard,
+    mask: &ReadGuard,
+    curve: &[f32],
+    params: Params,
+    profile: &mut Profile,
+) -> Result<Output> {
+    apply_with_analysis(
+        gpu,
+        Samples { rgb: input, mask },
+        Samples { rgb: input, mask },
+        curve,
+        params,
+        params,
+        profile,
+    )
+}
+
+fn apply_with_analysis(
+    gpu: &Gpu,
+    input: Samples<'_>,
+    analysis: Samples<'_>,
+    curve: &[f32],
+    params: Params,
+    analysis_params: Params,
+    profile: &mut Profile,
+) -> Result<Output> {
+    let fit = fit_scene(gpu, analysis, curve, analysis_params, profile)?;
+    let rgb = apply_response(gpu, input, &fit, curve, params, profile)?;
+    Ok(Output { rgb, fit })
+}
 
 #[test]
 #[ignore = "requires GPU"]
@@ -32,7 +91,6 @@ fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
             BaseResponse::Natural,
             Tuning::default(),
             &curve,
-            ProcessingQuality::Speed,
         )
         .unwrap()
         .with_geometry(
@@ -43,7 +101,7 @@ fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
         .unwrap();
         let context = gpu.uniform(&params);
         let mut histogram = gpu
-            .upload("Empty adaptive histogram", &vec![0_u32; 12288])
+            .upload("Empty adaptive histogram", &vec![0_u32; 8192])
             .unwrap();
         let mut samples = gpu
             .storage("Regional structure samples", 256 * 256 * 16)
@@ -129,10 +187,14 @@ fn photographic_shadow_limit_sweep() {
     settings.output_size = Some([864, 1296]);
     let engine = Engine::new().unwrap();
     let mut session = NativePhoto::new(source.clone());
+    // Speed builds its application guide on a smaller grid. The direct node
+    // call below needs the guide on the input's own grid.
+    let mut same_grid = settings.clone();
+    same_grid.processing_quality = ProcessingQuality::Quality;
     let mut artifacts = engine
         .render_native_photo(
             &mut session,
-            &settings,
+            &same_grid,
             &["linear.edits-input", "base-response.mask"],
             || false,
             &mut Profile::default(),
@@ -148,6 +210,7 @@ fn photographic_shadow_limit_sweep() {
     let crate::image::Space::LinearRgb(space) = input.description.space else {
         panic!("linear RGB")
     };
+    let guide = compact_guide(engine.test_gpu(), &mask);
     let mode =
         crate::nodes::color::color_mode::prepare(&source.metadata, &settings.color_mode).unwrap();
     let curve = super::super::tone::prepare(&source.metadata, &mode, Default::default()).unwrap();
@@ -163,7 +226,6 @@ fn photographic_shadow_limit_sweep() {
             BaseResponse::Natural,
             settings.adaptive_tone_tuning,
             &curve,
-            ProcessingQuality::Speed,
         )
         .unwrap()
         .with_exposure(settings.exposure)
@@ -171,13 +233,13 @@ fn photographic_shadow_limit_sweep() {
         let result = apply(
             engine.test_gpu(),
             &input.buffer,
-            &mask.buffer,
+            &guide,
             &curve,
             params,
             &mut Profile::default(),
         )
         .unwrap();
-        let chosen = engine.test_gpu().readback(&result.amounts).unwrap();
+        let chosen = engine.test_gpu().readback(&result.fit).unwrap();
         let chosen = bytemuck::cast_slice::<u8, f32>(&chosen).to_vec();
         let values = engine.test_gpu().readback(&result.rgb).unwrap();
         let values = bytemuck::cast_slice::<u8, f32>(&values);
@@ -447,7 +509,6 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
             response,
             Tuning::default(),
             &curve,
-            ProcessingQuality::Speed,
         )
         .unwrap();
         let output = apply(
@@ -483,7 +544,6 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
                 strong: zero,
             },
             &curve,
-            ProcessingQuality::Speed,
         )
         .unwrap()
         .with_exposure(2.)
@@ -537,7 +597,6 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
             response,
             Tuning::default(),
             &curve,
-            ProcessingQuality::Speed,
         )
         .unwrap();
         let output = apply(
@@ -603,7 +662,6 @@ fn blacks_rescue_only_structured_near_black_without_flattening_or_touching_visib
             response,
             disabled,
             &curve,
-            ProcessingQuality::Speed,
         )
         .unwrap();
         let baseline = apply(&gpu, &input, &mask, &curve, params, &mut Profile::default()).unwrap();
@@ -617,7 +675,6 @@ fn blacks_rescue_only_structured_near_black_without_flattening_or_touching_visib
             response,
             Tuning::default(),
             &curve,
-            ProcessingQuality::Speed,
         )
         .unwrap();
         let after = apply(&gpu, &input, &mask, &curve, params, &mut Profile::default()).unwrap();
@@ -693,7 +750,6 @@ fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
         BaseResponse::Natural,
         Tuning::default(),
         &curve,
-        ProcessingQuality::Speed,
     )
     .unwrap();
     let analysis_params = params
@@ -829,8 +885,8 @@ fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
         )
         .unwrap();
         assert_eq!(
-            gpu.readback(&whole.amounts).unwrap(),
-            gpu.readback(&region.amounts).unwrap(),
+            gpu.readback(&whole.fit).unwrap(),
+            gpu.readback(&region.fit).unwrap(),
             "application geometry changed fitted amounts"
         );
         let whole = gpu.readback(&whole.rgb).unwrap();
@@ -872,7 +928,6 @@ fn mapped_application_guide_clamps_probes_to_photo_cells_inside_padding() {
         BaseResponse::Natural,
         Tuning::default(),
         &curve,
-        ProcessingQuality::Speed,
     )
     .unwrap();
     let analysis = params
@@ -913,7 +968,7 @@ fn mapped_application_guide_clamps_probes_to_photo_cells_inside_padding() {
         .unwrap();
         outputs.push((
             gpu.readback(&result.rgb).unwrap(),
-            gpu.readback(&result.amounts).unwrap(),
+            gpu.readback(&result.fit).unwrap(),
         ));
     }
     assert_eq!(
@@ -923,36 +978,29 @@ fn mapped_application_guide_clamps_probes_to_photo_cells_inside_padding() {
 }
 
 #[test]
-fn quality_analysis_covers_valid_pixels_with_half_grid_gains() {
+fn analysis_keeps_one_lattice_and_half_grid_gains_on_every_grid() {
     let curve: Vec<_> = (0..4096).map(|v| v as f32 / 4095.).collect();
-    let create = |quality| {
-        Params::new(
-            [321, 257],
-            [3, 5, 319, 255],
-            4095.,
-            ColorSpace::Srgb,
-            BaseResponse::Natural,
-            Tuning::default(),
-            &curve,
-            quality,
-        )
-        .unwrap()
-    };
-    let quality = create(ProcessingQuality::Quality);
-    assert_eq!(quality.shape, [321, 257, 316, 250]);
-    assert_eq!(quality.sampling, [2, 2, 1, 0]);
+    let params = Params::new(
+        [321, 257],
+        [3, 5, 319, 255],
+        4095.,
+        ColorSpace::Srgb,
+        BaseResponse::Natural,
+        Tuning::default(),
+        &curve,
+    )
+    .unwrap();
+    assert_eq!(params.shape, [321, 257, 256, 256]);
+    assert_eq!(params.sampling, [2, 2, 0, 0]);
     assert_eq!(
-        quality.aligned_output([3, 5, 17, 21]).unwrap(),
+        params.aligned_output([3, 5, 17, 21]).unwrap(),
         [0, 0, 24, 24]
     );
-    let speed = create(ProcessingQuality::Speed);
-    assert_eq!(speed.shape, [321, 257, 256, 256]);
-    assert_eq!(speed.sampling, [2, 2, 0, 0]);
-    let reduced = quality
+    let reduced = params
         .with_geometry([81, 65], [1, 2, 79, 63], 0.25)
         .unwrap();
-    assert_eq!(reduced.shape, [81, 65, 78, 61]);
-    let mapped = quality
+    assert_eq!(reduced.shape, [81, 65, 256, 256]);
+    let mapped = params
         .with_application_guide(
             reduced,
             [[0.25, 0., -0.375, 0.], [0., 0.25, -0.375, 0.]],
@@ -961,481 +1009,4 @@ fn quality_analysis_covers_valid_pixels_with_half_grid_gains() {
         .unwrap();
     assert_eq!(mapped.guide.cell_step(), 2);
     assert_eq!(mapped.guide.gain_step(), 2);
-}
-
-#[test]
-#[ignore = "requires GPU"]
-fn dense_analysis_counts_every_valid_pixel_carries_structure_and_summarizes_complete_windows() {
-    let gpu = Gpu::test_executor();
-    let extent = [303_u32, 269];
-    let bounds = [5_u32, 3, 298, 264];
-    let valid = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
-    let values: Vec<f32> = (0..extent[1])
-        .flat_map(|y| {
-            (0..extent[0]).flat_map(move |x| {
-                if x < bounds[0] || x >= bounds[2] || y < bounds[1] || y >= bounds[3] {
-                    [0.; 3]
-                } else {
-                    let ev =
-                        -13. + (x - bounds[0]) as f32 * 0.125 + (y - bounds[1]) as f32 * 0.0625;
-                    [4095. * ev.exp2(); 3]
-                }
-            })
-        })
-        .collect();
-    let rgb = gpu
-        .upload("Dense analytical log-light ramp", &values)
-        .unwrap();
-    let mask = gpu
-        .upload(
-            "Constant half-grid analysis guide",
-            &vec![0.5_f32; (extent[0].div_ceil(2) * extent[1].div_ceil(2)) as usize],
-        )
-        .unwrap();
-    let curve: Vec<_> = (0..65536).map(|v| (v as f32 / 4095.).min(1.)).collect();
-    let params = Params::new(
-        extent,
-        bounds,
-        4095.,
-        ColorSpace::Srgb,
-        BaseResponse::Natural,
-        Tuning::default(),
-        &curve,
-        ProcessingQuality::Quality,
-    )
-    .unwrap();
-    let mut initial = vec![0_u32; 4096 * 3];
-    // Seed the low words just below a carry. This exercises the dense-safe
-    // accumulator without allocating a multi-million-pixel overflow fixture.
-    initial[4096..8192].fill(u32::MAX - 1023);
-    let mut histogram = gpu
-        .upload("Seeded wide structure accumulator", &initial)
-        .unwrap();
-    let mut samples = gpu
-        .storage(
-            "All valid working samples",
-            u64::from(valid[0]) * u64::from(valid[1]) * 16,
-        )
-        .unwrap();
-    let mut regions = gpu
-        .storage("Dense normalized regional summaries", 1235 * 64)
-        .unwrap();
-    let context = gpu.uniform(&params);
-    let curve = gpu.upload("Dense analysis curve", &curve).unwrap();
-    let groups = [valid[0].div_ceil(8), valid[1].div_ceil(8)];
-    let mut trace = gpu.trace(false, 3);
-    gpu.dispatch(
-        Kernel::AdaptiveToneHistogram,
-        &mut [
-            (0, Read(&rgb)),
-            (1, Read(&mask)),
-            (3, Read(&context)),
-            (4, Write(histogram.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::AdaptiveToneSampleRegions,
-        &mut [
-            (0, Read(&rgb)),
-            (1, Read(&mask)),
-            (3, Read(&context)),
-            (8, Write(samples.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::AdaptiveToneRegionSummary,
-        &mut [
-            (2, Read(&curve)),
-            (3, Read(&context)),
-            (8, Read(&samples)),
-            (9, Write(regions.write())),
-        ],
-        [1235_u32.div_ceil(64), 1],
-        &mut trace,
-    );
-    let bytes = gpu.readback(&histogram).unwrap();
-    let histogram: &[u32] = bytemuck::cast_slice(&bytes);
-    let count = valid[0] * valid[1];
-    assert!(count > 256 * 256);
-    assert_eq!(histogram[..4096].iter().sum::<u32>(), count);
-    let sum: u64 = (0..4096)
-        .map(|i| {
-            ((u64::from(histogram[8192 + i]) << 32) + u64::from(histogram[4096 + i]))
-                - u64::from(initial[4096 + i])
-        })
-        .sum();
-    // This ramp's fine and broad gradients agree strongly even at clamped
-    // edges, so every valid pixel contributes exactly the full 1024 units.
-    assert_eq!(sum, u64::from(count) * 1024);
-    assert!(histogram[8192..].iter().any(|v| *v > 0));
-    let bytes = gpu.readback(&samples).unwrap();
-    let samples: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
-    assert_eq!(samples.len(), count as usize);
-    for y in 0..valid[1] {
-        for x in 0..valid[0] {
-            let sample = samples[(y * valid[0] + x) as usize];
-            let expected = -13. + x as f32 * 0.125 + y as f32 * 0.0625;
-            assert!((sample[0] - expected).abs() < 0.00002);
-            assert!((sample[1] + 4.).abs() < 0.00002);
-            assert_eq!(sample[3], 1.);
-        }
-    }
-    let bytes = gpu.readback(&regions).unwrap();
-    let regions: &[[f32; 16]] = bytemuck::cast_slice(&bytes);
-    for (index, region) in regions.iter().enumerate() {
-        let (grid, step, size, local) = if index < 961 {
-            (31, 8, 16, index)
-        } else if index < 1186 {
-            (15, 16, 32, index - 961)
-        } else {
-            (7, 32, 64, index - 1186)
-        };
-        let start = [(local % grid * step) as u32, (local / grid * step) as u32];
-        let low = [start[0] * valid[0] / 256, start[1] * valid[1] / 256];
-        let high = [
-            ((start[0] + size) * valid[0]).div_ceil(256),
-            ((start[1] + size) * valid[1]).div_ceil(256),
-        ];
-        let width = f64::from(high[0] - low[0]);
-        let height = f64::from(high[1] - low[1]);
-        let expected = -13.
-            + f64::from(low[0] + high[0] - 1) * 0.0625
-            + f64::from(low[1] + high[1] - 1) * 0.03125;
-        let deviation = (((width * width - 1.) * 0.125_f64.powi(2)
-            + (height * height - 1.) * 0.0625_f64.powi(2))
-            / 12.)
-            .sqrt();
-        let support = width * height * 65536. / f64::from(count);
-        assert!(
-            (f64::from(region[0]) - expected).abs() < 0.0001,
-            "region {index} mean"
-        );
-        assert!(
-            (f64::from(region[3]) - deviation).abs() < 0.005,
-            "region {index} deviation: {} vs {deviation}",
-            region[3]
-        );
-        assert!(
-            (f64::from(region[14]) - support).abs() < 0.001,
-            "region {index} support"
-        );
-    }
-}
-
-#[test]
-#[ignore = "requires GPU"]
-fn dense_large_windows_preserve_constant_and_weak_population_variance() {
-    let gpu = Gpu::test_executor();
-    let curve: Vec<_> = (0..65536).map(|v| (v as f32 / 4095.).min(1.)).collect();
-    let curve_buffer = gpu.upload("Large-window analytical curve", &curve).unwrap();
-    for (extent, textured) in [
-        ([2048_u32, 2048], false),
-        ([2048, 2048], true),
-        ([1, 1], false),
-    ] {
-        let params = Params::new(
-            extent,
-            [0, 0, extent[0], extent[1]],
-            4095.,
-            ColorSpace::Srgb,
-            BaseResponse::Natural,
-            Tuning::default(),
-            &curve,
-            ProcessingQuality::Quality,
-        )
-        .unwrap();
-        let context = gpu.uniform(&params);
-        let cycle: Vec<[f32; 4]> = (0..16)
-            .map(|x| {
-                let ev = if !textured {
-                    -5.3
-                } else {
-                    let center = if x < 8 { -8.3 } else { -0.3 };
-                    center + ((x % 8) as f32 - 3.5) * 0.001
-                };
-                [ev, -6., 0., 0.5]
-            })
-            .collect();
-        let samples: Vec<_> = (0..extent[0] * extent[1])
-            .map(|i| cycle[(i % 16) as usize])
-            .collect();
-        let samples = gpu
-            .upload("Large constant or weakly textured populations", &samples)
-            .unwrap();
-        let mut regions = gpu
-            .storage("Large-window stable summaries", 1235 * 64)
-            .unwrap();
-        let mut trace = gpu.trace(false, 1);
-        gpu.dispatch(
-            Kernel::AdaptiveToneRegionSummary,
-            &mut [
-                (2, Read(&curve_buffer)),
-                (3, Read(&context)),
-                (8, Read(&samples)),
-                (9, Write(regions.write())),
-            ],
-            [1235_u32.div_ceil(64), 1],
-            &mut trace,
-        );
-        let bytes = gpu.readback(&regions).unwrap();
-        let regions: &[[f32; 16]] = bytemuck::cast_slice(&bytes);
-        let moments = |values: &[[f32; 4]]| {
-            let mean = values.iter().map(|v| f64::from(v[0])).sum::<f64>() / values.len() as f64;
-            let variance = values
-                .iter()
-                .map(|v| (f64::from(v[0]) - mean).powi(2))
-                .sum::<f64>()
-                / values.len() as f64;
-            (mean, variance.sqrt())
-        };
-        for (index, region) in regions.iter().enumerate() {
-            let (low, high) = dense_summary_window(extent, index);
-            let selected: Vec<_> = dense_summary_axis(low[0], high[0])
-                .into_iter()
-                .map(|x| cycle[(x % 16) as usize])
-                .collect();
-            let all = moments(&selected);
-            let dark_values: Vec<_> = selected.iter().copied().filter(|v| v[0] < -4.).collect();
-            let bright_values: Vec<_> = selected.iter().copied().filter(|v| v[0] > -4.).collect();
-            let support = f64::from(high[0] - low[0]) * f64::from(high[1] - low[1]) * 65536.
-                / (f64::from(extent[0]) * f64::from(extent[1]));
-            assert!((f64::from(region[14]) - support).abs() < 0.001);
-            assert!(
-                (f64::from(region[0]) - all.0).abs() < 0.000002,
-                "{extent:?} textured={textured} window {index} all mean {} vs {} (region {region:?})",
-                region[0],
-                all.0
-            );
-            assert!(
-                (f64::from(region[3]) - all.1).abs() < 0.000003,
-                "window {index} all deviation {} vs {}",
-                region[3],
-                all.1
-            );
-            assert!((region[1] + 6.).abs() < 0.000002);
-            assert!((region[2] - 0.5).abs() < 0.000002);
-            if !textured {
-                assert!(
-                    (f64::from(region[8]) - all.0).abs() < 0.000002,
-                    "window {index} small weighted population mean"
-                );
-                assert_eq!(region[11], 0.);
-            }
-            if textured {
-                for (offset, expected) in [(4, moments(&bright_values)), (8, moments(&dark_values))]
-                {
-                    assert!(
-                        (f64::from(region[offset]) - expected.0).abs() < 0.000002,
-                        "window {index} population {offset} mean"
-                    );
-                    assert!(
-                        (f64::from(region[offset + 3]) - expected.1).abs() < 0.000003,
-                        "window {index} population {offset} deviation {} vs {}",
-                        region[offset + 3],
-                        expected.1
-                    );
-                }
-                assert!((region[12] / region[14] - 0.5).abs() < 0.000002);
-                assert!((region[13] / region[14] - 0.5).abs() < 0.000002);
-            }
-        }
-    }
-}
-
-fn dense_summary_window(extent: [u32; 2], index: usize) -> ([u32; 2], [u32; 2]) {
-    let (grid, step, size, local) = if index < 961 {
-        (31, 8, 16, index)
-    } else if index < 1186 {
-        (15, 16, 32, index - 961)
-    } else {
-        (7, 32, 64, index - 1186)
-    };
-    let start = [(local % grid * step) as u32, (local / grid * step) as u32];
-    (
-        [start[0] * extent[0] / 256, start[1] * extent[1] / 256],
-        [
-            ((start[0] + size) * extent[0]).div_ceil(256),
-            ((start[1] + size) * extent[1]).div_ceil(256),
-        ],
-    )
-}
-
-fn dense_summary_axis(low: u32, high: u32) -> Vec<u32> {
-    let extent = u64::from(high - low);
-    let count = extent.min(128);
-    (0..count)
-        .map(|index| low + ((2 * index + 1) * extent / (2 * count)) as u32)
-        .collect()
-}
-
-#[test]
-fn bounded_region_midpoints_are_distinct_and_inside_odd_narrow_windows() {
-    for (low, high) in [
-        (0, 1),
-        (7, 18),
-        (3, 130),
-        (5, 134),
-        (7, 4106),
-        (0, u32::MAX),
-    ] {
-        let points = dense_summary_axis(low, high);
-        assert_eq!(points.len(), ((high - low).min(128)) as usize);
-        assert!(points.iter().all(|point| (low..high).contains(point)));
-        assert!(points.windows(2).all(|pair| pair[0] < pair[1]));
-        if high - low <= 128 {
-            assert_eq!(points, (low..high).collect::<Vec<_>>());
-        }
-    }
-}
-
-#[test]
-#[ignore = "requires GPU"]
-fn bounded_dense_regions_keep_scheduled_support_and_thin_feature_phases() {
-    let gpu = Gpu::test_executor();
-    let curve: Vec<_> = (0..65536).map(|v| (v as f32 / 4095.).min(1.)).collect();
-    let curve_buffer = gpu
-        .upload("Bounded-summary analytical curve", &curve)
-        .unwrap();
-    for (extent, phase) in [
-        ([1_u32, 1], 0_u32),
-        ([513, 259], 0),
-        ([4099, 17], 0),
-        ([4099, 17], 1),
-        ([4099, 17], 2),
-        ([4099, 17], 3),
-        ([4099, 17], 7),
-        ([4099, 17], 15),
-    ] {
-        let params = Params::new(
-            extent,
-            [0, 0, extent[0], extent[1]],
-            4095.,
-            ColorSpace::Srgb,
-            BaseResponse::Natural,
-            Tuning::default(),
-            &curve,
-            ProcessingQuality::Quality,
-        )
-        .unwrap();
-        let context = gpu.uniform(&params);
-        let values: Vec<[f32; 4]> = (0..extent[1])
-            .flat_map(|y| {
-                (0..extent[0]).map(move |x| {
-                    let light = if (x + 3 * y) % 11 == 0 {
-                        -32.
-                    } else if (x + phase) % 257 == 0 || (y + phase) % 13 == 0 {
-                        -0.3
-                    } else {
-                        -8.3 + (x % 17) as f32 * 0.001 + (y % 11) as f32 * 0.0001
-                    };
-                    [light, -6., 0., 0.5]
-                })
-            })
-            .collect();
-        let samples = gpu
-            .upload("Thin highlights, weak shadows and invalid cells", &values)
-            .unwrap();
-        let mut regions = gpu.storage("Bounded-window summaries", 1235 * 64).unwrap();
-        let mut trace = gpu.trace(false, 1);
-        gpu.dispatch(
-            Kernel::AdaptiveToneRegionSummary,
-            &mut [
-                (2, Read(&curve_buffer)),
-                (3, Read(&context)),
-                (8, Read(&samples)),
-                (9, Write(regions.write())),
-            ],
-            [1235_u32.div_ceil(64), 1],
-            &mut trace,
-        );
-        let bytes = gpu.readback(&regions).unwrap();
-        let regions: &[[f32; 16]] = bytemuck::cast_slice(&bytes);
-        let mut missed_highlight_windows = 0;
-        for (index, region) in regions.iter().enumerate() {
-            assert!(region.iter().all(|value| value.is_finite()));
-            let (low, high) = dense_summary_window(extent, index);
-            let xs = dense_summary_axis(low[0], high[0]);
-            let ys = dense_summary_axis(low[1], high[1]);
-            let scheduled = xs.len() * ys.len();
-            let mut selected = Vec::new();
-            for &y in &ys {
-                for &x in &xs {
-                    let light = values[(y * extent[0] + x) as usize][0];
-                    if light >= -20. {
-                        selected.push(light);
-                    }
-                }
-            }
-            let area = f64::from(high[0] - low[0]) * f64::from(high[1] - low[1]);
-            let support_per_point =
-                area * 65536. / (scheduled as f64 * f64::from(extent[0]) * f64::from(extent[1]));
-            for (offset, support_offset, population) in [
-                (0, 14, selected.clone()),
-                (
-                    4,
-                    12,
-                    selected.iter().copied().filter(|v| *v > -4.).collect(),
-                ),
-                (
-                    8,
-                    13,
-                    selected.iter().copied().filter(|v| *v < -4.).collect(),
-                ),
-            ] {
-                let expected_support = population.len() as f64 * support_per_point;
-                assert!(
-                    (f64::from(region[support_offset]) - expected_support).abs() < 0.001,
-                    "{extent:?} phase {phase} window {index} support {support_offset}"
-                );
-                if population.is_empty() {
-                    continue;
-                }
-                let mean =
-                    population.iter().map(|v| f64::from(*v)).sum::<f64>() / population.len() as f64;
-                let deviation = (population
-                    .iter()
-                    .map(|v| (f64::from(*v) - mean).powi(2))
-                    .sum::<f64>()
-                    / population.len() as f64)
-                    .sqrt();
-                assert!(
-                    (f64::from(region[offset]) - mean).abs() < 0.000003,
-                    "{extent:?} phase {phase} window {index} mean {offset}"
-                );
-                // A rare first highlight can put the all-population origin
-                // eight stops from most samples. Its variance subtracts large
-                // moments, so bound that cancellation at Float32 precision.
-                // The separate weak-population test keeps its tight bound.
-                let origin = f64::from(population[0]);
-                let residual_second = population
-                    .iter()
-                    .map(|v| (f64::from(*v) - origin).powi(2))
-                    .sum::<f64>()
-                    / population.len() as f64;
-                let depth = usize::BITS - (population.len() - 1).leading_zeros();
-                let variance_roundoff = f64::from(depth + 4)
-                    * f64::from(f32::EPSILON)
-                    * (residual_second + (mean - origin).powi(2));
-                let tolerance = 0.000005 * (2. * deviation + 0.000005) + variance_roundoff;
-                let actual = f64::from(region[offset + 3]);
-                assert!(
-                    (actual.powi(2) - deviation.powi(2)).abs() <= tolerance,
-                    "{extent:?} phase {phase} window {index} deviation component {offset}: \
-                     {actual} vs {deviation}, variance tolerance {tolerance}"
-                );
-            }
-            if region[12] == 0.
-                && (low[1]..high[1]).any(|y| {
-                    (low[0]..high[0]).any(|x| values[(y * extent[0] + x) as usize][0] > -4.)
-                })
-            {
-                missed_highlight_windows += 1;
-            }
-        }
-        eprintln!("bounded summary {extent:?} phase {phase}: {missed_highlight_windows} windows missed thin highlights");
-    }
 }

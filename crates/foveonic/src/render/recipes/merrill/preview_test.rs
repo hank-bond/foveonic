@@ -32,6 +32,7 @@ fn framing(grid: &Grid) -> EncodeParams {
         rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
         rgb_extent: grid.grid.extent,
         rgb_bounds: grid.encode.crop,
+        sensor_cells: None,
     };
     grid.frame(&mut recipe, ColorSpace::Srgb).unwrap();
     let Operation::ResampleRgb { params, .. } = &recipe.graph.nodes.last().unwrap().operation

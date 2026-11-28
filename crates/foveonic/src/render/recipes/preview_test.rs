@@ -30,6 +30,7 @@ fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
             rgb_to_native: [[0.; 3]; 2],
             rgb_extent: [1; 2],
             rgb_bounds: [0, 0, 1, 1],
+            sensor_cells: None,
         },
         settings,
         requested,

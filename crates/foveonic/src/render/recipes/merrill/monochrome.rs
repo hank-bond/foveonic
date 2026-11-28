@@ -207,6 +207,7 @@ pub(super) fn build(
         },
         |grid| grid.grid.native_mapping(),
     );
+    recipe.sensor_cells = grid.map(|grid| grid.grid.sensor_cells());
     if let Some(region) = region {
         recipe.rgb_bounds = region.rgb_bounds;
     }

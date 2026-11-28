@@ -299,6 +299,16 @@ fn view_pixel(image: &crate::image::RenderedImage, bytes: &[u8], x: u32, y: u32)
         .unwrap()
 }
 
+/// Accepted differences, in tone-mapped units from 0 to 1, between a Speed
+/// patch and the Speed whole render of the same pixels. On four maintained
+/// photographs the largest observed means were 0.0011 inside the frame and
+/// 0.019 at a corner, and the largest single difference was 0.054 on a
+/// specular highlight. Corners differ most because the two guides see
+/// different amounts of sensor border.
+const SPEED_INTERIOR_MEAN_DIFFERENCE: f64 = 0.002;
+const SPEED_CORNER_MEAN_DIFFERENCE: f64 = 0.03;
+const SPEED_MAXIMUM_DIFFERENCE: f32 = 0.1;
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
 fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
@@ -340,6 +350,7 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                     assert_eq!(region.view().extent, [321, 239]);
                     let bytes = engine.readback_image(region).unwrap();
                     let mut maximum = 0_f32;
+                    let mut total = 0_f64;
                     for y in 0..239 {
                         for x in 0..321 {
                             for (actual, expected) in view_pixel(region, &bytes, x, y)
@@ -347,13 +358,30 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                                 .zip(view_pixel(&whole, &whole_bytes, x + rect[0], y + rect[1]))
                             {
                                 assert!(actual.is_finite() && expected.is_finite());
-                                maximum = maximum.max((actual - expected).abs());
+                                let difference = (actual - expected).abs();
+                                maximum = maximum.max(difference);
+                                total += f64::from(difference);
                             }
                         }
                     }
+                    let mean = total / f64::from(321 * 239 * 3);
+                    // A Speed patch builds its whole-photo images from the
+                    // camera, while a Speed whole render pools them. They are
+                    // close but not the same pixels.
+                    let pooled = policy == crate::render::ProcessingQuality::Speed;
+                    let corner = rect[0] == 0 || rect[2] == width;
+                    let mean_limit = if corner {
+                        SPEED_CORNER_MEAN_DIFFERENCE
+                    } else {
+                        SPEED_INTERIOR_MEAN_DIFFERENCE
+                    };
                     assert!(
-                        maximum < 0.0001,
-                        "Adaptive/HDR {policy:?}/{rendering:?}/{response:?} region {rect:?}: {maximum}"
+                        if pooled {
+                            mean < mean_limit && maximum < SPEED_MAXIMUM_DIFFERENCE
+                        } else {
+                            maximum < 0.0001
+                        },
+                        "Adaptive/HDR {policy:?}/{rendering:?}/{response:?} region {rect:?}: maximum {maximum}, mean {mean}"
                     );
                     bytes
                 };
@@ -390,6 +418,70 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                 assert!(engine.readback_image(&first).unwrap() == first_bytes);
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure() {
+    use crate::profile::Mode;
+    let source =
+        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let engine = Engine::test_executor();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
+    for policy in [
+        crate::render::ProcessingQuality::Quality,
+        crate::render::ProcessingQuality::Speed,
+    ] {
+        let mut settings = caps
+            .editing_defaults(&source.metadata, Rendering::Color)
+            .unwrap();
+        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.photographic.tone_method = PhotographicMethod::Universal;
+        settings.photographic.base_response = crate::render::BaseResponse::Natural;
+        settings.processing_quality = policy;
+        // Tonal Ranges builds its own whole-photo branch on a patch. That
+        // branch must share the main render's fit rather than add one.
+        settings.tonal_ranges.shadows = 0.3;
+        assert!(settings.regional_preview_available(&source.metadata));
+        let stages = |settings: &Settings, session: &mut NativePhoto| {
+            let mut profile = Profile::new(Mode::Gpu);
+            session_image(&engine, session, settings, &mut profile);
+            profile.gpu
+        };
+        let fits = |stages: &[crate::profile::Timing]| {
+            stages
+                .iter()
+                .filter(|t| t.stage == "adaptive tone joint histogram")
+                .count()
+        };
+        let fitted = |stages: &[crate::profile::Timing]| fits(stages) > 0;
+        settings.preview_region = None;
+        let whole = stages(&settings, &mut NativePhoto::new(source.clone()));
+        assert_eq!(
+            fits(&whole),
+            1,
+            "{policy:?} whole render ran more than one fit"
+        );
+        let mut session = NativePhoto::new(source.clone());
+        settings.preview_region = Some([400, 300, 721, 539]);
+        let first = stages(&settings, &mut session);
+        assert_eq!(fits(&first), 1, "{policy:?} patch ran more than one fit");
+        let applied = |stages: &[crate::profile::Timing]| {
+            stages
+                .iter()
+                .any(|t| t.stage.starts_with("adaptive tone") && t.stage.ends_with("gains"))
+        };
+
+        settings.preview_region = Some([900, 700, 1221, 939]);
+        let pan = stages(&settings, &mut session);
+        assert!(applied(&pan), "{policy:?} pan did not apply the response");
+        assert!(!fitted(&pan), "{policy:?} pan repeated the scene fit");
+
+        settings.exposure = -0.2;
+        let edit = stages(&settings, &mut session);
+        assert!(fitted(&edit), "{policy:?} Exposure did not refit");
     }
 }
 

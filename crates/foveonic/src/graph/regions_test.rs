@@ -238,6 +238,14 @@ fn finishing_graph() -> (Graph, usize, usize, usize, usize) {
             &[],
         )
         .unwrap();
+    let fit = graph
+        .add(
+            Operation::RenderedInput {
+                data: DataType::AdaptiveToneFit,
+            },
+            &[],
+        )
+        .unwrap();
     let curve = vec![0., 0.25, 1.];
     let params = adaptive_tone::Params::new(
         extent,
@@ -247,7 +255,6 @@ fn finishing_graph() -> (Graph, usize, usize, usize, usize) {
         BaseResponse::Natural,
         Default::default(),
         &curve,
-        crate::render::ProcessingQuality::Speed,
     )
     .unwrap();
     let adaptive = graph
@@ -255,11 +262,10 @@ fn finishing_graph() -> (Graph, usize, usize, usize, usize) {
             Operation::AdaptiveTone {
                 window: Default::default(),
                 params,
-                analysis: params,
                 curve: curve.into(),
                 space,
             },
-            &[rgb, mask, rgb, mask],
+            &[rgb, mask, fit],
         )
         .unwrap();
     let guide = tone_equalizer::Guide::new(extent, 384, space).unwrap();

@@ -145,6 +145,7 @@ fn compose(
                     rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
                     rgb_extent: [params.source[0], params.source[1]],
                     rgb_bounds: params.crop,
+                    sensor_cells: None,
                 });
             }
         };
@@ -349,6 +350,7 @@ fn compose(
             rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
             rgb_extent: [params.source[0], params.source[1]],
             rgb_bounds: params.crop,
+            sensor_cells: None,
         });
     }
     if preview.is_some()
@@ -382,6 +384,7 @@ fn compose(
                 }),
             rgb_extent: [params.source[0], params.source[1]],
             rgb_bounds: params.crop,
+            sensor_cells: preview.as_ref().map(|grid| grid.grid.sensor_cells()),
         };
         super::linear_edits::alias(&mut recipe, space, "linear.base")?;
         if requested(&recipe.graph, names) {
@@ -478,5 +481,6 @@ fn compose(
         rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
         rgb_extent: [params.source[0], params.source[1]],
         rgb_bounds: params.crop,
+        sensor_cells: None,
     })
 }

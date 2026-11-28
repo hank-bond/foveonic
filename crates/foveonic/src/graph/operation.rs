@@ -257,10 +257,15 @@ pub enum Operation {
         guide: crate::nodes::finish::tone_equalizer::Guide,
         space: ColorSpace,
     },
+    /// Fits the scene response from whole-photo RGB and its guide.
+    AdaptiveToneFit {
+        analysis: crate::nodes::finish::adaptive_tone::Params,
+        curve: crate::recipe::Shared<f32>,
+        space: ColorSpace,
+    },
     AdaptiveTone {
         window: crate::nodes::finish::image_region::Window,
         params: crate::nodes::finish::adaptive_tone::Params,
-        analysis: crate::nodes::finish::adaptive_tone::Params,
         curve: crate::recipe::Shared<f32>,
         space: ColorSpace,
     },
@@ -337,7 +342,9 @@ impl Operation {
             Self::TiledColorDq { table, .. } | Self::ColorDq { table, .. } => {
                 retained.add_bytes(table.values.capacity() * std::mem::size_of::<i32>());
             }
-            Self::Tone { curve, .. } | Self::AdaptiveTone { curve, .. } => {
+            Self::Tone { curve, .. }
+            | Self::AdaptiveToneFit { curve, .. }
+            | Self::AdaptiveTone { curve, .. } => {
                 curve.account(retained);
             }
             Self::AdvancedColor { params, .. } => {
@@ -468,7 +475,6 @@ impl Operation {
         match self {
             Self::AdaptiveTone {
                 params,
-                analysis,
                 curve,
                 space,
                 window,
@@ -478,7 +484,6 @@ impl Operation {
                     if bounds != [0, 0, params.extent()[0], params.extent()[1]] {
                         return Ok(Some(Self::AdaptiveTone {
                             params: *params,
-                            analysis: *analysis,
                             curve: curve.clone(),
                             space: *space,
                             window: crate::nodes::finish::image_region::Window {
@@ -767,13 +772,15 @@ impl Operation {
             Self::AdaptiveToneGuide { guide, .. }
             | Self::ToneMask { guide, .. }
             | Self::ExpandBrightnessGuide { guide, .. } => guide.key(),
+            Self::AdaptiveToneFit {
+                analysis, curve, ..
+            } => analysis.key().join(curve.key()),
             Self::AdaptiveTone {
                 window,
                 params,
-                analysis,
                 curve,
                 ..
-            } => window.key(params.key().join(analysis.key()).join(curve.key())),
+            } => window.key(params.key().join(curve.key())),
             Self::TonalRanges {
                 sampling,
                 window,
@@ -933,6 +940,7 @@ impl Operation {
             Self::LinearBrightness { .. } => "LinearBrightness",
             Self::LinearLocalContrast { .. } => "LinearLocalContrast",
             Self::AdaptiveToneGuide { .. } => "AdaptiveToneGuide",
+            Self::AdaptiveToneFit { .. } => "AdaptiveToneFit",
             Self::AdaptiveTone { .. } => "AdaptiveTone",
             Self::ToneMask { .. } => "ToneMask",
             Self::ExpandBrightnessGuide { .. } => "ExpandBrightnessGuide",
@@ -1067,7 +1075,8 @@ impl Operation {
             Self::LinearBrightness { .. } => "linear.brightness",
             Self::LinearLocalContrast { .. } => "linear.local-contrast",
             Self::AdaptiveToneGuide { .. } => "prepare adaptive base guide",
-            Self::AdaptiveTone { .. } => "fit regional base response",
+            Self::AdaptiveToneFit { .. } => "fit regional base response",
+            Self::AdaptiveTone { .. } => "apply regional base response",
             Self::ToneMask { .. } => "submit tonal brightness mask",
             Self::ExpandBrightnessGuide { .. } => "expand brightness guide for inspection",
             Self::TonalRanges { .. } => "submit tonal range exposure",
@@ -1368,13 +1377,11 @@ impl Operation {
                 (vec![LinearRgb(*space)], BrightnessGuide)
             }
             Self::ExpandBrightnessGuide { .. } => (vec![BrightnessGuide], ScalarField),
+            Self::AdaptiveToneFit { space, .. } => {
+                (vec![LinearRgb(*space), BrightnessGuide], AdaptiveToneFit)
+            }
             Self::AdaptiveTone { space, .. } => (
-                vec![
-                    LinearRgb(*space),
-                    BrightnessGuide,
-                    LinearRgb(*space),
-                    BrightnessGuide,
-                ],
+                vec![LinearRgb(*space), BrightnessGuide, AdaptiveToneFit],
                 LinearRgb(*space),
             ),
             Self::TonalRanges { space, .. } => {
@@ -1654,6 +1661,7 @@ impl Operation {
             Self::LinearBrightness { .. } => "linear.brightness",
             Self::LinearLocalContrast { .. } => "linear.local-contrast",
             Self::AdaptiveToneGuide { .. } => "base-response.guide",
+            Self::AdaptiveToneFit { .. } => "base-response.fit",
             Self::AdaptiveTone { .. } => "base-response.rgb",
             Self::ToneMask { .. } => "tonal-ranges.guide",
             Self::ExpandBrightnessGuide { output, .. } => output,

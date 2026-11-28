@@ -229,26 +229,32 @@ fn capture_views(adaptive_variants: bool) {
             )
             .unwrap();
             let mapping = guide_mapping(main.rgb_to_native, analysis_grid.rgb_to_native).unwrap();
+            let (analysis, analysis_mask) = built
+                .graph
+                .nodes
+                .iter()
+                .find_map(|n| match &n.operation {
+                    Operation::AdaptiveToneFit { analysis, .. } => Some((*analysis, n.inputs[1])),
+                    _ => None,
+                })
+                .unwrap();
             let node = built
                 .graph
                 .nodes
                 .iter_mut()
                 .find(|n| matches!(n.operation, Operation::AdaptiveTone { .. }))
                 .unwrap();
-            let Operation::AdaptiveTone {
-                params, analysis, ..
-            } = &mut node.operation
-            else {
+            let Operation::AdaptiveTone { params, .. } = &mut node.operation else {
                 unreachable!()
             };
             *params = params
                 .with_application_guide(
-                    *analysis,
+                    analysis,
                     mapping,
                     analysis_scale == effective.working_scale,
                 )
                 .unwrap();
-            node.inputs[1] = node.inputs[3];
+            node.inputs[1] = analysis_mask;
             for &output in &node.outputs {
                 built.graph.outputs[output]
                     .dependencies

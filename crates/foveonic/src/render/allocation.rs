@@ -130,6 +130,9 @@ pub(super) fn estimate(
             reconstruction::project_color_allocation(*params)
         }
         (Operation::ResampleRgb { params, .. }, [true]) => resize::allocation(params),
+        (Operation::AdaptiveToneFit { curve, .. }, [true]) => {
+            crate::nodes::finish::adaptive_tone::fit_allocation(curve.len())
+        }
         (Operation::Tone { curve, .. }, [true]) => {
             super::execute::tone_allocation(input_extent?, curve.len())
         }
