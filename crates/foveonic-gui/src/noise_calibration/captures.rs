@@ -104,27 +104,13 @@ fn read_optional<T: DeserializeOwned>(
     let Some(directory) = directory else {
         return Ok(None);
     };
-    let file = match std::fs::File::open(directory.join(name)) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            foveonic::support::warning_error(
-                "noise_calibration.read_dataset",
-                &e,
-                foveonic::support::OperationContext {
-                    source: Some(directory.join(name).display().to_string()),
-                    ..Default::default()
-                },
-            );
-            return Err(format!("Cannot read {name}: {e}"));
-        }
-    };
-    serde_json::from_reader(file).map(Some).map_err(|e| {
+    let path = directory.join(name);
+    foveonic::json_file::load(&path, foveonic::noise_calibration::MAX_FILE_BYTES).map_err(|e| {
         foveonic::support::warning_error(
-            "noise_calibration.parse_dataset",
-            &e,
+            "noise_calibration.read_dataset",
+            e.as_ref(),
             foveonic::support::OperationContext {
-                source: Some(directory.join(name).display().to_string()),
+                source: Some(path.display().to_string()),
                 ..Default::default()
             },
         );
@@ -133,11 +119,11 @@ fn read_optional<T: DeserializeOwned>(
 }
 fn save_json(directory: &Path, name: &str, value: &impl Serialize) -> foveonic::source::Result<()> {
     std::fs::create_dir_all(directory)?;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(file.as_file_mut(), value)?;
-    file.as_file_mut().sync_all()?;
-    file.persist(directory.join(name))?;
-    Ok(())
+    foveonic::json_file::save(
+        &directory.join(name),
+        value,
+        foveonic::noise_calibration::MAX_FILE_BYTES,
+    )
 }
 
 pub(super) fn visit(

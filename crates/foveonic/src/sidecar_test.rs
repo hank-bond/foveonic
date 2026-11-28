@@ -3,25 +3,15 @@
 use super::*;
 use crate::{noise, render::RepairThreshold};
 
-struct Directory(PathBuf);
+struct Directory(tempfile::TempDir);
 impl Directory {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "foveonic-sidecar-{}-{}",
-            std::process::id(),
-            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        fs::create_dir(path.join("foveonic")).unwrap();
-        Self(path)
+        let directory = tempfile::tempdir().unwrap();
+        fs::create_dir(directory.path().join("foveonic")).unwrap();
+        Self(directory)
     }
     fn input(&self) -> PathBuf {
-        self.0.join("photo.X3F")
-    }
-}
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path().join("photo.X3F")
     }
 }
 
@@ -367,23 +357,24 @@ fn atomic_save_preserves_x3f_and_replaces_malformed_or_newer_recipes() {
         Some(Settings::new("Auto", "Standard"))
     );
     assert_eq!(fs::read(&input).unwrap(), b"immutable source");
-    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(directory.0.path()).unwrap().count(), 2);
     for unusable in [
         &b"invalid recipe"[..],
         br#"{"format":"foveonic-editing","version":2,"settings":{}}"#,
+        &vec![b' '; MAX_BYTES as usize + 1],
     ] {
         fs::write(path(&input), unusable).unwrap();
         assert!(matches!(load(&input).unwrap(), Saved::Malformed(_)));
         save(&input, &edited()).unwrap();
         assert_eq!(load(&input).unwrap().settings(), Some(edited()));
     }
-    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(directory.0.path()).unwrap().count(), 2);
 }
 
 #[test]
 fn missing_parent_or_unreadable_destination_cannot_create_a_recipe() {
     let directory = Directory::new();
-    assert!(save(&directory.0.join("missing/photo.x3f"), &edited()).is_err());
+    assert!(save(&directory.0.path().join("missing/photo.x3f"), &edited()).is_err());
     fs::create_dir(path(&directory.input())).unwrap();
     assert!(load(&directory.input()).is_err());
     assert!(save(&directory.input(), &edited()).is_err());
@@ -464,7 +455,7 @@ fn restored_recipe_replays_exact_photographic_pixels() {
 #[test]
 fn unreadable_sidecar_preserves_the_io_cause_and_path() {
     let directory = Directory::new();
-    let destination = directory.0.join("recipe.json");
+    let destination = directory.0.path().join("recipe.json");
     fs::create_dir(&destination).unwrap();
     let error = load_at(&destination).unwrap_err();
     assert!(error

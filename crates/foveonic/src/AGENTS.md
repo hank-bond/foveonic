@@ -42,6 +42,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[input_error.rs](./input_error.rs)** Adds actionable file-read messages while retaining typed damage evidence and technical causes.
 - **[inspection.rs](./inspection.rs)** Describes named inspection artifacts and preserves the configuration behind each result.
 - **[interactive.rs](./interactive.rs)** Reuses active-edit GPU inputs and bounded repair preparation while preserving earlier images.
+- **[json_file.rs](./json_file.rs)** Reads whole JSON files within a size limit and replaces them atomically.
 - **[lib.rs](./lib.rs)** Shares X3F decoding and GPU photo processing between photographic and DNG exports.
 - **[main.rs](./main.rs)** Inspects supported X3Fs and exports photographs or linear DNG through shared rendering settings.
 - **[options.rs](./options.rs)** Shares photographic CLI option parsing between conversion and the completed-processing profiler.

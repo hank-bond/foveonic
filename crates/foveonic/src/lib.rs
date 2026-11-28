@@ -18,6 +18,7 @@ pub mod importing;
 mod input_error;
 pub mod inspection;
 mod interactive;
+pub mod json_file;
 mod nodes;
 pub mod noise_calibration;
 pub use nodes::color::noise;

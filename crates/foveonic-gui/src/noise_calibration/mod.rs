@@ -107,13 +107,7 @@ impl State {
         let user = directory.as_ref().and_then(|d| {
             let path = d.join(PROFILE_FILE);
             match Calibration::load(&path) {
-                Ok(p) => Some(Arc::new(p)),
-                Err(e)
-                    if e.downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-                {
-                    None
-                }
+                Ok(profile) => profile.map(Arc::new),
                 Err(e) => {
                     foveonic::support::warning_error(
                         "noise_calibration.load_profile",

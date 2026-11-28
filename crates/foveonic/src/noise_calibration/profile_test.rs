@@ -80,7 +80,7 @@ fn saved_profile_survives_without_caps_and_failed_replacement_preserves_it() {
     let p = profile();
     p.save(&path).unwrap();
     let before = std::fs::read(&path).unwrap();
-    let restored = Calibration::load(&path).unwrap();
+    let restored = Calibration::load(&path).unwrap().unwrap();
     assert_eq!(restored.captures, p.captures);
     assert_eq!(restored.signature(), p.signature());
     assert_eq!(restored.model.shield_tables, p.model.shield_tables);
@@ -298,4 +298,12 @@ fn retained_inventory_includes_spare_capacity_and_initialized_signature() {
     assert!(retained.owner(owner.clone(), owner.retained_bytes()));
     assert!(!retained.owner(owner.clone(), owner.retained_bytes()));
     assert_eq!(retained.bytes(), owner.retained_bytes());
+}
+
+#[test]
+fn a_missing_calibration_file_is_none() {
+    let directory = tempfile::tempdir().unwrap();
+    assert!(Calibration::load(directory.path().join("absent.json"))
+        .unwrap()
+        .is_none());
 }

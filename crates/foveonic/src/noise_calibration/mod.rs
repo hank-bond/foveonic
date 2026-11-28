@@ -17,6 +17,9 @@ pub const MINIMUM_CAPTURES: usize = 7;
 pub const RECOMMENDED_CAPTURES: usize = 14;
 const FORMAT_VERSION: u32 = 1;
 const MAXIMUM_BODY_DEFECTS: usize = 262144;
+/// Bounds an accidental or damaged file without limiting real calibrations
+/// or capture lists.
+pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Whether the camera's family renders with a cap calibration.
 fn applies_to(camera_model: &str) -> bool {
@@ -210,10 +213,13 @@ impl Calibration {
         })
     }
 
-    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        let profile: Self = serde_json::from_reader(std::fs::File::open(path)?)?;
+    /// The saved calibration, or `None` when there is no file.
+    pub fn load(path: impl AsRef<Path>) -> Result<Option<Self>> {
+        let Some(profile) = crate::json_file::load::<Self>(path.as_ref(), MAX_FILE_BYTES)? else {
+            return Ok(None);
+        };
         profile.validate()?;
-        Ok(profile)
+        Ok(Some(profile))
     }
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         self.validate()?;
@@ -222,11 +228,7 @@ impl Calibration {
             .parent()
             .ok_or("calibration needs a parent directory")?;
         std::fs::create_dir_all(parent)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(temporary.as_file_mut(), self)?;
-        temporary.as_file_mut().sync_all()?;
-        temporary.persist(path)?;
-        Ok(())
+        crate::json_file::save(path, self, MAX_FILE_BYTES)
     }
     fn validate(&self) -> Result<()> {
         if self.version != FORMAT_VERSION {
