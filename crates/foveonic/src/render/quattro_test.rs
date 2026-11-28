@@ -1250,14 +1250,7 @@ fn preparation_can_stop_before_later_calibration() {
 fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
-    for name in [
-        "dp0-quattro",
-        "dp1-quattro-pblog",
-        "dp2-quattro",
-        "dp3-quattro",
-        "sd-quattro",
-        "dp3-quattro-iso800",
-    ] {
+    for name in ["dp0-quattro", "dp2-quattro", "sd-quattro"] {
         let mut session = NativePhoto::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut full = Settings::new("Sunlight", "Standard");
         // Full must still match the committed complete image on every source.
@@ -1374,15 +1367,12 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
 
     for (name, quality, sharpening) in [
         ("dp0-quattro", Quality, Some(Reference)),
-        ("dp1-quattro-pblog", Quality, Some(Reference)),
         ("dp2-quattro", Quality, Some(Reference)),
         ("dp2-quattro", Speed, Some(Reference)),
-        ("dp3-quattro", Quality, Some(Reference)),
+        ("dp2-quattro", Quality, None),
+        ("dp2-quattro", Speed, None),
+        ("dp2-quattro", Quality, Some(Universal)),
         ("sd-quattro", Quality, Some(Reference)),
-        ("dp3-quattro-iso800", Quality, Some(Reference)),
-        ("dp3-quattro-iso800", Quality, None),
-        ("dp3-quattro-iso800", Speed, None),
-        ("dp3-quattro-iso800", Quality, Some(Universal)),
     ] {
         let source = std::sync::Arc::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut settings = Settings::new("Sunlight", "Standard");

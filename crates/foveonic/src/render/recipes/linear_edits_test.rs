@@ -1553,7 +1553,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
 fn original_reference_saturation_policy_changes_all_families_and_invalidates_cached_output() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
-    for name in ["sunlit-red-flower.x3f", "sd15.x3f", "dp3-quattro.x3f"] {
+    for name in ["sunlit-red-flower.x3f", "sd15.x3f", "dp2-quattro.x3f"] {
         let source = Arc::new(Source::open(root.join(name)).unwrap());
         let caps = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = caps

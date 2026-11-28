@@ -95,6 +95,19 @@
       "source_note": "Lens: ART 135 mm"
     },
     {
+      "file": "dp1.x3f",
+      "family": "classic",
+      "camera": "DP1",
+      "url": "https://raw.pixls.us/getfile.php/1116/nice/Sigma%20-%20DP1%20-%203:2.X3F",
+      "sha256": "44508f7df4191aacaecb6461e1841dae002e5b71a4f95a00aa3f52d1c6d6bc5f",
+      "size_bytes": 10317264,
+      "license": {
+        "id": "CC0-1.0",
+        "url": "https://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "source_note": ""
+    },
+    {
       "file": "dp1s.x3f",
       "family": "classic",
       "camera": "Sigma DP1s",

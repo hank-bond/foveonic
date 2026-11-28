@@ -41,10 +41,7 @@ def prepare(source_dir, directory, definitions, external_samples, *, rust_invent
         raise ValueError('aliases must name distinct copies of declared originals')
     missing = [name for name in required_hashes if not (source_dir / name).is_file()]
     if missing:
-        provided = [] if rust_inventory is None else [name for name in missing
-                    if rust_inventory['additional_inputs'].get(name, {}).get('origin', {}).get('status') == 'provided_file']
-        raise ValueError('missing declared test originals: ' + ', '.join(missing)
-                         + ('; provide the exact inventory-pinned files: ' + ', '.join(provided) if provided else ''))
+        raise ValueError('missing declared test originals: ' + ', '.join(missing))
     for name, checksum in required_hashes.items():
         if digest(source_dir / name) != checksum:
             raise ValueError(f'{source_dir / name}: pinned test input SHA-256 mismatch')
