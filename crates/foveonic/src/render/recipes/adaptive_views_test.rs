@@ -224,6 +224,7 @@ fn capture_views(adaptive_variants: bool) {
                 input(),
                 camera_settings,
                 analysis_scale,
+                &["linear.base"],
                 &mut profile,
                 &mut execution,
             )

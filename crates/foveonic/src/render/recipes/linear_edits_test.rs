@@ -83,6 +83,10 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
     }
 }
 
+/// Largest haze color difference, in linear sRGB, between a pooled analysis
+/// and the camera's build of the same grid.
+const SPEED_HAZE_DIFFERENCE: f32 = 0.01;
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction() {
@@ -157,10 +161,13 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             };
             assert!(values[3] > 0., "fixture needs an Auto estimate");
             let analysis_scale = policy.guide_scale(quality);
-            if let Some(expected) = whole_frame_analysis.get(&analysis_scale) {
+            // A whole render pools its own image to a coarser analysis grid,
+            // where a patch builds that grid from the camera.
+            let pooled = region.is_none() && analysis_scale != quality;
+            if let Some(expected) = whole_frame_analysis.get(&(analysis_scale, pooled)) {
                 assert_eq!(&values, expected, "{policy:?} {quality:?} {region:?}");
             } else {
-                whole_frame_analysis.insert(analysis_scale, values);
+                whole_frame_analysis.insert((analysis_scale, pooled), values);
             }
             let extent = image.view().extent;
             if quality.is_reduced() {
@@ -177,6 +184,18 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             if quality == Scale::new(2).unwrap() {
                 fast_pixels = Some(bytes);
             }
+        }
+        let pooled_scale = policy.guide_scale(Scale::NATIVE);
+        if let Some(pooled) = whole_frame_analysis.get(&(pooled_scale, true)) {
+            let camera = &whole_frame_analysis[&(pooled_scale, false)];
+            for (pooled, camera) in pooled[..3].iter().zip(&camera[..3]) {
+                assert!(
+                    (pooled - camera).abs() < SPEED_HAZE_DIFFERENCE,
+                    "{policy:?}"
+                );
+            }
+        } else {
+            assert_eq!(policy, crate::render::ProcessingQuality::Quality);
         }
         let mut session = NativePhoto::new(source.clone());
         settings.working_scale = Scale::new(2).unwrap();

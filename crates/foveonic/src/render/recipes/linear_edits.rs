@@ -137,6 +137,7 @@ pub(super) fn requested_output(name: &str) -> bool {
             | "perceptual.shadows"
             | "perceptual.midtones"
             | "perceptual.highlights"
+            | "tonal-ranges.input"
             | "tonal-ranges.mask"
             | "tonal-ranges.rgb"
             | "brightness.input"
@@ -294,12 +295,7 @@ pub(super) fn build(
             "base-response-analysis",
         )?;
         let mut guide = |whole: WholePhoto, scope| -> Result<_> {
-            let guide = tone_equalizer::Guide::new(
-                whole.extent,
-                tone_equalizer::radius_for_scale(whole.sampling),
-                space,
-            )?
-            .with_white(white);
+            let guide = whole.guide(space, white)?;
             // The guide reads its RGB directly. An inspection alias in
             // between would keep a nested whole-photo build from sharing it.
             let operation = Operation::AdaptiveToneGuide { guide, space };
@@ -510,55 +506,78 @@ pub(super) fn build(
         }
     }
     if !settings.tonal_ranges.is_neutral()
-        || names
-            .iter()
-            .any(|n| matches!(*n, "tonal-ranges.mask" | "tonal-ranges.rgb"))
+        || names.iter().any(|n| {
+            matches!(
+                *n,
+                "tonal-ranges.input" | "tonal-ranges.mask" | "tonal-ranges.rgb"
+            )
+        })
     {
+        alias(recipe, space, "tonal-ranges.input")?;
         let input = recipe.final_id;
         recipe.graph.retain_for_session(input);
-        let guide_scale = settings
-            .processing_quality
-            .guide_scale(settings.working_scale);
-        let (mask, sampling) = if settings.preview_region.is_some() {
-            let (mask, sampling) =
-                dynamic_range_guide(engine, source, settings, recipe, profile, execution)?;
-            (mask, Some(sampling))
-        } else {
-            // The main image already holds the whole photo, so pool it.
-            let scope = "tonal-ranges-application";
-            let whole = WholePhoto::main(recipe, scale).pooled(
-                &mut recipe.graph,
-                guide_scale.divisor() / settings.working_scale.divisor(),
+        if requested(&recipe.graph, names) {
+            return Ok(());
+        }
+        let scope = "tonal-ranges-application";
+        let working = settings.working_scale;
+        let guide_scale = settings.processing_quality.guide_scale(working);
+        let whole = if settings.preview_region.is_some() {
+            // A patch cannot see the whole photo, so the camera builds it
+            // with every edit before Tonal Ranges.
+            let mut overview = settings.clone();
+            overview.dehaze_estimate = false;
+            let (_, branch) = whole_photo_rgb(
+                engine,
+                source,
+                overview,
                 guide_scale,
+                &["tonal-ranges.input"],
+                profile,
+                execution,
+            )?;
+            WholePhoto::appended(recipe, branch, guide_scale, scope).on_sensor(
+                &mut recipe.graph,
                 space,
                 scope,
-            )?;
-            let guide = tone_equalizer::Guide::new(
-                whole.extent,
-                tone_equalizer::radius_for_scale(whole.sampling),
-                space,
             )?
-            .with_white(white);
-            let operation = Operation::ToneMask { guide, space };
-            let (mask, sampling) = if whole.rgb == input {
-                let mask = recipe.graph.add(operation, &[input])?;
-                recipe.graph.retain_for_session(mask);
-                (mask, None)
-            } else {
-                let mask = recipe.graph.add_scoped(operation, &[whole.rgb], scope)?;
-                recipe.graph.prioritize_for_session(mask);
-                let sampling = tone_equalizer::GuideSampling::new(
-                    whole.extent,
-                    whole.bounds,
-                    guide_mapping(recipe.rgb_to_native, whole.to_native)?,
-                    guide.cell_step(),
-                    guide.cell_step(),
-                )?;
-                (mask, Some(sampling))
-            };
-            mask_inspection(&mut recipe.graph, mask, guide, "tonal-ranges.mask", names)?;
-            (mask, sampling)
+        } else {
+            WholePhoto::main(recipe, scale)
+                .on_sensor(&mut recipe.graph, space, scope)?
+                .pooled(
+                    &mut recipe.graph,
+                    guide_scale.divisor() / working.divisor(),
+                    guide_scale,
+                    space,
+                    scope,
+                )?
         };
+        let guide = whole.guide(space, white)?;
+        let operation = Operation::ToneMask { guide, space };
+        let (mask, sampling) = if whole.rgb == input {
+            let mask = recipe.graph.add(operation, &[input])?;
+            recipe.graph.retain_for_session(mask);
+            (mask, None)
+        } else {
+            let mask = recipe.graph.add_scoped(operation, &[whole.rgb], scope)?;
+            recipe.graph.prioritize_for_session(mask);
+            // Same-grid Whole gains also read padding anchors beside the
+            // active crop, so a same-grid guide keeps every cell of its image.
+            let bounds = if guide_scale == working {
+                [0, 0, whole.extent[0], whole.extent[1]]
+            } else {
+                whole.bounds
+            };
+            let sampling = tone_equalizer::GuideSampling::new(
+                whole.extent,
+                bounds,
+                guide_mapping(recipe.rgb_to_native, whole.to_native)?,
+                guide.cell_step(),
+                guide.cell_step(),
+            )?;
+            (mask, Some(sampling))
+        };
+        mask_inspection(&mut recipe.graph, mask, guide, "tonal-ranges.mask", names)?;
         if requested(&recipe.graph, names) {
             return Ok(());
         }
@@ -666,81 +685,15 @@ fn whole_photo_rgb(
     source: super::RecipeInput<'_>,
     mut settings: Settings,
     scale: Scale,
+    names: &[&str],
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<(Settings, BuiltRecipe)> {
     settings.working_scale = scale;
     settings.preview_region = None;
     settings.output_size = None;
-    let recipe = super::build_camera(
-        engine,
-        source,
-        &settings,
-        &["linear.base"],
-        profile,
-        execution,
-    )?;
+    let recipe = super::build_camera(engine, source, &settings, names, profile, execution)?;
     Ok((settings, recipe))
-}
-
-/// Build the whole-photo input to Dynamic Range for a patch render, including
-/// its preceding edits. The inspection stop prevents recursively applying
-/// Dynamic Range itself.
-fn dynamic_range_guide(
-    engine: &Engine,
-    source: super::RecipeInput<'_>,
-    settings: &Settings,
-    recipe: &mut BuiltRecipe,
-    profile: &mut Profile,
-    execution: &mut Execution<'_>,
-) -> Result<(usize, tone_equalizer::GuideSampling)> {
-    let mut overview = settings.clone();
-    overview.working_scale = settings
-        .processing_quality
-        .guide_scale(settings.working_scale);
-    overview.preview_region = None;
-    overview.output_size = None;
-    overview.dehaze_estimate = false;
-    let branch = super::build_camera(
-        engine,
-        source,
-        &overview,
-        &["tonal-ranges.mask"],
-        profile,
-        execution,
-    )?;
-    let mask = branch
-        .graph
-        .outputs
-        .iter()
-        .position(|output| output.name == "tonal-ranges.guide")
-        .ok_or("Dynamic Range branch did not prepare its brightness guide")?;
-    let Operation::ToneMask { guide, .. } =
-        branch.graph.nodes[branch.graph.outputs[mask].producer].operation
-    else {
-        return Err("Dynamic Range guide has an unexpected producer".into());
-    };
-    // Same-grid Whole gains also read padding anchors beside the active crop.
-    // Keep those cells available when only the RGB backing becomes regional.
-    let guide_bounds = if overview.working_scale == settings.working_scale {
-        [0, 0, branch.rgb_extent[0], branch.rgb_extent[1]]
-    } else {
-        branch.rgb_bounds
-    };
-    let sampling = tone_equalizer::GuideSampling::new(
-        branch.rgb_extent,
-        guide_bounds,
-        guide_mapping(recipe.rgb_to_native, branch.rgb_to_native)?,
-        guide.cell_step(),
-        guide.cell_step(),
-    )?;
-    let mapping = recipe
-        .graph
-        .append(branch.graph, "tonal-ranges-application");
-    let mask = mapping[mask];
-    recipe.graph.retain_for_session(mask);
-    recipe.graph.prioritize_for_session(mask);
-    Ok((mask, sampling))
 }
 
 /// Compose the input's native sample map with the inverse guide sample map.
@@ -787,8 +740,15 @@ fn adaptive_rgb(
     } else {
         "linear.edits-input"
     };
-    let (overview, mut branch) =
-        whole_photo_rgb(engine, source, overview, scale, profile, execution)?;
+    let (overview, mut branch) = whole_photo_rgb(
+        engine,
+        source,
+        overview,
+        scale,
+        &["linear.base"],
+        profile,
+        execution,
+    )?;
     build(
         engine,
         source,
@@ -837,6 +797,29 @@ impl WholePhoto {
         }
     }
 
+    /// A whole-photo camera build at `scale`, added to the render's graph.
+    fn appended(recipe: &mut BuiltRecipe, branch: BuiltRecipe, scale: Scale, scope: &str) -> Self {
+        let mapping = recipe.graph.append(branch.graph, scope);
+        Self {
+            rgb: mapping[branch.final_id],
+            extent: branch.rgb_extent,
+            bounds: branch.rgb_bounds,
+            sampling: scale.factor(),
+            to_native: branch.rgb_to_native,
+            sensor_cells: branch.sensor_cells,
+        }
+    }
+
+    /// The brightness guide filter sized for this image.
+    fn guide(self, space: ColorSpace, white: f32) -> Result<tone_equalizer::Guide> {
+        Ok(tone_equalizer::Guide::new(
+            self.extent,
+            tone_equalizer::radius_for_scale(self.sampling),
+            space,
+        )?
+        .with_white(white))
+    }
+
     /// Keep only the cells on the sensor. Reduced camera grids pad it with a
     /// replicated filter halo that renders darker than the sensor edge, and a
     /// guide's wide filter would read it. Grids without a halo are unchanged.
@@ -848,7 +831,7 @@ impl WholePhoto {
             Operation::ImageRegion {
                 prepared: crate::nodes::finish::image_region::Prepared::new(self.extent, cells, 3)?,
                 data: DataType::LinearRgb(space),
-                output: "base-response.sensor-rgb",
+                output: "whole-photo.sensor-rgb",
             },
             &[self.rgb],
             scope,
@@ -967,15 +950,7 @@ fn whole_photo_branch(
         profile,
         execution,
     )?;
-    let mapping = recipe.graph.append(branch.graph, scope);
-    Ok(WholePhoto {
-        rgb: mapping[branch.final_id],
-        extent: branch.rgb_extent,
-        bounds: branch.rgb_bounds,
-        sampling: scale.factor(),
-        to_native: branch.rgb_to_native,
-        sensor_cells: branch.sensor_cells,
-    })
+    Ok(WholePhoto::appended(recipe, branch, scale, scope))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -991,41 +966,58 @@ fn haze_analysis(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<usize> {
+    let scope = "dehaze-analysis";
+    let estimate = |extent, bounds| Operation::DehazeEstimate {
+        params: crate::nodes::finish::dehaze::Estimate::new(
+            extent,
+            basis,
+            white,
+            settings.is_monochrome(),
+            bounds,
+            settings.processing_quality,
+        )
+        .with_color_estimation(settings.dehaze.shadow.is_none()),
+        space,
+    };
+    if settings.preview_region.is_none() {
+        if analysis_scale == settings.working_scale {
+            return recipe.graph.add(
+                estimate(recipe.rgb_extent, recipe.rgb_bounds),
+                &[recipe.final_id],
+            );
+        }
+        // The main image holds the whole photo before Dehaze, so pool it.
+        let whole = WholePhoto::main(recipe, settings.working_scale.factor()).pooled(
+            &mut recipe.graph,
+            analysis_scale.divisor() / settings.working_scale.divisor(),
+            analysis_scale,
+            space,
+            scope,
+        )?;
+        return recipe
+            .graph
+            .add_scoped(estimate(whole.extent, whole.bounds), &[whole.rgb], scope);
+    }
+    // A patch cannot see the whole photo, so the camera builds it. Stop before
+    // shared edits so estimating the color never feeds back into itself.
     let mut overview = settings.clone();
     overview.dehaze = Default::default();
     overview.photographic.base_response = Default::default();
-    let mut branch =
-        if analysis_scale != settings.working_scale || settings.preview_region.is_some() {
-            // The adapter supplies analysis sampling in physical sensor units.
-            // Stop before shared edits so estimating the color never feeds back into itself.
-            let (_, mut branch) =
-                whole_photo_rgb(engine, source, overview, analysis_scale, profile, execution)?;
-            white_balance(&mut branch, settings, space)?;
-            Some(branch)
-        } else {
-            None
-        };
-    let target = branch.as_mut().unwrap_or(recipe);
-    let analysis = target.graph.add(
-        Operation::DehazeEstimate {
-            params: crate::nodes::finish::dehaze::Estimate::new(
-                target.rgb_extent,
-                basis,
-                white,
-                settings.is_monochrome(),
-                target.params.crop,
-                settings.processing_quality,
-            )
-            .with_color_estimation(settings.dehaze.shadow.is_none()),
-            space,
-        },
-        &[target.final_id],
+    let (_, mut branch) = whole_photo_rgb(
+        engine,
+        source,
+        overview,
+        analysis_scale,
+        &["linear.base"],
+        profile,
+        execution,
     )?;
-    if let Some(branch) = branch {
-        Ok(recipe.graph.append(branch.graph, "dehaze-overview")[analysis])
-    } else {
-        Ok(analysis)
-    }
+    white_balance(&mut branch, settings, space)?;
+    let analysis = branch.graph.add(
+        estimate(branch.rgb_extent, branch.rgb_bounds),
+        &[branch.final_id],
+    )?;
+    Ok(recipe.graph.append(branch.graph, scope)[analysis])
 }
 
 fn white_balance(recipe: &mut BuiltRecipe, settings: &Settings, space: ColorSpace) -> Result<()> {

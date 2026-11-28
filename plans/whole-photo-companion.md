@@ -59,10 +59,9 @@ Building the half-size image with the Noise, Detail and Sharpening sections off 
 - [x] Pool the main image for Adaptive Tone's fit and guide and for the Tonal Ranges guide on whole-photo renders, in every family.
 - [x] Build one whole-photo image per patch render for Adaptive Tone and pool its fit image from it.
 - [x] Use one analysis reader in both policies and stop the guide filter's residual pass reading beyond its reach.
-- [ ] Express these as a sized whole-photo demand the engine serves, in place of recipe code.
-- [ ] Make the target and minimum sizes adjustable for comparison in the app.
-- [ ] Owner comparison of target and minimum values, and of Speed against Quality.
-- [ ] Move Dehaze and the Color Editor guide to the same demand. Remove the patch-only Tonal Ranges branch builder.
+- [ ] Express these as a sized whole-photo demand the engine serves, in place of recipe code. Adaptive Tone, Tonal Ranges and Dehaze each repeat the choice between pooling the main image and building from the camera, and each works out its pooling divisor from two scales.
+- [x] Pool the main image for Dehaze's analysis on whole-photo renders, and build the Tonal Ranges guide through the same whole-photo path. The Color Editor guide is a second render of the same patch, not a whole-photo image, so it stays as it is.
+- [ ] Profile the Color Editor guide.
 - [ ] Independent review, maintained GPU checks, and timing on the Intel and Windows machines.
 
 ## Progress
@@ -117,7 +116,16 @@ Quality's fit read every working pixel through its own summary code. Letting it 
 
 The guide filter's residual pass looped over its full radius but used only half of it. Limiting the loop kept every digest and saved about 10 ms on a native Quality render.
 
+### Dehaze and Tonal Ranges
+
+A Speed whole-photo render with Dehaze built a separate half-size camera image for the haze analysis. It now area-averages the main image before Dehaze, as Adaptive Tone does. Patches still build that image from the camera. Before this change Dehaze added 93 ms and 79 dispatches to a native Speed render of Glossy Leaves and 151 ms on the DP2 Quattro, against 31 and 48 ms in Quality.
+
+Measuring the patch and whole difference this introduced found a Quattro error. Dehaze analysed the region given by the camera's crop parameters, which on Quattro are sensor coordinates offset from and larger than the RGB grid, so its analysis window ran off the image. It now reads the recipe's declared RGB bounds. Merrill and Classic declare the same bounds as before. On the DP2 Quattro the Speed patch and whole renders then differ by a mean of 0.08 8-bit codes, down from 2.8. The native Quality haze color barely moves, from [0.166, 0.218, 0.304] to [0.166, 0.220, 0.315], while the half-size Quality estimate moves from [0.086, 0.121, 0.179] to [0.143, 0.203, 0.265], close to native.
+
+Tonal Ranges builds its guide through the same whole-photo path. A whole render pools its main image. A patch asks the camera for the whole photo just before Tonal Ranges, with every earlier edit, and builds the guide from it. Both crop the reduced-grid halo, so reduced previews with Tonal Ranges change slightly at the frame edges in both policies.
+
 ## Not in this plan
 
+- Adjustable whole-photo sizes. The owner kept the current sizes fixed and saw no need for users to change them (2026-11-28).
 - Merging the fit's two refinement rounds into one wider round. Each pass's time follows its loop length, not its candidate count, so this could save an estimated 5–8 ms per fit. It changes output slightly in both policies and should be checked on other GPUs first.
 - Leaving the profile caps out of the fit's cache identity. The fit does not read them, but caps change only during tuning.
