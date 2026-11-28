@@ -401,7 +401,11 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let original = destination.join("x3f").join(path.file_name().unwrap());
     assert_eq!(
         foveonic::sidecar::load(&original).unwrap().settings(),
-        Some(frozen.clone())
+        // The saved recipe carries the edits, not this export's output size.
+        Some(Settings {
+            parameters: Default::default(),
+            ..frozen.clone()
+        })
     );
     assert_eq!(Identity::read(&original).unwrap(), identity);
     fs::create_dir(&copied).unwrap();

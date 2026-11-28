@@ -222,7 +222,6 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         .map(|exposure| {
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.exposure = exposure;
-            settings.parameters.output_size = Some([80, 120]);
             settings
         })
         .collect();
