@@ -41,14 +41,15 @@ jobs:
           manifest-path: crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml
           bundle: Foveonic-linux-x64.flatpak
           cache-key: flatpak-builder-${{ github.sha }}
-          # As Flathub's builds do, so the linter sees mirrored screenshots.
-          mirror-screenshots-url: https://dl.flathub.org/media/
 
-      # Flathub runs the same linter on submissions.
+      # Flathub runs the same linter on submissions. Only Flathub's own builds
+      # mirror screenshots to its media host, so those two checks are skipped.
       - name: Lint manifest and build with Flathub's linter
         run: |
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.flatpak.Builder
-          lint="flatpak run --command=flatpak-builder-lint org.flatpak.Builder"
+          exceptions="$RUNNER_TEMP/lint-exceptions.json"
+          echo '{"app.foveonic.Foveonic": ["appstream-external-screenshot-url", "appstream-screenshots-not-mirrored-in-ostree"]}' > "$exceptions"
+          lint="flatpak run --filesystem=$RUNNER_TEMP --command=flatpak-builder-lint org.flatpak.Builder --exceptions --user-exceptions $exceptions"
           $lint manifest crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml
           $lint repo repo

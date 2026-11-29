@@ -27,7 +27,13 @@ The Linux build runs on Wayland and X11 with Vulkan. CI builds a `.tar.gz` on Ub
 3. AppImage
    - [x] [`linux-test.yml`](../.github/workflows/linux-test.yml) builds it from the archive's staged layout with `appimagetool` 1.9.1 and the `type2-runtime` 20251108 static runtime, both pinned by checksum, and checks `--help`. Releases attach it beside the archive.
    - [x] Run the CI-built AppImage on the NixOS test machine through `appimage-run`: the native workspace smoke check passed.
-4. Flatpak manifest, CI-built test bundle, and Flathub submission with domain verification. Flathub's linter also wants `<screenshots>`, `<branding>` colors, `<supports>`/`<requires>` for controls and display length, and release descriptions, which offline validation does not check. `icon.png` keeps Apple's 100-pixel margins, so it may look small beside other icons; Flathub reviewers sometimes ask for less padding.
+4. Flatpak and Flathub
+   - [x] [`app.foveonic.Foveonic.yml`](../crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml) builds this checkout offline on the Freedesktop 26.08 runtime with the Rust and LLVM 22 extensions. `--filesystem=host` lets Foveonic browse folders, save edits beside photographs and import from memory cards, which the file-chooser portal cannot provide; darktable uses the same permission.
+   - [x] [`flatpak.yml`](../.github/workflows/flatpak.yml) generates the crate sources from `Cargo.lock` with a pinned `flatpak-cargo-generator`, builds a test bundle and runs Flathub's linter on the manifest and the build.
+   - [x] The CI bundle, installed into an isolated user Flatpak directory on the NixOS test machine, selected the RTX 3050 and passed the native workspace smoke check.
+   - [x] AppStream metadata carries the screenshot, branding colors, supported controls, minimum display length and release links Flathub expects. The website publishes the screenshot as PNG.
+   - [ ] Submit after the first release that contains the Linux fixes (0.10.0 or later; v0.9.3 cannot start on Wayland). The owner forks `flathub/flathub`, branches from `new-pr`, and adds a copy of the manifest whose source is a `git` entry with that release's `tag` and `commit`, plus `FOVEONIC_BUILD_REVISION` set to the commit, and the `cargo-sources.json` generated from that tag's `Cargo.lock`. The pull request targets `new-pr`; reviewers will ask why the app needs host file access.
+   - [ ] After acceptance, add the token from Flathub's developer portal to `site/.well-known/org.flathub.VerifiedApps.txt` to verify `foveonic.app`.
 
 ## Findings
 
