@@ -16,7 +16,10 @@ fn readers_block_writes_and_recycling_until_the_last_owner() {
     let gpu = Gpu::new().unwrap();
     let _scope = gpu.reuse_scope();
     let values = vec![7_u32; (MIB / 4) as usize];
-    let mut original = gpu.upload("guarded original", &values).unwrap();
+    // Uploads can be mapped directly, which is not recyclable storage.
+    let uploaded = gpu.upload("values", &values).unwrap();
+    let mut original = gpu.storage("guarded original", MIB).unwrap();
+    gpu.copy(&uploaded, original.write(), MIB);
     let reader = original.clone();
     let identity = reader.identity();
     assert_eq!(original.readers(), 2);
@@ -44,7 +47,7 @@ fn readers_block_writes_and_recycling_until_the_last_owner() {
             .all(|&byte| byte == 0),
         "recycled storage is zeroed like a fresh buffer"
     );
-    drop(other);
+    drop((other, uploaded));
 }
 
 #[test]
@@ -52,10 +55,7 @@ fn readers_block_writes_and_recycling_until_the_last_owner() {
 fn recycled_storage_is_bound_at_the_requested_size_within_the_fit_limit() {
     let gpu = Gpu::new().unwrap();
     let scope = gpu.reuse_scope();
-    drop(
-        gpu.upload("large", &vec![9_u32; (3 * MIB / 4) as usize])
-            .unwrap(),
-    );
+    drop(gpu.storage("large", 3 * MIB).unwrap());
     assert_eq!(gpu.recycler.spare_bytes(), 3 * MIB);
 
     let fitted = gpu.storage("two thirds", 2 * MIB).unwrap();

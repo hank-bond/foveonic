@@ -9,6 +9,8 @@ use foveonic::render::ProcessingQuality;
 use foveonic::render::Settings;
 use std::{path::PathBuf, time::Duration};
 
+const SLOTS: usize = crate::rendering::REPLY_SLOTS;
+
 struct Rig {
     _sources: super::super::source_loader::Handle,
     handle: Handle,
@@ -21,7 +23,7 @@ impl Rig {
     fn new() -> Self {
         let slot = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let progress = crate::progress::Tracker::default();
-        let (results, input) = crossbeam_channel::bounded(2);
+        let (results, input) = crossbeam_channel::bounded(SLOTS);
         let cache = Arc::new(Cache::new());
         let (sources, loader, _) =
             super::super::source_loader::start(cache.clone(), progress.clone(), slot.clone());
@@ -175,18 +177,19 @@ fn handled_results_settle_siblings_and_cannot_settle_a_newer_request() {
 fn work_stays_busy_until_the_ui_receives_every_finished_image() {
     let rig = Rig::new();
     rig.requests(
-        (0..3)
+        (0..SLOTS as u64 + 1)
             .map(|i| request(&format!("{i}.x3f"), i + 1, 0.))
             .collect(),
     );
     for task in rig.tasks() {
         rig.results.send(result(&task)).unwrap();
     }
-    // Two images fill the UI queue and the coordinator holds the third.
+    // The UI queue fills and the coordinator holds one more image.
     wait(|| rig.updates.is_full() && rig.tasks().is_empty());
     assert!(rig.handle.busy());
-    rig.receive();
-    rig.receive();
+    for _ in 0..SLOTS {
+        rig.receive();
+    }
     assert!(rig.handle.busy());
     rig.receive();
     // The coordinator republishes idle just after the hand-off.
@@ -196,20 +199,22 @@ fn work_stays_busy_until_the_ui_receives_every_finished_image() {
 #[test]
 fn full_ui_queue_does_not_prevent_new_intent_or_shutdown() {
     let rig = Rig::new();
+    // Enough results to fill the UI queue, the coordinator's hand and one more.
+    let photos = SLOTS as u64 + 6;
     rig.requests(
-        (0..8)
+        (0..photos)
             .map(|i| request(&format!("{i}.x3f"), i + 1, 0.))
             .collect(),
     );
     let tasks = rig.tasks();
-    for task in &tasks[..4] {
+    for task in &tasks[..SLOTS + 2] {
         rig.results.send(result(task)).unwrap();
     }
     wait(|| rig.updates.is_full() && rig.tasks().len() <= 5);
     rig.requests(
-        (0..8)
+        (0..photos)
             .map(|i| match i {
-                0 => request("0.x3f", 20, 2.),
+                0 => request("0.x3f", 1000, 2.),
                 _ => request(&format!("{i}.x3f"), i + 1, 0.),
             })
             .collect(),
@@ -218,7 +223,7 @@ fn full_ui_queue_does_not_prevent_new_intent_or_shutdown() {
     assert!(rig
         .tasks()
         .iter()
-        .any(|task| task.request.id == RequestId(20)));
+        .any(|task| task.request.id == RequestId(1000)));
     rig.handle.clear(true);
     rig.applied();
     assert!(rig.tasks().is_empty());
