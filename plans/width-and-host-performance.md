@@ -90,11 +90,40 @@ On the RTX 3090 (DX12), the first comparison showed Merrill quarter renders 63% 
 | Quattro Exposure edit | 64.1 ms | 20.6 ms |
 | Merrill noise edit | 18.2 ms | 9.7 ms |
 
-The fix alone took the release's Merrill quarter render from 152 to 83 ms and its Merrill noise edit from 64 to 18 ms. Branch Merrill renders still show occasional slow rounds (up to 173 ms against a 133 ms release maximum), not yet explained.
+The fix alone took the release's Merrill quarter render from 152 to 83 ms and its Merrill noise edit from 64 to 18 ms. Occasional slow rounds (up to 173 ms) are warm-up: printing 20 warm renders per process shows both builds start at 60–130 ms and settle within about 5 renders, the branch at 56 ms and the release at 58 ms. The A/B harness discards only 4 warm renders, which is not always enough on the RTX 3090.
 
 ## In progress
 
 - [ ] **Adaptive Tone scoring: Windows check.** Done on the Mac (below). Confirm speed and rounding-level output on DX12 once the Windows harness builds exact revisions.
+
+## Round two (2026-11-29)
+
+- [x] **Windows timed waits.** GPU completion polls sleep instead of waiting on a channel. A paused pool worker's idle loop sleeps too, and Windows pickup of a new pool job fell from 16 ms to about 1 ms (test `paused_pool_workers_pick_up_new_jobs_within_milliseconds`). Spinning between completion polls instead of sleeping gained 0.2–3 ms per render on the RTX 3090 and was rejected.
+- [x] **Half-float display textures.** A photograph shown on its own uses `Rgba16Float`, halving resident display memory (about 235 → 118 MB for a full Merrill view). Inspection layouts and comparison pairs keep `Rgba32Float`. The inspect and viewport acceptance smoke jobs (scopes, inspection, display, comparison, fast, smart, crop, rotate) passed on the M1 Pro, and the texture tests passed on DX12.
+- [x] **Rejected trials.** Submitting each graph tick as one command buffer, or sharing one encoder per tick, was 2–11% slower on the M1 Pro. Reusing the small per-dispatch uniform buffers changed fresh renders and edits by −1 to +6%, within noise.
+- [ ] **GPU buffer recycling. Deferred as a future option (owner, 2026-11-29).** About 300 node call sites allocate temporaries through `Gpu::storage`. Only image outputs go through `Scratch`, which saw no reuse. A throwaway exact-size pool, clearing each reused buffer, kept output identical (macOS, M1 Pro):
+
+  | Case | Now | 256 MiB spare | 1 GiB spare |
+  |---|---|---|---|
+  | Merrill quarter | 104 ms, 839 MiB peak | 103 ms, 839 MiB | 67 ms, 1136 MiB |
+  | DP2 Quattro quarter | 194 ms, 968 MiB | 154 ms, 855 MiB (lower peak, one round, unconfirmed) | 130 ms, 1481 MiB |
+  | Merrill native | 487 ms, 1987 MiB | 459 ms, 1987 MiB | 451 ms, 2042 MiB |
+  | sd14 quarter | 66 ms | 67 ms | 66 ms |
+
+  Without clearing, output differed: some node relies on wgpu's zero-filled buffers. The cost is buffer creation, not wgpu's clear.
+
+  Emptying the pool at the end of each job (1 GiB cap within the job, measured on the development Mac) gained little and raised peak memory: Quattro quarter −8% (+509 MiB), Merrill native −5%, Merrill quarter unchanged (+284 MiB). The gain comes from reusing buffers across renders, so it needs spare storage kept between renders. In the real app (scenario runner, M1 Pro, one round per setting, with a throwaway pool in `Gpu::storage` sized by an environment variable), idle footprint rose by about the full spare size, because the app keeps spare resident beside its caches:
+
+  | Scenario | Spare 0 | 256 MiB | 512 MiB | 1 GiB |
+  |---|---|---|---|---|
+  | 1 photo, warm edit | 35 ms, 1265 MiB idle | 31 ms, 1486 | 31 ms, 1689 | 35 ms, 2157 |
+  | 2-up Merrill, warm edit | 32 ms, 1304 MiB | 33 ms, 1452 | 30 ms, 1683 | 31 ms, 2297 |
+  | 8-up Merrill, warm edit | 102 ms, 2254 MiB | 101 ms, 2283 | 106 ms, 2630 | 55 ms, 3147 |
+  | 8-up Merrill, slider drag | 234 ms | 237 ms | 185 ms | 236 ms |
+  | Native zoom, 2 photos | 1290 ms, 1842 MiB | 1219 ms, 2005 | 1187 ms, 2181 | 1209 ms, 2755 |
+  | 8-up mixed cameras, warm edit | 115 ms | 117 ms | 119 ms | 127 ms |
+
+  Only 8-up same-camera editing gained clearly, and only at 1 GiB. Mixed cameras gained nothing, because sizes rarely repeat. The owner deferred it: the memory cache budget is usually used up quickly unless set very high, so there is rarely room for spare. If revisited, let spare use only the free part of the existing memory budget and release it first, rather than adding a setting. Measure DX12 on a discrete GPU first. The reviewed design: one recycler owned by `Gpu` and shared by its executors, buffers returned when their last guard drops (after their commands are submitted), cleared by the first encoder that uses them, spare counted in the engine's memory accounting and released before anything else under memory pressure, and eviction by sizes the last job did not request rather than oldest-first. `Scratch` would be removed.
 
 ## Queue
 
@@ -110,7 +139,7 @@ Ordered by expected value. Classes are the tolerance tiers above.
 8. [ ] **Classic ordered signed despeckle (GPU, exact). Parked:** the sweep is bound by per-row latency (two barriers per row over every row), so larger batches would not help; only the speculative rewrite would. About 10 ms per fresh Classic render. 56 dispatches bound by dispatch latency. Parallel pass with an ordered fix-up for changed neighbours.
 9. [x] **Dehaze colour estimate (GPU, exact).** Quality tail done; the Speed heap partition is unchanged. 256 single-lane workgroups in Quality, 16 in Speed. Integer atomics in 256-lane workgroups.
 10. [ ] **Smaller GPU items.** Merrill cluster matching to 256 lanes; Quattro dark-offset stage with 63 of 64 lanes idle; Quattro two-scale recursive mean with channels and directions in separate lanes; Merrill highlight blue table divisions in parallel; Classic recursive chroma pooled sums; Classic highlight stream bands; Quattro dynamic-range fit as wavefronts.
-11. [ ] **GUI host work.** Done: scope images are built lazily. Remaining: rendered-preview readback runs about 8 million `powf` calls on one thread without cancellation.
+11. [ ] **GUI host work.** Done: scope images are built lazily. Remaining: rendered-preview readback runs about 8 million `powf` calls on one thread without cancellation, then `linear_image` decodes the encoded samples straight back to linear (another `powf` per sample). It runs on the background preview worker behind the priority gate, so it costs CPU, not interactive latency; low value.
 12. [ ] **Photo open.** Done: Quattro keeps 16-bit codes and plane row sums run in parallel (see Done). Quattro plane prefix sums run serially per plane. Embedded-preview preparation is serial.
 13. [ ] **Export.** Host RGB16 repacking, DNG profile fit, and the JPEG XL encoder's own thread pool outside the priority tiers.
 

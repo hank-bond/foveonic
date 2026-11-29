@@ -368,7 +368,7 @@ fn render(
     let Content::Image(image) = artifact.content else {
         return Err("image expected".into());
     };
-    let texture = photo.engine.view_texture(&image, None, &mut profile)?;
+    let texture = photo.engine.display_texture(&image, None, &mut profile)?;
     // This is the harness's completed-image boundary, also present in Off mode.
     // Concurrent device-wide waits can include another executor's queued work.
     profile.measure("complete display texture", || {

@@ -851,11 +851,12 @@ impl Gpu {
         input: &ReadGuard,
         params: &crate::nodes::sensor::calibration::EncodeParams,
         texture: &wgpu::TextureView,
+        kernel: Kernel,
         trace: &mut GpuTrace,
     ) {
         let uniform = self.uniform(params);
         self.dispatch_entries(
-            Kernel::View,
+            kernel,
             &[
                 wgpu::BindGroupEntry {
                     binding: 0,

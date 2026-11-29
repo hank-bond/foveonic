@@ -180,6 +180,7 @@ pub enum Kernel {
     Sharpen,
     ColorDq,
     View,
+    ViewHalf,
     Scopes,
     NoiseTile,
     NoiseBlock,
@@ -538,6 +539,7 @@ impl Kernel {
             Self::Sharpen => "sharpen",
             Self::ColorDq => "ColorDQ",
             Self::View => "view texture",
+            Self::ViewHalf => "half-float view texture",
             Self::Scopes => "current buffer scopes",
             Self::NoiseTile => "noise tile context",
             Self::NoiseBlock => "noise block means",
@@ -837,6 +839,17 @@ fn kernel_sources() -> Vec<KernelSource> {
     let dng = include_str!("../dng/dng.wgsl");
     let mono = include_str!("../nodes/monochrome/mono.wgsl");
     let sensor_pair = include_str!("../nodes/sensor/pair_arithmetic.wgsl");
+    // WGSL cannot choose a storage format with an override, so the half-float
+    // view (see `Engine::display_texture`) substitutes it in the same shader.
+    let view_half = include_str!("shaders/view.wgsl").replace(
+        "texture_storage_2d<rgba32float",
+        "texture_storage_2d<rgba16float",
+    );
+    assert_ne!(
+        view_half,
+        include_str!("shaders/view.wgsl"),
+        "view shader declares its storage format"
+    );
     let scalar_bilateral = format!(
         "{sensor_pair}\n{}",
         include_str!("../nodes/color/scalar_bilateral.wgsl")
@@ -1453,6 +1466,7 @@ fn kernel_sources() -> Vec<KernelSource> {
         (sharpen, "main"),
         (include_str!("../nodes/color/color_dq.wgsl"), "main"),
         (include_str!("shaders/view.wgsl"), "main"),
+        (&view_half, "main"),
         (include_str!("shaders/scopes.wgsl"), "main"),
         (noise, "tile_input"),
         (noise, "block_mean"),
@@ -1762,6 +1776,7 @@ fn kernel_code(index: usize, code: &str) -> String {
     if [
         Kernel::Encode as usize,
         Kernel::View as usize,
+        Kernel::ViewHalf as usize,
         Kernel::Scopes as usize,
         Kernel::DngConvert as usize,
         Kernel::DngQuantize as usize,

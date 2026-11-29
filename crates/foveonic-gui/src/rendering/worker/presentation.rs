@@ -429,7 +429,7 @@ mod tests {
     }
     fn pixels(engine: &Engine, image: &ImageTexture) -> Vec<u8> {
         let texture = image.texture();
-        let bytes = texture.width() * 16;
+        let bytes = texture.width() * texture.format().block_copy_size(None).unwrap();
         let row = bytes.div_ceil(256) * 256;
         let buffer = engine.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("Composition comparison"),
@@ -493,8 +493,9 @@ mod tests {
         } else {
             fresh
         };
+        // A fresh final photograph is shown alone, at display precision.
         let expected = engine
-            .view_texture(&image, None, &mut Profile::default())
+            .display_texture(&image, None, &mut Profile::default())
             .unwrap();
         assert_eq!(frame.texture.description(), expected.description());
         assert_eq!(pixels(engine, &frame.texture), pixels(engine, &expected));

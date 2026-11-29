@@ -1162,6 +1162,13 @@ pub(crate) mod tests {
                 comparison.texture.description().space,
                 frame.texture.description().space
             );
+            // Difference views amplify small changes, so neither side is half float.
+            for texture in [&frame.texture, &comparison.texture] {
+                assert_eq!(
+                    texture.description().layout,
+                    foveonic::image::Layout::Rgba32FloatTexture
+                );
+            }
         }
         worker.show(
             vec![super::RenderRequest {

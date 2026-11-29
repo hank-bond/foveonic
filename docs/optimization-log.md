@@ -43,6 +43,10 @@ Look for a fixed border sized for the longest filter in any recipe. Keep the gri
 
 ## Latency
 
+### Count the cost of creating large GPU buffers
+
+Creating a large buffer costs time beyond the work it holds, mostly for fresh memory pages. Reusing storage buffers across renders, clearing each one so output stays identical, cut fresh quarter renders by about 36% on an M1 Pro (Merrill 104 → 67 ms with about 1 GiB spare). Reuse only within one render gained little, because few sizes repeat inside a render. Small per-dispatch uniform buffers showed no gain from reuse. In the app, spare storage kept between renders stayed resident at about its full size and only 8-up same-camera editing gained clearly (at 1 GiB), so it is deferred until the memory budget has room for it. [Measurements](../plans/width-and-host-performance.md#round-two-2026-11-29)
+
 ### Batch independent repairs
 
 Look for a loop that submits one sparse repair region at a time. Compare each region's write bounds with the samples read by its neighbors, including the donor patch halo. Group independent regions in one dispatch and keep dependent regions in their original order. Quattro went from 60 dispatches to one on a native DP2. Compare the repaired plane and the final pixels against serial repair. [Quattro cluster measurements](../plans/graph-node-performance.md#batch-independent-blue-defect-clusters)
@@ -85,6 +89,10 @@ When adjacent lanes index a table with a large stride, upload the same values tr
 
 Rejected trial. Classic log reconstruction runs one lane per row, so neighbouring lanes read addresses a row apart. Staging 16 columns of every row through workgroup memory made those reads adjacent but put two barriers between every 16 steps of each recurrence. Classic renders became 18–31% slower on the M1 Pro. A long serial chain is limited by its own latency, and a barrier adds to every link. Measure before assuming uncoalesced reads are the cost.
 
+### Keep submitting each dispatch as it is recorded on Apple GPUs
+
+Rejected trials. The engine submits one command buffer per dispatch, about 150 per quarter-resolution render, and its tick waits far exceed the GPU pass timestamps, which suggested idle time between submissions. Holding a tick's command buffers and submitting them together, or recording the whole tick into one shared encoder, left output identical but made quarter renders 2–11% slower on the M1 Pro. Deferring submission until the tick ends stops the GPU from starting while the host records the rest of the tick. Submission count is not the cost here, and pass timestamps on Apple GPUs undercount the time the GPU is busy.
+
 ### Keep small read-only tables in device memory on Apple GPUs
 
 Rejected trial. Loading a 2,048-entry weight table into workgroup memory once per group made both Merrill bilaterals 4–6% slower on the M1 Pro. Cached device reads were already fast, and the per-group load and lower occupancy cost more. Measure on the target GPU before moving a lookup table.
@@ -113,7 +121,7 @@ When a host loop evaluates the same arithmetic at many independent positions, pr
 
 ### Poll with a sleep, not a timed wait, on Windows
 
-A short timed wait (`recv_timeout`, `Condvar::wait_timeout`, `park_timeout`) on Windows rounds up to whole milliseconds and then to the system timer tick, 15.6 ms by default. `std::thread::sleep` uses a high-resolution timer. The GPU completion loop waited 100 µs on a channel between polls, which cost a whole tick per graph tick on Windows (16 ms measured against 0.5 ms for a sleep). Windows render and edit times clustered at multiples of 16 ms, and medians jumped between unrelated commits. Where a timeout only paces a poll, sleep and then check. Where a timeout is a fallback behind a notification, it is harmless.
+A short timed wait (`recv_timeout`, `Condvar::wait_timeout`, `park_timeout`) on Windows rounds up to whole milliseconds and then to the system timer tick, 15.6 ms by default. `std::thread::sleep` uses a high-resolution timer. The GPU completion loop waited 100 µs on a channel between polls, which cost a whole tick per graph tick on Windows (16 ms measured against 0.5 ms for a sleep). Windows render and edit times clustered at multiples of 16 ms, and medians jumped between unrelated commits. Where a timeout only paces a poll, sleep and then check. Where a timeout is a fallback behind a notification, it is harmless. A paused pool worker polling for new pool jobs, which never notify, had the same problem: it picked up a viewport job after 16 ms instead of 1 ms. Spinning instead of sleeping between completion polls gained only 0.2–3 ms per render on the RTX 3090, so the sleep stays.
 
 ## Correctness
 

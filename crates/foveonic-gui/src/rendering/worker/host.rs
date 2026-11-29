@@ -651,11 +651,13 @@ impl WorkerHost {
                 display.texture.clone()
             } else {
                 let uncropped = request.framing_preview.then(|| image.without_composition());
-                Arc::new(engine.view_texture(
-                    uncropped.as_ref().unwrap_or(image.as_ref()),
-                    None,
-                    &mut profile,
-                )?)
+                let shown = uncropped.as_ref().unwrap_or(image.as_ref());
+                // See `Engine::display_texture` for why only a lone photograph is half float.
+                Arc::new(if root == "final" && comparison.is_none() {
+                    engine.display_texture(shown, None, &mut profile)?
+                } else {
+                    engine.view_texture(shown, None, &mut profile)?
+                })
             }
         };
         if comparison
