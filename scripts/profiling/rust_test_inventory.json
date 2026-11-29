@@ -842,6 +842,7 @@
         "render::quattro_tests::preparation_can_stop_before_later_calibration",
         "render::recipes::linear_edits::tests::scope_normalization_follows_declared_linear_white",
         "render::recipes::merrill::preview::tests::pooled_ramps_keep_native_registration_through_camera_framing",
+        "render::recipes::quattro::appearance::tests::sampled_curve_stays_within_tolerance_across_controls",
         "render::recipes::quattro::stage2::tests::identity_shading_keeps_rgb_history_and_blue_samples_exact",
         "render::resize_export_tests::resized_tiff_defaults_to_reference_sampling_before_destination_conversion",
         "render::tests::color_conversion_preserves_signed_calibrated_layers_and_headroom",
