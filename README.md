@@ -64,4 +64,4 @@ The app is created at `target/release/Foveonic.app`. To build and launch it inst
 
 ## License
 
-Foveonic is licensed under the [GNU Affero General Public License, version 3](LICENSE). Third-party components retain their own licenses and notices.
+Foveonic is licensed under the [GNU Affero General Public License](LICENSE), version 3 or (at your option) any later version. Third-party components retain their own licenses and notices.

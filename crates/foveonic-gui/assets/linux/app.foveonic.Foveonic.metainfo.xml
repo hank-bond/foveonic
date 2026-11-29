@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>app.foveonic.Foveonic</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>AGPL-3.0-only</project_license>
+  <project_license>AGPL-3.0-or-later</project_license>
   <name>Foveonic</name>
   <summary>Edit and export Sigma X3F photographs</summary>
   <developer id="app.foveonic">

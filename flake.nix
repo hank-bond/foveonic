@@ -46,7 +46,7 @@
         meta = {
           description = "Photo editor for Sigma X3F files";
           homepage = "https://foveonic.app";
-          license = lib.licenses.agpl3Only;
+          license = lib.licenses.agpl3Plus;
           mainProgram = "foveonic-gui";
           platforms = [ system ];
         };
