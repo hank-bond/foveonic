@@ -8,6 +8,27 @@ permissions:
   contents: read
 
 jobs:
+  # Ubuntu 22.04's AppStream 0.15 predates tags Flathub expects, such as
+  # <developer>, so the metadata is checked on a newer runner.
+  desktop_files:
+    name: Linux desktop entry and AppStream metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate desktop entry and AppStream metadata
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils appstream
+          desktop-file-validate crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.desktop
+          appstreamcli validate --no-net crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml
+      # Software centers show the newest release entry, so a release must add its own.
+      - name: Require a metadata entry for the released version
+        if: ${{ github.ref_type == 'tag' }}
+        run: |
+          newest=$(grep -m1 -o '<release version="[^"]*"' crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml | cut -d'"' -f2)
+          test "v$newest" = "$GITHUB_REF_NAME"
+
   linux:
     name: Linux x64 test archive
     # The oldest supported runner sets the glibc the binary requires (2.35).
@@ -66,22 +87,10 @@ jobs:
 
       # Numerical tests need a GPU adapter. The runner has none, so use Mesa's
       # software Vulkan driver, as Windows tests use WARP.
-      - name: Install desktop-file validators and software Vulkan driver
+      - name: Install icon resizer and software Vulkan driver
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends desktop-file-utils appstream imagemagick mesa-vulkan-drivers
-
-      - name: Validate desktop entry and AppStream metadata
-        run: |
-          desktop-file-validate crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.desktop
-          appstreamcli validate --no-net crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml
-
-      # Software centers show the newest release entry, so a release must add its own.
-      - name: Require a metadata entry for the released version
-        if: ${{ github.ref_type == 'tag' }}
-        run: |
-          newest=$(grep -m1 -o '<release version="[^"]*"' crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml | cut -d'"' -f2)
-          test "v$newest" = "$GITHUB_REF_NAME"
+          sudo apt-get install -y --no-install-recommends imagemagick mesa-vulkan-drivers
 
       - name: Build Linux app
         run: cargo build --locked --release -p foveonic-gui
