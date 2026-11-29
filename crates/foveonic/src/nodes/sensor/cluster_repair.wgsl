@@ -16,12 +16,14 @@ array<u32,9>(2,1,0,5,4,3,8,7,6),array<u32,9>(8,7,6,5,4,3,2,1,0));
 const weight_cells=array<u32,9>(0,1,5,3,4,2,6,7,8);
 var<workgroup> weights:array<vec3<f32>,9>;
 var<workgroup> negatives:array<vec3<f32>,9>;
-var<workgroup> costs:array<f32,64>;
-var<workgroup> ranks:array<u32,64>;
-var<workgroup> colors:array<vec3<f32>,64>;
+// A member can have thousands of candidate positions, each with six mappings.
+const CLUSTER_LANES:u32=256u;
+var<workgroup> costs:array<f32,CLUSTER_LANES>;
+var<workgroup> ranks:array<u32,CLUSTER_LANES>;
+var<workgroup> colors:array<vec3<f32>,CLUSTER_LANES>;
 fn color(p:u32)->vec3<f32>{return vec3(pixels[p*3u],pixels[p*3u+1u],pixels[p*3u+2u]);}
 fn patch_pixel(cx:u32,cy:u32,i:u32)->u32{return (cy+i/3u-1u)*params.source.x+cx+i%3u-1u;}
-@compute @workgroup_size(64)
+@compute @workgroup_size(CLUSTER_LANES)
 fn main(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) group:vec3<u32>){
     // One cluster per group keeps member counts and barriers uniform across
     // its lanes. Preparation separates overlapping searches into ordered batches.
@@ -38,7 +40,7 @@ fn main(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) group:v
         workgroupBarrier();
         var best=vec3(0.0);var best_cost=1000000.0;var best_rank=0xffffffffu;
         let search_width=pw-3u;
-        for(var ordinal=lane;ordinal<search_width*(ph-3u);ordinal+=64u){
+        for(var ordinal=lane;ordinal<search_width*(ph-3u);ordinal+=CLUSTER_LANES){
             let cx=1u+ordinal%search_width;let cy=1u+ordinal/search_width;
             var known=true;
             for(var i=0u;i<9u;i++){if (masks[mask_base+(cy+i/3u-1u)*pw+cx+i%3u-1u]&256u)==0u{known=false;break;}}
@@ -57,7 +59,7 @@ fn main(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) group:v
         }
         costs[lane]=best_cost;ranks[lane]=best_rank;colors[lane]=best;
         workgroupBarrier();
-        for(var step=32u;step>0u;step/=2u){
+        for(var step=CLUSTER_LANES/2u;step>0u;step/=2u){
             if lane<step {
                 let other=lane+step;
                 if costs[other]<costs[lane] || (costs[other]==costs[lane] && ranks[other]<ranks[lane]) {
