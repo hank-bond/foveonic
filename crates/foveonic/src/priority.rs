@@ -178,14 +178,13 @@ impl Gate {
             // A paused CPU task must not occupy the last worker needed by the
             // higher-tier task that will release its gate. Help without holding
             // the gate lock, and sleep briefly only when no pool work is ready.
+            // New pool jobs do not notify the gate, so this is a sleep, which
+            // uses a high-resolution timer; a timed condvar wait rounds up to
+            // the 15.6 ms timer tick on Windows.
             const IDLE_SLEEP: std::time::Duration = std::time::Duration::from_millis(1);
             while !self.ready(context.priority) && !context.interrupted() {
-                if rayon::yield_now() == Some(rayon::Yield::Executed) {
-                    continue;
-                }
-                let guard = self.lock.lock().unwrap();
-                if !self.ready(context.priority) && !context.interrupted() {
-                    drop(self.wake.wait_timeout(guard, IDLE_SLEEP).unwrap());
+                if rayon::yield_now() != Some(rayon::Yield::Executed) {
+                    std::thread::sleep(IDLE_SLEEP);
                 }
             }
             return;
@@ -746,6 +745,56 @@ mod tests {
         small.join().unwrap();
         batch.join().unwrap();
         background.join().unwrap();
+    }
+
+    /// Paused pool workers keep taking higher-tier pool jobs. Their idle wait
+    /// must not round up to the Windows timer tick (15.6 ms).
+    #[test]
+    fn paused_pool_workers_pick_up_new_jobs_within_milliseconds() {
+        const WORKERS: usize = 2;
+        const JOBS: usize = 9;
+        // Lets both workers reach their idle loop. A late worker only makes
+        // pickup faster, so this cannot cause a false failure.
+        const SETTLE: Duration = Duration::from_millis(20);
+        const MAX_MEDIAN_DELAY: Duration = Duration::from_millis(8);
+        let gate = Arc::new(Gate::default());
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(WORKERS)
+            .build()
+            .unwrap();
+        let viewport = gate.demand(Priority::Viewport);
+        let (paused_tx, paused_rx) = mpsc::channel();
+        // A paused worker could otherwise run the second task nested on its own
+        // stack, leaving the other worker in rayon's sleep, which spawns wake.
+        let distinct_workers = Arc::new(std::sync::Barrier::new(WORKERS));
+        for _ in 0..WORKERS {
+            let (gate, paused) = (gate.clone(), paused_tx.clone());
+            let distinct_workers = distinct_workers.clone();
+            pool.spawn(move || {
+                distinct_workers.wait();
+                paused.send(()).unwrap();
+                gate.run(Priority::Thumbnail, || {});
+            });
+        }
+        for _ in 0..WORKERS {
+            paused_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        std::thread::sleep(SETTLE);
+        let mut delays: Vec<_> = (0..JOBS)
+            .map(|_| {
+                let (done_tx, done_rx) = mpsc::channel();
+                let start = std::time::Instant::now();
+                pool.spawn(move || done_tx.send(start.elapsed()).unwrap());
+                done_rx.recv_timeout(Duration::from_secs(2)).unwrap()
+            })
+            .collect();
+        drop(viewport);
+        delays.sort();
+        let median = delays[JOBS / 2];
+        assert!(
+            median < MAX_MEDIAN_DELAY,
+            "{median:?} median pickup, {delays:?}"
+        );
     }
 
     #[test]
