@@ -200,7 +200,9 @@ const HISTOGRAM_BYTES: u64 = 4096 * 2 * 4;
 const CANDIDATES: u32 = 96;
 const REFINE_TRIALS: u32 = 29;
 const CANDIDATE_BYTES: u64 = CANDIDATES as u64 * 16;
-const REGION_BYTES: u64 = 1235 * 64;
+/// Overlapping analysis windows. Match `REGION_COUNT` in adaptive_tone_regions.wgsl.
+const REGION_COUNT: u32 = 1235;
+const REGION_BYTES: u64 = REGION_COUNT as u64 * 64;
 /// Each analysis sample keeps light, base, peak offset and structure.
 const SAMPLE_BYTES: u64 = ANALYSIS_LATTICE as u64 * ANALYSIS_LATTICE as u64 * 16;
 
@@ -281,7 +283,8 @@ pub(crate) fn fit_scene(
             (8, Read(&samples)),
             (9, Write(buffers.regions.write())),
         ],
-        [1235_u32.div_ceil(64), 1],
+        // One workgroup summarizes each region.
+        [REGION_COUNT, 1],
         &mut trace,
     );
     let natural = Params {
