@@ -756,7 +756,9 @@ mod tests {
         // Lets both workers reach their idle loop. A late worker only makes
         // pickup faster, so this cannot cause a false failure.
         const SETTLE: Duration = Duration::from_millis(20);
-        const MAX_MEDIAN_DELAY: Duration = Duration::from_millis(8);
+        // Below the 15.6 ms Windows timer tick this guards against. macOS stretches
+        // a 1 ms sleep to 9 ms in a throttled process such as an SSH session.
+        const MAX_MEDIAN_DELAY: Duration = Duration::from_millis(12);
         let gate = Arc::new(Gate::default());
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(WORKERS)
