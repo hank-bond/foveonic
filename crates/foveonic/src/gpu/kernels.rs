@@ -264,6 +264,7 @@ pub enum Kernel {
     OutputResize,
     FixedPointScale,
     FixedPointStatistics,
+    FixedPointSegments,
     FixedPointCorrection,
     FixedPointColor,
     RangePack,
@@ -622,6 +623,7 @@ impl Kernel {
             Self::OutputResize => "photographic output resize",
             Self::FixedPointScale => "signed layer scaling",
             Self::FixedPointStatistics => "signed layer flare statistics",
+            Self::FixedPointSegments => "fixed-point gain segments",
             Self::FixedPointCorrection => "fixed-point layer correction",
             Self::FixedPointColor => "fixed-point nonlinear color",
             Self::RangePack => "floating RGB packing",
@@ -1548,6 +1550,10 @@ fn kernel_sources() -> Vec<KernelSource> {
         (
             include_str!("../nodes/sensor/fixed_point_correction.wgsl"),
             "statistics",
+        ),
+        (
+            include_str!("../nodes/sensor/fixed_point_correction.wgsl"),
+            "segments",
         ),
         (
             include_str!("../nodes/sensor/fixed_point_correction.wgsl"),

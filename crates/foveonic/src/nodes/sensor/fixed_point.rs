@@ -130,7 +130,7 @@ pub(crate) fn apply_correction(
     let row_estimation = prepared.params.controls[1] & ROW_OFFSETS != 0;
     let mut trace = gpu.trace(
         profile.mode.gpu(),
-        u32::from(scaling) + u32::from(extra) + u32::from(row_estimation) + 2,
+        u32::from(scaling) + u32::from(extra) + u32::from(row_estimation) + 3,
     );
     if extra {
         let mut measuring = prepared.params;
@@ -191,6 +191,13 @@ pub(crate) fn apply_correction(
             &mut trace,
         );
     }
+    let mut segments = gpu.storage("Fixed-point column gain segments", u64::from(width) * 8)?;
+    gpu.dispatch(
+        Kernel::FixedPointSegments,
+        &mut [(3, Read(&uniform)), (6, Write(segments.write()))],
+        [1, 1],
+        &mut trace,
+    );
     gpu.dispatch(
         Kernel::FixedPointCorrection,
         &mut [
@@ -199,8 +206,9 @@ pub(crate) fn apply_correction(
             (2, Read(&knots)),
             (3, Read(&uniform)),
             (4, Write(output.write())),
+            (6, Read(&segments)),
         ],
-        [height.div_ceil(64), 1],
+        groups,
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;
