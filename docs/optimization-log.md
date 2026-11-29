@@ -111,6 +111,10 @@ Look for table builders that take no arguments, or only a few fixed ones, called
 
 When a host loop evaluates the same arithmetic at many independent positions, process a fixed number of positions together in arrays, with each lane doing the same operations in the same order. The compiler vectorizes the lanes and the output stays bit-identical. Default x86-64 builds have no fused multiply-add instruction, so `mul_add` lanes may not speed up there.
 
+### Poll with a sleep, not a timed wait, on Windows
+
+A short timed wait (`recv_timeout`, `Condvar::wait_timeout`, `park_timeout`) on Windows rounds up to whole milliseconds and then to the system timer tick, 15.6 ms by default. `std::thread::sleep` uses a high-resolution timer. The GPU completion loop waited 100 µs on a channel between polls, which cost a whole tick per graph tick on Windows (16 ms measured against 0.5 ms for a sleep). Windows render and edit times clustered at multiples of 16 ms, and medians jumped between unrelated commits. Where a timeout only paces a poll, sleep and then check. Where a timeout is a fallback behind a notification, it is harmless.
+
 ## Correctness
 
 ### Check whether a long float sum feeds a rounding-sensitive step
