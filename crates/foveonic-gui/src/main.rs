@@ -689,7 +689,7 @@ impl App {
                     {
                         match result {
                             Ok(data) => {
-                                self.scope_images = Some(scopes::Images::new(&data));
+                                self.scope_images = Some(scopes::Images::default());
                                 self.scope_snapshot = Some(worker::ScopeSnapshot { key, data });
                                 timing::event(key.request_id.0, "scopes_received");
                             }
