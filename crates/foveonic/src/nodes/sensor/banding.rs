@@ -232,7 +232,15 @@ fn materialize(description: &Description) -> Result<Prepared> {
         let first = patches.len() as u32;
         let (n, basis, inverse) = matrices(side, coefficients)?;
         let table = tables.len() as u32;
-        tables.extend(basis);
+        // The basis is stored column by column (x outer) like the fit weights. Residual lanes
+        // walk along rows, so upload it row by row to keep their reads adjacent.
+        let terms = n as usize;
+        for y in 0..side {
+            for x in 0..side {
+                let at = (x * side + y) as usize * terms;
+                tables.extend_from_slice(&basis[at..at + terms]);
+            }
+        }
         tables.extend(inverse);
         let columns = ((area[2] - area[0]) as f32 / side as f32).floor() as u32;
         let eighth = (area[3] - area[1]) / 8;
