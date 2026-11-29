@@ -1,0 +1,43 @@
+name: Build Flatpak test bundle
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    name: Flatpak bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      # Flathub builds offline, so every crate in Cargo.lock becomes a
+      # manifest source. Generating it here keeps Cargo.lock the only list.
+      - name: Generate offline Cargo sources
+        env:
+          GENERATOR_URL: https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/41c20aa10819cdb2a4f3ca171758a96d1955c018/cargo/flatpak-cargo-generator.py
+          GENERATOR_SHA256: 0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/cargo-generator"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/generator.py" "$GENERATOR_URL"
+          echo "$GENERATOR_SHA256  $tools/generator.py" | sha256sum -c -
+          python3 -m venv "$tools/venv"
+          "$tools/venv/bin/pip" install --quiet 'aiohttp>=3.9.5,<4' 'PyYAML>=6.0.2,<7' 'tomlkit>=0.13.3,<1'
+          "$tools/venv/bin/python" "$tools/generator.py" Cargo.lock \
+            -o crates/foveonic-gui/assets/linux/cargo-sources.json
+
+      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@933e9e8ca36e85046ebca8e211f0785c6becac40
+        with:
+          manifest-path: crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml
+          bundle: Foveonic-linux-x64.flatpak
+          cache-key: flatpak-builder-${{ github.sha }}
