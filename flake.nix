@@ -28,7 +28,7 @@
         nativeBuildInputs = with pkgs; [
           cmake
           rustPlatform.bindgenHook
-          imagemagick
+          gdk-pixbuf
         ];
         # CMake builds libjxl inside Cargo; the package itself is not a CMake project.
         dontUseCmakeConfigure = true;
@@ -36,13 +36,7 @@
         doCheck = false;
         FOVEONIC_BUILD_REVISION = self.rev or self.dirtyRev or "unknown";
         postInstall = ''
-          desktop=crates/foveonic-gui/assets/linux
-          install -Dm644 $desktop/${id}.desktop -t $out/share/applications
-          install -Dm644 $desktop/${id}.metainfo.xml -t $out/share/metainfo
-          mkdir -p $out/share/icons/hicolor/512x512/apps
-          magick crates/foveonic-gui/assets/icon.png -resize 512x512 \
-            $out/share/icons/hicolor/512x512/apps/${id}.png
-          install -Dm644 LICENSE -t $out/share/licenses/${id}
+          sh crates/foveonic-gui/assets/linux/install-desktop-files.sh $out
         '';
         # Runs after fixup shrinks the run path, which would otherwise drop
         # libraries that are only loaded at run time.

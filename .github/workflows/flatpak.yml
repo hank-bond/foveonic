@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   flatpak:
     name: Flatpak bundle
@@ -33,7 +37,7 @@ jobs:
           curl -fsSL -o "$tools/generator.py" "$GENERATOR_URL"
           echo "$GENERATOR_SHA256  $tools/generator.py" | sha256sum -c -
           python3 -m venv "$tools/venv"
-          "$tools/venv/bin/pip" install --quiet 'aiohttp>=3.9.5,<4' 'PyYAML>=6.0.2,<7' 'tomlkit>=0.13.3,<1'
+          "$tools/venv/bin/pip" install --quiet aiohttp==3.10.11 PyYAML==6.0.2 tomlkit==0.13.3
           "$tools/venv/bin/python" "$tools/generator.py" Cargo.lock \
             -o crates/foveonic-gui/assets/linux/cargo-sources.json
 
@@ -66,8 +70,10 @@ jobs:
       - name: Lint manifest and build with Flathub's linter
         run: |
           set -euo pipefail
-          exceptions="$RUNNER_TEMP/lint-exceptions.json"
-          echo '{"app.foveonic.Foveonic": ["appstream-external-screenshot-url", "appstream-screenshots-not-mirrored-in-ostree"]}' > "$exceptions"
-          lint="flatpak run --filesystem=$RUNNER_TEMP --command=flatpak-builder-lint org.flatpak.Builder --exceptions --user-exceptions $exceptions"
-          $lint manifest "$MANIFEST"
-          $lint repo repo
+          echo '{"app.foveonic.Foveonic": ["appstream-external-screenshot-url", "appstream-screenshots-not-mirrored-in-ostree"]}' > lint-exceptions.json
+          lint() {
+            flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+              --exceptions --user-exceptions lint-exceptions.json "$@"
+          }
+          lint manifest "$MANIFEST"
+          lint repo repo

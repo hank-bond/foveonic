@@ -90,28 +90,22 @@ jobs:
       - name: Install icon resizer and software Vulkan driver
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends imagemagick mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends libgdk-pixbuf2.0-bin mesa-vulkan-drivers
 
       - name: Build Linux app
         run: cargo build --locked --release -p foveonic-gui
 
       # Vulkan, Wayland and X11 libraries are loaded at run time from the
-      # user's system. The archive uses an install prefix layout, so extracting
-      # it into ~/.local adds the app to the desktop's menu.
+      # user's system. The archive uses the install-prefix layout the other
+      # Linux packages share; it runs from wherever it is extracted.
       - name: Package Linux app and symbols
         run: |
           set -euo pipefail
-          id=app.foveonic.Foveonic
-          desktop=crates/foveonic-gui/assets/linux
           stage="$RUNNER_TEMP/Foveonic-linux-x64"
           symbols="$RUNNER_TEMP/Foveonic-linux-x64-symbols"
-          mkdir -p "$stage/bin" "$stage/share/applications" "$stage/share/metainfo" \
-            "$stage/share/icons/hicolor/512x512/apps" "$stage/share/licenses/$id" "$symbols"
+          mkdir -p "$stage/bin" "$symbols"
           cp target/release/foveonic-gui "$stage/bin/"
-          cp "$desktop/$id.desktop" "$stage/share/applications/"
-          cp "$desktop/$id.metainfo.xml" "$stage/share/metainfo/"
-          convert crates/foveonic-gui/assets/icon.png -resize 512x512 "$stage/share/icons/hicolor/512x512/apps/$id.png"
-          cp LICENSE "$stage/share/licenses/$id/"
+          crates/foveonic-gui/assets/linux/install-desktop-files.sh "$stage"
           objcopy --only-keep-debug "$stage/bin/foveonic-gui" "$symbols/foveonic-gui.debug"
           objcopy --strip-debug --add-gnu-debuglink="$symbols/foveonic-gui.debug" "$stage/bin/foveonic-gui"
           sha256sum "$stage/bin/foveonic-gui" "$symbols/foveonic-gui.debug" > "$symbols/build-files.sha256"

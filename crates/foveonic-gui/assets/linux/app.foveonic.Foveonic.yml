@@ -27,11 +27,7 @@ modules:
     build-commands:
       - cargo build --release --locked -p foveonic-gui
       - install -Dm755 target/release/foveonic-gui -t /app/bin
-      - install -Dm644 crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.desktop -t /app/share/applications
-      - install -Dm644 crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml -t /app/share/metainfo
-      - mkdir -p /app/share/icons/hicolor/512x512/apps
-      - gdk-pixbuf-thumbnailer -s 512 crates/foveonic-gui/assets/icon.png /app/share/icons/hicolor/512x512/apps/app.foveonic.Foveonic.png
-      - install -Dm644 LICENSE -t /app/share/licenses/app.foveonic.Foveonic
+      - sh crates/foveonic-gui/assets/linux/install-desktop-files.sh /app
     sources:
       # CI builds this checkout. The Flathub manifest names a release tag instead.
       - type: dir
@@ -39,5 +35,8 @@ modules:
         skip:
           - target
           - .local
+          - build
+          - repo
+          - Foveonic-linux-x64.flatpak
       # Generated from Cargo.lock by flatpak-cargo-generator; not checked in.
       - cargo-sources.json
