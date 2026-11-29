@@ -40,9 +40,17 @@ fn unaudited_outputs_and_geometry_have_no_audited_contract() {
     for mask in [[true, true], [false, true], [false, false]] {
         assert!(estimate(&make_color(parameters()), &mask, None).is_none());
     }
-    let mut regional = parameters();
-    regional.region[0] = 1;
-    assert!(estimate(&make_color(regional), &[true, false], None).is_none());
+    // A patch keeps only some tiles, which these contracts do not cover.
+    let mut patch = parameters();
+    patch.window = [0, 0, 1, 1];
+    assert!(estimate(&make_color(patch), &[true, false], None).is_none());
+    // A whole render's image frame keeps every tile and is covered.
+    let mut frame = parameters();
+    frame.region = [2, 1, 126, 95];
+    assert!(estimate(&make_color(frame), &[true, false], None).is_some());
+    let mut outside = parameters();
+    outside.region[2] += 1;
+    assert!(estimate(&make_color(outside), &[true, false], None).is_none());
 }
 
 #[test]
@@ -54,6 +62,17 @@ fn fresh_output_contracts_cover_atlas_halos_and_real_table_lengths() {
     assert_ne!(color.output_bytes, 128 * 96 * 12);
     let projection = reconstruction::project_color_allocation(p).unwrap();
     assert_eq!(projection.output_bytes, 128 * 96 * 12);
+    // Projection writes only the rectangle asked of it.
+    let mut frame = p;
+    frame.region = [2, 1, 126, 95];
+    let projection = reconstruction::project_color_allocation(frame).unwrap();
+    assert_eq!(projection.output_bytes, 124 * 94 * 12);
+    assert_eq!(
+        reconstruction::color_allocation(frame)
+            .unwrap()
+            .output_bytes,
+        atlas
+    );
     for length in [1, 512 * 3, 8192 * 3] {
         let table = crate::nodes::color::color_dq::Table {
             period: 512,

@@ -799,15 +799,23 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
     assert!(!mask_profile
         .host
         .iter()
-        .any(|p| p.stage == "submit tiled camera color"));
+        .any(|p| p.stage == "submit tiled color"));
     for artifact in artifacts {
         let crate::inspection::Content::Image(image) = artifact.content else {
             panic!("expected band image")
         };
         assert_eq!(image.description.space, crate::image::Space::LuminanceRatio);
+        // Reconstruction's outputs lie on the image frame and show the
+        // photograph from its place inside it.
+        let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+        let window = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
         assert_eq!(
             image.description.extent,
-            [source.metadata.width as u32, source.metadata.height as u32]
+            [frame[2] - frame[0], frame[3] - frame[1]]
+        );
+        assert_eq!(
+            image.view().crop,
+            std::array::from_fn(|edge| window[edge] - frame[edge % 2])
         );
         let bytes = engine.readback_image(&image).unwrap();
         assert!(bytemuck::cast_slice::<u8, f32>(&bytes)

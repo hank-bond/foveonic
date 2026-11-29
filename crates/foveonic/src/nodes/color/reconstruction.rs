@@ -83,13 +83,18 @@ fn filter_bilateral(
     });
 }
 
-/// Whole-frame contracts use checked geometry before calling the ordinary
-/// atlas helpers, whose products assume validated camera parameters.
+/// Contracts for renders that keep every tile use checked geometry before
+/// calling the ordinary atlas helpers, whose products assume validated
+/// camera parameters. The rectangle projected from the tiles may be smaller
+/// than the sensor, as a whole render's image frame is.
 pub(crate) fn whole_atlas_extent(params: Parameters) -> Option<[u32; 2]> {
     if params.source.contains(&0)
         || params.tile[..2].contains(&0)
         || params.window != [0, 0, params.source[2], params.source[3]]
-        || params.region != [0, 0, params.source[0], params.source[1]]
+        || params.region[0] >= params.region[2]
+        || params.region[1] >= params.region[3]
+        || params.region[2] > params.source[0]
+        || params.region[3] > params.source[1]
     {
         return None;
     }
@@ -103,7 +108,7 @@ pub(crate) fn project_color_allocation(
     use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
     whole_atlas_extent(params)?;
     GpuAllocation::new(
-        image_bytes([params.source[0], params.source[1]], 3)?,
+        image_bytes(params.output_extent(), 3)?,
         uploaded_bytes::<Parameters>(1)?,
     )
 }

@@ -1023,6 +1023,17 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
     let crate::inspection::Content::Image(auto) = &auto[0].content else {
         panic!()
     };
+    // The inspected stage lies on the image frame and shows the photograph from it.
+    let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+    let window = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
+    assert_eq!(
+        auto.description.extent,
+        [frame[2] - frame[0], frame[3] - frame[1]]
+    );
+    assert_eq!(
+        auto.view().crop,
+        std::array::from_fn(|edge| window[edge] - frame[edge % 2])
+    );
     let before = engine.gpu.readback(&auto.buffer).unwrap();
     s.color_dq_gain = Some(gain);
     let manual = engine
