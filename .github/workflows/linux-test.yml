@@ -95,6 +95,13 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # Numerical tests need a GPU adapter. The runner has none, so use Mesa's
+      # software Vulkan driver, as Windows tests use WARP.
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+
       - name: Test Linux workspace
         env:
           # Test threads need room for nested fixtures. The packaged app keeps its normal stack.
