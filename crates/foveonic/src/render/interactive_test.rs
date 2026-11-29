@@ -796,10 +796,7 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
         .unwrap()
         .unwrap();
     assert_eq!(artifacts.len(), names.len());
-    assert!(!mask_profile
-        .host
-        .iter()
-        .any(|p| p.stage == "submit tiled color"));
+    assert!(!mask_profile.host.iter().any(|p| p.stage == "submit color"));
     for artifact in artifacts {
         let crate::inspection::Content::Image(image) = artifact.content else {
             panic!("expected band image")

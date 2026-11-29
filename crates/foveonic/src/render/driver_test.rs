@@ -930,9 +930,9 @@ fn resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_out
         .collect();
     for audited in [
         "Texture",
-        "TiledColor",
-        "TiledColorDq",
-        "ProjectColorTiles",
+        "StitchLayers",
+        "Color",
+        "ColorDq",
         "ResampleRgb",
         "Tone",
     ] {

@@ -147,8 +147,8 @@ pub(super) fn comparison(settings: &Settings, output: &str) -> Option<&'static s
     };
     match output {
         "color-dq.rgb" if settings.color_dq_selected() => Some("color.rgb"),
-        // Texture is restored before color conversion. Projection does not
-        // provide a before/after pair in the same physical image grid.
+        // It names the last color stage's image, so it has no stage of its own
+        // to compare against.
         "reconstruction.rgb" => None,
         "sharpen.rgb" if settings.sharpen_selected() => {
             Some(if !settings.neutralize_shadows.is_neutral() {

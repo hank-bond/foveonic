@@ -37,6 +37,16 @@ pub struct ColorParams {
     pub matrix: [[f32; 4]; 3],
 }
 
+/// What the color kernel reads: the output's extent with its input's width,
+/// the converted rectangle's corner in the input, and the matrix.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ColorUniform {
+    pub source: [u32; 4],
+    pub origin: [u32; 4],
+    pub matrix: [[f32; 4]; 3],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct EncodeParams {

@@ -229,24 +229,6 @@ pub(super) fn build(
         if patch {
             graph.retain_for_session(calibrated);
         }
-        if noise_controls.is_none() {
-            calibrated = graph.add(
-                Operation::ImageRegion {
-                    prepared: crate::nodes::finish::image_region::Prepared::new(
-                        [
-                            source.metadata().width as u32,
-                            source.metadata().height as u32,
-                        ],
-                        region.physical,
-                        3,
-                    )?,
-                    data: crate::graph::DataType::CalibratedLayers,
-                    output: "region.calibrated",
-                },
-                &[calibrated],
-            )?;
-            graph.set_view(calibrated, super::super::camera_view(region.encode));
-        }
         params = region.encode;
         rgb_to_native = region.to_native();
     }
@@ -310,24 +292,32 @@ pub(super) fn build(
     // A whole or patch render shows the photograph from its rectangle at every
     // output from here on. Nothing later frames a DNG base.
     let framed = region.is_some().then(|| super::super::camera_view(params));
-    let mut linear = if let Some((params, restored)) = reconstruction {
-        graph.add(
-            Operation::TiledColor {
-                params,
-                color,
-                space,
-            },
-            &[restored],
-        )?
+    // Restored tiles become one layer image first, so color conversion and
+    // ColorDQ run once on whole images whether or not reconstruction ran.
+    let layers = if let Some((params, restored)) = reconstruction {
+        let layers = graph.add(Operation::StitchLayers { params }, &[restored])?;
+        if let Some(view) = framed {
+            reconstruction::show(&mut graph, layers, view);
+        }
+        finish!();
+        layers
     } else {
-        graph.add(
-            Operation::Color {
-                params: color,
-                space,
-            },
-            &[calibrated],
-        )?
+        calibrated
     };
+    // Without reconstruction the layers still cover the stored sensor, and
+    // color conversion reads the rectangle from them.
+    let rectangle = match (&region, reconstruction) {
+        (Some(region), None) => Some(region.physical),
+        _ => None,
+    };
+    let mut linear = graph.add(
+        Operation::Color {
+            params: color,
+            rectangle,
+            space,
+        },
+        &[layers],
+    )?;
     if let Some(view) = framed {
         reconstruction::show(&mut graph, linear, view);
     }
@@ -353,28 +343,21 @@ pub(super) fn build(
         let table = profile.measure("prepare ColorDQ", || {
             color_dq::prepare(source.metadata(), gain)
         })?;
-        linear = if let Some((params, _)) = reconstruction {
-            graph.add(
-                Operation::TiledColorDq {
-                    params,
-                    table,
-                    space,
-                },
-                &[linear],
-            )?
-        } else {
-            graph.add(Operation::ColorDq { table, space }, &[linear])?
-        };
+        linear = graph.add(Operation::ColorDq { table, space }, &[linear])?;
         if let Some(view) = framed {
             reconstruction::show(&mut graph, linear, view);
         }
         finish!();
     }
-    if let Some((params, _)) = reconstruction {
-        linear = graph.add(Operation::ProjectColorTiles { params, space }, &[linear])?;
-        if let Some(view) = framed {
-            reconstruction::show(&mut graph, linear, view);
-        }
+    if reconstruction.is_some() {
+        linear = graph.add(
+            Operation::ImageAlias {
+                dehaze_basis: None,
+                data: crate::graph::DataType::LinearRgb(space),
+                output: "reconstruction.rgb",
+            },
+            &[linear],
+        )?;
         finish!();
     }
     // A reduced grid still pads the stored sensor; keep its image frame.

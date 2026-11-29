@@ -279,8 +279,8 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
         "submit reference column conditioning",
         "submit reference luminance ratio",
         "submit texture restoration",
-        "submit tiled ColorDQ",
-        "submit color tile projection",
+        "submit layer tile stitch",
+        "submit ColorDQ",
     ] {
         assert!(profile.host.iter().any(|s| s.stage == stage), "{stage}");
     }

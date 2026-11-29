@@ -194,6 +194,9 @@ Order agreed 2026-11-28. The decisions are under [Decided](#decided).
     - A Speed patch at a photograph's corner had come out clipped white against 0.86 in the whole render once only the whole render was corrected, which is what showed reduced renders needed the same handover.
     - A whole native render goes through the patch's own cut, as a `region::Prepared` over the frame: reconstruction emits the frame directly, so no stored-sensor RGB is built and copied. Results a moved patch reuses are still kept for patches only. Edited and default renders are byte-identical to the first version of the handover. The DNG route had relied on the copy to place the photograph's window; the window is now set where the image becomes RGB, and the DNG check asserts it.
     - The guide's eight-pixel lattice and the Adaptive Tone fit's pooled cells now start at the frame's corner, so small differences also appear away from the edges. Patch and whole renders agree.
+  - [x] Merrill color conversion runs once, after the tiles are stitched, awaiting review and commit. `StitchLayers` turns the restored tiles into one layer image; the plain `Color` and `ColorDq` nodes then run on every route, and the tiled versions and the tile-form color data type are gone. `reconstruction.layers` names the stitched layers and `reconstruction.rgb` the image after color conversion and ColorDQ. `Color` can convert a rectangle of its input, so a render with reconstruction off converts the frame straight from the stored layers and neither route copies an image.
+    - Default renders of five Merrill photographs at ISO 100 and 200 differ from the previous build by at most 3.6 8-bit codes; the 99.99th percentile is at most 0.35 and no measurable share of samples moves by more than one code. On the two landscape photographs 0.3% and 0.5% of pixels change, every one inside the tile seam bands. Not measured: ISO 400 and above, where ColorDQ is strongest, because the example set has no such Merrill photograph. Reduced previews use one tile and should not change.
+    - Proof hashes for Merrill change by design; the baseline is now `baseline-3.sha`. Classic and Quattro hashes are unchanged.
   - [ ] Classic. Then remove `sensor_cells`, `WholePhoto::on_sensor` and the halo handling in shared edits.
 - [ ] **One shared boundary-condition function**, adopted with Clamp everywhere first.
 - [ ] **Reduced frames crop to whole cells**, and an image states the area it covers so the display can place it.
@@ -205,7 +208,7 @@ Nothing here is decided against. Each is written down so it is picked up.
 
 - **Measure reduced previews** against the build before the handover. Dehaze, Tonal Ranges and Adaptive Tone all read the cut image at reduced size, and only native size has been measured.
 - **Measure timing and memory** of the handover on the MacBook, not the owner's machine. Later stages work on about 5% fewer pixels.
-- **A render with noise reconstruction off still copies.** It cuts the calibrated layers to the frame before color conversion. With row banding off that holds the kept stored-sensor layers and the cut copy together; with it on, row banding itself emits the frame and the copy is frame to frame. The command-line tool has no option that reaches this route, so only the GPU tests check it. Color conversion reading a rectangle of its input removes the copy, and is part of converting color once after the stitch.
+- **The route with noise reconstruction off** is not reachable from the command-line tool, so only the GPU tests check it.
 - **Monochrome decides patch-ness from the settings**, where the color route is told by the technical build. Pass it the same way.
 - **DNG framing is asserted for one color photograph.** Monochrome and rotated photographs are not checked.
 - **Margin quality.** Whether the outermost columns and rows of Merrill's margin respond like the photograph has not been measured. Per-column means and noise on even subjects would show it.
@@ -213,7 +216,9 @@ Nothing here is decided against. Each is written down so it is picked up.
 - **`calibration::encode` reads the photograph's area by name** for Merrill and Quattro, in a node, with 14 callers. It should take the window from the family.
 - **Typed masked areas.** Each family's shield lookups stay with the nodes that measure them until a second reader exists, which FlashRaw's frame description would be.
 - **One type for the three exclusive cases** in Merrill's technical build: a patch, the whole frame and a reduced grid.
-- **Node names.** A whole monochrome render's cut nodes are named `region.mono` and `region.mono-neighbors`, and a whole color render's `region.calibrated`.
+- **`reconstruction.layers` in the inspector.** The output exists but is not listed. Listing it needs help text, a channel classification and catalogue entries.
+- **A high-ISO Merrill photograph** to measure the stitch-first change where ColorDQ is strongest.
+- **Node names.** A whole monochrome render's cut nodes are named `region.mono` and `region.mono-neighbors`.
 - **Inspection outputs before the cut** lie on the stored sensor, and later ones on the frame. The inspector should be checked for outputs it compares across that boundary.
 - **A specification for the handover.** Only this plan records that RGB receives the frame. Write it once Classic follows and the rule is shared.
 - **The display and reduced frames.** The display stretches a reduced overview over the photograph's rectangle. Whole-cell reduced framing needs the image to state the area it covers.

@@ -229,7 +229,7 @@ pub(crate) struct Value {
     pub(crate) description: Option<Description>,
 }
 
-fn operation_extent(operation: &Operation, inherited: [u32; 2]) -> [u32; 2] {
+pub(super) fn operation_extent(operation: &Operation, inherited: [u32; 2]) -> [u32; 2] {
     match operation {
         Operation::HighlightEvidence(prepared) => prepared.grid().output_extent(),
         Operation::PoolSignal(prepared) => prepared.output_extent(),
@@ -239,13 +239,18 @@ fn operation_extent(operation: &Operation, inherited: [u32; 2]) -> [u32; 2] {
         | Operation::AdaptiveToneGuide { guide, .. }
         | Operation::ExpandBrightnessGuide { guide, .. } => guide.extent(),
         Operation::ImageRegion { prepared, .. } => prepared.extent(),
+        // An inverted rectangle has no extent here and is refused when it runs.
+        Operation::Color {
+            rectangle: Some([left, top, right, bottom]),
+            ..
+        } => [right.saturating_sub(*left), bottom.saturating_sub(*top)],
         Operation::AdaptiveTone { window, .. } | Operation::TonalRanges { window, .. }
             if window.output.is_some() =>
         {
             let bounds = window.output.expect("regional output bounds");
             [bounds[2] - bounds[0], bounds[3] - bounds[1]]
         }
-        Operation::ProjectColorTiles { params, .. } => params.output_extent(),
+        Operation::StitchLayers { params } => params.output_extent(),
         Operation::NoiseContext(p) => reconstruction::context_extent(*p),
         Operation::Banding(p) => {
             let [l, t, r, b] = p.output_bounds();
@@ -1970,7 +1975,7 @@ impl Traversal {
                         None
                     }
                 }
-                Operation::ProjectColorTiles { params, .. } => Some(reconstruction::project(
+                Operation::StitchLayers { params } => Some(reconstruction::project(
                     gpu,
                     &input(0).buffer,
                     *params,
@@ -2005,40 +2010,6 @@ impl Traversal {
                         });
                     }
                     result.layers
-                }
-                Operation::TiledColor { params, color, .. } => {
-                    let tiles =
-                        reconstruction::color(gpu, &input(0).buffer, *color, *params, profile)?;
-                    let projected = node.outputs[1];
-                    if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(gpu, &tiles, *params, 3, profile)?,
-                            description: graph.outputs[projected]
-                                .data
-                                .image_description(params.output_extent()),
-                        });
-                    }
-                    required[index].then_some(tiles)
-                }
-                Operation::TiledColorDq { params, table, .. } => {
-                    let tiles =
-                        reconstruction::color_dq(gpu, &input(0).buffer, table, *params, profile)?;
-                    let projected = node.outputs[1];
-                    if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(gpu, &tiles, *params, 3, profile)?,
-                            description: graph.outputs[projected]
-                                .data
-                                .image_description(params.output_extent()),
-                        });
-                    }
-                    required[index].then_some(tiles)
                 }
                 Operation::Banding(description) => {
                     let prepared = profile
@@ -2113,17 +2084,44 @@ impl Traversal {
                     prepared,
                     profile,
                 )?),
-                Operation::Color { params, .. } | Operation::Saturation { params, .. } => {
+                Operation::Color {
+                    params, rectangle, ..
+                } => {
+                    let [left, top, right, bottom] =
+                        rectangle.unwrap_or([0, 0, inherited[0], inherited[1]]);
+                    if left >= right
+                        || top >= bottom
+                        || right > inherited[0]
+                        || bottom > inherited[1]
+                    {
+                        return Err("color conversion rectangle lies outside its input".into());
+                    }
+                    let extent = [right - left, bottom - top];
+                    let mut output =
+                        scratch.take(gpu, u64::from(extent[0]) * u64::from(extent[1]) * 12)?;
+                    let uniform = gpu.uniform(&crate::nodes::sensor::calibration::ColorUniform {
+                        source: [extent[0], extent[1], inherited[0], 0],
+                        origin: [left, top, 0, 0],
+                        matrix: params.matrix,
+                    });
+                    dispatch(
+                        Kernel::Color,
+                        &mut [
+                            (0, Read(&input(0).buffer)),
+                            (1, Read(&uniform)),
+                            (2, Write(output.write())),
+                        ],
+                        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+                    );
+                    Some(output)
+                }
+                Operation::Saturation { params, .. } => {
                     let mut output = scratch.take(gpu, bytes)?;
                     let mut params = *params;
                     params.source[..2].copy_from_slice(&inherited);
                     let uniform = gpu.uniform(&params);
                     dispatch(
-                        if matches!(node.operation, Operation::Saturation { .. }) {
-                            Kernel::ReferenceSaturation
-                        } else {
-                            Kernel::Color
-                        },
+                        Kernel::ReferenceSaturation,
                         &mut [
                             (0, Read(&input(0).buffer)),
                             (1, Read(&uniform)),
@@ -3037,6 +3035,7 @@ mod observation_tests {
             .add(
                 Operation::Color {
                     params: bytemuck::Zeroable::zeroed(),
+                    rectangle: None,
                     space,
                 },
                 &[input],

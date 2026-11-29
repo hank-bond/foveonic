@@ -572,18 +572,7 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
             &mut profile,
         )
         .unwrap();
-        let color = color(
-            &gpu,
-            restored.layers.as_ref().unwrap(),
-            ColorParams {
-                source: [256, 256, 0, 0],
-                matrix: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
-            },
-            p,
-            &mut profile,
-        )
-        .unwrap();
-        let output = project(&gpu, &color, p, 3, &mut profile).unwrap();
+        let output = project(&gpu, restored.layers.as_ref().unwrap(), p, 3, &mut profile).unwrap();
         (
             floats(&gpu, &output),
             floats(&gpu, restored.change.as_ref().unwrap()),

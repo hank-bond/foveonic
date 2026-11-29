@@ -521,7 +521,7 @@ pub fn inspection(name: &str) -> Option<&'static str> {
             "The color image after the extra ColorDQ color cleanup, before final tone adjustments. Merrill texture restoration is already included. Compare fine color texture with color.rgb."
         }
         "reconstruction.rgb" => {
-            "The reconstructed color image projected from its processing tiles. Merrill includes the selected Noise and Detail adjustments before this projection. Exposure, the final tone curve, saturation, and sharpening have not yet been applied."
+            "The reconstructed color image, after the selected Noise and Detail adjustments, color conversion, and any ColorDQ cleanup. Exposure, the final tone curve, saturation, and sharpening have not yet been applied."
         }
         "detail.signal" => {
             "A diagnostic view of fine brightness variation used by the detail processing. Middle gray means no variation. Lighter and darker marks show bright and dark detail. It can contain grain as well as real texture, and is not the finished photo or an exact preview of the Detail slider."

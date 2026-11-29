@@ -120,15 +120,19 @@ pub(super) fn estimate(
                 change: false,
             },
         ),
-        (Operation::TiledColor { params, .. }, [true, false]) => {
-            reconstruction::color_allocation(*params)
-        }
-        (Operation::TiledColorDq { params, table, .. }, [true, false]) => {
-            reconstruction::color_dq_allocation(*params, table)
-        }
-        (Operation::ProjectColorTiles { params, .. }, [true]) => {
-            reconstruction::project_color_allocation(*params)
-        }
+        (Operation::Color { .. }, [true]) => GpuAllocation::new(
+            image_bytes(
+                super::execute::operation_extent(operation, input_extent?),
+                3,
+            )?,
+            uploaded_bytes::<crate::nodes::sensor::calibration::ColorUniform>(1)?,
+        ),
+        (Operation::ColorDq { table, .. }, [true]) => GpuAllocation::new(
+            image_bytes(input_extent?, 3)?,
+            uploaded_bytes::<[u32; 4]>(1)?
+                .checked_add(uploaded_bytes::<i32>(table.values.len())?)?,
+        ),
+        (Operation::StitchLayers { params }, [true]) => reconstruction::stitch_allocation(*params),
         (Operation::ResampleRgb { params, .. }, [true]) => resize::allocation(params),
         (Operation::AdaptiveToneFit { curve, .. }, [true]) => {
             crate::nodes::finish::adaptive_tone::fit_allocation(curve.len())

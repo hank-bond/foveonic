@@ -54,6 +54,7 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
                         source: [99, 99, 0, 0],
                         matrix,
                     },
+                    rectangle: None,
                     space: ColorSpace::Srgb,
                 },
                 &[root],
@@ -94,6 +95,88 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
                 let expected = (0..3).map(|k| row[k] * source[k]).sum::<f32>();
                 assert!((actual[c] - expected).abs() < 0.000001);
             }
+        }
+    }
+    {
+        // A rectangle of the three-by-two input: the right two columns of its second row.
+        let mut graph = Graph::default();
+        let root = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CalibratedLayers,
+                },
+                &[],
+            )
+            .unwrap();
+        let color = graph
+            .add(
+                Operation::Color {
+                    params: calibration::ColorParams {
+                        source: [99, 99, 0, 0],
+                        matrix,
+                    },
+                    rectangle: Some([1, 1, 3, 2]),
+                    space: ColorSpace::Srgb,
+                },
+                &[root],
+            )
+            .unwrap();
+        let outputs = engine
+            .run_graph(
+                Input::Rendered(&input),
+                &graph,
+                &[color],
+                &mut Profile::default(),
+                &mut crate::interactive::Execution::default(),
+            )
+            .unwrap();
+        assert_eq!(outputs[0].description.unwrap().extent, [2, 1]);
+        let rgb = engine.gpu.readback(&outputs[0].buffer).unwrap();
+        let rgb = bytemuck::cast_slice::<u8, f32>(&rgb);
+        assert_eq!(rgb.len(), 2 * 3);
+        for (index, pixel) in [4, 5].into_iter().enumerate() {
+            let source = &original[pixel * 3..pixel * 3 + 3];
+            for (c, row) in matrix.iter().enumerate() {
+                let expected = (0..3).map(|k| row[k] * source[k]).sum::<f32>();
+                assert!((rgb[index * 3 + c] - expected).abs() < 0.000001);
+            }
+        }
+        // A rectangle past either edge of the input, or an inverted one, is refused.
+        for rectangle in [[1, 0, 4, 2], [0, 1, 3, 3], [3, 0, 1, 2]] {
+            let mut graph = Graph::default();
+            let root = graph
+                .add(
+                    Operation::RenderedInput {
+                        data: DataType::CalibratedLayers,
+                    },
+                    &[],
+                )
+                .unwrap();
+            let color = graph
+                .add(
+                    Operation::Color {
+                        params: calibration::ColorParams {
+                            source: [99, 99, 0, 0],
+                            matrix,
+                        },
+                        rectangle: Some(rectangle),
+                        space: ColorSpace::Srgb,
+                    },
+                    &[root],
+                )
+                .unwrap();
+            assert!(
+                engine
+                    .run_graph(
+                        Input::Rendered(&input),
+                        &graph,
+                        &[color],
+                        &mut Profile::default(),
+                        &mut crate::interactive::Execution::default(),
+                    )
+                    .is_err(),
+                "{rectangle:?}"
+            );
         }
     }
     assert_eq!(

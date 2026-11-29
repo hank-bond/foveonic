@@ -123,6 +123,8 @@ pub enum Operation {
     Calibrate(Calibration),
     Color {
         params: ColorParams,
+        /// The half-open part of its input to convert. None converts all of it.
+        rectangle: Option<[u32; 4]>,
         space: ColorSpace,
     },
     Repair(std::sync::Arc<camera_repair::Prepared>),
@@ -159,19 +161,9 @@ pub enum Operation {
         params: crate::noise::Parameters,
         prepared: crate::nodes::color::texture::Prepared,
     },
-    ProjectColorTiles {
+    /// Stitches restored sensor tiles into one layer image, blending across seams.
+    StitchLayers {
         params: crate::noise::Parameters,
-        space: ColorSpace,
-    },
-    TiledColor {
-        params: crate::noise::Parameters,
-        color: ColorParams,
-        space: ColorSpace,
-    },
-    TiledColorDq {
-        params: crate::noise::Parameters,
-        table: color_dq::Table,
-        space: ColorSpace,
     },
     ColorDq {
         table: color_dq::Table,
@@ -339,7 +331,7 @@ impl Operation {
             Self::Pattern { prepared, .. } => {
                 retained.add_bytes(prepared.offsets.capacity() * std::mem::size_of::<u32>());
             }
-            Self::TiledColorDq { table, .. } | Self::ColorDq { table, .. } => {
+            Self::ColorDq { table, .. } => {
                 retained.add_bytes(table.values.capacity() * std::mem::size_of::<i32>());
             }
             Self::Tone { curve, .. }
@@ -366,8 +358,7 @@ impl Operation {
             | Self::Column { .. }
             | Self::Ratio(_)
             | Self::Texture { .. }
-            | Self::ProjectColorTiles { .. }
-            | Self::TiledColor { .. }
+            | Self::StitchLayers { .. }
             | Self::Saturation { .. }
             | Self::SharpSignal { .. }
             | Self::Sharpen { .. }
@@ -415,6 +406,14 @@ impl Operation {
             Self::Encode { params, .. } if native_encoding(params) => {
                 Ok(Demand::Region(params.crop))
             }
+            // Color conversion reads only the rectangle it converts.
+            Self::Color {
+                rectangle: Some(rectangle),
+                ..
+            } => match demand {
+                Demand::Region(_) | Demand::Whole => Ok(Demand::Region(*rectangle)),
+                Demand::Unused => Ok(Demand::Unused),
+            },
             // Extraction still materializes its complete authored rectangle.
             Self::ImageRegion { prepared, .. } => match demand {
                 Demand::Region(_) | Demand::Whole => {
@@ -610,6 +609,19 @@ impl Operation {
                 Self::ImageRegion { prepared, .. } => {
                     *prepared = prepared.with_input_bounds(bounds)?
                 }
+                Self::Color {
+                    rectangle: Some(rectangle),
+                    ..
+                } => {
+                    if rectangle[0] < bounds[0]
+                        || rectangle[1] < bounds[1]
+                        || rectangle[2] > bounds[2]
+                        || rectangle[3] > bounds[3]
+                    {
+                        return Err("color conversion rectangle exceeds its available input".into());
+                    }
+                    *rectangle = std::array::from_fn(|i| rectangle[i] - bounds[i % 2]);
+                }
                 Self::Encode { params, .. } if native_encoding(params) => {
                     if params.crop[0] < bounds[0]
                         || params.crop[1] < bounds[1]
@@ -730,6 +742,11 @@ impl Operation {
             Self::CodeResponse { prepared, space } => prepared.key().with(&(*space as u32)),
             Self::Black(p) => Key::pod(p),
             Self::Calibrate(p) => p.key(),
+            Self::Color {
+                params,
+                rectangle: Some(rectangle),
+                ..
+            } => Key::pod(params).with(rectangle),
             Self::Color { params, .. } | Self::Saturation { params, .. } => Key::pod(params),
             Self::Repair(p) => p.key(),
             Self::Despeckle(p) => p.key(),
@@ -746,9 +763,7 @@ impl Operation {
             Self::Ratio(p) => p.key(N::Ratio),
             Self::Pattern { params, prepared } => params.key(N::Geometry).join(prepared.key()),
             Self::Texture { params, prepared } => params.key(N::Texture).join(prepared.key()),
-            Self::ProjectColorTiles { params, .. } => params.key(N::Geometry).with(&params.region),
-            Self::TiledColor { params, color, .. } => params.key(N::Geometry).with(color),
-            Self::TiledColorDq { params, table, .. } => params.key(N::Geometry).join(table.key()),
+            Self::StitchLayers { params } => params.key(N::Geometry).with(&params.region),
             Self::ColorDq { table, .. } => table.key(),
             Self::Sharpen { amount, .. } => Key::pod(amount),
             Self::LinearColorEditor { params, .. } => params.key(),
@@ -820,10 +835,6 @@ impl Operation {
                 key.with(&params.region)
             }
             Self::Texture { params, .. } if output == "texture.change" => key.with(&params.region),
-            Self::TiledColor { params, .. } if output == "color.rgb" => key.with(&params.region),
-            Self::TiledColorDq { params, .. } if output == "color-dq.rgb" => {
-                key.with(&params.region)
-            }
             _ => key,
         }
     }
@@ -917,9 +928,7 @@ impl Operation {
             Self::Ratio(_) => "Ratio",
             Self::Pattern { .. } => "Pattern",
             Self::Texture { .. } => "Texture",
-            Self::ProjectColorTiles { .. } => "ProjectColorTiles",
-            Self::TiledColor { .. } => "TiledColor",
-            Self::TiledColorDq { .. } => "TiledColorDq",
+            Self::StitchLayers { .. } => "StitchLayers",
             Self::ColorDq { .. } => "ColorDq",
             Self::Saturation { .. } => "Saturation",
             Self::SharpSignal { .. } => "SharpSignal",
@@ -1052,9 +1061,7 @@ impl Operation {
             Self::Ratio(_) => "submit reference luminance ratio",
             Self::Pattern { .. } => "submit reference pattern conditioning",
             Self::Texture { .. } => "submit texture restoration",
-            Self::ProjectColorTiles { .. } => "submit color tile projection",
-            Self::TiledColor { .. } => "submit tiled color",
-            Self::TiledColorDq { .. } => "submit tiled ColorDQ",
+            Self::StitchLayers { .. } => "submit layer tile stitch",
             Self::ColorDq { .. } => "submit ColorDQ",
             Self::Saturation { .. } => "submit saturation",
             Self::SharpSignal { .. } => "submit native high-pass",
@@ -1320,9 +1327,7 @@ impl Operation {
                 }
                 (inputs, FilteredTiles)
             }
-            Self::ProjectColorTiles { space, .. } => (vec![ColorTiles(*space)], LinearRgb(*space)),
-            Self::TiledColor { space, .. } => (vec![FilteredTiles], ColorTiles(*space)),
-            Self::TiledColorDq { space, .. } => (vec![ColorTiles(*space)], ColorTiles(*space)),
+            Self::StitchLayers { .. } => (vec![FilteredTiles], CalibratedLayers),
             Self::ColorDq { space, .. } => (vec![LinearRgb(*space)], LinearRgb(*space)),
             Self::Saturation { space, .. } => (vec![ToneMappedRgb(*space)], ToneMappedRgb(*space)),
             Self::SharpSignal { space, .. } => (vec![LinearRgb(*space)], SignedDetail),
@@ -1502,8 +1507,6 @@ impl Operation {
                 LuminanceRatio,
                 (0..self.types().0.len()).collect(),
             )],
-            Self::TiledColor { space, .. } => vec![("color.rgb", LinearRgb(*space), vec![0])],
-            Self::TiledColorDq { space, .. } => vec![("color-dq.rgb", LinearRgb(*space), vec![0])],
             _ => Vec::new(),
         }
     }
@@ -1640,9 +1643,7 @@ impl Operation {
             Self::Ratio(_) => "detail.raw-ratio-tiles",
             Self::Pattern { .. } => "detail.ratio-tiles",
             Self::Texture { .. } => "texture.layers-tiles",
-            Self::ProjectColorTiles { .. } => "reconstruction.rgb",
-            Self::TiledColor { .. } => "color.tiles",
-            Self::TiledColorDq { .. } => "color-dq.tiles",
+            Self::StitchLayers { .. } => "reconstruction.layers",
             Self::Color { .. } => "color.rgb",
             Self::ColorDq { .. } => "color-dq.rgb",
             Self::LinearColorEditor { .. } => "color-editor.rgb",

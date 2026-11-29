@@ -34,7 +34,6 @@ pub enum DataType {
     BandEstimates,
     PatternSeedTiles,
     RatioTiles,
-    ColorTiles(ColorSpace),
     BlackLevels,
     Histogram,
     RowTable,
@@ -99,8 +98,7 @@ impl DataType {
             | Self::ConditionedTiles
             | Self::BandEstimates
             | Self::PatternSeedTiles
-            | Self::RatioTiles
-            | Self::ColorTiles(_) => return None,
+            | Self::RatioTiles => return None,
         };
         Some(Description::new(extent, space))
     }

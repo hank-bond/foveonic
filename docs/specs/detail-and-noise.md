@@ -31,7 +31,7 @@ With Fine Amount away from one and Coarse Amount at one, restoration and inspect
 
 Both detail amounts start at one. At those values, the bands recombine neutrally and the spatial pyramid is skipped, including for the neutral change map. One effective-control resolver treats disabled and neutral detail identically for recipe construction, inspection availability and GPU preparation. Saved enable choices and sizes remain unchanged. With Noise off and Detail neutral, the recipe bypasses the entire optional filtering foundation. When luminance cleanup is zero, photographic texture processing must not depend on luminance diffusion or pattern conditioning. Explicit inspection of those stages may still run them. Column-only cleanup must not require the filtered base. Lower amounts deliberately soften their bands. These frequency bands cannot distinguish hair from pores at the same scale.
 
-Restoration stays in calibrated sensor tiles before camera color conversion and ColorDQ. ColorDQ uses its camera-derived amount with the middle-preset cap unless manually set. [Final sharpening](./native-sharpening.md) remains a separate edit using the actual reconstructed RGB. Merrill color Auto sharpening uses the camera noise-table base. Manual sharpening retains its meaning.
+Restoration stays in calibrated sensor tiles. The tiles are stitched into one layer image before camera color conversion and ColorDQ, which each run once on that image. ColorDQ uses its camera-derived amount with the middle-preset cap unless manually set. [Final sharpening](./native-sharpening.md) remains a separate edit using the actual reconstructed RGB. Merrill color Auto sharpening uses the camera noise-table base. Manual sharpening retains its meaning.
 
 ### Weak-reference chroma safeguard
 
@@ -62,10 +62,10 @@ Useful inspection roots include:
 | `pattern.mask` | Pattern-conditioning selection, independently of camera defects. |
 | `texture.change` | Combined Fine/Coarse gain relative to neutral detail, excluding denoising and later color/sharpening. |
 | `color.rgb` / `color-dq.rgb` | Restored sensor layers converted to working RGB before/after ColorDQ. |
-| `reconstruction.rgb` | Working RGB projected from processing tiles. |
+| `reconstruction.rgb` | Working RGB after reconstruction, color conversion and ColorDQ. |
 | `detail.signal` | Signed high-pass of reconstructed RGB for optional final sharpening. |
 
-`texture.change` is a scalar multiplicative brightness map. One displays as middle gray, lighter means increased and darker means decreased brightness. Both amounts at one produce flat gray. Set an amount away from one to inspect the effect of its size. Individual Fine/Coarse inspection maps are retired. Projection is not a separate correction, so `reconstruction.rgb` does not expose a before/after comparison pair.
+`texture.change` is a scalar multiplicative brightness map. One displays as middle gray, lighter means increased and darker means decreased brightness. Both amounts at one produce flat gray. Set an amount away from one to inspect the effect of its size. Individual Fine/Coarse inspection maps are retired. `reconstruction.rgb` names the image after color conversion and ColorDQ, so it has no before/after comparison pair of its own.
 
 ## Saved settings
 

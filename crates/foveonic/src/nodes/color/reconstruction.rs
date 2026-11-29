@@ -7,7 +7,7 @@ mod tests;
 
 use crate::{
     gpu::{Gpu, Kernel},
-    nodes::{color::color_dq::Table, finish::resample, sensor::calibration::ColorParams},
+    nodes::finish::resample,
     noise::Parameters,
     profile::Profile,
     source::Result,
@@ -102,7 +102,7 @@ pub(crate) fn whole_atlas_extent(params: Parameters) -> Option<[u32; 2]> {
     Some([params.tile[0], params.tile[1].checked_mul(count)?])
 }
 
-pub(crate) fn project_color_allocation(
+pub(crate) fn stitch_allocation(
     params: Parameters,
 ) -> Option<crate::render::allocation::GpuAllocation> {
     use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
@@ -670,76 +670,4 @@ pub(crate) fn ratio(
     );
     gpu.finish_trace(&trace, profile)?;
     Ok(a)
-}
-
-pub(crate) fn color_allocation(
-    params: Parameters,
-) -> Option<crate::render::allocation::GpuAllocation> {
-    use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
-    GpuAllocation::new(
-        image_bytes(whole_atlas_extent(params)?, 3)?,
-        uploaded_bytes::<ColorParams>(1)?,
-    )
-}
-
-pub(crate) fn color(
-    gpu: &Gpu,
-    input: &crate::gpu::ReadGuard,
-    mut color: ColorParams,
-    params: Parameters,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    color.source[..2].copy_from_slice(&params.atlas_extent());
-    let uniform = gpu.uniform(&color);
-    let mut output = gpu.storage("Camera-color processing tiles", params.atlas_pixels() * 12)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::Color,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        groups(params),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
-}
-pub(crate) fn color_dq_allocation(
-    params: Parameters,
-    table: &Table,
-) -> Option<crate::render::allocation::GpuAllocation> {
-    use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
-    GpuAllocation::new(
-        image_bytes(whole_atlas_extent(params)?, 3)?,
-        uploaded_bytes::<[u32; 4]>(1)?.checked_add(uploaded_bytes::<i32>(table.values.len())?)?,
-    )
-}
-
-pub(crate) fn color_dq(
-    gpu: &Gpu,
-    input: &crate::gpu::ReadGuard,
-    table: &Table,
-    params: Parameters,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    let [w, h] = params.atlas_extent();
-    let uniform = gpu.uniform(&[w, h, table.period, 0]);
-    let lookup = gpu.upload("Processing-tile ColorDQ", &table.values)?;
-    let mut output = gpu.storage("ColorDQ processing tiles", params.atlas_pixels() * 12)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ColorDq,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&lookup)),
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-        ],
-        groups(params),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
 }

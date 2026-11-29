@@ -15,6 +15,10 @@ kind: reference
 
 - Merrill: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the left, right and bottom edges of a photograph. Their brightness guide read the sensor's masked border as black image, which shifted tones in a band several hundred pixels deep along those edges. Photographs edited with either control change there. Local Contrast changes slightly at the very edge. Photographs at default settings are unchanged.
 
+### Behavior changes
+
+- Merrill: Color photographs change very slightly along the seams between processing tiles, by at most a few 8-bit codes on a small fraction of one percent of pixels. Color conversion and ColorDQ now run once on the whole image instead of on each tile before the tiles are joined.
+
 ### Breaking changes
 
 - Application settings start from their defaults once after updating. They now live in their own `settings.json` and are saved when you change them, so preferences, presets and camera-family defaults saved by earlier versions are not carried over. We are sorry for the lost setup. The earlier values are not deleted; they stay, unused, in the application folder's `app.ron`.

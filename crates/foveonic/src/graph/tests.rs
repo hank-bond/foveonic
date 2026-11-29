@@ -146,8 +146,7 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
             params: Zeroable::zeroed(),
             prepared,
         },
-        Operation::TiledColorDq {
-            params: Zeroable::zeroed(),
+        Operation::ColorDq {
             table: color_dq::Table { period: 1, values },
             space: ColorSpace::Srgb,
         },
@@ -269,26 +268,20 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
             &[conditioned, base, pattern],
         )
         .unwrap();
-    let colour = graph
-        .add(
-            Operation::TiledColor {
-                params,
-                color: ColorParams {
-                    source: [0; 4],
-                    matrix: [[0.; 4]; 3],
-                },
-                space: ColorSpace::Srgb,
-            },
-            &[detail],
-        )
+    let layers = graph
+        .add(Operation::StitchLayers { params }, &[detail])
         .unwrap();
     let restored = graph
         .add(
-            Operation::ProjectColorTiles {
-                params,
+            Operation::Color {
+                params: ColorParams {
+                    source: [0; 4],
+                    matrix: [[0.; 4]; 3],
+                },
+                rectangle: None,
                 space: ColorSpace::Srgb,
             },
-            &[colour],
+            &[layers],
         )
         .unwrap();
     let signal = graph
@@ -301,7 +294,7 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
         )
         .unwrap();
     let required = graph.required(&[signal]).unwrap();
-    assert!(required[raw] && required[base] && required[colour] && required[pattern]);
+    assert!(required[raw] && required[base] && required[layers] && required[pattern]);
     assert!(required[detail] && required[restored]);
     assert_eq!(graph.outputs[signal].data, DataType::SignedDetail);
     let mask = graph.named_output(pattern, "pattern.mask").unwrap();
@@ -315,13 +308,13 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
     let edges = graph.named_output(base, "noise.edges").unwrap();
     let required = graph.required(&[edges]).unwrap();
     assert!(required[raw]);
-    assert!(!required[base] && !required[detail] && !required[colour]);
+    assert!(!required[base] && !required[detail] && !required[layers]);
     let tone = Operation::Tone {
         curve: vec![0., 1.].into(),
         exposure: 1.,
         space: ColorSpace::Srgb,
     };
-    assert!(graph.add(tone, &[colour]).is_err()); // projection establishes full-sensor geometry
+    assert!(graph.add(tone, &[layers]).is_err()); // stitched layers are not yet RGB
 }
 
 #[test]
@@ -365,6 +358,7 @@ fn rejects_wrong_space_and_forward_dependencies() {
                     source: [1, 1, 0, 0],
                     matrix: [[0.; 4]; 3],
                 },
+                rectangle: None,
                 space: ColorSpace::Srgb,
             },
             &[calibrated],
@@ -577,7 +571,6 @@ fn image_signals_round_trip_with_their_canonical_layout_and_extent() {
         DataType::ConditionedTiles,
         DataType::PatternSeedTiles,
         DataType::RatioTiles,
-        DataType::ColorTiles(ColorSpace::Srgb),
     ] {
         assert!(data.image_description(extent).is_none(), "{data:?}");
     }

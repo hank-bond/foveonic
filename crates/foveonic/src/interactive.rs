@@ -1693,23 +1693,15 @@ mod tests {
         let O::Texture { params, .. } = graph.nodes[detail_node].operation else {
             unreachable!()
         };
-        let color = graph
-            .add(
-                O::TiledColor {
-                    params,
-                    color: crate::nodes::sensor::calibration::ColorParams::zeroed(),
-                    space: C::Srgb,
-                },
-                &[detail],
-            )
-            .unwrap();
+        let layers = graph.add(O::StitchLayers { params }, &[detail]).unwrap();
         let rgb = graph
             .add(
-                O::ProjectColorTiles {
-                    params,
+                O::Color {
+                    params: crate::nodes::sensor::calibration::ColorParams::zeroed(),
+                    rectangle: None,
                     space: C::Srgb,
                 },
-                &[color],
+                &[layers],
             )
             .unwrap();
         let signal = graph

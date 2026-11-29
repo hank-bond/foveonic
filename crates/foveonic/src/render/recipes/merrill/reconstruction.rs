@@ -212,8 +212,9 @@ pub(super) fn append(
 }
 
 /// Show the photograph from every output of the node that produced `id`.
-/// Outputs projected from tiles cover the requested rectangle, not the stored
-/// sensor whose view they would otherwise inherit.
+/// Outputs stitched from tiles, or converted from a rectangle of the stored
+/// layers, cover the requested rectangle and not the stored sensor whose view
+/// they would otherwise inherit.
 pub(super) fn show(graph: &mut Graph, id: usize, view: crate::image::View) {
     for output in graph.nodes[graph.outputs[id].producer].outputs.clone() {
         graph.set_view(output, view);
