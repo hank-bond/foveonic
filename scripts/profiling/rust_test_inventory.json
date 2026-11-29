@@ -905,6 +905,7 @@
         "rendering::worker::processing::tests::speculative_thumb_reuses_pixels_preserves_active_and_releases_source",
         "rendering::worker::tests::comparison_frames_pair_operation_inputs_with_the_same_configuration",
         "rendering::worker::tests::continuous_drag_makes_progress_then_settles_with_matching_scopes",
+        "rendering::worker::tests::dropping_the_worker_waits_for_its_thread_to_release_the_engine",
         "rendering::worker::tests::latest_multi_edit_batch_delivers_every_target_at_thumb",
         "rendering::worker::tests::mixed_native_and_reduced_edits_preserve_warm_native_work",
         "rendering::worker::tests::photo_selection_retains_native_and_reduced_history_until_explicit_clear",

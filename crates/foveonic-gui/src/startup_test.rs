@@ -174,7 +174,13 @@ fn compact_geometry_preserves_the_workspace_and_restores_its_modes() {
     let commands = window.commands();
     use egui::ViewportCommand as Command;
     assert!(commands.contains(&Command::InnerSize(egui::vec2(1240., 820.))));
-    assert!(commands.contains(&Command::MinInnerSize(egui::vec2(1000., 600.))));
+    let index_of = |wanted: Command| commands.iter().position(|command| *command == wanted);
+    let maximum = index_of(Command::MaxInnerSize(egui::Vec2::INFINITY));
+    let minimum = index_of(Command::MinInnerSize(egui::vec2(1000., 600.)));
+    assert!(
+        matches!((maximum, minimum), (Some(max), Some(min)) if max < min),
+        "{commands:?}"
+    );
     assert!(commands.contains(&Command::Fullscreen(true)));
     assert!(commands.contains(&Command::Maximized(true)));
     assert!(commands.contains(&Command::Resizable(true)));
@@ -183,6 +189,26 @@ fn compact_geometry_preserves_the_workspace_and_restores_its_modes() {
     assert!(!commands
         .iter()
         .any(|command| matches!(command, Command::OuterPosition(_))));
+}
+
+#[test]
+fn restoring_a_floating_workspace_leaves_window_modes_alone() {
+    // Restored window settings always state both modes explicitly.
+    let window = Window::new(
+        egui::ViewportBuilder::default()
+            .with_inner_size([1240., 820.])
+            .with_maximized(false)
+            .with_fullscreen(false),
+        None,
+    );
+    use egui::ViewportCommand as Command;
+    let commands = window.commands();
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::Maximized(_) | Command::Fullscreen(_))),
+        "{commands:?}"
+    );
 }
 
 #[derive(Default)]

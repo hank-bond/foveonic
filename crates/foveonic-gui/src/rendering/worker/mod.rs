@@ -50,6 +50,8 @@ struct Checks {
     yielded: (Mutex<Vec<super::coordinator::Stamp>>, Condvar),
     /// The most jobs admitted together.
     widest: std::sync::atomic::AtomicU64,
+    /// The worker thread has dropped its scheduler and engine.
+    engine_released: std::sync::atomic::AtomicBool,
 }
 #[cfg(test)]
 thread_local! { static CHECKS: std::cell::RefCell<Option<Arc<Checks>>> = const { std::cell::RefCell::new(None) }; }
@@ -340,8 +342,6 @@ pub struct MemoryStatus {
 pub struct Worker {
     #[cfg(test)]
     checks: Arc<Checks>,
-    #[cfg(test)]
-    test_pending: Arc<(Mutex<Pending>, Condvar)>,
     pub replies: crossbeam_channel::Receiver<Update>,
     pub progress: crate::progress::Tracker,
     pub cache: Arc<foveonic::decode_cache::Cache>,
@@ -350,6 +350,26 @@ pub struct Worker {
     observed_memory: RefCell<MemoryStatus>,
     diagnostics: diagnostics::Handle,
     source_control: super::source_loader::Control,
+    // Fields drop in order. Dropping `runtime` first stops the coordinator,
+    // which releases a render thread blocked on sending it a result.
+    _render: RenderThread,
+}
+/// The render thread owns the engine's GPU objects. Dropping waits for it to
+/// release them, or the process can exit and unload the graphics driver
+/// while the thread still calls into it.
+struct RenderThread {
+    pending: Arc<(Mutex<Pending>, Condvar)>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+impl Drop for RenderThread {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.pending;
+        lock.lock().unwrap().stop = true;
+        wake.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 /// Resolve sampling once, preserving a reused photographic plane's grid.
 fn resolve_settings(
@@ -461,6 +481,8 @@ impl Worker {
         let spawned = builder.spawn(move || {
             #[cfg(test)]
             CHECKS.with(|slot| *slot.borrow_mut() = Some(observations.clone()));
+            #[cfg(test)]
+            let released = observations.clone();
             let mut scheduler =
                 Scheduler::new(engine, MemoryTarget::default().bytes, worker_cache.clone());
             let mut host = host::WorkerHost::new(
@@ -541,8 +563,15 @@ impl Worker {
                 drop(wake.wait_timeout(state, IDLE_RECHECK).unwrap());
             }
             scheduler.drop_jobs();
+            // Release the GPU objects before the test observation below.
+            drop(host);
+            drop(scheduler);
+            #[cfg(test)]
+            released
+                .engine_released
+                .store(true, std::sync::atomic::Ordering::Release);
         });
-        spawned.expect("start render-worker thread");
+        let thread = spawned.expect("start render-worker thread");
         let (runtime, replies) = super::runtime::Handle::start(
             pending.clone(),
             results,
@@ -554,8 +583,6 @@ impl Worker {
         Self {
             #[cfg(test)]
             checks,
-            #[cfg(test)]
-            test_pending: pending,
             replies,
             progress,
             cache,
@@ -564,6 +591,10 @@ impl Worker {
             observed_memory: Default::default(),
             diagnostics,
             source_control,
+            _render: RenderThread {
+                pending,
+                thread: Some(thread),
+            },
         }
     }
 
@@ -872,7 +903,7 @@ pub(crate) mod tests {
         }
         /// Cap how many jobs run together. Set it before submitting work.
         pub fn set_width_cap(&self, cap: usize) {
-            self.worker.test_pending.0.lock().unwrap().width_cap = Some(cap);
+            self.worker._render.pending.0.lock().unwrap().width_cap = Some(cap);
         }
         /// Want this image too, replacing the image wanted for the same target.
         pub fn submit(&self, request: super::RenderRequest) {
@@ -948,6 +979,19 @@ pub(crate) mod tests {
                 return *reply;
             }
         }
+    }
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
+        let worker = super::Worker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        let checks = worker.checks.clone();
+        drop(worker);
+        assert!(checks
+            .engine_released
+            .load(std::sync::atomic::Ordering::Acquire));
     }
     #[test]
     #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
@@ -1443,7 +1487,16 @@ pub(crate) mod tests {
             .demand(foveonic::priority::Priority::Viewport);
         request_scopes(&worker, &frame, Some([0, 0, 64, 32]));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while worker.test_pending.0.lock().unwrap().plan.scopes.is_none() {
+        while worker
+            ._render
+            .pending
+            .0
+            .lock()
+            .unwrap()
+            .plan
+            .scopes
+            .is_none()
+        {
             assert!(
                 std::time::Instant::now() < deadline,
                 "scope demand was not published"
@@ -1811,7 +1864,8 @@ pub(crate) mod tests {
         worker.submit(foreground);
         let deadline = Instant::now() + Duration::from_secs(30);
         while !worker
-            .test_pending
+            ._render
+            .pending
             .0
             .lock()
             .unwrap()

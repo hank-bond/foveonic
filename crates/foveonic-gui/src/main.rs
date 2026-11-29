@@ -106,6 +106,9 @@ struct App {
     opening: Option<Opening>,
     browser: browser::Browser,
     folder_loader: folder_loader::Loader,
+    // Fields drop in order. A scenario's delivery hold must release before the
+    // worker waits for its thread, which may be parked behind that hold.
+    smoke: Option<smoke::Smoke>,
     worker: worker::Worker,
     sidecars: sidecars::Session,
     selected: Option<PathBuf>,
@@ -134,7 +137,6 @@ struct App {
     srgb_target: bool,
     display_target: display::Target,
     render_state: egui_wgpu::RenderState,
-    smoke: Option<smoke::Smoke>,
     last_frame: Option<std::time::Instant>,
     startup_ready: Option<std::time::Instant>,
 }

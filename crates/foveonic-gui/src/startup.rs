@@ -59,6 +59,14 @@ impl Window {
         use egui::ViewportCommand as Command;
         let mut commands = vec![
             Command::Resizable(self.workspace.resizable.unwrap_or(true)),
+            // On Wayland, winit's `set_resizable(false)` stores the compact size
+            // as the maximum and `set_resizable(true)` re-applies it. A larger
+            // minimum is then a fatal protocol error, so clear the maximum first.
+            Command::MaxInnerSize(
+                self.workspace
+                    .max_inner_size
+                    .unwrap_or(egui::Vec2::INFINITY),
+            ),
             Command::MinInnerSize(self.workspace.min_inner_size.unwrap_or_default()),
             Command::InnerSize(
                 self.workspace
@@ -69,10 +77,15 @@ impl Window {
         if let Some(position) = self.workspace_position {
             commands.push(Command::OuterPosition(position));
         }
-        commands.extend([
-            Command::Maximized(self.workspace.maximized.unwrap_or(false)),
-            Command::Fullscreen(self.workspace.fullscreen.unwrap_or(false)),
-        ]);
+        // The compact window is created neither maximized nor fullscreen.
+        // Unsetting either mode anyway makes KWin answer with the compact size,
+        // which replaces the workspace size requested above.
+        if self.workspace.maximized == Some(true) {
+            commands.push(Command::Maximized(true));
+        }
+        if self.workspace.fullscreen == Some(true) {
+            commands.push(Command::Fullscreen(true));
+        }
         commands
     }
     fn restore(&mut self, context: &egui::Context) {
