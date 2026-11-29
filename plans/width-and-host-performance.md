@@ -77,6 +77,21 @@ Release head `9e9602f` against this branch at `d766f20` on the M1 Pro, alternati
 | Fresh DP2 Quattro, native Speed | 606.6 ms | 584.5 ms |
 | Decode DP2 Quattro / sd Quattro H / Merrill | 53 / 64 / 39 ms | 43 / 52 / 35 ms |
 
+Peak memory footprint of one fresh render from launch (macOS, includes GPU memory), release head against `460e214`: Merrill quarter 941 → 839 MiB, DP2 Quattro quarter 1030 → 970 MiB, DP2 Quattro native 1461 → 1424 MiB; Merrill native (1986 MiB) and sd14 native (776 MiB) unchanged.
+
+On the RTX 3090 (DX12), the first comparison showed Merrill quarter renders 63% slower and edits clustered at multiples of 16 ms. Bisection found no responsible slice: the completion wait rounded every graph tick up to the Windows timer tick (see the [optimization log](../docs/optimization-log.md#poll-with-a-sleep-not-a-timed-wait-on-windows)). With that fixed on both sides (medians, release → branch, 9 rounds for Merrill):
+
+| Case | Release | Branch |
+|---|---|---|
+| Merrill quarter Quality | 83.5 ms | 61.9 ms |
+| Hazy coast quarter, Auto Dehaze | 124.3 ms | 110.8 ms |
+| DP2 Quattro quarter, −1.5 EV | 441.5 ms | 129.7 ms |
+| sd Quattro H native Speed | 332.4 ms | 284.9 ms |
+| Quattro Exposure edit | 64.1 ms | 20.6 ms |
+| Merrill noise edit | 18.2 ms | 9.7 ms |
+
+The fix alone took the release's Merrill quarter render from 152 to 83 ms and its Merrill noise edit from 64 to 18 ms. Branch Merrill renders still show occasional slow rounds (up to 173 ms against a 133 ms release maximum), not yet explained.
+
 ## In progress
 
 - [ ] **Adaptive Tone scoring: Windows check.** Done on the Mac (below). Confirm speed and rounding-level output on DX12 once the Windows harness builds exact revisions.
