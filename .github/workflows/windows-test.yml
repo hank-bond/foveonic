@@ -151,10 +151,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Foveonic-windows-x64-${{ steps.source.outputs.revision }}
-          path: |
-            ${{ runner.temp }}/Foveonic-windows-x64.zip
-            ${{ runner.temp }}/Foveonic-windows-x64-symbols.zip
+          path: ${{ runner.temp }}/Foveonic-windows-x64.zip
           if-no-files-found: error
+      - name: Retain matching Windows symbols for developers
+        uses: actions/upload-artifact@v4
+        with:
+          name: Foveonic-windows-x64-symbols-${{ steps.source.outputs.revision }}
+          path: ${{ runner.temp }}/Foveonic-windows-x64-symbols.zip
+          if-no-files-found: error
+          retention-days: 90
       - name: Test Windows workspace
         id: windows_tests
         env:

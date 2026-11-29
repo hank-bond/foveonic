@@ -85,10 +85,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Foveonic-linux-x64-${{ steps.build_cache.outputs.revision }}
-          path: |
-            ${{ runner.temp }}/Foveonic-linux-x64.tar.gz
-            ${{ runner.temp }}/Foveonic-linux-x64-symbols.tar.gz
+          path: ${{ runner.temp }}/Foveonic-linux-x64.tar.gz
           if-no-files-found: error
+      - name: Retain matching Linux symbols for developers
+        uses: actions/upload-artifact@v4
+        with:
+          name: Foveonic-linux-x64-symbols-${{ steps.build_cache.outputs.revision }}
+          path: ${{ runner.temp }}/Foveonic-linux-x64-symbols.tar.gz
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Test Linux workspace
         env:
