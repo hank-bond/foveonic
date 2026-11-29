@@ -33,6 +33,7 @@ CI imports the identity into a temporary keychain and removes it and temporary c
 ## Review locally
 
 1. Set the application version in `[workspace.package]` in `Cargo.toml`. Both application crates inherit it. The examples below use `0.3.0`.
+   Add a matching `<release version="0.3.0" date="YYYY-MM-DD"/>` entry first in the [Linux AppStream metadata](../crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml). Tagged release builds fail without it.
 2. Review the matching `## 0.3.0` section in [CHANGELOG.md](../CHANGELOG.md). Replace its introductory placeholder with your own prose, or add the introduction to the GitHub draft later. Keep the change list below it. Group entries under Performance improvements, New functionality, Behavior changes and Bug fixes. Mark a behavior change that alters saved work, output or scripts with **Breaking:**. Start an entry about one camera architecture's processing with its name, such as `Merrill:`; scheduling and application changes that serve every camera carry no label. State times in milliseconds.
 3. Run the [workspace checks](contributing.md#run-checks), then validate the notes and build the bundle:
 
@@ -54,11 +55,12 @@ git tag -a v0.3.0 -m "Foveonic v0.3.0"
 git push origin v0.3.0
 ```
 
-The [release workflow](../.github/workflows/release.yml) runs checks on an Apple Silicon `macos-26` runner and builds with Xcode. It also builds Windows x64 on a Windows runner using a pinned DirectX shader compiler. It signs the app with Developer ID, hardened runtime and a secure timestamp, then verifies the signature before creating the ZIP and checksum and uploading them to a draft GitHub Release:
+The [release workflow](../.github/workflows/release.yml) runs checks on an Apple Silicon `macos-26` runner and builds with Xcode. It also builds Windows x64 on a Windows runner using a pinned DirectX shader compiler, and Linux x64 on Ubuntu 22.04 through the [Linux test workflow](../.github/workflows/linux-test.yml). It signs the app with Developer ID, hardened runtime and a secure timestamp, then verifies the signature before creating the ZIP and checksum and uploading them to a draft GitHub Release:
 
 - `Foveonic-v0.3.0-macos-arm64.zip`, containing `Foveonic.app`.
 - `Foveonic-v0.3.0-windows-x64.zip`, containing the unsigned app and its DirectX compiler DLLs and license notices.
-- `SHA256SUMS`, containing the two application archive hashes. Verify each archive using its corresponding checksum.
+- `Foveonic-v0.3.0-linux-x64.tar.gz`, containing the app, its desktop entry, AppStream metadata, icon and license in an install-prefix layout.
+- `SHA256SUMS`, containing the three application archive hashes. Verify each archive using its corresponding checksum.
 
 Signing or signature-verification failures stop uploads, without an unsigned fallback. After signing, CI submits the app to Apple's notary service, waits up to 30 minutes, staples the ticket and requires Gatekeeper acceptance. A rejected or timed-out submission stops the upload.
 
@@ -66,7 +68,7 @@ Matching dSYM and PDB archives remain developer CI artifacts. Public application
 
 When replacing an unpublished draft that contains symbol downloads, validate the rebuilt application archives and retain matching developer symbols before deleting the standalone symbol assets. Regenerate the public checksums for the application archives only. Published historical releases remain unchanged.
 
-The Windows archive is unsigned and must be tested on Windows before publication. The Windows build runs independently, and its draft upload waits for the macOS draft. A new draft receives only the tagged changelog section. An existing draft keeps its title and notes, including your prose. Rerunning the workflow replaces its build assets. An already published release rejects uploads. Tags unrelated to application versions, such as `example-photographs`, do not trigger this workflow.
+The Windows archive is unsigned and must be tested on Windows before publication. The Windows and Linux builds run independently, and their draft upload waits for the macOS draft. A new draft receives only the tagged changelog section. An existing draft keeps its title and notes, including your prose. Rerunning the workflow replaces its build assets. An already published release rejects uploads. Tags unrelated to application versions, such as `example-photographs`, do not trigger this workflow.
 
 Start independent host lanes against one frozen candidate as soon as their inputs and builds are ready. Full local correctness can run before CI packages arrive. Preserve the local source identity, executable hashes, toolchain and build flags with that evidence. A quiet Mac can run the required Rust checks while another Mac runs native correctness, and Windows checks can run alongside both. On each host, finish compilation and correctness before its exclusive performance measurements. Keep host reports separate when their contracts or executable hashes differ.
 

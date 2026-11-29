@@ -1,0 +1,15 @@
+---
+summary: "Linux desktop integration names the app app.foveonic.Foveonic in its desktop entry and AppStream metadata."
+---
+
+# Linux desktop files
+
+Follow the [Linux packaging plan](../../../../plans/linux-packaging.md). The file names, desktop entry, metadata ID and icon name match the window ID `preferences::DESKTOP_ID`, which lets desktops match the running window to its entry. Packages install these files with `../icon.png` resized to 512 pixels as `icons/hicolor/512x512/apps/app.foveonic.Foveonic.png`. Each release adds its `<release>` entry first in the metadata; tagged release builds fail without it.
+
+<!-- INDEX:START -->
+
+<!-- Generated from source summaries and document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->
+
+_(none yet)_
+
+<!-- INDEX:END -->

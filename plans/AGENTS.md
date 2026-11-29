@@ -43,6 +43,7 @@ Keep plans self-contained. Referenced filesystem paths must be checked in; do no
 - **[graph-node-performance](./graph-node-performance.md)** Measured graph and shader experiments track rendering latency, memory use and output equivalence across Merrill and Quattro.
 - **[gui-and-batch](./gui-and-batch.md)** Expose the working conversion engine through a minimal GUI and batch CLI using shared settings.
 - **[gui-release-regressions](./gui-release-regressions.md)** Resolve GUI and GPU correctness failures and require packaged desktop checks before releasing 0.8.2.
+- **[linux-packaging](./linux-packaging.md)** Package the Linux app as a desktop application through a tarball, Nix flake, AppImage and Flathub under one app ID.
 - **[loupe-motion-diagnostics](./loupe-motion-diagnostics.md)** Attribute loupe-motion stuttering through sustained input and native presentation timing before changing scheduling.
 - **[memory-sweep](./memory-sweep.md)** Reduce peak and retained application memory through measured, behavior-preserving changes.
 - **[merrill-banding-width](./merrill-banding-width.md)** Compare scale-separated native row and column correction against the accepted fine-band baseline.

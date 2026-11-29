@@ -28,6 +28,8 @@ Download the Mac app from the [latest release](https://github.com/hank-bond/fove
 
 The app is signed and notarized by Apple. Releases before 0.9.0 are not notarized and need **System Settings → Privacy & Security → Open Anyway** on first launch.
 
+On Linux, download the `linux-x64.tar.gz` archive. It needs a 64-bit desktop with Vulkan graphics drivers and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer). Extract it anywhere and run `Foveonic-linux-x64/bin/foveonic-gui`.
+
 Want to try it out? Download a photograph from the [example collection](https://github.com/hank-bond/foveonic/releases/tag/example-photographs), then open the file or its folder in Foveonic.
 
 See the [changelog](CHANGELOG.md) for what's new.

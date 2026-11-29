@@ -2,6 +2,7 @@ name: Build Linux test app
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -63,22 +64,49 @@ jobs:
             cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.build_cache.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/**') }}-
             cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.build_cache.outputs.fingerprint }}-
 
+      # Numerical tests need a GPU adapter. The runner has none, so use Mesa's
+      # software Vulkan driver, as Windows tests use WARP.
+      - name: Install desktop-file validators and software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils appstream imagemagick mesa-vulkan-drivers
+
+      - name: Validate desktop entry and AppStream metadata
+        run: |
+          desktop-file-validate crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.desktop
+          appstreamcli validate --no-net crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml
+
+      # Software centers show the newest release entry, so a release must add its own.
+      - name: Require a metadata entry for the released version
+        if: ${{ github.ref_type == 'tag' }}
+        run: |
+          newest=$(grep -m1 -o '<release version="[^"]*"' crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml | cut -d'"' -f2)
+          test "v$newest" = "$GITHUB_REF_NAME"
+
       - name: Build Linux app
         run: cargo build --locked --release -p foveonic-gui
 
       # Vulkan, Wayland and X11 libraries are loaded at run time from the
-      # user's system, so the archive holds only the application.
+      # user's system. The archive uses an install prefix layout, so extracting
+      # it into ~/.local adds the app to the desktop's menu.
       - name: Package Linux app and symbols
         run: |
           set -euo pipefail
+          id=app.foveonic.Foveonic
+          desktop=crates/foveonic-gui/assets/linux
           stage="$RUNNER_TEMP/Foveonic-linux-x64"
           symbols="$RUNNER_TEMP/Foveonic-linux-x64-symbols"
-          mkdir "$stage" "$symbols"
-          cp target/release/foveonic-gui LICENSE "$stage"
-          objcopy --only-keep-debug "$stage/foveonic-gui" "$symbols/foveonic-gui.debug"
-          objcopy --strip-debug --add-gnu-debuglink="$symbols/foveonic-gui.debug" "$stage/foveonic-gui"
-          sha256sum "$stage/foveonic-gui" "$symbols/foveonic-gui.debug" > "$symbols/build-files.sha256"
-          "$stage/foveonic-gui" --help
+          mkdir -p "$stage/bin" "$stage/share/applications" "$stage/share/metainfo" \
+            "$stage/share/icons/hicolor/512x512/apps" "$stage/share/licenses/$id" "$symbols"
+          cp target/release/foveonic-gui "$stage/bin/"
+          cp "$desktop/$id.desktop" "$stage/share/applications/"
+          cp "$desktop/$id.metainfo.xml" "$stage/share/metainfo/"
+          convert crates/foveonic-gui/assets/icon.png -resize 512x512 "$stage/share/icons/hicolor/512x512/apps/$id.png"
+          cp LICENSE "$stage/share/licenses/$id/"
+          objcopy --only-keep-debug "$stage/bin/foveonic-gui" "$symbols/foveonic-gui.debug"
+          objcopy --strip-debug --add-gnu-debuglink="$symbols/foveonic-gui.debug" "$stage/bin/foveonic-gui"
+          sha256sum "$stage/bin/foveonic-gui" "$symbols/foveonic-gui.debug" > "$symbols/build-files.sha256"
+          "$stage/bin/foveonic-gui" --help
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/Foveonic-linux-x64.tar.gz" Foveonic-linux-x64
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/Foveonic-linux-x64-symbols.tar.gz" Foveonic-linux-x64-symbols
 
@@ -94,13 +122,6 @@ jobs:
           path: ${{ runner.temp }}/Foveonic-linux-x64-symbols.tar.gz
           if-no-files-found: error
           retention-days: 90
-
-      # Numerical tests need a GPU adapter. The runner has none, so use Mesa's
-      # software Vulkan driver, as Windows tests use WARP.
-      - name: Install software Vulkan driver
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
 
       - name: Test Linux workspace
         env:

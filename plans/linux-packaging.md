@@ -1,0 +1,32 @@
+---
+summary: "Package the Linux app as a desktop application through a tarball, Nix flake, AppImage and Flathub under one app ID."
+---
+
+# Linux packaging
+
+The Linux build runs on Wayland and X11 with Vulkan. CI builds a `.tar.gz` on Ubuntu 22.04 (glibc 2.35) through [`linux-test.yml`](../.github/workflows/linux-test.yml). The binary links only libc, libm, libstdc++ and libgcc_s and loads graphics libraries at run time. This plan makes it install and launch like a desktop application.
+
+## Decisions
+
+- The Linux desktop identity is `app.foveonic.Foveonic`, the reversed `foveonic.app` domain the owner controls. Flathub verifies it through `https://foveonic.app/.well-known/org.flathub.VerifiedApps.txt`, served from [`site/`](../site/AGENTS.md). The window's Wayland app ID, desktop entry, AppStream metadata and icon names all use it, so the desktop can match a window to its entry.
+- Storage keeps `APP_ID` (`foveonic`). eframe would otherwise name its window-state folder after the window ID, so the app passes eframe its file in the preferences storage folder.
+- Packages share one install layout: `bin/foveonic-gui` and `share/{applications,metainfo,icons/hicolor/512x512/apps,licenses/app.foveonic.Foveonic}`. Each package resizes the 1024-pixel `icon.png` at build time instead of checking in a copy. The tarball is for testers: it runs from wherever it is extracted. Menu integration comes from the AppImage, Flatpak and Nix packages, which control their launch paths. A desktop entry in `~/.local` would depend on `~/.local/bin` being on the session's `PATH`, which many sessions lack.
+- Order: shared groundwork, then the Nix flake, AppImage, and Flathub.
+
+## Slices
+
+1. Groundwork
+   - [ ] Set the window ID to `app.foveonic.Foveonic` and give eframe its storage file explicitly.
+   - [ ] Add the desktop entry and AppStream metadata, validated in CI.
+   - [ ] Package the tarball in the shared layout.
+   - [ ] Attach the Linux archive to draft releases alongside the macOS and Windows archives.
+2. Nix flake: package and development shell from the repository, wrapped with run-time graphics libraries; CI pushes builds to a Cachix cache (owner provides the token). Replaces the hand-made host environment on the NixOS test machine.
+3. AppImage built in CI from the shared layout and attached to releases.
+4. Flatpak manifest, CI-built test bundle, and Flathub submission with domain verification. Flathub's linter also wants `<screenshots>`, `<branding>` colors, `<supports>`/`<requires>` for controls and display length, and release descriptions, which offline validation does not check. `icon.png` keeps Apple's 100-pixel margins, so it may look small beside other icons; Flathub reviewers sometimes ask for less padding.
+
+## Findings
+
+- winit on Wayland re-applies the compact loading size as the maximum when the window becomes resizable, and KWin answers unsetting modes the window never had with that compact size. Both are handled in `startup.rs`.
+- The render thread must finish releasing GPU objects before the process exits, or NVIDIA's exit handlers crash it. `rendering::Worker` joins the thread on drop.
+- GitHub's Ubuntu runner has no GPU; Mesa's lavapipe serves the numerical tests, as WARP does on Windows.
+- NixOS cannot run the generic binary directly; patching its interpreter and library path, or a Nix package, is required.

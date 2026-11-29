@@ -2062,7 +2062,7 @@ fn run() -> eframe::Result {
     };
     let background = std::env::var_os("FOVEONIC_GUI_SCENARIO_BACKGROUND").is_some();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_app_id(preferences::APP_ID)
+        .with_app_id(preferences::DESKTOP_ID)
         .with_inner_size(if smoke::screenshot_active() {
             smoke::screenshot_recipe().window_size
         } else {
@@ -2103,9 +2103,8 @@ fn run() -> eframe::Result {
             })
         }),
         renderer: eframe::Renderer::Wgpu,
-        persistence_path: std::env::var_os("FOVEONIC_GUI_SMOKE_DIR")
-            .map(PathBuf::from)
-            .map(|d| d.join("app.ron")),
+        // eframe would otherwise name its storage folder after the window ID.
+        persistence_path: preferences::storage_directory().map(|d| d.join("app.ron")),
         viewport,
         event_loop_builder,
         wgpu_options: display::configure(egui_wgpu::WgpuConfiguration {
