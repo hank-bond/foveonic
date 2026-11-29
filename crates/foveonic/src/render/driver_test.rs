@@ -434,7 +434,7 @@ fn session_execution_matches_ordinary_pixels_geometry_and_completed_progress_und
 
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-fn live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend() {
+fn live_graph_shares_one_inventory_with_sessions_and_frontend() {
     let engine = Engine::new().unwrap();
     let source = fixture();
     let settings = settings();
@@ -447,14 +447,14 @@ fn live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend() {
         let graph = &execution.recipe.traversal;
         let retained: HashMap<_, _> = working
             .memory_buffers()
-            .map(|buffer| (buffer.identity().0, buffer.size()))
+            .map(|buffer| (buffer.identity().0, buffer.capacity()))
             .collect();
         let mut union = retained.clone();
         let mut frontend = MemoryReservation::default();
         frontend.exclusive_bytes = 257;
         for buffer in graph.buffers() {
             cursor_only_seen |= !retained.contains_key(&buffer.identity().0);
-            union.insert(buffer.identity().0, buffer.size());
+            union.insert(buffer.identity().0, buffer.capacity());
             frontend.add_buffer(buffer);
             frontend.add_buffer(buffer);
         }
@@ -488,15 +488,6 @@ fn live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend() {
     assert!(
         cursor_only_seen,
         "exercise buffers owned by the cursor rather than checkpoints"
-    );
-    assert!(
-        execution
-            .recipe
-            .profile
-            .nodes
-            .iter()
-            .any(|node| node.memory_after_retirement.scratch_bytes > 0),
-        "exercise spare scratch in the live inventory"
     );
     image(
         execution

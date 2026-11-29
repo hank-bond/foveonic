@@ -23,6 +23,8 @@ pub struct GpuActivity {
     pub upload_bytes: u64,
     pub uniform_bytes: u64,
     pub storage_bytes: u64,
+    /// The part of `storage_bytes` served from recycled storage.
+    pub reused_bytes: u64,
     pub allocations: u64,
     pub dispatches: u64,
     pub submissions: u64,
@@ -38,6 +40,7 @@ impl GpuActivity {
             upload_bytes: self.upload_bytes - before.upload_bytes,
             uniform_bytes: self.uniform_bytes - before.uniform_bytes,
             storage_bytes: self.storage_bytes - before.storage_bytes,
+            reused_bytes: self.reused_bytes - before.reused_bytes,
             allocations: self.allocations - before.allocations,
             dispatches: self.dispatches - before.dispatches,
             submissions: self.submissions - before.submissions,
@@ -217,7 +220,6 @@ pub struct GraphObservation {
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct BoundaryMemory {
     pub graph_bytes: u64,
-    pub scratch_bytes: u64,
     pub cache_bytes: u64,
     pub union_bytes: u64,
 }
@@ -303,8 +305,6 @@ pub struct Profile {
     pub nodes: Vec<NodeObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub graphs: Vec<GraphObservation>,
-    pub scratch_allocations: u32,
-    pub scratch_reuses: u32,
 }
 
 impl Profile {

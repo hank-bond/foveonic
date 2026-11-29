@@ -1,17 +1,22 @@
-//! Checks shared readers, exclusive writes, guarded recycling and submission-ordered content lifetime.
+//! Checks shared readers, exclusive writes, recycling rules and submission-ordered content lifetime.
 
 use super::*;
-use crate::{
-    gpu::scratch::Scratch,
-    gpu::{Gpu, Kernel},
-};
+use crate::gpu::{Gpu, Kernel};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+const MIB: u64 = 1 << 20;
+
+fn reused(gpu: &Gpu) -> u64 {
+    gpu.activity().reused_bytes
+}
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn readers_block_writes_and_recycling_until_the_last_owner() {
     let gpu = Gpu::new().unwrap();
-    let mut original = gpu.upload("guarded original", &[1_u32, 2, 3, 4]).unwrap();
+    let _scope = gpu.reuse_scope();
+    let values = vec![7_u32; (MIB / 4) as usize];
+    let mut original = gpu.upload("guarded original", &values).unwrap();
     let reader = original.clone();
     let identity = reader.identity();
     assert_eq!(original.readers(), 2);
@@ -21,28 +26,89 @@ fn readers_block_writes_and_recycling_until_the_last_owner() {
     .is_err());
     assert_eq!(original.identity(), identity);
 
-    let mut scratch = Scratch::default();
-    scratch.release(original);
-    let other = scratch.take(&gpu, reader.size()).unwrap();
-    assert_ne!(other.identity().0, identity.0);
-    assert_eq!(scratch.reuses, 0);
+    drop(original);
+    let other = gpu.storage("other", MIB).unwrap();
+    assert_eq!(reused(&gpu), 0, "a buffer with a reader is not spare");
     assert_eq!(
         gpu.readback(&reader).unwrap(),
-        bytemuck::cast_slice::<u32, u8>(&[1, 2, 3, 4])
+        bytemuck::cast_slice::<u32, u8>(&values)
+    );
+
+    drop(reader);
+    let recycled = gpu.storage("recycled", MIB).unwrap();
+    assert_eq!(reused(&gpu), MIB);
+    assert!(
+        gpu.readback(&recycled)
+            .unwrap()
+            .iter()
+            .all(|&byte| byte == 0),
+        "recycled storage is zeroed like a fresh buffer"
     );
     drop(other);
+}
 
-    scratch.release(reader);
-    let mut recycled = scratch.take(&gpu, 16).unwrap();
-    assert_eq!(recycled.identity(), identity);
-    assert_eq!(scratch.reuses, 1);
-    let replacement = gpu.upload("new contents", &[5_u32, 6, 7, 8]).unwrap();
-    gpu.copy(&replacement, recycled.write(), 16);
-    assert_eq!(recycled.identity(), (identity.0, identity.1 + 1));
-    assert_eq!(
-        gpu.readback(&recycled).unwrap(),
-        gpu.readback(&replacement).unwrap()
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn recycled_storage_is_bound_at_the_requested_size_within_the_fit_limit() {
+    let gpu = Gpu::new().unwrap();
+    let scope = gpu.reuse_scope();
+    drop(
+        gpu.upload("large", &vec![9_u32; (3 * MIB / 4) as usize])
+            .unwrap(),
     );
+    assert_eq!(gpu.recycler.spare_bytes(), 3 * MIB);
+
+    let fitted = gpu.storage("two thirds", 2 * MIB).unwrap();
+    assert_eq!(reused(&gpu), 2 * MIB);
+    assert_eq!((fitted.size(), fitted.capacity()), (2 * MIB, 3 * MIB));
+    let bytes = gpu.readback(&fitted).unwrap();
+    assert_eq!(bytes.len() as u64, 2 * MIB);
+    assert!(bytes.iter().all(|&byte| byte == 0));
+
+    drop(fitted);
+    assert_eq!(gpu.recycler.spare_bytes(), 3 * MIB);
+    // A third of the buffer would leave a cached image holding three times its size.
+    let small = gpu.storage("too small for the spare", MIB).unwrap();
+    assert_eq!(reused(&gpu), 2 * MIB);
+    drop(small);
+    drop(scope);
+    assert_eq!(gpu.recycler.spare_bytes(), 0, "spare ends with its jobs");
+    drop(gpu.storage("after the jobs", MIB).unwrap());
+    assert_eq!(gpu.recycler.spare_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn spare_lasts_until_the_last_job_and_skips_small_storage() {
+    let gpu = Gpu::new().unwrap();
+    let first = gpu.reuse_scope();
+    let second = gpu.executor().reuse_scope();
+    drop(gpu.storage("below the minimum", MIB - 4).unwrap());
+    assert_eq!(gpu.recycler.spare_bytes(), 0);
+    drop(gpu.storage("spare", MIB).unwrap());
+    drop(first);
+    assert_eq!(
+        gpu.recycler.spare_bytes(),
+        MIB,
+        "another job is still alive"
+    );
+    drop(second);
+    assert_eq!(gpu.recycler.spare_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn spare_stays_within_the_jobs_own_high_water_mark() {
+    let gpu = Gpu::new().unwrap();
+    let _scope = gpu.reuse_scope();
+    let first = gpu.storage("first", 2 * MIB).unwrap();
+    drop(first);
+    assert_eq!(gpu.recycler.spare_bytes(), 2 * MIB);
+    // A request the spare cannot serve replaces it rather than adding to it.
+    let other = gpu.storage("other size", 4 * MIB).unwrap();
+    assert_eq!(reused(&gpu), 0);
+    assert_eq!(gpu.recycler.spare_bytes(), 0);
+    drop(other);
 }
 
 #[test]

@@ -7,7 +7,6 @@ use crate::nodes::{
 };
 use crate::{
     gpu::{
-        scratch::Scratch,
         Binding::{Read, Write},
         Kernel,
     },
@@ -15,7 +14,7 @@ use crate::{
 };
 use crate::{
     graph::{DataType, Graph, Operation},
-    image::{Description, Layout, RenderedImage},
+    image::{Description, RenderedImage},
     interactive::Execution,
     profile::Profile,
     source::{Result, Source},
@@ -45,13 +44,15 @@ fn resource_observation(value: &Value) -> crate::profile::ResourceObservation {
 
 fn boundary_memory(
     values: &[Option<Value>],
-    scratch: &Scratch,
     execution: &Execution<'_>,
 ) -> crate::profile::BoundaryMemory {
     fn total<'a>(buffers: impl Iterator<Item = &'a crate::gpu::ReadGuard>) -> u64 {
         let mut seen = std::collections::HashSet::new();
         buffers
-            .filter_map(|buffer| seen.insert(buffer.identity().0).then_some(buffer.size()))
+            .filter_map(|buffer| {
+                seen.insert(buffer.identity().0)
+                    .then_some(buffer.capacity())
+            })
             .sum()
     }
     let graph = || values.iter().flatten().map(|value| &value.buffer);
@@ -64,9 +65,8 @@ fn boundary_memory(
     };
     crate::profile::BoundaryMemory {
         graph_bytes: total(graph()),
-        scratch_bytes: total(scratch.buffers()),
         cache_bytes: total(cache()),
-        union_bytes: total(graph().chain(scratch.buffers()).chain(cache())),
+        union_bytes: total(graph().chain(cache())),
     }
 }
 
@@ -130,8 +130,8 @@ fn trace_graph_outputs(
     }
 }
 
-// Bound completed spare retention separately from live graph and cache ownership.
-const COMPLETED_SCRATCH_SPARE_BYTES: u64 = 128 * 1024 * 1024;
+/// Image outputs the executor allocates for single-pass nodes.
+const IMAGE_LABEL: &str = "Image output";
 pub(crate) const TICK_WAIT_STAGE: &str = "complete graph tick";
 
 #[repr(C)]
@@ -141,7 +141,7 @@ struct ScalarParams {
     value: [f32; 4],
 }
 
-/// Tone may reuse scratch, but admission reserves a fresh RGB output.
+/// Tone may get recycled storage, but admission reserves a fresh RGB output.
 pub(super) fn tone_allocation(
     extent: [u32; 2],
     curve_len: usize,
@@ -324,7 +324,6 @@ pub(super) struct Traversal {
     next_node: usize,
     graph_id: Option<u64>,
     trace: crate::gpu::GpuTrace,
-    scratch: Scratch,
     values: Vec<Option<Value>>,
     cached: Vec<bool>,
     required: Vec<bool>,
@@ -353,7 +352,6 @@ impl Engine {
             (profile.mode.enabled() || crate::diagnostics::enabled()).then(Instant::now);
         let gpu = &self.gpu;
         let trace = gpu.trace(profile.mode.gpu(), graph.nodes.len() as u32 * 2);
-        let scratch = Scratch::default();
         let values: Vec<Option<Value>> = graph
             .outputs
             .iter()
@@ -451,7 +449,6 @@ impl Engine {
             next_node: 0,
             graph_id,
             trace,
-            scratch,
             values,
             cached,
             required,
@@ -496,7 +493,7 @@ impl Traversal {
         let mut sizes: Vec<u64> = self
             .values
             .iter()
-            .map(|value| value.as_ref().map_or(0, |value| value.buffer.size()))
+            .map(|value| value.as_ref().map_or(0, |value| value.buffer.capacity()))
             .collect();
         let mut consumers = self.consumers.clone();
         let mut costs = vec![super::allocation::NodeCost::default(); graph.nodes.len()];
@@ -558,16 +555,11 @@ impl Traversal {
         if let Some(ranges) = &self.shared_ranges {
             retained.add_bytes(ranges.capacity() * size_of::<(usize, usize, usize)>());
         }
-        self.scratch.account(retained);
         self.trace.account(retained)
     }
 
     pub(super) fn buffers(&self) -> impl Iterator<Item = &crate::gpu::ReadGuard> {
-        self.values
-            .iter()
-            .flatten()
-            .map(|value| &value.buffer)
-            .chain(self.scratch.buffers())
+        self.values.iter().flatten().map(|value| &value.buffer)
     }
 
     /// Run skipped nodes and at most one required node in the current GPU tick.
@@ -586,7 +578,6 @@ impl Traversal {
             next_node,
             graph_id,
             trace,
-            scratch,
             values,
             cached,
             required,
@@ -665,7 +656,7 @@ impl Traversal {
                     nested_gpu_end: profile.gpu.len(),
                     shared_gpu_start: None,
                     shared_gpu_end: None,
-                    memory_before: boundary_memory(values, scratch, execution),
+                    memory_before: boundary_memory(values, execution),
                     memory_after_publication: Default::default(),
                     memory_after_retirement: Default::default(),
                     diagnostic_overhead_ms: 0.,
@@ -1751,7 +1742,7 @@ impl Traversal {
                     if inherited != [metadata.width as u32, metadata.height as u32] {
                         return Err("calibration requires original sensor coordinates".into());
                     }
-                    let mut output = scratch.take(gpu, bytes)?;
+                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let grid = gpu.upload("Spatial gain grids", &calibration.grid_values)?;
                     let uniform = gpu.uniform(&calibration.params);
                     dispatch(
@@ -2097,8 +2088,10 @@ impl Traversal {
                         return Err("color conversion rectangle lies outside its input".into());
                     }
                     let extent = [right - left, bottom - top];
-                    let mut output =
-                        scratch.take(gpu, u64::from(extent[0]) * u64::from(extent[1]) * 12)?;
+                    let mut output = gpu.storage(
+                        IMAGE_LABEL,
+                        u64::from(extent[0]) * u64::from(extent[1]) * 12,
+                    )?;
                     let uniform = gpu.uniform(&crate::nodes::sensor::calibration::ColorUniform {
                         source: [extent[0], extent[1], inherited[0], 0],
                         origin: [left, top, 0, 0],
@@ -2116,7 +2109,7 @@ impl Traversal {
                     Some(output)
                 }
                 Operation::Saturation { params, .. } => {
-                    let mut output = scratch.take(gpu, bytes)?;
+                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let mut params = *params;
                     params.source[..2].copy_from_slice(&inherited);
                     let uniform = gpu.uniform(&params);
@@ -2132,7 +2125,7 @@ impl Traversal {
                     Some(output)
                 }
                 Operation::ColorDq { table, .. } => {
-                    let mut output = scratch.take(gpu, bytes)?;
+                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
                     let uniform = gpu.uniform(&[inherited[0], inherited[1], table.period, 0]);
                     dispatch(
@@ -2374,7 +2367,7 @@ impl Traversal {
                 Operation::Tone {
                     curve, exposure, ..
                 } => {
-                    let mut output = scratch.take(gpu, bytes)?;
+                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let curve = gpu.upload("Color-mode tone curve", curve)?;
                     let uniform = gpu.uniform(&ScalarParams {
                         source: dimensions,
@@ -2425,7 +2418,7 @@ impl Traversal {
                     if *amount == 0. {
                         Some(input(0).buffer.clone())
                     } else {
-                        let mut output = scratch.take(gpu, bytes)?;
+                        let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                         let uniform = gpu.uniform(&ScalarParams {
                             source: dimensions,
                             value: [*amount, 0., 0., 0.],
@@ -2512,7 +2505,7 @@ impl Traversal {
                     output.published = !cached[id] && values[id].is_some();
                     output.resource = values[id].as_ref().map(resource_observation);
                 }
-                observation.memory_after_publication = boundary_memory(values, scratch, execution);
+                observation.memory_after_publication = boundary_memory(values, execution);
                 observation.diagnostic_overhead_ms +=
                     diagnostic_started.elapsed().as_secs_f64() * 1000.;
             }
@@ -2532,23 +2525,14 @@ impl Traversal {
             for &id in &reads[node_index] {
                 consumers[id] -= 1;
                 if consumers[id] == 0 {
-                    if let Some(value) = values[id].take() {
-                        // The scratch pool can reuse ordinary image buffers, not tiled or
-                        // atomic workspaces. Release also checks for retained readers
-                        // so a later render cannot overwrite an earlier image.
-                        if value.description.is_some_and(|d| {
-                            matches!(d.layout, Layout::Rgb32Float | Layout::Scalar32Float)
-                        }) {
-                            scratch.release(value.buffer);
-                        }
-                    }
+                    values[id] = None;
                 }
             }
             if let Some((mut observation, started, shared_range)) = diagnostic {
                 observation.retirement_ms =
                     retirement.map(|start| start.elapsed().as_secs_f64() * 1000.);
                 let diagnostic_started = Instant::now();
-                observation.memory_after_retirement = boundary_memory(values, scratch, execution);
+                observation.memory_after_retirement = boundary_memory(values, execution);
                 observation.diagnostic_overhead_ms +=
                     diagnostic_started.elapsed().as_secs_f64() * 1000.;
                 observation.total_ms = Some(started.elapsed().as_secs_f64() * 1000.);
@@ -2566,8 +2550,7 @@ impl Traversal {
         Ok(false)
     }
 
-    /// Called after the tick's GPU wait. Publishes progress for the step and
-    /// releases spare scratch that the step's retired inputs left behind.
+    /// Called after the tick's GPU wait. Publishes progress for the step.
     pub(super) fn complete_tick(
         &mut self,
         waited: std::time::Duration,
@@ -2589,7 +2572,6 @@ impl Traversal {
                 });
             }
             self.pending_stages = 0;
-            self.scratch.trim_completed(COMPLETED_SCRATCH_SPARE_BYTES);
         }
     }
 
@@ -2602,7 +2584,6 @@ impl Traversal {
         let Self {
             graph_id,
             trace,
-            scratch,
             mut values,
             shared_ranges,
             ..
@@ -2615,10 +2596,6 @@ impl Traversal {
                 profile.nodes[index].shared_gpu_start = Some(base + start);
                 profile.nodes[index].shared_gpu_end = Some(base + end);
             }
-        }
-        if profile.mode.enabled() {
-            profile.scratch_allocations += scratch.allocations;
-            profile.scratch_reuses += scratch.reuses;
         }
         crate::diagnostics::event(
             crate::diagnostics::Category::Graph,

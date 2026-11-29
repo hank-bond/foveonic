@@ -1,10 +1,12 @@
-//! Prevents a later GPU write from changing an image that still has readers.
+//! Prevents a later GPU write from changing an image that still has readers, and
+//! recycles released storage for later requests while a render is running.
 
 use std::{
+    collections::VecDeque,
     fmt,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 
@@ -14,8 +16,137 @@ mod tests;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Creating a large buffer costs more than the work it holds, mostly for fresh
+/// memory pages. Smaller requests are not worth keeping spare.
+const MIN_RECYCLED_BYTES: u64 = 1 << 20;
+/// A cached image keeps its whole buffer resident, so a reused buffer may be at
+/// most half again as large as the request.
+fn fits(capacity: u64, size: u64) -> bool {
+    capacity >= size && capacity * 2 <= size * 3
+}
+/// Spare is resident memory. More than this gained little in measured renders.
+const MAX_SPARE_BYTES: u64 = 512 << 20;
+
+/// Storage released while a render job runs, kept for later requests. One
+/// recycler serves every executor of a device, so the spare limit is app-wide.
+#[derive(Default)]
+pub(super) struct Recycler(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    /// Oldest first, so sizes no request has wanted leave before fresh ones.
+    buffers: VecDeque<wgpu::Buffer>,
+    bytes: u64,
+    /// Recyclable storage held by guards.
+    live: u64,
+    /// The largest `live` since the first running job began.
+    high: u64,
+    jobs: usize,
+}
+
+/// Released storage is kept as spare while one of these exists. The last one
+/// to drop frees the spare, so none outlives the renders that produced it.
+pub(crate) struct ReuseScope(Arc<Recycler>);
+
+impl State {
+    /// Spare never lifts held storage above what the jobs needed on their own.
+    fn trim(&mut self) {
+        while self.bytes > MAX_SPARE_BYTES || self.live + self.bytes > self.high {
+            let Some(oldest) = self.buffers.pop_front() else {
+                break;
+            };
+            self.bytes -= oldest.size();
+        }
+    }
+}
+
+impl Recycler {
+    // Guards release storage while unwinding, so a poisoned lock must not panic again.
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn recycles(size: u64) -> bool {
+        size >= MIN_RECYCLED_BYTES
+    }
+
+    /// The smallest spare buffer that holds `size` within the fit limit. Its
+    /// previous contents remain, so the caller clears the part it binds.
+    pub(super) fn take(&self, size: u64) -> Option<wgpu::Buffer> {
+        // Clearing a range needs the copy alignment.
+        if !Self::recycles(size) || !size.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) {
+            return None;
+        }
+        let mut spare = self.state();
+        let index = spare
+            .buffers
+            .iter()
+            .enumerate()
+            .filter(|(_, buffer)| fits(buffer.size(), size))
+            .min_by_key(|(_, buffer)| buffer.size())
+            .map(|(index, _)| index)?;
+        let buffer = spare.buffers.remove(index)?;
+        spare.bytes -= buffer.size();
+        Some(buffer)
+    }
+
+    fn hold(&self, capacity: u64) {
+        let mut spare = self.state();
+        spare.live += capacity;
+        spare.high = spare.high.max(spare.live);
+        spare.trim();
+    }
+
+    fn release(&self, buffer: wgpu::Buffer) {
+        let mut spare = self.state();
+        spare.live -= buffer.size();
+        if spare.jobs > 0 && buffer.size() <= MAX_SPARE_BYTES {
+            spare.bytes += buffer.size();
+            spare.buffers.push_back(buffer);
+            spare.trim();
+        }
+    }
+
+    pub(super) fn scope(self: &Arc<Self>) -> ReuseScope {
+        let mut spare = self.state();
+        if spare.jobs == 0 {
+            spare.high = spare.live;
+        }
+        spare.jobs += 1;
+        ReuseScope(self.clone())
+    }
+
+    pub(super) fn drop_spare(&self) {
+        let mut spare = self.state();
+        spare.buffers.clear();
+        spare.bytes = 0;
+    }
+
+    #[cfg(test)]
+    pub(super) fn spare_bytes(&self) -> u64 {
+        self.state().bytes
+    }
+}
+
+impl Drop for ReuseScope {
+    fn drop(&mut self) {
+        let mut spare = self.0.state();
+        spare.jobs -= 1;
+        let last = spare.jobs == 0;
+        drop(spare);
+        if last {
+            self.0.drop_spare();
+        }
+    }
+}
+
 struct Allocation {
     buffer: wgpu::Buffer,
+    /// The bytes requested. A recycled buffer can be larger.
+    size: u64,
+    recycler: Option<Arc<Recycler>>,
     id: u64,
     generation: u64,
     label: String,
@@ -28,8 +159,18 @@ impl fmt::Debug for Allocation {
             .field("generation", &self.generation)
             .field("label", &self.label)
             .field("last_writer", &self.last_writer)
-            .field("bytes", &self.buffer.size())
+            .field("bytes", &self.size)
+            .field("capacity", &self.buffer.size())
             .finish()
+    }
+}
+impl Drop for Allocation {
+    fn drop(&mut self) {
+        // Every GPU method submits its commands before its guards drop, so a
+        // later user's commands follow this buffer's last use in queue order.
+        if let Some(recycler) = &self.recycler {
+            recycler.release(self.buffer.clone());
+        }
     }
 }
 
@@ -50,16 +191,48 @@ pub(crate) enum Binding<'a> {
 
 impl ReadGuard {
     pub(super) fn new(buffer: wgpu::Buffer, label: &str) -> Self {
+        let size = buffer.size();
+        Self::with_size(buffer, size, None, label)
+    }
+    /// Storage that returns to `recycler` when its last owner drops it.
+    pub(super) fn recyclable(
+        buffer: wgpu::Buffer,
+        size: u64,
+        recycler: &Arc<Recycler>,
+        label: &str,
+    ) -> Self {
+        let recycler = Recycler::recycles(buffer.size()).then(|| {
+            recycler.hold(buffer.size());
+            recycler.clone()
+        });
+        Self::with_size(buffer, size, recycler, label)
+    }
+    fn with_size(
+        buffer: wgpu::Buffer,
+        size: u64,
+        recycler: Option<Arc<Recycler>>,
+        label: &str,
+    ) -> Self {
         Self(Arc::new(Allocation {
             buffer,
+            size,
+            recycler,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             generation: 0,
             label: label.into(),
             last_writer: "allocation/upload",
         }))
     }
+    /// The bytes requested, which is what shaders see bound.
     pub fn size(&self) -> u64 {
+        self.0.size
+    }
+    /// The memory held, for accounting. A recycled buffer can exceed `size`.
+    pub(crate) fn capacity(&self) -> u64 {
         self.0.buffer.size()
+    }
+    pub(super) fn binding(&self) -> wgpu::BindingResource<'_> {
+        self.0.binding()
     }
     pub(crate) fn owned_cpu_bytes(&self) -> usize {
         size_of::<Allocation>() + self.0.label.capacity()
@@ -101,6 +274,15 @@ impl ReadGuard {
         &self.0.buffer
     }
 }
+impl Allocation {
+    fn binding(&self) -> wgpu::BindingResource<'_> {
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &self.buffer,
+            offset: 0,
+            size: std::num::NonZeroU64::new(self.size),
+        })
+    }
+}
 impl WriteGuard<'_> {
     pub(super) fn raw(&self) -> &wgpu::Buffer {
         &self.0.buffer
@@ -110,10 +292,10 @@ impl WriteGuard<'_> {
     }
 }
 impl Binding<'_> {
-    pub(super) fn raw(&self) -> &wgpu::Buffer {
+    pub(super) fn binding(&self) -> wgpu::BindingResource<'_> {
         match self {
-            Self::Read(guard) => guard.raw(),
-            Self::Write(guard) => guard.raw(),
+            Self::Read(guard) => guard.binding(),
+            Self::Write(guard) => guard.0.binding(),
         }
     }
     pub(super) fn submitted(&mut self, stage: &'static str) {

@@ -40,7 +40,7 @@ pub(crate) struct NodeCost {
 }
 
 /// The most new memory the remaining nodes need beyond what is allocated now.
-/// Released inputs stay allocated as scratch and later outputs reuse them before
+/// Released inputs can stay allocated as spare, and later outputs reuse them before
 /// allocating more. Each node's temporaries add while it runs.
 /// Processing tiles pad outputs with overscan the per-node sizes do not model.
 /// Measured native Quattro regions exceed the unpadded peak by about 3%.

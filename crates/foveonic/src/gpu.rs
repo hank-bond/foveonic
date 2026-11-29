@@ -33,6 +33,10 @@ const SENSOR_WIDEN_WORKGROUP: u32 = 256;
 /// Merrill frame takes a few dozen rows.
 const SENSOR_WIDEN_ROW_GROUPS: u32 = 4096;
 const PACKED_SENSOR_LABEL: &str = "Packed sensor codes";
+/// Copy usage lets wgpu clear storage and lets one image initialize another.
+const STORAGE_USAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE
+    .union(wgpu::BufferUsages::COPY_SRC)
+    .union(wgpu::BufferUsages::COPY_DST);
 
 /// Bytes `Gpu::upload_sensor` sends: Float32 samples as they are, 16-bit codes
 /// packed two to a word.
@@ -87,10 +91,9 @@ mod field;
 mod kernels;
 mod scheduling;
 pub(crate) use scheduling::Tick;
-pub(crate) mod scratch;
 mod storage;
 pub use kernels::Kernel;
-pub(crate) use storage::{Binding, ReadGuard, WriteGuard};
+pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 
 pub(crate) struct Retirement {
     device: wgpu::Device,
@@ -215,9 +218,20 @@ pub struct Gpu {
     /// Signals when the previous tick's work has finished. See [`scheduling::Tick`].
     in_flight: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
+    recycler: std::sync::Arc<storage::Recycler>,
 }
 
 impl Gpu {
+    /// Keep storage released from now on as spare for later requests.
+    pub(crate) fn reuse_scope(&self) -> ReuseScope {
+        self.recycler.scope()
+    }
+
+    /// Free spare storage now. Spare is resident memory no inventory counts.
+    pub(crate) fn drop_spare(&self) {
+        self.recycler.drop_spare();
+    }
+
     pub(crate) fn retirement(&self) -> Retirement {
         Retirement {
             device: self.device.clone(),
@@ -248,6 +262,7 @@ impl Gpu {
             activity: Default::default(),
             in_flight: Default::default(),
             diagnostics: self.diagnostics.clone(),
+            recycler: self.recycler.clone(),
         }
     }
     pub fn new() -> Result<Self> {
@@ -400,19 +415,16 @@ impl Gpu {
             activity.upload_bytes += std::mem::size_of_val(values) as u64;
             activity.allocations += 1;
         }
-        Ok(ReadGuard::new(
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: bytemuck::cast_slice(values),
-                    // A later scratch-buffer user may initialize this allocation
-                    // by GPU copy, so uploaded images also need copy-destination usage.
-                    usage: wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_SRC
-                        | wgpu::BufferUsages::COPY_DST,
-                }),
-            label,
-        ))
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(values),
+                // The same usage as `storage`, so a later request can recycle it.
+                usage: STORAGE_USAGE,
+            });
+        let size = buffer.size();
+        Ok(ReadGuard::recyclable(buffer, size, &self.recycler, label))
     }
 
     pub(crate) fn upload_sensor(
@@ -537,22 +549,35 @@ impl Gpu {
             },
         );
         self.check_size(size)?;
+        let spare = self.recycler.take(size);
         {
             let mut activity = self.activity.lock().expect("GPU activity counter");
             activity.storage_bytes += size;
             activity.allocations += 1;
+            if spare.is_some() {
+                activity.reused_bytes += size;
+            }
         }
-        Ok(ReadGuard::new(
-            self.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = match spare {
+            Some(buffer) => {
+                // Callers rely on zeroed storage, as a fresh buffer provides.
+                let mut encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Clear recycled storage"),
+                        });
+                encoder.clear_buffer(&buffer, 0, Some(size));
+                self.submit(encoder);
+                buffer
+            }
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
+                usage: STORAGE_USAGE,
                 mapped_at_creation: false,
             }),
-            label,
-        ))
+        };
+        Ok(ReadGuard::recyclable(buffer, size, &self.recycler, label))
     }
 
     pub fn copy(&self, source: &ReadGuard, mut target: WriteGuard<'_>, size: u64) {
@@ -698,7 +723,7 @@ impl Gpu {
             .iter()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
                 binding: *binding,
-                resource: buffer.raw().as_entire_binding(),
+                resource: buffer.binding(),
             })
             .collect();
         self.dispatch_entries(kernel, &entries, groups, trace);
@@ -790,7 +815,7 @@ impl Gpu {
                 .filter(|(slot, _)| used & (1 << *slot) != 0)
                 .map(|(slot, buffer)| wgpu::BindGroupEntry {
                     binding: *slot,
-                    resource: buffer.raw().as_entire_binding(),
+                    resource: buffer.binding(),
                 })
                 .collect();
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -860,11 +885,11 @@ impl Gpu {
             &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: input.raw().as_entire_binding(),
+                    resource: input.binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: uniform.raw().as_entire_binding(),
+                    resource: uniform.binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
