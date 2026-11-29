@@ -41,6 +41,8 @@ jobs:
           manifest-path: crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml
           bundle: Foveonic-linux-x64.flatpak
           cache-key: flatpak-builder-${{ github.sha }}
+          # As Flathub's builds do, so the linter sees mirrored screenshots.
+          mirror-screenshots-url: https://dl.flathub.org/media/
 
       # Flathub runs the same linter on submissions.
       - name: Lint manifest and build with Flathub's linter
