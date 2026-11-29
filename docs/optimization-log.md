@@ -85,6 +85,10 @@ When adjacent lanes index a table with a large stride, upload the same values tr
 
 Rejected trial. Classic log reconstruction runs one lane per row, so neighbouring lanes read addresses a row apart. Staging 16 columns of every row through workgroup memory made those reads adjacent but put two barriers between every 16 steps of each recurrence. Classic renders became 18–31% slower on the M1 Pro. A long serial chain is limited by its own latency, and a barrier adds to every link. Measure before assuming uncoalesced reads are the cost.
 
+### Keep submitting each dispatch as it is recorded on Apple GPUs
+
+Rejected trials. The engine submits one command buffer per dispatch, about 150 per quarter-resolution render, and its tick waits far exceed the GPU pass timestamps, which suggested idle time between submissions. Holding a tick's command buffers and submitting them together, or recording the whole tick into one shared encoder, left output identical but made quarter renders 2–11% slower on the M1 Pro. Deferring submission until the tick ends stops the GPU from starting while the host records the rest of the tick. Submission count is not the cost here, and pass timestamps on Apple GPUs undercount the time the GPU is busy.
+
 ### Keep small read-only tables in device memory on Apple GPUs
 
 Rejected trial. Loading a 2,048-entry weight table into workgroup memory once per group made both Merrill bilaterals 4–6% slower on the M1 Pro. Cached device reads were already fast, and the per-group load and lower occupancy cost more. Measure on the target GPU before moving a lookup table.
