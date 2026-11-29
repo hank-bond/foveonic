@@ -41,3 +41,12 @@ jobs:
           manifest-path: crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml
           bundle: Foveonic-linux-x64.flatpak
           cache-key: flatpak-builder-${{ github.sha }}
+
+      # Flathub runs the same linter on submissions.
+      - name: Lint manifest and build with Flathub's linter
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+          lint="flatpak run --command=flatpak-builder-lint org.flatpak.Builder"
+          $lint manifest crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml
+          $lint repo repo

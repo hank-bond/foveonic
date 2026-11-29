@@ -19,6 +19,23 @@
     </ul>
   </description>
   <launchable type="desktop-id">app.foveonic.Foveonic.desktop</launchable>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Editing a photograph with the navigator and tools beside it</caption>
+      <image>https://foveonic.app/screenshots/workspace.png</image>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#dfe4ea</color>
+    <color type="primary" scheme_preference="dark">#202630</color>
+  </branding>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
   <url type="homepage">https://foveonic.app</url>
   <url type="bugtracker">https://github.com/hank-bond/foveonic/issues</url>
   <url type="vcs-browser">https://github.com/hank-bond/foveonic</url>
@@ -28,6 +45,8 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.9.3" date="2026-11-27"/>
+    <release version="0.9.3" date="2026-11-27">
+      <url type="details">https://github.com/hank-bond/foveonic/releases/tag/v0.9.3</url>
+    </release>
   </releases>
 </component>
