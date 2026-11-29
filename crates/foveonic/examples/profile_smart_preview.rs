@@ -529,7 +529,7 @@ fn completed_image(
     let Content::Image(image) = artifacts.pop().ok_or("missing image")?.content else {
         return Err("image expected".into());
     };
-    let texture = engine.view_texture(&image, None, &mut profile)?;
+    let texture = engine.display_texture(&image, None, &mut profile)?;
     engine
         .device()
         .poll(wgpu::PollType::Wait)

@@ -727,6 +727,39 @@ impl Engine {
         extent: Option<[u32; 2]>,
         profile: &mut Profile,
     ) -> Result<ImageTexture> {
+        self.texture_for_view(image, extent, Layout::Rgba32FloatTexture, profile)
+    }
+
+    /// The same view in half floats, with half the memory, for a photograph
+    /// shown on its own. That is enough for display, but not for inspection
+    /// layouts, whose codes reach 65535, or Difference pairs, which amplify
+    /// differences up to 1024 times.
+    pub fn display_texture(
+        &self,
+        image: &RenderedImage,
+        extent: Option<[u32; 2]>,
+        profile: &mut Profile,
+    ) -> Result<ImageTexture> {
+        self.texture_for_view(image, extent, Layout::Rgba16FloatTexture, profile)
+    }
+
+    fn texture_for_view(
+        &self,
+        image: &RenderedImage,
+        extent: Option<[u32; 2]>,
+        layout: Layout,
+        profile: &mut Profile,
+    ) -> Result<ImageTexture> {
+        let (format, kernel) = match layout {
+            Layout::Rgba16FloatTexture => (
+                wgpu::TextureFormat::Rgba16Float,
+                crate::gpu::Kernel::ViewHalf,
+            ),
+            Layout::Rgba32FloatTexture => {
+                (wgpu::TextureFormat::Rgba32Float, crate::gpu::Kernel::View)
+            }
+            _ => return Err("a view texture needs a texture layout".into()),
+        };
         profile.mode.check_gpu_features(self.device().features())?;
         self.check_owner(image)?;
         if !matches!(
@@ -758,7 +791,7 @@ impl Engine {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
+            format,
             usage: wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
@@ -769,6 +802,7 @@ impl Engine {
             &image.buffer,
             &params,
             &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            kernel,
             &mut trace,
         );
         profile.record("submit view texture", start);
@@ -779,7 +813,7 @@ impl Engine {
                 linear_white: image.description.linear_white,
                 view_baked: true,
                 extent: size,
-                layout: Layout::Rgba32FloatTexture,
+                layout,
                 space: image.description.space,
             },
         })

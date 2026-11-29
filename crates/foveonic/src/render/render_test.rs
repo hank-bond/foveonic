@@ -356,6 +356,56 @@ fn scalar_fields_preserve_geometry_and_values_without_rgb_storage() {
     }
 }
 
+/// IEEE half to f32, for reading back display textures without a dependency.
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1. } else { 1. };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    sign * match exponent {
+        0 => fraction * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        _ => (1. + fraction / 1024.) * 2f32.powi(exponent - 15),
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn display_textures_hold_the_same_view_in_half_floats() {
+    let engine = Engine::test_executor();
+    let pixels: Vec<f32> = (0..18).map(|i| i as f32 * 0.37 - 1.2).collect();
+    let photo = image(&engine, &pixels);
+    let full = engine
+        .view_texture(&photo, None, &mut Profile::default())
+        .unwrap();
+    let half = engine
+        .display_texture(&photo, None, &mut Profile::default())
+        .unwrap();
+    assert_eq!(half.description().layout, Layout::Rgba16FloatTexture);
+    assert_eq!(half.description().extent, full.description().extent);
+    let [width, height] = full.description().extent;
+    let full = engine
+        .gpu
+        .readback_texture(full.texture(), [width, height], 256)
+        .unwrap();
+    let half = engine
+        .gpu
+        .readback_texture(half.texture(), [width, height], 256)
+        .unwrap();
+    for y in 0..height as usize {
+        for x in 0..width as usize * 4 {
+            let expected =
+                bytemuck::cast_slice::<u8, f32>(&full[y * 256..y * 256 + width as usize * 16])[x];
+            let bits = u16::from_le_bytes([half[y * 256 + x * 2], half[y * 256 + x * 2 + 1]]);
+            let actual = half_to_f32(bits);
+            // Metal truncates when storing half floats, so allow a whole step.
+            assert!(
+                (actual - expected).abs() <= expected.abs() / 1024. + 2f32.powi(-24),
+                "({x}, {y}): {actual} against {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
