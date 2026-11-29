@@ -62,6 +62,12 @@ impl Plane<'_> {
     }
 }
 
+/// What a plane task returns: joined rows still to sum, or a serially decoded plane.
+enum PlaneJoin {
+    Rows(parallel::Joined),
+    Decoded(Vec<u16>),
+}
+
 impl Table {
     /// Codes occupy the high bits of a twelve-bit word, in category order.
     pub(super) fn new(codes: &[(u16, u8)]) -> Result<Self> {
@@ -309,18 +315,39 @@ impl Table {
                     .collect()
             })
             .collect();
-        decode_pool::plane_parts(per_layer.into_iter().enumerate(), |(layer, parts)| {
-            let _scope = scope(layer);
-            let joined = match &splits[layer] {
-                Some(_) => parallel::reconstruct(parts, planes[layer], maximum)?,
-                None => None,
-            };
-            let samples = match joined {
-                Some(samples) => samples,
-                None => self.decode_plane(planes[layer], maximum, &lookup)?,
-            };
-            Ok((samples, start.elapsed()))
-        })
+        let joined =
+            decode_pool::plane_parts(per_layer.into_iter().enumerate(), |(layer, parts)| {
+                let _scope = scope(layer);
+                let joined = match &splits[layer] {
+                    Some(_) => parallel::join_rows(parts, planes[layer])?,
+                    None => None,
+                };
+                Ok(match joined {
+                    Some(joined) => PlaneJoin::Rows(joined),
+                    None => {
+                        PlaneJoin::Decoded(self.decode_plane(planes[layer], maximum, &lookup)?)
+                    }
+                })
+            })?;
+        // Row sums run as their own phase from this thread: a pool worker that
+        // waited for them could take a paused lower-tier job and never resume.
+        joined
+            .into_iter()
+            .enumerate()
+            .map(|(layer, joined)| {
+                let samples = match joined {
+                    PlaneJoin::Decoded(samples) => samples,
+                    PlaneJoin::Rows(joined) => {
+                        let _scope = scope(layer);
+                        match parallel::sum_rows(joined, planes[layer].width, maximum)? {
+                            Some(samples) => samples,
+                            None => self.decode_plane(planes[layer], maximum, &lookup)?,
+                        }
+                    }
+                };
+                Ok((samples, start.elapsed()))
+            })
+            .collect()
     }
 
     fn decode_plane(

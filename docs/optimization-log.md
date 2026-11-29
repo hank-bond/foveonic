@@ -91,6 +91,10 @@ Rejected trial. Loading a 2,048-entry weight table into workgroup memory once pe
 
 ## Host
 
+### Split a serial recurrence at its narrow dependency
+
+A long serial loop may depend on earlier work through only a few values. X3F plane reconstruction prefix-sums every row, and each row starts from the first decoded pair of the previous row with the same parity, so one thread walked about 20 million samples of a Quattro top plane. Those starting pairs need one addition each per row. Find them in one short serial pass, then sum the rows in parallel. The integers are unchanged and fresh decodes became 8–13% faster. Start the parallel phase from the caller, never from inside a pool task: a worker waiting inside the pool can take a paused lower-tier job and never resume.
+
 ### Upload narrow samples and widen them on the GPU
 
 Look for a host loop that converts samples to a wider type before upload. Upload the original codes and widen them in a small kernel that writes the destination layout. Merrill's 16-bit sensor codes were converted to Float32 on one thread, writing twice the bytes. Uploading the codes cut a quarter-resolution render from 137 to 123 ms, and halves the bytes crossing PCIe on a discrete GPU. [Upload measurements](../plans/width-and-host-performance.md#done)
