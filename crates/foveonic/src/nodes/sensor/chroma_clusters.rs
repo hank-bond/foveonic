@@ -192,7 +192,7 @@ fn intersects(a: [u32; 4], b: [u32; 4]) -> bool {
 
 pub(crate) fn apply(
     gpu: &Gpu,
-    input: &ReadGuard,
+    input: ReadGuard,
     mask: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -202,8 +202,7 @@ pub(crate) fn apply(
     if input.size() != cells * 12 || mask.size() != cells * 4 {
         return Err("chroma cluster input geometry mismatch".into());
     }
-    let mut output = gpu.storage("Ordered chroma clusters", input.size())?;
-    gpu.copy(input, output.write(), input.size());
+    let mut output = gpu.own_or_copy(input, "Ordered chroma clusters")?;
     if prepared.regions.is_empty() {
         return Ok(output);
     }

@@ -541,15 +541,18 @@ impl Gpu {
     }
 
     pub fn storage(&self, label: &str, size: u64) -> Result<ReadGuard> {
+        self.check_size(size)?;
+        let spare = self.recycler.take(size);
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.storage",
             |fields| {
-                fields.str("label", label).u64("bytes", size);
+                fields
+                    .str("label", label)
+                    .u64("bytes", size)
+                    .bool("reused", spare.is_some());
             },
         );
-        self.check_size(size)?;
-        let spare = self.recycler.take(size);
         {
             let mut activity = self.activity.lock().expect("GPU activity counter");
             activity.storage_bytes += size;
@@ -578,6 +581,17 @@ impl Gpu {
             }),
         };
         Ok(ReadGuard::recyclable(buffer, size, &self.recycler, label))
+    }
+
+    /// Storage a node may rewrite: the input itself when the node is its only
+    /// owner, otherwise a copy, so retained and still-needed images stay unchanged.
+    pub(crate) fn own_or_copy(&self, input: ReadGuard, label: &str) -> Result<ReadGuard> {
+        if input.exclusive() {
+            return Ok(input);
+        }
+        let mut copy = self.storage(label, input.size())?;
+        self.copy(&input, copy.write(), input.size());
+        Ok(copy)
     }
 
     pub fn copy(&self, source: &ReadGuard, mut target: WriteGuard<'_>, size: u64) {

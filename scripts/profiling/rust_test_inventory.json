@@ -616,6 +616,7 @@
         "gpu::scheduling_tests::cancelled_compact_upload_does_not_allocate",
         "gpu::scheduling_tests::compact_sensor_upload_preserves_every_unsigned_code",
         "gpu::scheduling_tests::planar_sensor_upload_interleaves_channels_across_chunks",
+        "gpu::storage::tests::a_node_rewrites_its_input_only_as_the_sole_owner",
         "gpu::storage::tests::queued_read_precedes_guarded_overwrite_without_completion_fences",
         "gpu::storage::tests::readers_block_writes_and_recycling_until_the_last_owner",
         "gpu::storage::tests::recycled_storage_is_bound_at_the_requested_size_within_the_fit_limit",

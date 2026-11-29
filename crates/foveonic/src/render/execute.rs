@@ -201,6 +201,45 @@ fn check_residual_extents(
     Ok(())
 }
 
+/// Hands a node the input it rewrites. When something else still holds the
+/// input the node copies it, and the profile records who made it copy.
+fn input_to_rewrite(
+    values: &mut [Option<Value>],
+    consumers: &[usize],
+    targets: &[usize],
+    execution: &Execution<'_>,
+    profile: &mut Profile,
+    stage: &'static str,
+    id: usize,
+) -> crate::gpu::ReadGuard {
+    use crate::profile::CopyReason;
+    let buffer = last_read_or_share(values, consumers, id);
+    if profile.mode.enabled() && (consumers[id] > 1 || !buffer.exclusive()) {
+        let target = targets.contains(&id);
+        let reason = if consumers[id] > 1 + usize::from(target) {
+            CopyReason::LaterReader
+        } else if target && execution.checkpoints.contains(&id) {
+            CopyReason::Checkpoint
+        } else if target {
+            CopyReason::Requested
+        } else if execution
+            .cache
+            .as_deref()
+            .is_some_and(|cache| cache.buffers().any(|held| held.shares_storage(&buffer)))
+        {
+            CopyReason::Cached
+        } else {
+            CopyReason::Unexplained
+        };
+        profile.copies.push(crate::profile::ForcedCopy {
+            stage,
+            bytes: buffer.size(),
+            reason,
+        });
+    }
+    buffer
+}
+
 /// The graph's last reader takes the value, so its node can reuse the buffer
 /// when no cache or inspector also holds it. Other readers share it.
 fn last_read_or_share(
@@ -330,6 +369,7 @@ pub(super) struct Traversal {
     reachable: Option<Vec<bool>>,
     reads: Vec<Vec<usize>>,
     consumers: Vec<usize>,
+    targets: Vec<usize>,
     stage_total: usize,
     stage_completed: usize,
     pending_stages: usize,
@@ -455,6 +495,7 @@ impl Engine {
             reachable,
             reads,
             consumers,
+            targets: targets.to_vec(),
             stage_total,
             stage_completed,
             pending_stages: 0,
@@ -584,6 +625,7 @@ impl Traversal {
             reachable,
             reads,
             consumers,
+            targets,
             stage_total,
             stage_completed,
             pending_stages,
@@ -1306,11 +1348,17 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("blue cluster extent does not match its input".into());
                     }
-                    Some(crate::nodes::sensor::luma_cluster::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
+                    let source = input_to_rewrite(
+                        values,
+                        consumers,
+                        targets,
+                        execution,
                         profile,
+                        node.operation.label(),
+                        node.inputs[0],
+                    );
+                    Some(crate::nodes::sensor::luma_cluster::apply(
+                        gpu, source, prepared, profile,
                     )?)
                 }
                 Operation::ByteMaskDouble(params) => {
@@ -1410,25 +1458,36 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("RGB cluster extent does not match its input".into());
                     }
-                    Some(crate::nodes::sensor::chroma_clusters::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
+                    let mask = input(1).buffer.clone();
+                    let source = input_to_rewrite(
+                        values,
+                        consumers,
+                        targets,
+                        execution,
                         profile,
+                        node.operation.label(),
+                        node.inputs[0],
+                    );
+                    Some(crate::nodes::sensor::chroma_clusters::apply(
+                        gpu, source, &mask, prepared, profile,
                     )?)
                 }
                 Operation::ChromaRepair { prepared, stage } => {
                     if inherited != prepared.extent() {
                         return Err("chroma repair extent does not match its input".into());
                     }
-                    Some(crate::nodes::sensor::chroma_repair::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        *stage,
+                    let mask = input(1).buffer.clone();
+                    let source = input_to_rewrite(
+                        values,
+                        consumers,
+                        targets,
+                        execution,
                         profile,
+                        node.operation.label(),
+                        node.inputs[0],
+                    );
+                    Some(crate::nodes::sensor::chroma_repair::apply(
+                        gpu, source, &mask, prepared, *stage, profile,
                     )?)
                 }
                 Operation::SparseRepair(prepared) => {
@@ -2068,13 +2127,21 @@ impl Traversal {
                     prepared,
                     profile,
                 )?),
-                Operation::Repair(prepared) => Some(camera_repair::apply(
-                    gpu,
-                    &input(1).buffer,
-                    &input(0).buffer,
-                    prepared,
-                    profile,
-                )?),
+                Operation::Repair(prepared) => {
+                    let original = input(1).buffer.clone();
+                    let source = input_to_rewrite(
+                        values,
+                        consumers,
+                        targets,
+                        execution,
+                        profile,
+                        node.operation.label(),
+                        node.inputs[0],
+                    );
+                    Some(camera_repair::apply(
+                        gpu, &original, source, prepared, profile,
+                    )?)
+                }
                 Operation::Color {
                     params, rectangle, ..
                 } => {

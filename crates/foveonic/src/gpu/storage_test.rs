@@ -113,6 +113,25 @@ fn spare_stays_within_the_jobs_own_high_water_mark() {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
+fn a_node_rewrites_its_input_only_as_the_sole_owner() {
+    let gpu = Gpu::test_executor();
+    let values = [1_u32, 2, 3, 4];
+    let shared = gpu.upload("shared input", &values).unwrap();
+    let copy = gpu.own_or_copy(shared.clone(), "copy").unwrap();
+    assert_ne!(copy.identity().0, shared.identity().0);
+    assert_eq!(gpu.readback(&copy).unwrap(), gpu.readback(&shared).unwrap());
+
+    let identity = shared.identity().0;
+    let owned = gpu.own_or_copy(shared, "unused").unwrap();
+    assert_eq!(owned.identity().0, identity);
+    assert_eq!(
+        gpu.readback(&owned).unwrap(),
+        bytemuck::cast_slice::<u32, u8>(&values)
+    );
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
 fn queued_read_precedes_guarded_overwrite_without_completion_fences() {
     let gpu = Gpu::test_executor();
     let mut source = gpu.upload("original", &[1_u32, 2, 3, 4]).unwrap();

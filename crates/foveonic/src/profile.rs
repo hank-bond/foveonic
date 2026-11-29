@@ -224,6 +224,30 @@ pub struct BoundaryMemory {
     pub union_bytes: u64,
 }
 
+/// Who else held an input that a node would otherwise have rewritten in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyReason {
+    /// Another node of this graph reads the input afterwards.
+    LaterReader,
+    /// The planner keeps the input so edits can restart from it.
+    Checkpoint,
+    /// The caller asked for the input as an output.
+    Requested,
+    /// The session cache holds the input without planning a restart from it.
+    Cached,
+    /// No graph reader, target or cache explains the other owner.
+    Unexplained,
+}
+
+/// A full copy a node made because it could not rewrite its input.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ForcedCopy {
+    pub stage: &'static str,
+    pub bytes: u64,
+    pub reason: CopyReason,
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct CheckpointEntry {
     pub names: Vec<String>,
@@ -305,6 +329,8 @@ pub struct Profile {
     pub nodes: Vec<NodeObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub graphs: Vec<GraphObservation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<ForcedCopy>,
 }
 
 impl Profile {
@@ -315,7 +341,8 @@ impl Profile {
             self.host.capacity() * size_of::<Timing>()
                 + self.gpu.capacity() * size_of::<Timing>()
                 + self.nodes.capacity() * size_of::<NodeObservation>()
-                + self.graphs.capacity() * size_of::<GraphObservation>(),
+                + self.graphs.capacity() * size_of::<GraphObservation>()
+                + self.copies.capacity() * size_of::<ForcedCopy>(),
         );
         for node in &self.nodes {
             retained.add_bytes(node.outputs.capacity() * size_of::<NodeOutput>());

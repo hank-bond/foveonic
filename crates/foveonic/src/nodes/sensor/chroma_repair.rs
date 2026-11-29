@@ -224,7 +224,7 @@ fn inverse(a: [f64; 9]) -> Result<[f64; 9]> {
 }
 pub(crate) fn apply(
     gpu: &Gpu,
-    input: &ReadGuard,
+    input: ReadGuard,
     mask: &ReadGuard,
     prepared: &Prepared,
     stage: Stage,
@@ -235,8 +235,7 @@ pub(crate) fn apply(
     if input.size() != cells * 12 || mask.size() != cells * 4 {
         return Err("chroma repair input geometry mismatch".into());
     }
-    let mut output = gpu.storage("Ordered chroma repair", input.size())?;
-    gpu.copy(input, output.write(), input.size());
+    let mut output = gpu.own_or_copy(input, "Ordered chroma repair")?;
     let stage_batches = &prepared.batches[match stage {
         Stage::Single => 0,
         Stage::General => 1,
