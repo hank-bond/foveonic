@@ -36,6 +36,13 @@ M1 Pro, five warm runs per build. All outputs byte-identical on Metal.
 
 | Adaptive Tone scoring: 256 lanes per candidate, fixed-stride lane sums and a fixed-order tree (Quality-safe) | Exposure edits Merrill 23.1 → 14.1 ms, Quattro 34.5 → 21.1 ms, sd14 19.8 → 9.8 ms; Quattro noise edit 78 → 66.5 ms; fresh renders 3–13% faster. Largest difference 3.4e-4 of peak in under 0.005% of samples |
 
+| Quattro tone curve: exact every 8th quarter position, cubic Hermite between (Quality-safe, within 6 codes of 65,535 across all modes, ±2 EV and ±2 tone controls) | Quattro edits at −1.75 EV: noise 116 → 73 ms, Exposure 67 → 23.5 ms; fresh quarter render at −1.75 EV 266 → 223 ms. Largest render difference 3.4e-4 of peak |
+| Static stage-1 noise tables | Exact; part of the Quattro rows above |
+| Classic fixed-point correction one thread per pixel, gain segments found once | Exact. sd9 186 → 171 ms, sd10 178 → 163 ms, sd14 160 → 154 ms native, 73.5 → 67.8 ms quarter |
+| Quattro directional highlights one thread per pixel | Exact on the photographs measured; DP2 native 708 → 702 ms, sd Quattro H 815 → 799 ms. Removes the `3000` unset-anchor value, which was also a valid coordinate on lines longer than 3,000 pixels |
+
+Rejected: a fixed-order tree for the Classic flare statistics. The ~290,000-sample Float32 sum feeds a truncated Q14 offset, and the tree changed sd9 and sd10 by up to 0.5% of peak in under 1% of samples. Lane 0 keeps the original order.
+
 A first version with 64 lanes and an ordered lane-0 sum was exact on Metal but slower and not identical on DX12 in an uncontrolled run.
 
 Rejected: loading the Merrill bilateral weight table into workgroup memory was 4–6% slower on the M1 Pro. Cached device reads beat the per-group table load and its occupancy cost.
@@ -49,11 +56,11 @@ Rejected: loading the Merrill bilateral weight table into workgroup memory was 4
 Ordered by expected value. Classes are the tolerance tiers above.
 
 1. **Per-photo preparation:** deferred to the [coherence cleanup](./coherence-cleanup.md) as an architecture item (owner, 2026-11-28).
-2. [ ] **Quattro tone curve (host, per edit).** The de Casteljau cost grows with the square of the control-point count, which doubles per stop of negative exposure: estimated ~12 ms per edit at −1 EV and ~90 ms at −2 EV. Evaluate every 4th–8th position and interpolate (Quality-safe if below 16-bit rounding). Caching the exposure-0 Adaptive basis belongs to the deferred per-photo preparation.
-3. [ ] **Stage-1 constant tables (host, per edit, exact).** About 30,000 `powf` calls with no inputs per edit. Make them static.
-4. [ ] **Classic fixed-point calibration (GPU, exact).** One thread per row walking 2,640 pixels; nothing is a true recurrence. One thread per pixel. Measured 25 ms at both native and quarter scale.
-5. [ ] **Classic flare statistics (GPU, Quality-safe).** One lane sums about 290,000 samples per channel. Integer or fixed-order tree sum. Measured 12.3 ms at both scales.
-6. [ ] **Quattro directional highlights (GPU, exact).** One thread per row or column with three serial passes and uncoalesced row reads. Per-pixel kernel that finds the nearest anchors. Measured 32 ms native. Also check `UNSET_ANCHOR_COORDINATE = 3000` in `highlight_restoration.wgsl`, which is a valid coordinate on lines longer than 3,000 pixels.
+2. [x] **Quattro tone curve (host, per edit).** The de Casteljau cost grows with the square of the control-point count, which doubles per stop of negative exposure: estimated ~12 ms per edit at −1 EV and ~90 ms at −2 EV. Evaluate every 4th–8th position and interpolate (Quality-safe if below 16-bit rounding). Caching the exposure-0 Adaptive basis belongs to the deferred per-photo preparation.
+3. [x] **Stage-1 constant tables (host, per edit, exact).** About 30,000 `powf` calls with no inputs per edit. Make them static.
+4. [x] **Classic fixed-point calibration (GPU, exact).** One thread per row walking 2,640 pixels; nothing is a true recurrence. One thread per pixel. Measured 25 ms at both native and quarter scale.
+5. [x] **Classic flare statistics (GPU, Quality-safe).** Rejected; see Done. One lane sums about 290,000 samples per channel. Integer or fixed-order tree sum. Measured 12.3 ms at both scales.
+6. [x] **Quattro directional highlights (GPU, exact).** One thread per row or column with three serial passes and uncoalesced row reads. Per-pixel kernel that finds the nearest anchors. Measured 32 ms native. Also check `UNSET_ANCHOR_COORDINATE = 3000` in `highlight_restoration.wgsl`, which is a valid coordinate on lines longer than 3,000 pixels.
 7. [ ] **Classic log reconstruction (GPU).** Serial filter per row with uncoalesced reads, 73 ms native. Shared-memory tiles, a lane per channel, and one dispatch for the independent residual and guide chains (exact). Blocked scan at fixed columns (Quality-safe).
 8. [ ] **Classic ordered signed despeckle (GPU, exact).** 56 dispatches bound by dispatch latency. Parallel pass with an ordered fix-up for changed neighbours.
 9. [ ] **Dehaze colour estimate (GPU, exact).** 256 single-lane workgroups in Quality, 16 in Speed. Integer atomics in 256-lane workgroups.

@@ -61,7 +61,54 @@ When adjacent workgroups repeatedly load the same border pixels, try increasing 
 
 Inspect the final mix at neutral control values. With Merrill Coarse Amount at one, its broad blur cancels and both map inputs can read the Fine boundary. Derive the loop length from the effective controls and use it for dispatch accounting too. Exercise the inspector and non-neutral fallback. Algebraic cancellation can change floating-point rounding. [Merrill Detail measurements](../plans/graph-node-performance.md#skipping-the-broad-blur-at-neutral-coarse-amount)
 
+## Width
+
+A GPU needs several times its lane count in flight: about 2,048 lanes on an M1 Pro and 10,496 on an RTX 3090. Count the threads a dispatch launches at a typical size and the serial loop each one runs. A few thousand threads, each looping thousands of times, leaves most of the GPU idle.
+
+### Give each item a workgroup, not a thread
+
+Look for one thread per candidate, region or line that loops over a large shared set. Score each item with a whole workgroup: lanes take fixed strides of the set, then a fixed-order tree combines them. Adaptive Tone went from one thread per tone candidate (29 or 96 threads) to 256 lanes per candidate, and warm Exposure edits fell 39–51%. A 64-lane version with an ordered lane-0 sum was exact on Metal, but filled at most a fifth of the RTX 3090. Size the workgroup for the widest target GPU. [Adaptive Tone measurements](../plans/width-and-host-performance.md#done)
+
+### Replace running state with its closed form
+
+A per-line loop often carries state that looks serial but is not. Check each loop variable: a value read from the input, an integer counter or a wrapping integer accumulator can be computed directly for any position. Classic fixed-point correction ran one thread per row because of a segment index and a wrapping i32 gain increment. The gain at a column is the segment's start value plus the column's offset times the increment, bit for bit. The segment boundaries were the same for every row, so one tiny pass computes them once. One thread per pixel made Classic renders 3–9% faster, with identical output. [Classic measurements](../plans/width-and-host-performance.md#done)
+
+### Search for neighbours instead of sweeping the line
+
+A line sweep that fills gaps between marked samples can run per pixel when gaps are short. Each unmarked pixel searches outward for its nearest anchors and applies the same arithmetic. Check how long the runs can be: Quattro's directional highlight runs are the rims of clipped areas, so searches stay short. Independent directions can share one dispatch.
+
+### Lay out read-only tables in the order lanes read them
+
+When adjacent lanes index a table with a large stride, upload the same values transposed. The row-banding residual pass read a column-major basis while its lanes walked along rows. Reordering on the host left the arithmetic unchanged and cut about 10 ms from native Merrill renders. Keep any host computation that depends on the original order, such as a Gram matrix sum, on the original layout. [Banding measurements](../plans/width-and-host-performance.md#done)
+
+### Keep small read-only tables in device memory on Apple GPUs
+
+Rejected trial. Loading a 2,048-entry weight table into workgroup memory once per group made both Merrill bilaterals 4–6% slower on the M1 Pro. Cached device reads were already fast, and the per-group load and lower occupancy cost more. Measure on the target GPU before moving a lookup table.
+
+## Host
+
+### Upload narrow samples and widen them on the GPU
+
+Look for a host loop that converts samples to a wider type before upload. Upload the original codes and widen them in a small kernel that writes the destination layout. Merrill's 16-bit sensor codes were converted to Float32 on one thread, writing twice the bytes. Uploading the codes cut a quarter-resolution render from 137 to 123 ms, and halves the bytes crossing PCIe on a discrete GPU. [Upload measurements](../plans/width-and-host-performance.md#done)
+
+### Sample a smooth curve and interpolate
+
+An exact evaluation at every table entry can be the main cost of preparing a smooth curve, and its cost can grow with the input. Evaluate exactly at regular knots and interpolate with cubic Hermite segments. Keep the exact evaluation as a test oracle and pin the largest table difference in a named tolerance. Quattro's tone curve evaluated a de Casteljau Bézier at every quarter code; its cost grew with the square of the domain, which doubles per stop of negative exposure. Every eighth position with cubic interpolation stays within 6 codes of 65,535, and Quattro edits at −1.75 EV became 37–65% faster. Linear interpolation at the same spacing was off by 19 codes. [Curve measurements](../plans/width-and-host-performance.md#done)
+
+### Build input-free tables once
+
+Look for table builders that take no arguments, or only a few fixed ones, called while preparing every edit. Build them once in a static. Quattro's noise preparation ran about 30,000 `powf` calls per edit for tables that never change.
+
+### Run independent positions in vector lanes
+
+When a host loop evaluates the same arithmetic at many independent positions, process a fixed number of positions together in arrays, with each lane doing the same operations in the same order. The compiler vectorizes the lanes and the output stays bit-identical. Default x86-64 builds have no fused multiply-add instruction, so `mul_add` lanes may not speed up there.
+
 ## Correctness
+
+### Check whether a long float sum feeds a rounding-sensitive step
+
+Reordering a sum is usually a rounding-level change. It is not when the sum is large enough to lose precision in Float32 and its result is truncated to an integer used everywhere afterwards. Classic flare statistics add about 290,000 samples per channel and truncate the average to a Q14 offset. A tree reduction changed sd9 and sd10 output by up to 0.5% of peak in under 1% of samples. Keep the serial order there.
+
 
 ### Keep the order of floating-point operations when changing storage
 
