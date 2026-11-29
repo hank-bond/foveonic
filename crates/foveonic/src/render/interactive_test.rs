@@ -602,7 +602,8 @@ fn sessions_bind_inputs_to_engine_and_selective_roots() {
         .unwrap()
         .unwrap();
     assert_eq!(artifacts[0].name, "sensor.layers");
-    assert_eq!(second.gpu_activity().since(before).dispatches, 0);
+    // Uploading the sensor layers widens their 16-bit codes in one dispatch.
+    assert_eq!(second.gpu_activity().since(before).dispatches, 1);
     let mut changed = settings.clone();
     changed.reconstruction = Some(Default::default());
     let before = second.gpu_activity();

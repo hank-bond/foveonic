@@ -88,6 +88,7 @@ pub enum Kernel {
     PhaseExtraction,
     PhaseGain,
     BlueRefresh,
+    SensorWiden,
     HlpCalibration,
     UvConvert,
     UvClassify,
@@ -432,6 +433,7 @@ impl Kernel {
             Self::PhaseExtraction => "extract sensor phases",
             Self::PhaseGain => "apply phase gain maps",
             Self::BlueRefresh => "refresh RGB blue from spatial phases",
+            Self::SensorWiden => "widen sensor codes",
             Self::HlpCalibration => "calibrate sparse highlight pixels",
             Self::UvConvert => "convert camera components",
             Self::UvClassify => "classify chroma neighborhoods",
@@ -1183,6 +1185,10 @@ fn kernel_sources() -> Vec<KernelSource> {
         (
             include_str!("../nodes/sensor/blue_refresh.wgsl"),
             "blue_refresh",
+        ),
+        (
+            include_str!("../nodes/sensor/sensor_widen.wgsl"),
+            "sensor_widen",
         ),
         (
             include_str!("../nodes/sensor/hlp_calibration.wgsl"),

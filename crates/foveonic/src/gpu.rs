@@ -26,6 +26,14 @@ const RECENT_STAGES: usize = 4;
 /// operation, so its report names these instead.
 static RECENT: std::sync::Mutex<[&str; RECENT_STAGES]> = std::sync::Mutex::new([""; RECENT_STAGES]);
 
+/// Sensor widening runs one invocation per code. Match `@workgroup_size` in
+/// sensor_widen.wgsl.
+const SENSOR_WIDEN_WORKGROUP: u32 = 256;
+/// Workgroups per dispatch row, below the 65,535 per-dimension limit. A full
+/// Merrill frame takes a few dozen rows.
+const SENSOR_WIDEN_ROW_GROUPS: u32 = 4096;
+const PACKED_SENSOR_LABEL: &str = "Packed sensor codes";
+
 pub(crate) fn submitted_stage(stage: &'static str) {
     let mut recent = RECENT
         .lock()
@@ -406,79 +414,87 @@ impl Gpu {
         if let SensorSamples::Float(values) = values {
             return self.upload(label, values);
         }
-        let bytes = values
-            .len()
+        // Upload the 16-bit codes and widen them on the GPU. Converting on the
+        // host wrote twice the bytes from one thread on every fresh render.
+        let count = values.len();
+        let (planes, pixels): (&[&[u16]], usize) = match values {
+            SensorSamples::Unsigned(values) => (&[values.as_slice()], count),
+            SensorSamples::UnsignedPlanes(planes) => {
+                (&planes.each_ref().map(Vec::as_slice), planes[0].len())
+            }
+            SensorSamples::Float(_) => unreachable!(),
+        };
+        let packed_bytes = count
+            .checked_mul(2)
+            .ok_or("sensor upload size overflow")?
+            .next_multiple_of(4) as u64;
+        let bytes = count
             .checked_mul(std::mem::size_of::<f32>())
             .ok_or("sensor upload size overflow")? as u64;
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.upload",
             |fields| {
-                fields.str("label", label).u64("bytes", bytes);
+                fields.str("label", label).u64("bytes", packed_bytes);
             },
         );
         crate::priority::checkpoint_or_cancel()?;
+        // Fail before copying codes for an output `storage` would refuse.
         self.check_size(bytes)?;
         {
             let mut activity = self.activity.lock().expect("GPU activity counter");
-            activity.upload_bytes += bytes;
+            activity.upload_bytes += packed_bytes;
             activity.allocations += 1;
         }
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: bytes,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
+        let codes = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(PACKED_SENSOR_LABEL),
+            size: packed_bytes,
+            usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: true,
         });
         let result = (|| -> Result<()> {
-            let mut mapped = buffer.slice(..).get_mapped_range_mut();
-            match values {
-                SensorSamples::Unsigned(values) => {
-                    let values_per_chunk = crate::priority::IO_CHUNK_BYTES / 4;
-                    for (output, input) in mapped
-                        .chunks_mut(values_per_chunk * 4)
-                        .zip(values.chunks(values_per_chunk))
-                    {
-                        crate::priority::checkpoint_or_cancel()?;
-                        for (out, &value) in output.as_chunks_mut::<4>().0.iter_mut().zip(input) {
-                            out.copy_from_slice(&f32::from(value).to_ne_bytes());
-                        }
-                    }
+            let mut mapped = codes.slice(..).get_mapped_range_mut();
+            let mut offset = 0;
+            for plane in planes {
+                for input in
+                    bytemuck::cast_slice::<u16, u8>(plane).chunks(crate::priority::IO_CHUNK_BYTES)
+                {
+                    crate::priority::checkpoint_or_cancel()?;
+                    mapped[offset..offset + input.len()].copy_from_slice(input);
+                    offset += input.len();
                 }
-                SensorSamples::UnsignedPlanes(planes) => {
-                    let pixels_per_chunk = crate::priority::IO_CHUNK_BYTES / 12;
-                    for (((output, red), green), blue) in mapped
-                        .chunks_mut(pixels_per_chunk * 12)
-                        .zip(planes[0].chunks(pixels_per_chunk))
-                        .zip(planes[1].chunks(pixels_per_chunk))
-                        .zip(planes[2].chunks(pixels_per_chunk))
-                    {
-                        crate::priority::checkpoint_or_cancel()?;
-                        for (((out, &r), &g), &b) in output
-                            .as_chunks_mut::<12>()
-                            .0
-                            .iter_mut()
-                            .zip(red)
-                            .zip(green)
-                            .zip(blue)
-                        {
-                            for (channel, value) in
-                                out.as_chunks_mut::<4>().0.iter_mut().zip([r, g, b])
-                            {
-                                channel.copy_from_slice(&f32::from(value).to_ne_bytes());
-                            }
-                        }
-                    }
-                }
-                SensorSamples::Float(_) => unreachable!(),
             }
             Ok(())
         })();
-        buffer.unmap();
+        codes.unmap();
         result?;
-        Ok(ReadGuard::new(buffer, label))
+        let codes = ReadGuard::new(codes, PACKED_SENSOR_LABEL);
+        let mut output = self.storage(label, bytes)?;
+        let count = u32::try_from(count).map_err(|_| "sensor upload size overflow")?;
+        let groups_x = count
+            .div_ceil(SENSOR_WIDEN_WORKGROUP)
+            .min(SENSOR_WIDEN_ROW_GROUPS);
+        let row = groups_x * SENSOR_WIDEN_WORKGROUP;
+        let params = self.uniform(&[
+            count,
+            u32::try_from(pixels).map_err(|_| "sensor upload size overflow")?,
+            u32::from(planes.len() > 1),
+            row,
+        ]);
+        // Uploads have no render profile; diagnostic captures still time the pass.
+        let mut trace = self.trace(false, 1);
+        self.dispatch(
+            Kernel::SensorWiden,
+            &mut [
+                (0, Binding::Read(&codes)),
+                (1, Binding::Read(&params)),
+                (2, Binding::Write(output.write())),
+            ],
+            [groups_x, count.div_ceil(row)],
+            &mut trace,
+        );
+        self.finish_capture_trace(&trace)?;
+        Ok(output)
     }
 
     pub fn uniform<T: bytemuck::Pod>(&self, value: &T) -> ReadGuard {
@@ -1017,7 +1033,8 @@ mod scheduling_tests {
     #[ignore = "requires a working GPU adapter"]
     fn compact_sensor_upload_preserves_every_unsigned_code() {
         let gpu = Gpu::test_executor();
-        let count = crate::priority::IO_CHUNK_BYTES / 4 + 17;
+        // More than one widening row and one copy chunk, ending in half a word.
+        let count = (SENSOR_WIDEN_ROW_GROUPS * SENSOR_WIDEN_WORKGROUP) as usize + 17;
         let codes: Vec<u16> = (0..count).map(|v| v as u16).collect();
         let expected: Vec<f32> = codes.iter().map(|&v| f32::from(v)).collect();
         let actual = gpu
@@ -1036,7 +1053,9 @@ mod scheduling_tests {
     #[ignore = "requires a working GPU adapter"]
     fn planar_sensor_upload_interleaves_channels_across_chunks() {
         let gpu = Gpu::test_executor();
-        let count = crate::priority::IO_CHUNK_BYTES / 12 + 7;
+        // Each plane spans more than one copy chunk. An odd length starts the
+        // middle plane halfway through a 32-bit word.
+        let count = crate::priority::IO_CHUNK_BYTES / 2 + 7;
         let planes: [Vec<u16>; 3] =
             std::array::from_fn(|c| (0..count).map(|i| (i * 31 + c * 83) as u16).collect());
         let expected: Vec<f32> = (0..count)
