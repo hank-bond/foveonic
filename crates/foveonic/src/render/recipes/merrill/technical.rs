@@ -35,6 +35,7 @@ pub(super) fn build(
     let mut params = calibration::encode(source.metadata(), space)?;
     let native_params = params;
     // Working scale sets sensor sampling. Native DNG requests select identity sampling.
+    let image_frame = crate::nodes::sensor::merrill_areas::frame(source.metadata())?;
     let preview = (settings.parameters.working_scale.is_reduced()
         && mode.is_some()
         && settings.parameters.preview_region.is_none())
@@ -44,6 +45,7 @@ pub(super) fn build(
             settings.processing_output_size(),
             settings.parameters.working_scale,
         )
+        .map(|grid| grid.with_image_frame(image_frame))
     })
     .transpose()?;
     if let Some(grid) = &preview {
@@ -65,6 +67,7 @@ pub(super) fn build(
                 };
             region::Prepared::new(
                 params,
+                image_frame,
                 rect,
                 super::super::linear_edits::support(settings)
                     + region::FINISH_SUPPORT
@@ -76,6 +79,15 @@ pub(super) fn build(
     if let Some(region) = &region {
         params = region.encode;
     }
+    // A whole native render hands RGB its image frame, as a patch hands its
+    // rectangle of it. A reduced grid hands over the frame's whole cells.
+    let whole = (preview.is_none() && region.is_none())
+        .then(|| region::Prepared::whole(params, image_frame))
+        .transpose()?;
+    let stored = [native_params.source[0], native_params.source[1]];
+    let mut rgb_to_native = region
+        .as_ref()
+        .map_or([[1., 0., 0.], [0., 1., 0.]], region::Prepared::to_native);
     engine.check_extent([params.output[0], params.output[1]])?;
     let policy = native_layers::Policy::new(
         settings,
@@ -123,7 +135,7 @@ pub(super) fn build(
                     graph,
                     final_id: calibrated,
                     params,
-                    rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
+                    rgb_to_native,
                     rgb_extent: [params.source[0], params.source[1]],
                     rgb_bounds: params.crop,
                     sensor_cells: None,
@@ -179,9 +191,26 @@ pub(super) fn build(
             preview.as_ref(),
             rows,
             speckles,
-            region.as_ref(),
+            region.as_ref().or(whole.as_ref()),
         )? {
-            Prepared::Linear(recipe, mode, _) => Ok(Prepared::Linear(recipe, mode, preview)),
+            Prepared::Linear(mut recipe, mode, _) => {
+                if let Some(frame) = preview.as_ref().and_then(|grid| grid.image) {
+                    recipe.final_id = cut(
+                        &mut recipe.graph,
+                        recipe.final_id,
+                        recipe.rgb_extent,
+                        frame.cells,
+                        frame.encode,
+                        space,
+                    )?;
+                    recipe.params = frame.encode;
+                    recipe.rgb_to_native = frame.to_native;
+                    recipe.rgb_extent = [frame.encode.source[0], frame.encode.source[1]];
+                    recipe.rgb_bounds = frame.encode.crop;
+                    recipe.sensor_cells = None;
+                }
+                Ok(Prepared::Linear(recipe, mode, preview))
+            }
             requested => Ok(requested),
         };
     }
@@ -258,7 +287,7 @@ pub(super) fn build(
                     graph,
                     final_id: calibrated,
                     params,
-                    rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
+                    rgb_to_native,
                     rgb_extent: [params.source[0], params.source[1]],
                     rgb_bounds: params.crop,
                     sensor_cells: None,
@@ -333,6 +362,24 @@ pub(super) fn build(
         linear = graph.add(Operation::ProjectColorTiles { params, space }, &[linear])?;
         finish!();
     }
+    // RGB receives the image frame: no masked pixels and no grid padding.
+    if let Some(whole) = &whole {
+        linear = cut(
+            &mut graph,
+            linear,
+            stored,
+            whole.physical,
+            whole.encode,
+            space,
+        )?;
+        params = whole.encode;
+        rgb_to_native = whole.to_native();
+    } else if let Some(frame) = preview.as_ref().and_then(|grid| grid.image) {
+        let extent = [params.source[0], params.source[1]];
+        linear = cut(&mut graph, linear, extent, frame.cells, frame.encode, space)?;
+        params = frame.encode;
+        rgb_to_native = frame.to_native;
+    }
     if !settings.neutralize_shadows.is_neutral() {
         linear = graph.add(
             Operation::ImageAlias {
@@ -392,23 +439,34 @@ pub(super) fn build(
         graph,
         final_id: linear,
         params,
-        rgb_to_native: preview.as_ref().map_or_else(
-            || {
-                let origin = region
-                    .as_ref()
-                    .map_or([0, 0], |r| [r.physical[0], r.physical[1]]);
-                [
-                    [1., 0., f64::from(origin[0])],
-                    [0., 1., f64::from(origin[1])],
-                ]
-            },
-            |grid| grid.grid.native_mapping(),
-        ),
+        rgb_to_native,
         rgb_extent: [params.source[0], params.source[1]],
         rgb_bounds: region
             .as_ref()
+            .or(whole.as_ref())
             .map_or(params.crop, |region| region.rgb_bounds),
-        sensor_cells: preview.as_ref().map(|grid| grid.grid.sensor_cells()),
+        sensor_cells: None,
     };
     Ok(Prepared::Linear(recipe, mode, preview))
+}
+
+/// Keep one rectangle of an RGB image and show the photograph from it.
+fn cut(
+    graph: &mut crate::graph::Graph,
+    rgb: usize,
+    extent: [u32; 2],
+    rectangle: [u32; 4],
+    encode: calibration::EncodeParams,
+    space: ColorSpace,
+) -> Result<usize> {
+    let framed = graph.add(
+        Operation::ImageRegion {
+            prepared: crate::nodes::finish::image_region::Prepared::new(extent, rectangle, 3)?,
+            data: crate::graph::DataType::LinearRgb(space),
+            output: "frame.rgb",
+        },
+        &[rgb],
+    )?;
+    graph.set_view(framed, super::super::camera_view(encode));
+    Ok(framed)
 }

@@ -805,10 +805,11 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
             let dng = engine
                 .render_dng_base(&source, &settings, &mut Profile::default())
                 .unwrap();
-            assert_eq!(
-                dng.description().extent,
-                [source.metadata.width as u32, source.metadata.height as u32]
-            );
+            assert_eq!(dng.description().extent, {
+                // A Merrill base stores its image frame, not the whole sensor.
+                let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+                [frame[2] - frame[0], frame[3] - frame[1]]
+            });
         }
     }
 }

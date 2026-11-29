@@ -983,10 +983,9 @@ fn haze_analysis(
                 &[recipe.final_id],
             );
         }
-        // The main image holds the whole photo before Dehaze, so pool it. Unlike
-        // the other whole-photo readers it keeps the reduced-grid halo for now:
-        // cropping it changes reduced previews, which waits for the engine-served
-        // companion in the coherence cleanup.
+        // The main image holds the whole photo before Dehaze, so pool it. A
+        // Classic reduced grid still carries its halo here; Merrill's is cut
+        // to its image frame before shared edits.
         let whole = WholePhoto::main(recipe, settings.parameters.working_scale.factor()).pooled(
             &mut recipe.graph,
             analysis_scale.divisor() / settings.parameters.working_scale.divisor(),

@@ -24,7 +24,7 @@ Monochrome branches after the same sensor corrections, then uses its dedicated m
 - **[photographic.rs](./photographic.rs)** Applies the camera tone curve and saturation after shared linear photographic edits.
 - **[preview.rs](./preview.rs)** Prepares pooled calibrated sensor grids and preserves fractional active-image framing.
 - **[reconstruction.rs](./reconstruction.rs)** Composes Merrill tiled noise, directional conditioning and texture reconstruction.
-- **[region.rs](./region.rs)** Maps oriented Merrill detail requests onto native sensor rectangles and processing tiles.
+- **[region.rs](./region.rs)** Describes the Merrill image frame, or a requested rectangle of it, as a buffer with a window.
 - **[technical.rs](./technical.rs)** Coordinates Merrill native layers, tiled reconstruction and technical RGB finishing.
 
 <!-- INDEX:END -->

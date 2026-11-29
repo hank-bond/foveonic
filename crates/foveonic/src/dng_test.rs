@@ -57,10 +57,11 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     let base = prepare_base(&engine, &source, &settings, &mut profile).unwrap();
     assert_eq!(base.description().layout, Layout::Rgb32Float);
     assert!(matches!(base.description().space, Space::LinearRgb(_)));
-    assert_eq!(
-        base.description().extent,
-        [source.metadata.width as u32, source.metadata.height as u32]
-    );
+    assert_eq!(base.description().extent, {
+        // A Merrill base stores its image frame, not the whole sensor.
+        let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+        [frame[2] - frame[0], frame[3] - frame[1]]
+    });
     assert!(profile
         .host
         .iter()

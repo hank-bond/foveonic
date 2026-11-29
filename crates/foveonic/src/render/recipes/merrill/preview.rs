@@ -14,7 +14,17 @@ use crate::{
 // Aligning that support to the reconstruction lattice gives sixteen pixels.
 const FILTER_HALO: u32 = (5_u32 * 8).div_ceil(3).div_ceil(8) * 8;
 
+/// The image frame on a reduced grid: its cells, and its geometry once cut out.
+#[derive(Clone, Copy)]
+pub(super) struct ImageFrame {
+    pub cells: [u32; 4],
+    pub encode: EncodeParams,
+    pub to_native: [[f64; 3]; 2],
+}
+
 pub(super) struct Grid {
+    /// The image frame that RGB is cut to, when the recipe hands one over.
+    pub image: Option<ImageFrame>,
     reduction: pool::Prepared,
     pub grid: WorkingGrid,
     native: EncodeParams,
@@ -119,11 +129,38 @@ impl Grid {
         let output = output_size.unwrap_or(quality.extent([native.output[0], native.output[1]]));
         encode.output[..2].copy_from_slice(&output);
         Ok(Self {
+            image: None,
             reduction,
             grid,
             native,
             encode,
         })
+    }
+
+    /// Cut later RGB to the native image frame: its whole cells, widened
+    /// where the photograph's own cells reach further.
+    pub fn with_image_frame(mut self, frame: [u32; 4]) -> Self {
+        let divisor = self.grid.scale.divisor();
+        let [x, y] = self.grid.origin;
+        let photograph = self.encode.crop;
+        let cells = [
+            (frame[0].div_ceil(divisor) + x).min(photograph[0]),
+            (frame[1].div_ceil(divisor) + y).min(photograph[1]),
+            (frame[2] / divisor + x).max(photograph[2]),
+            (frame[3] / divisor + y).max(photograph[3]),
+        ];
+        let mut encode = self.encode;
+        encode.source[..2].copy_from_slice(&[cells[2] - cells[0], cells[3] - cells[1]]);
+        encode.crop = std::array::from_fn(|edge| photograph[edge] - cells[edge % 2]);
+        let mut to_native = self.grid.native_mapping();
+        to_native[0][2] += to_native[0][0] * f64::from(cells[0]);
+        to_native[1][2] += to_native[1][1] * f64::from(cells[1]);
+        self.image = Some(ImageFrame {
+            cells,
+            encode,
+            to_native,
+        });
+        self
     }
 
     /// Camera active edges can lie between reduced pixels. Materialize their exact
@@ -133,11 +170,16 @@ impl Grid {
         if matches!(self.native.source[2], 90 | 270) {
             output.swap(0, 1);
         }
-        let extent = [self.encode.source[0], self.encode.source[1]];
+        let extent = recipe.rgb_extent;
+        let mut mapping = self.grid.frame_mapping(self.native.crop);
+        if let Some(image) = &self.image {
+            mapping[0][2] -= image.cells[0] as f32;
+            mapping[1][2] -= image.cells[1] as f32;
+        }
         recipe.final_id = recipe.graph.add(
             Operation::ResampleRgb {
                 params: EncodeParams {
-                    mapping: self.grid.frame_mapping(self.native.crop),
+                    mapping,
                     source: [extent[0], extent[1], 0, 0],
                     crop: [0, 0, extent[0], extent[1]],
                     output: [output[0], output[1], 0, 0],

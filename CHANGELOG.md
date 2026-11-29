@@ -11,6 +11,10 @@ kind: reference
 
 - macOS: Choose how Finder's space-bar preview renders. Settings has a Finder previews group with the size (reduced or full), the processing (Speed or Quality) and, for each camera family, the recipe: camera defaults, your family default or one of your whole-editor presets. Changes apply to the next preview.
 
+### Bug fixes
+
+- Merrill: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the left, right and bottom edges of a photograph. Their brightness guide read the sensor's masked border as black image, which shifted tones in a band several hundred pixels deep along those edges. Photographs edited with either control change there. Local Contrast changes slightly at the very edge. Photographs at default settings are unchanged.
+
 ### Breaking changes
 
 - Application settings start from their defaults once after updating. They now live in their own `settings.json` and are saved when you change them, so preferences, presets and camera-family defaults saved by earlier versions are not carried over. We are sorry for the lost setup. The earlier values are not deleted; they stay, unused, in the application folder's `app.ron`.

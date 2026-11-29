@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// An image frame around the photograph that `encoding` describes.
+const FRAME: [u32; 4] = [48, 32, 4880, 3232];
+
 fn encoding(rotation: u32) -> EncodeParams {
     let mut output = [4704, 3136, 0, 0];
     if matches!(rotation, 90 | 270) {
@@ -25,13 +28,14 @@ fn framing(grid: &Grid) -> EncodeParams {
             &[],
         )
         .unwrap();
+    let encode = grid.image.map_or(grid.encode, |image| image.encode);
     let mut recipe = BuiltRecipe {
         graph,
         final_id: rgb,
-        params: grid.encode,
+        params: encode,
         rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
-        rgb_extent: grid.grid.extent,
-        rgb_bounds: grid.encode.crop,
+        rgb_extent: [encode.source[0], encode.source[1]],
+        rgb_bounds: encode.crop,
         sensor_cells: None,
     };
     grid.frame(&mut recipe, ColorSpace::Srgb).unwrap();
@@ -374,7 +378,12 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
     let dng = engine
         .render_dng_base(&source, &settings, &mut profile)
         .unwrap();
-    assert_eq!(dng.description().extent, native_extent);
+    // The base stores the image frame, not the whole sensor.
+    let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+    assert_eq!(
+        dng.description().extent,
+        [frame[2] - frame[0], frame[3] - frame[1]]
+    );
     assert!(profile
         .host
         .iter()
@@ -538,6 +547,7 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
     ] {
         let region = super::super::region::Prepared::new(
             encoding(rotation),
+            FRAME,
             [100, 200, 400, 500],
             super::super::region::FINISH_SUPPORT,
             1,
@@ -559,6 +569,7 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
     }
     assert!(super::super::region::Prepared::new(
         encoding(0),
+        FRAME,
         [0, 0, 0, 10],
         super::super::region::FINISH_SUPPORT,
         1
@@ -566,6 +577,7 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
     .is_err());
     assert!(super::super::region::Prepared::new(
         encoding(0),
+        FRAME,
         [0, 0, 99999, 10],
         super::super::region::FINISH_SUPPORT,
         1
@@ -573,6 +585,7 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
     .is_err());
     let edge = super::super::region::Prepared::new(
         encoding(0),
+        FRAME,
         [0, 0, 100, 100],
         super::super::region::FINISH_SUPPORT,
         1,
@@ -666,12 +679,14 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                 [0, 0, 200, 220],
             ] {
                 settings.parameters.preview_region = Some(rect);
+                let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
                 let geometry = super::super::region::Prepared::new(
                     crate::nodes::sensor::calibration::encode(
                         &source.metadata,
                         crate::color_space::ColorSpace::from_metadata(&source.metadata).unwrap(),
                     )
                     .unwrap(),
+                    frame,
                     rect,
                     super::super::region::FINISH_SUPPORT,
                     1,
@@ -699,9 +714,11 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let dst = ((y * detail.description().extent[0] + x) * 3) as usize;
-                        let src = (((y + geometry.physical[1]) * full.description().extent[0]
+                        let src = (((y + geometry.physical[1] - frame[1])
+                            * full.description().extent[0]
                             + x
-                            + geometry.physical[0])
+                            + geometry.physical[0]
+                            - frame[0])
                             * 3) as usize;
                         assert_eq!(
                             &pixels[dst..dst + 3],
@@ -858,12 +875,14 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             let region = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
+            let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
             let geometry = super::super::region::Prepared::new(
                 crate::nodes::sensor::calibration::encode(
                     &source.metadata,
                     crate::color_space::ColorSpace::from_metadata(&source.metadata).unwrap(),
                 )
                 .unwrap(),
+                frame,
                 settings.parameters.preview_region.unwrap(),
                 super::super::region::FINISH_SUPPORT,
                 1,
@@ -876,9 +895,11 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             for y in y0..y1 {
                 for x in x0..x1 {
                     let dst = ((y * region.description().extent[0] + x) * 3) as usize;
-                    let src = (((y + geometry.physical[1]) * neutral.description().extent[0]
+                    let src = (((y + geometry.physical[1] - frame[1])
+                        * neutral.description().extent[0]
                         + x
-                        + geometry.physical[0])
+                        + geometry.physical[0]
+                        - frame[0])
                         * 3) as usize;
                     assert_eq!(
                         &pixels[dst..dst + 3],
@@ -1035,4 +1056,60 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
             }
         }
     }
+}
+
+#[test]
+fn a_patch_stops_at_the_image_frame_and_the_whole_frame_shows_the_photograph() {
+    use super::super::region::Prepared;
+    let frame = [100, 60, 4830, 3210];
+    // The photograph starts at 112, 64, so seventy pixels of context pass the frame.
+    let corner = Prepared::new(encoding(0), frame, [0, 0, 100, 100], 70, 1).unwrap();
+    assert_eq!(corner.physical, [100, 60, 282, 234]);
+    assert_eq!(corner.encode.crop, [12, 4, 112, 104]);
+    assert_eq!(corner.rgb_bounds, [12, 4, 182, 174]);
+    // Alignment is counted from the frame's corner and never leaves the frame.
+    let aligned = Prepared::new(encoding(0), frame, [300, 300, 400, 400], 5, 8).unwrap();
+    assert_eq!(aligned.physical, [404, 356, 524, 476]);
+    let far = Prepared::new(encoding(0), frame, [4600, 3036, 4704, 3136], 70, 8).unwrap();
+    assert_eq!(&far.physical[2..], &frame[2..]);
+
+    let whole = Prepared::whole(encoding(0), frame).unwrap();
+    assert_eq!(whole.physical, frame);
+    assert_eq!(whole.encode.source[..2], [4730, 3150]);
+    assert_eq!(whole.encode.crop, [12, 4, 4716, 3140]);
+    assert_eq!(whole.rgb_bounds, whole.encode.crop);
+    assert_eq!(whole.encode.output, encoding(0).output);
+    assert_eq!(whole.to_native(), [[1., 0., 100.], [0., 1., 60.]]);
+    // A frame must contain the photograph it shows.
+    assert!(Prepared::whole(encoding(0), [120, 60, 4830, 3210]).is_err());
+    assert!(Prepared::new(encoding(0), [100, 60, 4800, 3210], [0, 0, 10, 10], 4, 1).is_err());
+}
+
+#[test]
+fn a_reduced_image_frame_keeps_whole_cells_and_never_cuts_into_the_photograph() {
+    // Eightfold cells with a sixteen-cell halo. The frame's edges fall inside cells.
+    let grid = Grid::new(encoding(0), None, Scale::new(8).unwrap())
+        .unwrap()
+        .with_image_frame([20, 10, 4900, 3250]);
+    let image = grid.image.unwrap();
+    assert_eq!(image.cells, [16 + 3, 16 + 2, 16 + 612, 16 + 406]);
+    assert_eq!(image.encode.source[..2], [609, 404]);
+    // The photograph's cells, 14..602 by 8..400 on the sensor, counted from the cut.
+    assert_eq!(image.encode.crop, [11, 6, 599, 398]);
+    // The first kept cell covers sensor columns 24..32 and rows 16..24.
+    assert_eq!(image.to_native, [[8., 0., 27.5], [0., 8., 19.5]]);
+    let whole = framing(&Grid::new(encoding(0), None, Scale::new(8).unwrap()).unwrap());
+    let cut = framing(&grid);
+    assert_eq!(cut.source[..2], [609, 404]);
+    assert_eq!(cut.mapping[0][2], whole.mapping[0][2] - 19.);
+    assert_eq!(cut.mapping[1][2], whole.mapping[1][2] - 18.);
+    assert_eq!(cut.output, whole.output);
+
+    // At a very coarse scale the frame's first whole cell lies inside the photograph's.
+    let coarse = Grid::new(encoding(0), None, Scale::new(128).unwrap())
+        .unwrap()
+        .with_image_frame([20, 10, 4900, 3250]);
+    let image = coarse.image.unwrap();
+    assert_eq!(image.cells[..2], coarse.encode.crop[..2]);
+    assert_eq!(image.encode.crop[..2], [0, 0]);
 }

@@ -142,7 +142,10 @@ pub(super) fn build(
         // Extract their results only after those whole-frame operations have completed.
         let source = [metadata.width as u32, metadata.height as u32];
         let mut extract = |input, output| {
-            recipe.graph.retain_for_session(input);
+            // A moved patch cuts the same whole-frame results again.
+            if settings.parameters.preview_region.is_some() {
+                recipe.graph.retain_for_session(input);
+            }
             recipe.graph.add(
                 Operation::ImageRegion {
                     prepared: crate::nodes::finish::image_region::Prepared::new(
@@ -167,6 +170,14 @@ pub(super) fn build(
         };
         local.params.source[..2].copy_from_slice(&region.encode.source[..2]);
         prepared = Arc::new(local);
+        // Later outputs lie on the rectangle, not the stored sensor.
+        recipe.params = region.encode;
+        recipe.rgb_extent = [region.encode.source[0], region.encode.source[1]];
+        recipe.rgb_bounds = region.rgb_bounds;
+        recipe.rgb_to_native = region.to_native();
+        let view = super::super::camera_view(region.encode);
+        recipe.graph.set_view(local_mono, view);
+        recipe.graph.set_view(local_neighbors, view);
         (local_mono, local_neighbors)
     } else {
         (mono, neighbors)
@@ -201,20 +212,10 @@ pub(super) fn build(
         execution.check()?;
     }
     recipe.final_id = linear;
-    recipe.rgb_to_native = grid.map_or_else(
-        || {
-            let origin = region.map_or([0, 0], |r| [r.physical[0], r.physical[1]]);
-            [
-                [1., 0., f64::from(origin[0])],
-                [0., 1., f64::from(origin[1])],
-            ]
-        },
-        |grid| grid.grid.native_mapping(),
-    );
-    recipe.sensor_cells = grid.map(|grid| grid.grid.sensor_cells());
-    if let Some(region) = region {
-        recipe.rgb_bounds = region.rgb_bounds;
+    if let Some(grid) = grid {
+        recipe.rgb_to_native = grid.grid.native_mapping();
     }
+    recipe.sensor_cells = grid.map(|grid| grid.grid.sensor_cells());
     if requested(&recipe.graph, names) {
         return Ok(Prepared::Requested(recipe));
     }
