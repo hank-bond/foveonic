@@ -59,6 +59,30 @@ A first version with 64 lanes and an ordered lane-0 sum was exact on Metal but s
 
 Rejected: loading the Merrill bilateral weight table into workgroup memory was 4–6% slower on the M1 Pro. Cached device reads beat the per-group table load and its occupancy cost.
 
+## Stacked result
+
+Release head `9e9602f` against this branch at `d766f20` on the M1 Pro, alternating builds, medians of warm runs. Every output differs from the release by at most 5.8e-4 of peak.
+
+| Case | Release | Branch |
+| --- | ---: | ---: |
+| Exposure edit, DP2 Quattro, quarter | 39.1 ms | 17.8 ms |
+| Exposure edit, sd14, quarter | 19.7 ms | 10.1 ms |
+| Noise edit, DP2 Quattro at −1.5 EV, quarter | 114.8 ms | 69.5 ms |
+| Exposure edit, Merrill, quarter | 24.3 ms | 16.7 ms |
+| Noise edit, Merrill, quarter | 29.0 ms | 20.2 ms |
+| Noise edit, DP2 Quattro, quarter | 86.4 ms | 64.2 ms |
+| Fresh Auto Dehaze, Merrill hazy coast, quarter | 170.8 ms | 113.6 ms |
+| Fresh DP2 Quattro, quarter, −1.5 EV | 264.2 ms | 205.6 ms |
+| Fresh sd14, quarter | 82.8 ms | 68.4 ms |
+| Fresh Merrill, quarter | 127.7 ms | 108.5 ms |
+| Fresh DP2 Quattro, quarter | 232.1 ms | 199.9 ms |
+| Fresh sd Quattro H, native Speed | 896.3 ms | 789.3 ms |
+| Fresh DP2 Classic, native | 215.8 ms | 192.2 ms |
+| Fresh sd14, native | 168.5 ms | 154.2 ms |
+| Fresh Merrill, native Speed / Quality | 468 / 513 ms | 449 / 492 ms |
+| Fresh DP2 Quattro, native Speed | 606.6 ms | 584.5 ms |
+| Decode DP2 Quattro / sd Quattro H / Merrill | 53 / 64 / 39 ms | 43 / 52 / 35 ms |
+
 ## In progress
 
 - [ ] **Adaptive Tone scoring: Windows check.** Done on the Mac (below). Confirm speed and rounding-level output on DX12 once the Windows harness builds exact revisions.
