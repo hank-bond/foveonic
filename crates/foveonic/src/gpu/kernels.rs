@@ -845,8 +845,9 @@ fn kernel_sources() -> Vec<KernelSource> {
         "texture_storage_2d<rgba32float",
         "texture_storage_2d<rgba16float",
     );
-    assert!(
-        view_half.contains("rgba16float"),
+    assert_ne!(
+        view_half,
+        include_str!("shaders/view.wgsl"),
         "view shader declares its storage format"
     );
     let scalar_bilateral = format!(

@@ -176,11 +176,11 @@ impl Gate {
         );
         if rayon::current_thread_index().is_some() {
             // A paused CPU task must not occupy the last worker needed by the
-            // higher-tier task that will release its gate. Help without holding
-            // the gate lock, and sleep briefly only when no pool work is ready.
-            // New pool jobs do not notify the gate, so this is a sleep, which
-            // uses a high-resolution timer; a timed condvar wait rounds up to
-            // the 15.6 ms timer tick on Windows.
+            // higher-tier task that will release its gate. Help with pool work,
+            // and sleep briefly only when none is ready. New pool jobs do not
+            // notify the gate, so this is a sleep, which uses a high-resolution
+            // timer. A timed condvar wait rounds up to the 15.6 ms timer tick on
+            // Windows. Released demand is noticed within one sleep.
             const IDLE_SLEEP: std::time::Duration = std::time::Duration::from_millis(1);
             while !self.ready(context.priority) && !context.interrupted() {
                 if rayon::yield_now() != Some(rayon::Yield::Executed) {
@@ -765,7 +765,8 @@ mod tests {
         let viewport = gate.demand(Priority::Viewport);
         let (paused_tx, paused_rx) = mpsc::channel();
         // A paused worker could otherwise run the second task nested on its own
-        // stack, leaving the other worker in rayon's sleep, which spawns wake.
+        // stack. The other worker would stay in rayon's sleep, which a new spawn
+        // wakes on its own, so the test would not measure the gate's idle loop.
         let distinct_workers = Arc::new(std::sync::Barrier::new(WORKERS));
         for _ in 0..WORKERS {
             let (gate, paused) = (gate.clone(), paused_tx.clone());

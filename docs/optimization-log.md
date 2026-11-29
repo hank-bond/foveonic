@@ -45,7 +45,7 @@ Look for a fixed border sized for the longest filter in any recipe. Keep the gri
 
 ### Count the cost of creating large GPU buffers
 
-Creating a large buffer costs time beyond the work it holds, mostly for fresh memory pages. Reusing storage buffers across renders, clearing each one so output stays identical, cut fresh quarter renders by about 37% on an M1 Pro (Merrill 104 → 67 ms with about 1 GiB spare). Reuse only within one render gained little, because few sizes repeat inside a render. Small per-dispatch uniform buffers showed no gain from reuse. In the app, spare storage kept between renders stayed resident at about its full size and only 8-up same-camera editing gained clearly (at 1 GiB), so it is deferred until the memory budget has room for it. [Measurements](../plans/width-and-host-performance.md#round-two-perfround-two-2026-11-29)
+Creating a large buffer costs time beyond the work it holds, mostly for fresh memory pages. Reusing storage buffers across renders, clearing each one so output stays identical, cut fresh quarter renders by about 36% on an M1 Pro (Merrill 104 → 67 ms with about 1 GiB spare). Reuse only within one render gained little, because few sizes repeat inside a render. Small per-dispatch uniform buffers showed no gain from reuse. In the app, spare storage kept between renders stayed resident at about its full size and only 8-up same-camera editing gained clearly (at 1 GiB), so it is deferred until the memory budget has room for it. [Measurements](../plans/width-and-host-performance.md#round-two-2026-11-29)
 
 ### Batch independent repairs
 

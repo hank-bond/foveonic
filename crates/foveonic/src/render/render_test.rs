@@ -393,8 +393,8 @@ fn display_textures_hold_the_same_view_in_half_floats() {
         .unwrap();
     for y in 0..height as usize {
         for x in 0..width as usize * 4 {
-            let expected =
-                bytemuck::cast_slice::<u8, f32>(&full[y * 256..y * 256 + width as usize * 16])[x];
+            let at = y * 256 + x * 4;
+            let expected = f32::from_le_bytes(full[at..at + 4].try_into().unwrap());
             let bits = u16::from_le_bytes([half[y * 256 + x * 2], half[y * 256 + x * 2 + 1]]);
             let actual = half_to_f32(bits);
             // Metal truncates when storing half floats, so allow a whole step.

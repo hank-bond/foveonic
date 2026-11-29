@@ -147,6 +147,12 @@ pub struct Engine {
     calibration_resources: Option<Arc<recipes::quattro::resources::ResourceDirectory>>,
 }
 
+#[derive(Clone, Copy)]
+enum ViewPrecision {
+    Full,
+    Half,
+}
+
 #[cfg(test)]
 impl Engine {
     pub(crate) fn test_gpu(&self) -> &Gpu {
@@ -727,7 +733,7 @@ impl Engine {
         extent: Option<[u32; 2]>,
         profile: &mut Profile,
     ) -> Result<ImageTexture> {
-        self.texture_for_view(image, extent, Layout::Rgba32FloatTexture, profile)
+        self.make_view_texture(image, extent, ViewPrecision::Full, profile)
     }
 
     /// The same view in half floats, with half the memory, for a photograph
@@ -740,25 +746,27 @@ impl Engine {
         extent: Option<[u32; 2]>,
         profile: &mut Profile,
     ) -> Result<ImageTexture> {
-        self.texture_for_view(image, extent, Layout::Rgba16FloatTexture, profile)
+        self.make_view_texture(image, extent, ViewPrecision::Half, profile)
     }
 
-    fn texture_for_view(
+    fn make_view_texture(
         &self,
         image: &RenderedImage,
         extent: Option<[u32; 2]>,
-        layout: Layout,
+        precision: ViewPrecision,
         profile: &mut Profile,
     ) -> Result<ImageTexture> {
-        let (format, kernel) = match layout {
-            Layout::Rgba16FloatTexture => (
+        let (layout, format, kernel) = match precision {
+            ViewPrecision::Full => (
+                Layout::Rgba32FloatTexture,
+                wgpu::TextureFormat::Rgba32Float,
+                crate::gpu::Kernel::View,
+            ),
+            ViewPrecision::Half => (
+                Layout::Rgba16FloatTexture,
                 wgpu::TextureFormat::Rgba16Float,
                 crate::gpu::Kernel::ViewHalf,
             ),
-            Layout::Rgba32FloatTexture => {
-                (wgpu::TextureFormat::Rgba32Float, crate::gpu::Kernel::View)
-            }
-            _ => return Err("a view texture needs a texture layout".into()),
         };
         profile.mode.check_gpu_features(self.device().features())?;
         self.check_owner(image)?;
