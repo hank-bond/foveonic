@@ -12,6 +12,7 @@ The Linux build runs on Wayland and X11 with Vulkan. CI builds a `.tar.gz` on Ub
 - Storage keeps `APP_ID` (`foveonic`). eframe would otherwise name its window-state folder after the window ID, so the app passes eframe its file in the preferences storage folder.
 - Packages share one install layout: `bin/foveonic-gui` and `share/{applications,metainfo,icons/hicolor/512x512/apps,licenses/app.foveonic.Foveonic}`. [`install-desktop-files.sh`](../crates/foveonic-gui/assets/linux/install-desktop-files.sh) installs everything but the binary for every package and resizes the 1024-pixel `icon.png` at build time instead of checking in a copy. The tarball is for testers: it runs from wherever it is extracted. Menu integration comes from the AppImage, Flatpak and Nix packages, which control their launch paths. A desktop entry in `~/.local` would depend on `~/.local/bin` being on the session's `PATH`, which many sessions lack.
 - Order: shared groundwork, then the Nix flake, AppImage, and Flathub.
+- Releases get the same [packaged GUI verification](../docs/releases.md#publish-manually) on Linux as on macOS and Windows, run on the NixOS test machine through `appimage-run`.
 
 ## Slices
 
@@ -26,7 +27,7 @@ The Linux build runs on Wayland and X11 with Vulkan. CI builds a `.tar.gz` on Ub
    - [ ] Push CI builds to the `foveonic` Cachix cache once the owner adds `CACHIX_AUTH_TOKEN`, and advertise the cache in the flake's `nixConfig` so `nix run` downloads instead of compiling.
 3. AppImage
    - [x] [`linux-test.yml`](../.github/workflows/linux-test.yml) builds it from the archive's staged layout with `appimagetool` 1.9.1 and the `type2-runtime` 20251108 static runtime, both pinned by checksum, and checks `--help`. Releases attach it beside the archive.
-   - [x] Run the CI-built AppImage on the NixOS test machine through `appimage-run`: the native workspace smoke check passed.
+   - [x] Run the CI-built AppImage on the NixOS test machine through `appimage-run`: the native workspace smoke check and the packaged GUI verifier with `--launcher appimage-run` passed.
 4. Flatpak and Flathub
    - [x] [`app.foveonic.Foveonic.yml`](../crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml) builds this checkout offline on the Freedesktop 26.08 runtime with the Rust and LLVM 22 extensions. `--filesystem=host` lets Foveonic browse folders, save edits beside photographs and import from memory cards, which the file-chooser portal cannot provide; darktable uses the same permission.
    - [x] [`flatpak.yml`](../.github/workflows/flatpak.yml) generates the crate sources from `Cargo.lock` with a pinned `flatpak-cargo-generator`, builds a test bundle and runs Flathub's linter on the manifest and the build.
