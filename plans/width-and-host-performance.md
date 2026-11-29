@@ -109,7 +109,9 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
   | Merrill native | 487 ms, 1987 MiB | 459 ms, 1987 MiB | 451 ms, 2042 MiB |
   | sd14 quarter | 66 ms | 67 ms | 66 ms |
 
-  Without clearing, output differed: some node relies on wgpu's zero-filled buffers. The cost is buffer creation, not zero-fill. Reuse within a render is free in memory; Merrill's larger gain needs spare kept between renders, which is an owner decision on memory. Design under review.
+  Without clearing, output differed: some node relies on wgpu's zero-filled buffers. The cost is buffer creation, not zero-fill.
+
+  Emptying the pool at the end of each job (1 GiB cap within the job, measured on the development Mac) gained little and raised peak memory: Quattro quarter −8% (+509 MiB), Merrill native −5%, Merrill quarter unchanged (+284 MiB). The gain comes from reusing buffers across renders, so it needs spare storage kept between renders. **Owner decision:** how much spare GPU storage to keep between renders (about 300 MiB buys Merrill quarter −38%; 256 MiB with oldest-first eviction buys Quattro −21% at no peak cost). The reviewed design, if accepted: one recycler owned by `Gpu` and shared by its executors, buffers returned when their last guard drops (after their commands are submitted), cleared by the first encoder that uses them, spare counted in the engine's memory accounting and released before anything else under memory pressure, and eviction by sizes the last job did not request rather than oldest-first. `Scratch` would be removed. The experiment is on branch `ab/pool`.
 
 ## Queue
 
