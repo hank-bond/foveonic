@@ -90,7 +90,7 @@ On the RTX 3090 (DX12), the first comparison showed Merrill quarter renders 63% 
 | Quattro Exposure edit | 64.1 ms | 20.6 ms |
 | Merrill noise edit | 18.2 ms | 9.7 ms |
 
-The fix alone took the release's Merrill quarter render from 152 to 83 ms and its Merrill noise edit from 64 to 18 ms. Branch Merrill renders still show occasional slow rounds (up to 173 ms against a 133 ms release maximum), not yet explained.
+The fix alone took the release's Merrill quarter render from 152 to 83 ms and its Merrill noise edit from 64 to 18 ms. Occasional slow rounds (up to 173 ms) are warm-up: printing 20 warm renders per process shows both builds start at 60–130 ms and settle within about 5 renders, the branch at 56 ms and the release at 58 ms. The A/B harness discards only 4 warm renders, which is not always enough on the RTX 3090.
 
 ## In progress
 
