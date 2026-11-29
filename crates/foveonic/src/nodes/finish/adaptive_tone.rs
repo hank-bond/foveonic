@@ -195,7 +195,11 @@ const FIT_BYTES: u64 = 3 * RESPONSE_BYTES;
 const ANALYSIS_LATTICE: u32 = 256;
 /// Sample counts and summed structure for each of 4096 joint bins.
 const HISTOGRAM_BYTES: u64 = 4096 * 2 * 4;
-const CANDIDATE_BYTES: u64 = 96 * 16;
+/// Coarse-lattice and refinement trials. Match `CANDIDATES` and `trial_count()`
+/// in adaptive_tone.wgsl; one workgroup scores each trial.
+const CANDIDATES: u32 = 96;
+const REFINE_TRIALS: u32 = 29;
+const CANDIDATE_BYTES: u64 = CANDIDATES as u64 * 16;
 const REGION_BYTES: u64 = 1235 * 64;
 /// Each analysis sample keeps light, base, peak offset and structure.
 const SAMPLE_BYTES: u64 = ANALYSIS_LATTICE as u64 * ANALYSIS_LATTICE as u64 * 16;
@@ -436,7 +440,7 @@ fn search(
                 Kernel::AdaptiveToneGlobalFit
             },
             &mut bindings,
-            [if step > 0. { 8 } else { 24 }, 1],
+            [if step > 0. { REFINE_TRIALS } else { CANDIDATES }, 1],
             trace,
         );
         gpu.dispatch(

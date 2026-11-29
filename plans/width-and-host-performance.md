@@ -34,18 +34,22 @@ M1 Pro, five warm runs per build. All outputs byte-identical on Metal.
 | 16-bit sensor upload widened on the GPU | Quarter Merrill render 137 → 123 ms. Quattro and Classic decode to floats and are unchanged |
 | Quattro tone curve eight positions at a time | Quattro Exposure edit 39.4 → 32.7 ms, noise edit 86 → 78 ms |
 
+| Adaptive Tone scoring: 256 lanes per candidate, fixed-stride lane sums and a fixed-order tree (Quality-safe) | Exposure edits Merrill 23.1 → 14.1 ms, Quattro 34.5 → 21.1 ms, sd14 19.8 → 9.8 ms; Quattro noise edit 78 → 66.5 ms; fresh renders 3–13% faster. Largest difference 3.4e-4 of peak in under 0.005% of samples |
+
+A first version with 64 lanes and an ordered lane-0 sum was exact on Metal but slower and not identical on DX12 in an uncontrolled run.
+
 Rejected: loading the Merrill bilateral weight table into workgroup memory was 4–6% slower on the M1 Pro. Cached device reads beat the per-group table load and its occupancy cost.
 
 ## In progress
 
-- [ ] **Adaptive Tone scoring.** One thread per candidate scored 4,096 bins and 1,235 regions serially. A first version uses 64 lanes per candidate and an ordered lane-0 sum: Merrill and Classic Exposure edits −29%, Quattro −15% on the M1 Pro. On DX12 it was not byte-identical and the Quattro noise edit rose from 143 to 191 ms in an uncontrolled run. Next: a fixed-order tree sum (Quality-safe) and 128–256 lanes, then retest on Windows with a trustworthy harness.
+- [ ] **Adaptive Tone scoring: Windows check.** Done on the Mac (below). Confirm speed and rounding-level output on DX12 once the Windows harness builds exact revisions.
 
 ## Queue
 
 Ordered by expected value. Classes are the tolerance tiers above.
 
-1. [ ] **Quattro per-photo preparation (host, per edit, exact).** Every edit reruns HLP calibration, despeckle and cluster preparation, phase gains, highlight and optical preparation, whose inputs depend only on the photo. New payloads also defeat the recipe-key pointer check, so unchanged keys are byte-compared twice per edit; the HLP gain table alone is about 6.9 MB. Memoize per photo through the engine's existing per-source preparation cache, keep payloads in shared allocations, and stop node `key()` functions copying whole tables. About 50 nodes slice their tables into new keys today. Expected: most of the ~9 ms left per Quattro edit.
-2. [ ] **Quattro tone curve (host, per edit).** Route the constant exposure-0 Adaptive basis through the per-source tone cache (exact). The de Casteljau cost grows with the square of the control-point count, which doubles per stop of negative exposure: estimated ~12 ms per edit at −1 EV and ~90 ms at −2 EV. Evaluate every 4th–8th position and interpolate (Quality-safe if below 16-bit rounding).
+1. **Per-photo preparation:** deferred to the [coherence cleanup](./coherence-cleanup.md) as an architecture item (owner, 2026-11-28).
+2. [ ] **Quattro tone curve (host, per edit).** The de Casteljau cost grows with the square of the control-point count, which doubles per stop of negative exposure: estimated ~12 ms per edit at −1 EV and ~90 ms at −2 EV. Evaluate every 4th–8th position and interpolate (Quality-safe if below 16-bit rounding). Caching the exposure-0 Adaptive basis belongs to the deferred per-photo preparation.
 3. [ ] **Stage-1 constant tables (host, per edit, exact).** About 30,000 `powf` calls with no inputs per edit. Make them static.
 4. [ ] **Classic fixed-point calibration (GPU, exact).** One thread per row walking 2,640 pixels; nothing is a true recurrence. One thread per pixel. Measured 25 ms at both native and quarter scale.
 5. [ ] **Classic flare statistics (GPU, Quality-safe).** One lane sums about 290,000 samples per channel. Integer or fixed-order tree sum. Measured 12.3 ms at both scales.

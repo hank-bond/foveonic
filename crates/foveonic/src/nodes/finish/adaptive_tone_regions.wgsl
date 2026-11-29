@@ -63,11 +63,12 @@ fn displayed_peak(light:f32,base:f32,offset:f32,amounts:vec4<f32>)->f32 {
     let gain=log2(max(hdr_gain(light-context.values.y,base-context.values.y,amounts),1e-8));
     return tone(light+offset+gain);
 }
-fn regional_score(amounts:vec4<f32>,strength:f32)->f32 {
+// Every lane of the workgroup must call it and receives the score.
+fn regional_score(amounts:vec4<f32>,strength:f32,lane:u32)->f32 {
     var bright_sum=0.0; var bright_max=0.0; var bright_count=0.0;
     var dark_sum=0.0; var dark_count=0.0; var guard=0.0;
     let anchor=reference_amounts();
-    for(var i=0u;i<REGION_COUNT;i++) {
+    for(var i=lane;i<REGION_COUNT;i+=SCORE_LANES) {
         let r=regions[i];
         // Fade small supports in smoothly as exposure moves samples between ranges.
         let bright_weight=smoothstep(2.0,6.0,r.support.x);
@@ -98,12 +99,18 @@ fn regional_score(amounts:vec4<f32>,strength:f32)->f32 {
             guard=max(guard,dark_weight*200.0*(pow(max(0.0,natural-after-0.002),2.0)+pow(max(0.0,natural_contrast-contrast-0.002),2.0)));
         }
     }
-    return guard+0.02*bright_sum/max(bright_count,1.0)+0.02*bright_max+0.015*dark_sum/max(dark_count,1.0);
+    score_sums[lane]=vec4<f32>(bright_sum,bright_count,dark_sum,dark_count);
+    score_peaks[lane]=vec4<f32>(bright_max,guard,0.0,0.0);
+    reduce_score_lanes(lane);
+    let sums=score_sums[0];
+    let peaks=score_peaks[0];
+    workgroupBarrier();
+    return peaks.y+0.02*sums.x/max(sums.y,1.0)+0.02*peaks.x+0.015*sums.z/max(sums.w,1.0);
 }
-@compute @workgroup_size(4)
-fn fit_regions(@builtin(global_invocation_id) id:vec3<u32>) {
-    if id.x>=CANDIDATES { return; }
-    let amounts=adjustment(id.x);
-    let score=global_score(amounts,context.values.z)+regional_score(amounts,context.values.z);
-    candidates[id.x]=vec4<f32>(score,amounts.yzw);
+@compute @workgroup_size(SCORE_LANES)
+fn fit_regions(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    if group.x>=CANDIDATES { return; }
+    let amounts=adjustment(group.x);
+    let score=global_score(amounts,context.values.z,lane)+regional_score(amounts,context.values.z,lane);
+    if lane==0u { candidates[group.x]=vec4<f32>(score,amounts.yzw); }
 }
