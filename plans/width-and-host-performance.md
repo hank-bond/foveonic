@@ -100,7 +100,7 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
 
 - [x] **Windows timed waits.** Fixed on `main`: GPU completion polls sleep instead of waiting on a channel. On `perf/round-two`: a paused pool worker's idle loop sleeps too; Windows pickup of a new pool job fell from 16 ms to about 1 ms (test `paused_pool_workers_pick_up_new_jobs_within_milliseconds`). Spinning between completion polls instead of sleeping gained 0.2–3 ms per render on the RTX 3090 and was rejected.
 - [x] **Half-float display textures.** A photograph shown on its own uses `Rgba16Float`, halving resident display memory (about 235 → 118 MB for a full Merrill view). Inspection layouts and comparison pairs keep `Rgba32Float`. Needs the native GUI acceptance screenshots: 8-bit output may move by one code at rounding boundaries.
-- [ ] **GPU buffer recycling.** About 300 node call sites allocate temporaries through `Gpu::storage`; only image outputs go through `Scratch`, which saw no reuse. A throwaway exact-size pool, clearing each reused buffer, kept output identical (macOS, M1 Pro):
+- [ ] **GPU buffer recycling. Deferred as a future option (owner, 2026-11-29).** About 300 node call sites allocate temporaries through `Gpu::storage`; only image outputs go through `Scratch`, which saw no reuse. A throwaway exact-size pool, clearing each reused buffer, kept output identical (macOS, M1 Pro):
 
   | Case | Now | 256 MiB spare | 1 GiB spare |
   |---|---|---|---|
@@ -111,7 +111,18 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
 
   Without clearing, output differed: some node relies on wgpu's zero-filled buffers. The cost is buffer creation, not zero-fill.
 
-  Emptying the pool at the end of each job (1 GiB cap within the job, measured on the development Mac) gained little and raised peak memory: Quattro quarter −8% (+509 MiB), Merrill native −5%, Merrill quarter unchanged (+284 MiB). The gain comes from reusing buffers across renders, so it needs spare storage kept between renders. **Owner decision:** how much spare GPU storage to keep between renders (about 300 MiB buys Merrill quarter −38%; 256 MiB with oldest-first eviction buys Quattro −21% at no peak cost). The reviewed design, if accepted: one recycler owned by `Gpu` and shared by its executors, buffers returned when their last guard drops (after their commands are submitted), cleared by the first encoder that uses them, spare counted in the engine's memory accounting and released before anything else under memory pressure, and eviction by sizes the last job did not request rather than oldest-first. `Scratch` would be removed. The experiment is on branch `ab/pool`.
+  Emptying the pool at the end of each job (1 GiB cap within the job, measured on the development Mac) gained little and raised peak memory: Quattro quarter −8% (+509 MiB), Merrill native −5%, Merrill quarter unchanged (+284 MiB). The gain comes from reusing buffers across renders, so it needs spare storage kept between renders. In the real app (scenario runner, M1 Pro, one round per setting; experiment branch `ab/pool-env`, spare size from `FOVEONIC_SPARE_MIB`), idle footprint rose by about the full spare size, because the app keeps spare resident beside its caches:
+
+  | Scenario | Spare 0 | 256 MiB | 512 MiB | 1 GiB |
+  |---|---|---|---|---|
+  | 1 photo, warm edit | 35 ms, 1265 MiB idle | 31 ms, 1486 | 31 ms, 1689 | 35 ms, 2157 |
+  | 2-up Merrill, warm edit | 32 ms, 1304 MiB | 33 ms, 1452 | 30 ms, 1683 | 31 ms, 2297 |
+  | 8-up Merrill, warm edit | 102 ms, 2254 MiB | 101 ms, 2283 | 106 ms, 2630 | 55 ms, 3147 |
+  | 8-up Merrill, slider drag | 234 ms | 237 ms | 185 ms | 236 ms |
+  | Native zoom, 2 photos | 1290 ms, 1842 MiB | 1219 ms, 2005 | 1187 ms, 2181 | 1209 ms, 2755 |
+  | 8-up mixed cameras, warm edit | 115 ms | 117 ms | 119 ms | 127 ms |
+
+  Only 8-up same-camera editing gained clearly, and only at 1 GiB. Mixed cameras gained nothing, because sizes rarely repeat. The owner deferred it: the memory cache budget is usually used up quickly unless set very high, so there is rarely room for spare. If revisited, let spare use only the free part of the existing memory budget and release it first, rather than adding a setting; measure DX12 on a discrete GPU first. The reviewed design: one recycler owned by `Gpu` and shared by its executors, buffers returned when their last guard drops (after their commands are submitted), cleared by the first encoder that uses them, spare counted in the engine's memory accounting and released before anything else under memory pressure, and eviction by sizes the last job did not request rather than oldest-first. `Scratch` would be removed. The experiment is on branch `ab/pool`.
 
 ## Queue
 
