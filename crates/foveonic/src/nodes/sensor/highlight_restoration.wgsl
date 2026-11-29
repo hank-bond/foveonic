@@ -1,4 +1,3 @@
-const UNSET_ANCHOR_COORDINATE=3000u;
 const BRIGHTNESS_OFFSET=5.;
 @group(0) @binding(4) var<storage,read_write> output:array<f32>;
 
@@ -31,28 +30,33 @@ fn highlight_classify(@builtin(global_invocation_id) id:vec3<u32>){
  }
  work[cells*DIRECTIONAL_MARKER+n]=min(1.,fma(work[cells*LOW_CAMERA_MARKER+n],ring,directional));
 }
-fn interpolate_line(line:u32,vertical:bool){
- let length=select(p.shape.x,p.shape.y,vertical);let cells=p.shape.z;let destination=select(HORIZONTAL_RGB,VERTICAL_RGB,vertical);var prior=UNSET_ANCHOR_COORDINATE;
- for(var coordinate=0u;coordinate<length;coordinate++){
-  let index=select(line*p.shape.x+coordinate,coordinate*p.shape.x+line,vertical);store_rgb(destination,index,load_rgb(0u,index));
- }
- for(var coordinate=0u;coordinate<length;coordinate++){
-  let index=select(line*p.shape.x+coordinate,coordinate*p.shape.x+line,vertical);if work[cells*DIRECTIONAL_MARKER+index]!=0.{continue;}
-  if prior!=UNSET_ANCHOR_COORDINATE&&coordinate>prior+1u{
-   let start_index=select(line*p.shape.x+prior,prior*p.shape.x+line,vertical);let start=load_rgb(0u,start_index);let end=load_rgb(0u,index);let delta=end-start;
-   for(var k=prior+1u;k<coordinate;k++){let other=select(line*p.shape.x+k,k*p.shape.x+line,vertical);let factor=f32(k-prior);let denominator=f32(coordinate-prior);let value=start+(delta*factor)/denominator;store_rgb(destination,other,value);}
+fn line_index(line:u32,coordinate:u32,vertical:bool)->u32{return select(line*p.shape.x+coordinate,coordinate*p.shape.x+line,vertical);}
+fn is_directional(index:u32)->bool{return work[p.shape.z*DIRECTIONAL_MARKER+index]!=0.;}
+// Fill a directional pixel linearly between the nearest anchors on its line,
+// then match the source brightness. Every pixel runs independently. Most runs
+// cross a clipped rim and are short; a run along a straight edge costs each of
+// its pixels at most one line length, no more than a per-line sweep.
+fn interpolate_pixel(line:u32,coordinate:u32,vertical:bool){
+ let length=select(p.shape.x,p.shape.y,vertical);let index=line_index(line,coordinate,vertical);
+ let source=load_rgb(0u,index);var interpolated=source;
+ if is_directional(index){
+  var prior=coordinate;while prior>0u&&is_directional(line_index(line,prior-1u,vertical)){prior--;}
+  var next=coordinate+1u;while next<length&&is_directional(line_index(line,next,vertical)){next++;}
+  if prior>0u&&next<length{
+   prior--;let start=load_rgb(0u,line_index(line,prior,vertical));let end=load_rgb(0u,line_index(line,next,vertical));let delta=end-start;
+   let factor=f32(coordinate-prior);let denominator=f32(next-prior);interpolated=start+(delta*factor)/denominator;
   }
-  prior=coordinate;
  }
- for(var coordinate=0u;coordinate<length;coordinate++){
-  let index=select(line*p.shape.x+coordinate,coordinate*p.shape.x+line,vertical);let source=load_rgb(0u,index);let interpolated=load_rgb(destination,index);let sm=fma(1.,fma(1.,source.x,source.y),source.z);let im=fma(1.,fma(1.,interpolated.x,interpolated.y),interpolated.z);if sm==0.||im==0.{continue;}
-  let a=sm/3.+BRIGHTNESS_OFFSET;let b=im/3.+BRIGHTNESS_OFFSET;if a==0.||b==0.{continue;}var ratio=a/b;if vertical{ratio=(a+BRIGHTNESS_OFFSET)/(b+BRIGHTNESS_OFFSET);}store_rgb(destination,index,interpolated*ratio);
- }
+ let sm=fma(1.,fma(1.,source.x,source.y),source.z);let im=fma(1.,fma(1.,interpolated.x,interpolated.y),interpolated.z);
+ let a=sm/3.+BRIGHTNESS_OFFSET;let b=im/3.+BRIGHTNESS_OFFSET;var ratio=1.;
+ if sm!=0.&&im!=0.&&a!=0.&&b!=0.{ratio=a/b;if vertical{ratio=(a+BRIGHTNESS_OFFSET)/(b+BRIGHTNESS_OFFSET);}}
+ store_rgb(select(HORIZONTAL_RGB,VERTICAL_RGB,vertical),index,interpolated*ratio);
 }
-@compute @workgroup_size(64)
-fn highlight_horizontal(@builtin(global_invocation_id) id:vec3<u32>){if id.x<p.shape.y{interpolate_line(id.x,false);}}
-@compute @workgroup_size(64)
-fn highlight_vertical(@builtin(global_invocation_id) id:vec3<u32>){if id.x<p.shape.x{interpolate_line(id.x,true);}}
+@compute @workgroup_size(8,8)
+fn highlight_interpolate(@builtin(global_invocation_id) id:vec3<u32>){
+ if id.x>=p.shape.x||id.y>=p.shape.y{return;}
+ interpolate_pixel(id.y,id.x,false);interpolate_pixel(id.x,id.y,true);
+}
 @compute @workgroup_size(8,8)
 fn highlight_finish(@builtin(global_invocation_id) id:vec3<u32>){
  if id.x>=p.shape.x||id.y>=p.shape.y{return;}let n=id.y*p.shape.x+id.x;var value=load_rgb(0u,n);

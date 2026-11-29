@@ -122,8 +122,7 @@ pub enum Kernel {
     DynamicRangeApply,
     HighlightPrepare,
     HighlightClassify,
-    HighlightHorizontal,
-    HighlightVertical,
+    HighlightInterpolate,
     HighlightFinish,
     BlueMismatch,
     SectorColor,
@@ -468,8 +467,7 @@ impl Kernel {
             Self::DynamicRangeApply => "reconstruct highlight channel colors",
             Self::HighlightPrepare => "highlight prepare",
             Self::HighlightClassify => "highlight classify",
-            Self::HighlightHorizontal => "highlight horizontal",
-            Self::HighlightVertical => "highlight vertical",
+            Self::HighlightInterpolate => "highlight directional interpolation",
             Self::HighlightFinish => "highlight finish",
 
             Self::WbBlack => "weighted white balance black",
@@ -1317,11 +1315,7 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             include_str!("../nodes/sensor/highlight_restoration.wgsl"),
-            "highlight_horizontal",
-        ),
-        (
-            include_str!("../nodes/sensor/highlight_restoration.wgsl"),
-            "highlight_vertical",
+            "highlight_interpolate",
         ),
         (
             include_str!("../nodes/sensor/highlight_restoration.wgsl"),
