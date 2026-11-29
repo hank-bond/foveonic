@@ -16,11 +16,14 @@ The Linux build runs on Wayland and X11 with Vulkan. CI builds a `.tar.gz` on Ub
 ## Slices
 
 1. Groundwork
-   - [ ] Set the window ID to `app.foveonic.Foveonic` and give eframe its storage file explicitly.
-   - [ ] Add the desktop entry and AppStream metadata, validated in CI.
-   - [ ] Package the tarball in the shared layout.
-   - [ ] Attach the Linux archive to draft releases alongside the macOS and Windows archives.
-2. Nix flake: package and development shell from the repository, wrapped with run-time graphics libraries; CI pushes builds to a Cachix cache (owner provides the token). Replaces the hand-made host environment on the NixOS test machine.
+   - [x] Set the window ID to `app.foveonic.Foveonic` and give eframe its storage file explicitly.
+   - [x] Add the desktop entry and AppStream metadata, validated in CI.
+   - [x] Package the tarball in the shared layout.
+   - [x] Attach the Linux archive to draft releases alongside the macOS and Windows archives.
+2. Nix flake
+   - [x] [`flake.nix`](../flake.nix) builds the package from `Cargo.lock`, installs the shared layout and wraps the binary with the run-time graphics libraries. Its development shell replaces the hand-made environment on the NixOS test machine.
+   - [x] [`nix.yml`](../.github/workflows/nix.yml) builds the package on each push to `main`.
+   - [ ] Push CI builds to the `foveonic` Cachix cache once the owner adds `CACHIX_AUTH_TOKEN`, and advertise the cache in the flake's `nixConfig` so `nix run` downloads instead of compiling.
 3. AppImage built in CI from the shared layout and attached to releases.
 4. Flatpak manifest, CI-built test bundle, and Flathub submission with domain verification. Flathub's linter also wants `<screenshots>`, `<branding>` colors, `<supports>`/`<requires>` for controls and display length, and release descriptions, which offline validation does not check. `icon.png` keeps Apple's 100-pixel margins, so it may look small beside other icons; Flathub reviewers sometimes ask for less padding.
 
@@ -30,3 +33,5 @@ The Linux build runs on Wayland and X11 with Vulkan. CI builds a `.tar.gz` on Ub
 - The render thread must finish releasing GPU objects before the process exits, or NVIDIA's exit handlers crash it. `rendering::Worker` joins the thread on drop.
 - GitHub's Ubuntu runner has no GPU; Mesa's lavapipe serves the numerical tests, as WARP does on Windows.
 - NixOS cannot run the generic binary directly; patching its interpreter and library path, or a Nix package, is required.
+- Ubuntu 22.04's AppStream 0.15 rejects the `<developer>` tag and `vcs-browser` link Flathub expects, so CI validates the desktop files on Ubuntu 24.04.
+- The flake package passed the native workspace smoke check on the NixOS test machine. Nix on other distributions does not see the host's GPU driver without a wrapper such as nixGL, so the flake targets NixOS.

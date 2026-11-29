@@ -30,6 +30,8 @@ The app is signed and notarized by Apple. Releases before 0.9.0 are not notarize
 
 On Linux, download the `linux-x64.tar.gz` archive. It needs a 64-bit desktop with Vulkan graphics drivers and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer). Extract it anywhere and run `Foveonic-linux-x64/bin/foveonic-gui`.
 
+On NixOS with flakes enabled, run `nix run github:hank-bond/foveonic` (the first run compiles Foveonic, which takes several minutes), or add the flake's package to your system to get a menu entry.
+
 Want to try it out? Download a photograph from the [example collection](https://github.com/hank-bond/foveonic/releases/tag/example-photographs), then open the file or its folder in Foveonic.
 
 See the [changelog](CHANGELOG.md) for what's new.
