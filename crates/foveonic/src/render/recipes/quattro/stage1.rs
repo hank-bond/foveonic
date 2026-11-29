@@ -4,6 +4,7 @@ use crate::{
     render::ProcessingQuality,
     source::{MatrixEncoding, Metadata, Result},
 };
+use std::sync::LazyLock;
 
 const MAXIMUM_NOISE_STEP: u8 = 4;
 const ADAPTIVE_FILTER_ISO: u32 = 400;
@@ -290,7 +291,7 @@ fn numerical_scaled(
     let prepared = two_scale_noise::Prepared::new(
         iteration(0)?,
         iteration(1)?,
-        brightness(),
+        BRIGHTNESS.clone(),
         controls.highlight_preservation,
     )?;
     if !adaptive {
@@ -320,7 +321,13 @@ fn numerical_scaled(
     )
 }
 
-pub(super) fn conditioning(cutoff: f32, special: bool) -> (Vec<f32>, Vec<f32>) {
+// These tables depend on nothing a photo or edit changes. Building them for
+// every Quattro edit would cost tens of thousands of `powf` calls.
+static ORDINARY_INTENSITY: LazyLock<Vec<f32>> = LazyLock::new(|| intensity(false));
+static LONG_EXPOSURE_INTENSITY: LazyLock<Vec<f32>> = LazyLock::new(|| intensity(true));
+static BRIGHTNESS: LazyLock<Vec<f32>> = LazyLock::new(brightness);
+
+fn intensity(special: bool) -> Vec<f32> {
     let (multiplier, slope) = if special {
         (5., 0.00034760847_f32)
     } else {
@@ -333,6 +340,15 @@ pub(super) fn conditioning(cutoff: f32, special: bool) -> (Vec<f32>, Vec<f32>) {
         })
         .collect();
     intensity.push(multiplier + 1.);
+    intensity
+}
+
+pub(super) fn conditioning(cutoff: f32, special: bool) -> (Vec<f32>, Vec<f32>) {
+    let intensity = if special {
+        LONG_EXPOSURE_INTENSITY.clone()
+    } else {
+        ORDINARY_INTENSITY.clone()
+    };
     let range = (0..2048)
         .map(|index| {
             let value = (index as f32 * -0.0039081583_f32).exp();

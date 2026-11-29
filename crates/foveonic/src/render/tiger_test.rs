@@ -234,7 +234,8 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
         let completed = session_image(&engine, &mut session, &settings, &mut profile);
         let activity = engine.gpu_activity().since(before);
         assert!(
-            activity.upload_bytes < session.source().samples().len() as u64 * 4,
+            activity.upload_bytes
+                < crate::gpu::sensor_upload_bytes(&session.source().pixels).unwrap(),
             "continuation uploaded original again"
         );
         for stage in [

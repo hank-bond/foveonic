@@ -504,7 +504,7 @@ fn read_pixels(section: &[u8]) -> Result<SensorRead> {
             width,
             height,
             decoded.storage,
-            decoded.pixels.into(),
+            SensorSamples::Unsigned(decoded.pixels),
             vec![Timing::elapsed("sensor compressed planes", start)],
         ));
     }

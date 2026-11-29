@@ -179,7 +179,8 @@ fn reconstruct_split(table: &Table, plane: Plane<'_>, fragments: usize) -> Optio
     let parts = (0..split.len())
         .map(|part| split.unpack(table, &lookup, plane.input, 0, part).unwrap())
         .collect();
-    parallel::reconstruct(parts, plane, 4095).unwrap()
+    let joined = parallel::join_rows(parts, plane).unwrap()?;
+    parallel::sum_rows(joined, plane.width, 4095).unwrap()
 }
 
 #[test]

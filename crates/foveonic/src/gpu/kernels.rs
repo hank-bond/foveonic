@@ -88,6 +88,7 @@ pub enum Kernel {
     PhaseExtraction,
     PhaseGain,
     BlueRefresh,
+    SensorWiden,
     HlpCalibration,
     UvConvert,
     UvClassify,
@@ -121,8 +122,7 @@ pub enum Kernel {
     DynamicRangeApply,
     HighlightPrepare,
     HighlightClassify,
-    HighlightHorizontal,
-    HighlightVertical,
+    HighlightInterpolate,
     HighlightFinish,
     BlueMismatch,
     SectorColor,
@@ -263,6 +263,7 @@ pub enum Kernel {
     OutputResize,
     FixedPointScale,
     FixedPointStatistics,
+    FixedPointSegments,
     FixedPointCorrection,
     FixedPointColor,
     RangePack,
@@ -432,6 +433,7 @@ impl Kernel {
             Self::PhaseExtraction => "extract sensor phases",
             Self::PhaseGain => "apply phase gain maps",
             Self::BlueRefresh => "refresh RGB blue from spatial phases",
+            Self::SensorWiden => "widen sensor codes",
             Self::HlpCalibration => "calibrate sparse highlight pixels",
             Self::UvConvert => "convert camera components",
             Self::UvClassify => "classify chroma neighborhoods",
@@ -465,8 +467,7 @@ impl Kernel {
             Self::DynamicRangeApply => "reconstruct highlight channel colors",
             Self::HighlightPrepare => "highlight prepare",
             Self::HighlightClassify => "highlight classify",
-            Self::HighlightHorizontal => "highlight horizontal",
-            Self::HighlightVertical => "highlight vertical",
+            Self::HighlightInterpolate => "highlight directional interpolation",
             Self::HighlightFinish => "highlight finish",
 
             Self::WbBlack => "weighted white balance black",
@@ -620,6 +621,7 @@ impl Kernel {
             Self::OutputResize => "photographic output resize",
             Self::FixedPointScale => "signed layer scaling",
             Self::FixedPointStatistics => "signed layer flare statistics",
+            Self::FixedPointSegments => "fixed-point gain segments",
             Self::FixedPointCorrection => "fixed-point layer correction",
             Self::FixedPointColor => "fixed-point nonlinear color",
             Self::RangePack => "floating RGB packing",
@@ -1185,6 +1187,10 @@ fn kernel_sources() -> Vec<KernelSource> {
             "blue_refresh",
         ),
         (
+            include_str!("../nodes/sensor/sensor_widen.wgsl"),
+            "sensor_widen",
+        ),
+        (
             include_str!("../nodes/sensor/hlp_calibration.wgsl"),
             "hlp_calibration",
         ),
@@ -1309,11 +1315,7 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             include_str!("../nodes/sensor/highlight_restoration.wgsl"),
-            "highlight_horizontal",
-        ),
-        (
-            include_str!("../nodes/sensor/highlight_restoration.wgsl"),
-            "highlight_vertical",
+            "highlight_interpolate",
         ),
         (
             include_str!("../nodes/sensor/highlight_restoration.wgsl"),
@@ -1542,6 +1544,10 @@ fn kernel_sources() -> Vec<KernelSource> {
         (
             include_str!("../nodes/sensor/fixed_point_correction.wgsl"),
             "statistics",
+        ),
+        (
+            include_str!("../nodes/sensor/fixed_point_correction.wgsl"),
+            "segments",
         ),
         (
             include_str!("../nodes/sensor/fixed_point_correction.wgsl"),

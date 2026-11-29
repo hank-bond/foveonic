@@ -1,8 +1,9 @@
-//! Splits sensor and calibration streams on verified Huffman boundaries.
+//! Splits sensor and calibration streams on verified Huffman boundaries, then joins planes and sums their rows apart.
 
 use super::{Bits, Difference, Plane, Table, PREFIX_TABLE_ENTRIES};
 use crate::{diagnostics, priority, source::Result};
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const SCOUT_BITS: usize = 4096;
 const CHECKPOINT_SAMPLES: usize = 4096;
@@ -118,7 +119,16 @@ fn join<T>(
     Ok(Some(output))
 }
 
-pub(super) fn reconstruct(
+/// A plane's joined differences and the starting pair of every row.
+pub(super) struct Joined {
+    samples: Vec<u16>,
+    seeds: Vec<[u16; 2]>,
+}
+
+/// Join a plane's fragments. Each row continues from the first decoded pair of
+/// the previous row with the same parity, and those pairs need one addition per
+/// row, so every row's seed is found here and the rows can be summed apart.
+pub(super) fn join_rows(
     parts: Vec<Option<Vec<Vec<u16>>>>,
     Plane {
         width,
@@ -126,43 +136,71 @@ pub(super) fn reconstruct(
         seed,
         ..
     }: Plane<'_>,
-    maximum: u16,
-) -> Result<Option<Vec<u16>>> {
-    let _scope = diagnostics::scope(diagnostics::Category::Cpu, "decode.plane.reconstruct");
+) -> Result<Option<Joined>> {
+    let _scope = diagnostics::scope(diagnostics::Category::Cpu, "decode.plane.join");
     let append = |output: &mut Vec<u16>, lanes: Vec<Vec<u16>>| {
         for lane in lanes {
             output.extend_from_slice(&lane);
         }
     };
-    let Some(mut output) = join(parts, width * height, append)? else {
+    let Some(samples) = join(parts, width * height, append)? else {
         return Ok(None);
     };
-
     let mut vertical = [[seed; 2]; 2];
-    for (y, row) in output.chunks_exact_mut(width).enumerate() {
-        priority::checkpoint_or_cancel()?;
-        let (pairs, tail) = row.as_chunks_mut::<2>();
-        let row_seed = &mut vertical[y & 1];
-        let mut horizontal = *row_seed;
-        for pair in pairs {
-            horizontal[0] = horizontal[0].wrapping_add(pair[0]);
-            horizontal[1] = horizontal[1].wrapping_add(pair[1]);
-            if horizontal[0] > maximum || horizontal[1] > maximum {
-                return Ok(None);
+    let seeds = samples
+        .chunks_exact(width)
+        .enumerate()
+        .map(|(y, row)| {
+            let row_seed = vertical[y & 1];
+            for (base, (&start, &difference)) in
+                vertical[y & 1].iter_mut().zip(row_seed.iter().zip(row))
+            {
+                *base = start.wrapping_add(difference);
             }
-            *pair = horizontal;
-        }
-        if let Some(value) = tail.first_mut() {
-            *value = horizontal[0].wrapping_add(*value);
-            if *value > maximum {
-                return Ok(None);
+            row_seed
+        })
+        .collect();
+    Ok(Some(Joined { samples, seeds }))
+}
+
+/// Sum every row of a joined plane in parallel. `None` means a sample left the
+/// code range and the caller replays the plane serially. Call from the file's
+/// thread, outside the processing pool.
+pub(super) fn sum_rows(
+    Joined { mut samples, seeds }: Joined,
+    width: usize,
+    maximum: u16,
+) -> Result<Option<Vec<u16>>> {
+    let _scope = diagnostics::scope(diagnostics::Category::Cpu, "decode.plane.reconstruct");
+    let out_of_range = AtomicBool::new(false);
+    crate::decode_pool::rows(&mut samples, width, |first_row, rows| {
+        for (row, &row_seed) in rows.chunks_exact_mut(width).zip(&seeds[first_row..]) {
+            priority::checkpoint_or_cancel()?;
+            if out_of_range.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let (pairs, tail) = row.as_chunks_mut::<2>();
+            let mut horizontal = row_seed;
+            for pair in pairs {
+                horizontal[0] = horizontal[0].wrapping_add(pair[0]);
+                horizontal[1] = horizontal[1].wrapping_add(pair[1]);
+                if horizontal[0] > maximum || horizontal[1] > maximum {
+                    out_of_range.store(true, Ordering::Relaxed);
+                    return Ok(());
+                }
+                *pair = horizontal;
+            }
+            if let Some(value) = tail.first_mut() {
+                *value = horizontal[0].wrapping_add(*value);
+                if *value > maximum {
+                    out_of_range.store(true, Ordering::Relaxed);
+                    return Ok(());
+                }
             }
         }
-        for (base, &sample) in row_seed.iter_mut().zip(row.iter()) {
-            *base = sample;
-        }
-    }
-    Ok(Some(output))
+        Ok(())
+    })?;
+    Ok((!out_of_range.into_inner()).then_some(samples))
 }
 
 pub(super) fn decode_bytes(

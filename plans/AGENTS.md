@@ -77,6 +77,7 @@ Keep plans self-contained. Referenced filesystem paths must be checked in; do no
 - **[viewport-overnight](./viewport-overnight.md)** Complete the approved viewport workflow slices in reviewed commits, then investigate wide execution with isolated measurements.
 - **[viewport-workflows](./viewport-workflows.md)** Review small ownership and quality-policy changes supporting Smart comparisons, persistent zoom and a Full-detail loupe.
 - **[whole-photo-companion](./whole-photo-companion.md)** Let a node declare that it needs the whole photo at a fraction of its input size, and have the engine supply it once per render, starting with Adaptive Tone on Merrill.
+- **[width-and-host-performance](./width-and-host-performance.md)** Speed up edits and renders by widening narrow GPU passes and removing repeated host preparation, one measured slice at a time.
 - **[windows-release](./windows-release.md)** Build and validate a Windows x64 test archive for the current release branch.
 - **[windows-work-area](./windows-work-area.md)** Finish and release the 0.9.x fix that keeps the restored window inside the Windows work area, clear of the taskbar.
 - **[x3f-plane-decode-performance](./x3f-plane-decode-performance.md)** Reduce full sensor decode latency for Merrill and Quattro using measured bit-reader, packing, and shared-pool decoder changes.

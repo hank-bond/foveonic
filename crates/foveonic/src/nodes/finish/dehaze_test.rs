@@ -1324,6 +1324,45 @@ fn quality_tail_average_matches_sorted_group_oracle_for_empty_and_extreme_bins()
 
 #[test]
 #[ignore = "requires a GPU"]
+fn quality_tail_sums_carry_past_32_bits_under_concurrent_lanes() {
+    let gpu = Gpu::test_executor();
+    // 81,920 bright pixels in one score bin: a single partition's channel sums
+    // pass 2^32, so concurrent lanes must count every wrap of the low word.
+    let extent = [512, 160];
+    let samples: Vec<[u32; 3]> = (0..extent[0] * extent[1])
+        .map(|i| [65280 + (i % 2) * 255; 3])
+        .collect();
+    let values: Vec<f32> = samples
+        .iter()
+        .flatten()
+        .map(|v| *v as f32 / 65535.)
+        .collect();
+    let input = gpu.upload("haze tail carry fixture", &values).unwrap();
+    let mut params = Estimate::new(
+        extent,
+        test_basis(ColorSpace::Srgb),
+        1.,
+        false,
+        [0, 0, extent[0], extent[1]],
+        ProcessingQuality::Quality,
+    );
+    params.selection[..3].copy_from_slice(&[0, 65535, 100_000]);
+    let expected = scalar_tail_color(&samples, params);
+    for partitions in [1, 16, 64] {
+        params.partitions[0] = partitions;
+        let actual = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+        let actual = floats(&gpu, &actual);
+        for (actual, expected) in actual[..4].iter().zip(expected) {
+            assert!(
+                (f64::from(*actual) - expected).abs() < 0.000002,
+                "partitions {partitions}: {actual} against {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
 fn quality_tail_boundary_intentionally_averages_fine_score_intensity_and_index_ranks() {
     let gpu = Gpu::test_executor();
     let extent = [33, 5];

@@ -52,7 +52,8 @@ pub(crate) fn shared() -> Result<Arc<Pool>> {
 }
 
 /// Run borrowed CPU preparation within the same capacity as sensor decoding.
-/// Nested plane/row work uses this pool too; file I/O stays on its caller.
+/// File I/O stays on its caller. Start plane and row phases from the caller,
+/// never from inside this work.
 pub(crate) fn cpu<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
     let diagnostic = crate::diagnostics::current_context();
     let _admission = crate::diagnostics::scope(crate::diagnostics::Category::Cpu, "cpu.install");
@@ -262,11 +263,20 @@ pub(crate) fn rows<T: Send>(
         return Ok(());
     }
     assert!(row_size != 0 && output.len().is_multiple_of(row_size));
-    if let Some(task) = priority::decoder_context() {
-        task.pool.rows(Some(&task.turn), output, row_size, &decode)
-    } else {
-        shared()?.rows(None, output, row_size, &decode)
-    }
+    let task = priority::decoder_context();
+    let pool = task
+        .as_ref()
+        .map(|task| task.pool.clone())
+        .map_or_else(shared, Ok)?;
+    // A processing-pool worker waiting here can take a paused lower-tier job
+    // and never resume.
+    debug_assert!(pool.0.current_thread_index().is_none());
+    pool.rows(
+        task.as_ref().map(|task| task.turn.as_ref()),
+        output,
+        row_size,
+        &decode,
+    )
 }
 
 #[cfg(test)]

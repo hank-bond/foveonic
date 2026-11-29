@@ -13,6 +13,8 @@ struct Params {
 @group(0) @binding(3) var<uniform> params: Params;
 @group(0) @binding(4) var<storage, read_write> output_pixels: array<f32>;
 @group(0) @binding(5) var<storage, read_write> measured_offsets: array<i32>;
+// Each column's gain segment and its position within that segment.
+@group(0) @binding(6) var<storage, read_write> column_segments: array<vec2<u32>>;
 
 // Paired Float32 controls defer integer truncation until after interpolation.
 // GPU arithmetic can differ from the reference double path at integer boundaries.
@@ -344,61 +346,67 @@ fn statistics(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id)
         }
     }
 }
-@compute @workgroup_size(64)
-fn correct(@builtin(global_invocation_id) id: vec3<u32>){
-    let y=id.x;if y>=params.source.y{return;}
+// Gain segment boundaries depend only on the column. One pass finds them with
+// the same paired-float sequence for every row, so pixels can run in parallel.
+@compute @workgroup_size(1)
+fn segments() {
     let width=params.source.x;
     let spacing=f32(width)/f32(params.source.z-1u);
-    var segment=0u;var boundary=ds(spacing);
-    var current=vec3<i32>(0);var increment=vec3<i32>(0);
-    // Accumulate gains in Q22. Dropping eight bits below yields a Q14 multiplier.
-    let factors=params.final_gain.xyz*4194304.;
-    let row=y*params.source.z*3u;
-    for(var c=0u;c<3u;c++){
-        let a=knots[row+c];let b=knots[row+3u+c];
-        current[c]=i32(a*factors[c]);increment[c]=i32(((b-a)/spacing)*factors[c]);
-    }
-    var previous=vec3<i32>(0);
+    var segment=0u;var start=0u;var boundary=ds(spacing);
     for(var x=0u;x<width;x++){
         if f32(x)>boundary.x || (f32(x)==boundary.x && boundary.y<=0.) {
-            segment++;boundary=add(boundary,ds(spacing));
-            for(var c=0u;c<3u;c++){
-                let a=knots[row+segment*3u+c];let b=knots[row+(segment+1u)*3u+c];
-                current[c]=i32(a*factors[c]);increment[c]=i32(((b-a)/spacing)*factors[c]);
-            }
+            segment++;start=x;boundary=add(boundary,ds(spacing));
         }
-        let base=(y*width+x)*3u;
-        var values=vec3<i32>(0);
-        for(var c=0u;c<3u;c++){
-            let s=i32(input_pixels[base+c]);let p=select(previous[c],s,x==0u);let delta=s-p;
-            var z=s*16384+delta*params.linear[c]+i32((bitcast<u32>(delta*delta)>>14u))*params.quadratic[c];
-            if params.controls.x>1u && x%params.controls.x==0u {z+=p*params.segment_scale[c]+params.segment_bias[c];}
-            var offset=offsets[c];
-            if (params.controls.y & 1u)!=0u {
-                let at=40u+y*9u;offset=offsets[at+c]+i32(x)*offsets[at+3u+c]+offsets[at+6u+c];
-            }
-            values[c]=(z-offset)>>14u;
-            previous[c]=s;
+        column_segments[x]=vec2(segment,x-start);
+    }
+}
+@compute @workgroup_size(8,8)
+fn correct(@builtin(global_invocation_id) id: vec3<u32>){
+    let x=id.x;let y=id.y;
+    let width=params.source.x;
+    if x>=width || y>=params.source.y{return;}
+    let spacing=f32(width)/f32(params.source.z-1u);
+    let placement=column_segments[x];
+    // Accumulate gains in Q22. Dropping eight bits below yields a Q14 multiplier.
+    // The gain advances by wrapping i32 increments, so the start plus the
+    // increment times the column's position equals the running sum.
+    let factors=params.final_gain.xyz*4194304.;
+    let row=y*params.source.z*3u;
+    var current=vec3<i32>(0);
+    for(var c=0u;c<3u;c++){
+        let a=knots[row+placement.x*3u+c];let b=knots[row+(placement.x+1u)*3u+c];
+        current[c]=i32(a*factors[c])+i32(placement.y)*i32(((b-a)/spacing)*factors[c]);
+    }
+    let base=(y*width+x)*3u;
+    var values=vec3<i32>(0);
+    for(var c=0u;c<3u;c++){
+        let s=i32(input_pixels[base+c]);
+        let p=i32(input_pixels[select(base-3u,base,x==0u)+c]);let delta=s-p;
+        var z=s*16384+delta*params.linear[c]+i32((bitcast<u32>(delta*delta)>>14u))*params.quadratic[c];
+        if params.controls.x>1u && x%params.controls.x==0u {z+=p*params.segment_scale[c]+params.segment_bias[c];}
+        var offset=offsets[c];
+        if (params.controls.y & 1u)!=0u {
+            let at=40u+y*9u;offset=offsets[at+c]+i32(x)*offsets[at+3u+c]+offsets[at+6u+c];
         }
-        if (params.controls.y & 8u)!=0u {
-            let r=values.x;let g=values.y;let b=values.z;
-            let squares=bitcast<vec3<u32>>(values*values)>>vec3(14u);
-            let terms=array<i32,9>(i32(squares.x),i32(squares.y),i32(squares.z),
-                (r*g)>>14u,(b*r)>>14u,(b*g)>>14u,
-                (i32(squares.x)*r)>>14u,(i32(squares.y)*g)>>14u,(i32(squares.z)*b)>>14u);
-            var corrected=values;
-            for(var c=0u;c<3u;c++) {
-                var sum=0;
-                for(var t=0u;t<9u;t++) {sum+=terms[t]*params.polynomial[c*3u+t/3u][t%3u];}
-                corrected[c]+=sum>>14u;
-            }
-            values=corrected;
-        }
+        values[c]=(z-offset)>>14u;
+    }
+    if (params.controls.y & 8u)!=0u {
+        let r=values.x;let g=values.y;let b=values.z;
+        let squares=bitcast<vec3<u32>>(values*values)>>vec3(14u);
+        let terms=array<i32,9>(i32(squares.x),i32(squares.y),i32(squares.z),
+            (r*g)>>14u,(b*r)>>14u,(b*g)>>14u,
+            (i32(squares.x)*r)>>14u,(i32(squares.y)*g)>>14u,(i32(squares.z)*b)>>14u);
+        var corrected=values;
         for(var c=0u;c<3u;c++) {
-            let gained=(values[c]*(current[c]>>8u))>>14u;
-            // Reference headroom limit precedes signed-16 wrapping, including negatives.
-            output_pixels[base+c]=f32(signed16(min(32000,gained)));
-            current[c]+=increment[c];
+            var sum=0;
+            for(var t=0u;t<9u;t++) {sum+=terms[t]*params.polynomial[c*3u+t/3u][t%3u];}
+            corrected[c]+=sum>>14u;
         }
+        values=corrected;
+    }
+    for(var c=0u;c<3u;c++) {
+        let gained=(values[c]*(current[c]>>8u))>>14u;
+        // Reference headroom limit precedes signed-16 wrapping, including negatives.
+        output_pixels[base+c]=f32(signed16(min(32000,gained)));
     }
 }
