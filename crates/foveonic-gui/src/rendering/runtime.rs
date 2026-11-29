@@ -63,7 +63,7 @@ impl Handle {
         loader: super::source_loader::Service,
     ) -> (Self, Receiver<Update>) {
         let (commands, input) = crossbeam_channel::unbounded();
-        let (output, updates) = crossbeam_channel::bounded(2);
+        let (output, updates) = crossbeam_channel::bounded(super::REPLY_SLOTS);
         let status = Arc::new(Mutex::new(Arc::new(Status::default())));
         let published = status.clone();
         std::thread::Builder::new()

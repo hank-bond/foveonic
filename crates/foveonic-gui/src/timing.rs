@@ -391,7 +391,7 @@ impl Span {
                 } else if trace::current_context().is_none() {
                     fields.u64("revision", revision);
                 }
-                if matches!(phase, "view_completion_wait" | "reply_publication") {
+                if phase == "reply_publication" {
                     fields.str("measurement", "host_wait");
                 } else {
                     fields.str("measurement", "host_elapsed");

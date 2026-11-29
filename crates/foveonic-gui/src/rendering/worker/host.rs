@@ -666,10 +666,8 @@ impl WorkerHost {
         {
             return Err("comparison views have different geometry".into());
         }
-        if reused_display.is_none() {
-            let _span = crate::timing::Span::new(request.id.0, "view_completion_wait");
-            engine.wait_for_submitted_work()?;
-        }
+        // The UI samples the texture on the same ordered queue, so the display
+        // pass needs no completion wait here.
         if let Some(before) = view_before {
             foveonic::diagnostics::event(
                 foveonic::diagnostics::Category::Presentation,

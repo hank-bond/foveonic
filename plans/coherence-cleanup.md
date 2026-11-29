@@ -64,7 +64,7 @@ Record duplicated paths found after 2026-11-22 here, with where they are and wha
   - Each wait costs 0.4 to 1 ms, which likely also explains the warm-edit item below. Measure both together.
 - [ ] **Warm one-photo edits are 4 to 5 ms faster when every step waits for itself.** Measured 2026-11-24, interleaved on one tree, 40 edits each: waiting every step 34.5 ms, one step in flight 36 to 40 ms, 0.8.4 39 to 40 ms. Fresh renders go the other way (35 s against 30 s over the 144 render cases), so 0.9.0 keeps one step in flight. Find why a short warm edit loses time to the in-flight step before choosing a rule by workload.
 - [ ] **Stage profile beside the trace.** Owner, 2026-11-24. Perfetto is the one trace recorder, but each render also keeps its own list of stage names and times (`Profile`), which tests, the profiling example and the comparable-runs stage times read. Find what the profile records that a trace does not, and what needs it with tracing off. Then either read stages from the trace or state why the profile stays.
-- [ ] **One GPU wait per delivered image.** Delivery waits once per finished frame instead of once per tick, which may limit the gain from wide rendering. Not measured.
+- [x] **One GPU wait per delivered image.** Delivery waited once per finished frame after the display texture pass. The wait is removed: the UI samples the texture on the same ordered queue. With larger reply channels this took an 8-photo warm edit from 104 to 77 ms on an M1 Pro ([measurements](./width-and-host-performance.md#round-three-findings-2026-11-29)).
 
 ## Features for 0.10.0
 
