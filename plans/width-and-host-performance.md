@@ -41,6 +41,13 @@ M1 Pro, five warm runs per build. All outputs byte-identical on Metal.
 | Classic fixed-point correction one thread per pixel, gain segments found once | Exact. sd9 186 → 171 ms, sd10 178 → 163 ms, sd14 160 → 154 ms native, 73.5 → 67.8 ms quarter |
 | Quattro directional highlights one thread per pixel | Exact on the photographs measured; DP2 native 708 → 702 ms, sd Quattro H 815 → 799 ms. Removes the `3000` unset-anchor value, which was also a valid coordinate on lines longer than 3,000 pixels |
 
+Rejected: tiling the Classic log-reconstruction row recurrences through workgroup memory, 16 columns at a time, so neighbouring lanes read adjacent addresses. Classic renders became 18–31% slower on the M1 Pro; the barrier between tiles cost more than the uncoalesced reads.
+
+| Dehaze Quality tail partition: 256 lanes per partition with workgroup atomics and counted carries | Exact. Auto Dehaze renders: Merrill quarter 149 → 113 ms, native 593 → 545 ms; Quattro quarter 227 → 215 ms |
+| Quattro dark-offset jobs one per lane; Merrill cluster matching 64 → 256 lanes | Exact; within noise on the photographs measured |
+
+Rejected: a tree sum, and separately a parallel division with an ordered sum, for Merrill's highlight blue correction table. Both changed renders: the tree by about 1e-4 of peak without Dehaze but up to 1% of peak over half the hazy coast with Auto Dehaze, the second by 4e-4 in 1% of samples, with no speed gain.
+
 Rejected: a fixed-order tree for the Classic flare statistics. The ~290,000-sample Float32 sum feeds a truncated Q14 offset, and the tree changed sd9 and sd10 by up to 0.5% of peak in under 1% of samples. Lane 0 keeps the original order.
 
 A first version with 64 lanes and an ordered lane-0 sum was exact on Metal but slower and not identical on DX12 in an uncontrolled run.
@@ -61,9 +68,9 @@ Ordered by expected value. Classes are the tolerance tiers above.
 4. [x] **Classic fixed-point calibration (GPU, exact).** One thread per row walking 2,640 pixels; nothing is a true recurrence. One thread per pixel. Measured 25 ms at both native and quarter scale.
 5. [x] **Classic flare statistics (GPU, Quality-safe).** Rejected; see Done. One lane sums about 290,000 samples per channel. Integer or fixed-order tree sum. Measured 12.3 ms at both scales.
 6. [x] **Quattro directional highlights (GPU, exact).** One thread per row or column with three serial passes and uncoalesced row reads. Per-pixel kernel that finds the nearest anchors. Measured 32 ms native. Also check `UNSET_ANCHOR_COORDINATE = 3000` in `highlight_restoration.wgsl`, which is a valid coordinate on lines longer than 3,000 pixels.
-7. [ ] **Classic log reconstruction (GPU).** Serial filter per row with uncoalesced reads, 73 ms native. Shared-memory tiles, a lane per channel, and one dispatch for the independent residual and guide chains (exact). Blocked scan at fixed columns (Quality-safe).
-8. [ ] **Classic ordered signed despeckle (GPU, exact).** 56 dispatches bound by dispatch latency. Parallel pass with an ordered fix-up for changed neighbours.
-9. [ ] **Dehaze colour estimate (GPU, exact).** 256 single-lane workgroups in Quality, 16 in Speed. Integer atomics in 256-lane workgroups.
+7. [x] **Classic log reconstruction (GPU).** Rejected (see Done): tiling the row recurrences through workgroup memory was slower. Original note: Serial filter per row with uncoalesced reads, 73 ms native. Shared-memory tiles, a lane per channel, and one dispatch for the independent residual and guide chains (exact). Blocked scan at fixed columns (Quality-safe).
+8. [ ] **Classic ordered signed despeckle (GPU, exact). Parked:** the sweep is bound by per-row latency (two barriers per row over every row), so larger batches would not help; only the speculative rewrite would. About 10 ms per fresh Classic render. 56 dispatches bound by dispatch latency. Parallel pass with an ordered fix-up for changed neighbours.
+9. [x] **Dehaze colour estimate (GPU, exact).** Quality tail done; the Speed heap partition is unchanged. 256 single-lane workgroups in Quality, 16 in Speed. Integer atomics in 256-lane workgroups.
 10. [ ] **Smaller GPU items.** Merrill cluster matching to 256 lanes; Quattro dark-offset stage with 63 of 64 lanes idle; Quattro two-scale recursive mean with channels and directions in separate lanes; Merrill highlight blue table divisions in parallel; Classic recursive chroma pooled sums; Classic highlight stream bands; Quattro dynamic-range fit as wavefronts.
 11. [ ] **GUI host work.** Scopes build both modes on the UI thread for every update (about 5–10 ms). Rendered-preview readback runs about 8 million `powf` calls on one thread without cancellation.
 12. [ ] **Photo open.** Quattro keeps 16-bit codes through cell assembly and widens on the GPU, halving its decoded source, cache entry and upload (owner agreed). Quattro plane prefix sums run serially per plane. Embedded-preview preparation is serial.

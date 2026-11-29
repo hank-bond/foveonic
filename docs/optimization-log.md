@@ -81,6 +81,10 @@ A line sweep that fills gaps between marked samples can run per pixel when gaps 
 
 When adjacent lanes index a table with a large stride, upload the same values transposed. The row-banding residual pass read a column-major basis while its lanes walked along rows. Reordering on the host left the arithmetic unchanged and cut about 10 ms from native Merrill renders. Keep any host computation that depends on the original order, such as a Gram matrix sum, on the original layout. [Banding measurements](../plans/width-and-host-performance.md#done)
 
+### Leave serial row recurrences reading device memory on Apple GPUs
+
+Rejected trial. Classic log reconstruction runs one lane per row, so neighbouring lanes read addresses a row apart. Staging 16 columns of every row through workgroup memory made those reads adjacent but put two barriers between every 16 steps of each recurrence. Classic renders became 18–31% slower on the M1 Pro. A long serial chain is limited by its own latency, and a barrier adds to every link. Measure before assuming uncoalesced reads are the cost.
+
 ### Keep small read-only tables in device memory on Apple GPUs
 
 Rejected trial. Loading a 2,048-entry weight table into workgroup memory once per group made both Merrill bilaterals 4–6% slower on the M1 Pro. Cached device reads were already fast, and the per-group load and lower occupancy cost more. Measure on the target GPU before moving a lookup table.
@@ -109,6 +113,10 @@ When a host loop evaluates the same arithmetic at many independent positions, pr
 
 Reordering a sum is usually a rounding-level change. It is not when the sum is large enough to lose precision in Float32 and its result is truncated to an integer used everywhere afterwards. Classic flare statistics add about 290,000 samples per channel and truncate the average to a Q14 offset. A tree reduction changed sd9 and sd10 output by up to 0.5% of peak in under 1% of samples. Keep the serial order there.
 
+
+### Look for selection steps downstream of a rounding change
+
+A rounding-level change upstream can become a visible one where a later step selects samples by threshold or rank. Auto Dehaze picks its haze colour from the samples whose scores fall in the highest bins. A tree sum in Merrill's highlight blue correction table changed renders by about 1e-4 of peak without Dehaze, but by up to 1% of peak over half of a hazy photograph with Auto Dehaze, because slightly different values crossed the selection thresholds. Test rounding-level changes with the automatic estimates enabled, and keep the original order where a selection step follows.
 
 ### Keep the order of floating-point operations when changing storage
 
