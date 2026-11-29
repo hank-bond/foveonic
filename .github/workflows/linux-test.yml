@@ -1,0 +1,97 @@
+name: Build Linux test app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux x64 test archive
+    # The oldest supported runner sets the glibc the binary requires (2.35).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust and verify native tools
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cmake --version
+          clang --version
+          ldd --version | head -1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Fingerprint build tools and source
+        id: build_cache
+        run: python3 scripts/build_cache.py
+
+      - name: Cache compatible Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/deps/*
+            target/debug/build/*
+            target/debug/.fingerprint/*
+            target/release/deps/*
+            target/release/build/*
+            target/release/.fingerprint/*
+            !target/*/deps/*foveonic*
+            !target/*/deps/*docs_index*
+            !target/*/deps/*xtask*
+            !target/*/build/foveonic/**
+            !target/*/build/foveonic-gui/**
+            !target/*/build/docs-index/**
+            !target/*/build/xtask/**
+            !target/*/build/foveonic-*
+            !target/*/build/docs-index-*
+            !target/*/build/xtask-*
+            !target/*/.fingerprint/foveonic-*
+            !target/*/.fingerprint/docs-index-*
+            !target/*/.fingerprint/xtask-*
+          key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.build_cache.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/**') }}-${{ steps.build_cache.outputs.revision }}
+          restore-keys: |
+            cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.build_cache.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/**') }}-
+            cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.build_cache.outputs.fingerprint }}-
+
+      - name: Build Linux app
+        run: cargo build --locked --release -p foveonic-gui
+
+      # Vulkan, Wayland and X11 libraries are loaded at run time from the
+      # user's system, so the archive holds only the application.
+      - name: Package Linux app and symbols
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/Foveonic-linux-x64"
+          symbols="$RUNNER_TEMP/Foveonic-linux-x64-symbols"
+          mkdir "$stage" "$symbols"
+          cp target/release/foveonic-gui LICENSE "$stage"
+          objcopy --only-keep-debug "$stage/foveonic-gui" "$symbols/foveonic-gui.debug"
+          objcopy --strip-debug --add-gnu-debuglink="$symbols/foveonic-gui.debug" "$stage/foveonic-gui"
+          sha256sum "$stage/foveonic-gui" "$symbols/foveonic-gui.debug" > "$symbols/build-files.sha256"
+          "$stage/foveonic-gui" --help
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/Foveonic-linux-x64.tar.gz" Foveonic-linux-x64
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/Foveonic-linux-x64-symbols.tar.gz" Foveonic-linux-x64-symbols
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Foveonic-linux-x64-${{ steps.build_cache.outputs.revision }}
+          path: |
+            ${{ runner.temp }}/Foveonic-linux-x64.tar.gz
+            ${{ runner.temp }}/Foveonic-linux-x64-symbols.tar.gz
+          if-no-files-found: error
+
+      - name: Test Linux workspace
+        env:
+          # Test threads need room for nested fixtures. The packaged app keeps its normal stack.
+          RUST_MIN_STACK: '8388608'
+        run: cargo test --locked --release --workspace -- --test-threads=1

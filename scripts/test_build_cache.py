@@ -64,11 +64,13 @@ class BuildCacheTests(unittest.TestCase):
             self.assertEqual(identity['helper_sha256'], hashlib.sha256(Path(build_cache.__file__).read_bytes()).hexdigest())
             return calls, exported['fingerprint']
 
-    def test_both_platforms_probe_original_tools_and_export_actual_checked_source(self):
+    def test_each_platform_probes_its_native_tools_and_exports_actual_checked_source(self):
         expected = {
             'Darwin': [['rustc','-vV'], ['xcodebuild','-version'],
                        ['xcrun','--sdk','macosx','--show-sdk-version'], ['clang','--version'],
                        ['cmake','--version'], ['git','rev-parse','HEAD']],
+            'Linux': [['rustc','-vV'], ['clang','--version'], ['cmake','--version'],
+                      ['git','rev-parse','HEAD']],
             'Windows': [['rustc','-vV'], ['clang-cl','--version'], ['cmake','--version'],
                         ['git','rev-parse','HEAD']],
         }
@@ -84,7 +86,7 @@ class BuildCacheTests(unittest.TestCase):
             with self.subTest(revision=revision), self.assertRaises(ValueError):self.run_main('Windows', revision)
 
     def test_unsupported_platform_fails_before_probing_tools(self):
-        with patch('build_cache.platform.system', return_value='Linux'), \
+        with patch('build_cache.platform.system', return_value='FreeBSD'), \
                 patch('build_cache.subprocess.check_output') as command:
             with self.assertRaises(ValueError):build_cache.main()
             command.assert_not_called()

@@ -14,6 +14,7 @@ ENVIRONMENT = ('ImageOS', 'ImageVersion', 'MACOSX_DEPLOYMENT_TARGET', 'CC', 'CXX
 NATIVE_TOOLS = {
     'Darwin': [['xcodebuild', '-version'], ['xcrun', '--sdk', 'macosx', '--show-sdk-version'],
                ['clang', '--version'], ['cmake', '--version']],
+    'Linux': [['clang', '--version'], ['cmake', '--version']],
     'Windows': [['clang-cl', '--version'], ['cmake', '--version']],
 }
 
@@ -30,7 +31,7 @@ def fingerprint(platform_identity, tool_versions, environment, helper_sha256):
 def main():
     system = platform.system()
     if system not in NATIVE_TOOLS:
-        raise ValueError('build cache fingerprint requires Darwin or Windows')
+        raise ValueError('build cache fingerprint requires Darwin, Linux or Windows')
     commands = [['rustc', '-vV'], *NATIVE_TOOLS[system]]
     tools = {' '.join(command): subprocess.check_output(command, text=True).strip()
              for command in commands}
