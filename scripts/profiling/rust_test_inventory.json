@@ -706,6 +706,7 @@
         "nodes::finish::dehaze::tests::partitioned_estimate_matches_serial_for_ties_empty_and_saturation",
         "nodes::finish::dehaze::tests::partitioned_selection_resolves_equal_score_and_intensity_by_pixel_index",
         "nodes::finish::dehaze::tests::quality_tail_average_matches_sorted_group_oracle_for_empty_and_extreme_bins",
+        "nodes::finish::dehaze::tests::quality_tail_sums_carry_past_32_bits_under_concurrent_lanes",
         "nodes::finish::dehaze::tests::quality_tail_boundary_intentionally_averages_fine_score_intensity_and_index_ranks",
         "nodes::finish::dehaze::tests::quality_tail_integer_sums_carry_before_fractional_boundary_weighting",
         "nodes::finish::dehaze::tests::quality_tail_partition_counts_preserve_all_estimate_bits_against_sixteen",

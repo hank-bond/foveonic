@@ -25,39 +25,32 @@ Lane counts for sizing: an M1 Pro has 2,048 GPU lanes and an RTX 3090 10,496, bo
 
 ## Done
 
-M1 Pro, five warm runs per build. All outputs byte-identical on Metal.
+M1 Pro, five warm runs per build, each slice against the branch before it. "Exact" means byte-identical on Metal.
 
 | Slice | Result |
 | --- | --- |
-| Blue-pattern means once, blockers from a running count | Native sd Quattro H Speed 902 → 827 ms, Quality 1047 → 969 ms |
-| Row-banding basis in residual lane order | Native Merrill about −10 ms (482 → 471, 521 → 513, 454 → 443 ms) |
-| 16-bit sensor upload widened on the GPU | Quarter Merrill render 137 → 123 ms. Quattro and Classic decode to floats and are unchanged |
-| Quattro tone curve eight positions at a time | Quattro Exposure edit 39.4 → 32.7 ms, noise edit 86 → 78 ms |
-
-| Adaptive Tone scoring: 256 lanes per candidate, fixed-stride lane sums and a fixed-order tree (Quality-safe) | Exposure edits Merrill 23.1 → 14.1 ms, Quattro 34.5 → 21.1 ms, sd14 19.8 → 9.8 ms; Quattro noise edit 78 → 66.5 ms; fresh renders 3–13% faster. Largest difference 3.4e-4 of peak in under 0.005% of samples |
-
-| Quattro tone curve: exact every 8th quarter position, cubic Hermite between (Quality-safe, within 6 codes of 65,535 across all modes, ±2 EV and ±2 tone controls) | Quattro edits at −1.75 EV: noise 116 → 73 ms, Exposure 67 → 23.5 ms; fresh quarter render at −1.75 EV 266 → 223 ms. Largest render difference 3.4e-4 of peak |
+| Blue-pattern means once, blockers from a running count | Exact. Native sd Quattro H Speed 902 → 827 ms, Quality 1047 → 969 ms |
+| Row-banding basis in residual lane order | Exact. Native Merrill about −10 ms (482 → 471, 521 → 513, 454 → 443 ms) |
+| 16-bit sensor upload widened on the GPU | Exact. Quarter Merrill render 137 → 123 ms |
+| Quattro tone curve eight positions at a time | Exact. Quattro Exposure edit 39.4 → 32.7 ms, noise edit 86 → 78 ms |
+| Adaptive Tone scoring: 256 lanes per candidate, fixed-stride lane sums and a fixed-order tree | Rounding-level. Exposure edits Merrill 23.1 → 14.1 ms, Quattro 34.5 → 21.1 ms, sd14 19.8 → 9.8 ms; Quattro noise edit 78 → 66.5 ms; fresh renders 3–13% faster. Largest difference 3.4e-4 of peak in under 0.005% of samples |
+| Quattro tone curve: exact every 8th quarter position, cubic Hermite between | Tables within 6 codes of 65,535 across all modes, ±2 EV and ±2 tone controls; accepted in Quality by the owner on 2026-11-28 as invisible (about 0.01% of the range). Quattro edits at −1.75 EV: noise 116 → 73 ms, Exposure 67 → 23.5 ms; fresh quarter render at −1.75 EV 266 → 223 ms. Largest render difference 3.4e-4 of peak |
 | Static stage-1 noise tables | Exact; part of the Quattro rows above |
 | Classic fixed-point correction one thread per pixel, gain segments found once | Exact. sd9 186 → 171 ms, sd10 178 → 163 ms, sd14 160 → 154 ms native, 73.5 → 67.8 ms quarter |
 | Quattro directional highlights one thread per pixel | Exact on the photographs measured; DP2 native 708 → 702 ms, sd Quattro H 815 → 799 ms. Removes the `3000` unset-anchor value, which was also a valid coordinate on lines longer than 3,000 pixels |
-
-Rejected: tiling the Classic log-reconstruction row recurrences through workgroup memory, 16 columns at a time, so neighbouring lanes read adjacent addresses. Classic renders became 18–31% slower on the M1 Pro; the barrier between tiles cost more than the uncoalesced reads.
-
 | Dehaze Quality tail partition: 256 lanes per partition with workgroup atomics and counted carries | Exact. Auto Dehaze renders: Merrill quarter 149 → 113 ms, native 593 → 545 ms; Quattro quarter 227 → 215 ms |
 | Quattro dark-offset jobs one per lane; Merrill cluster matching 64 → 256 lanes | Exact; within noise on the photographs measured |
-
 | Quattro 16-bit sensor codes through cell assembly, widened on the GPU | Exact. Decoded source and new cache entries halve; decode 52.9 → 48.5 ms (DP2), 64.0 → 58.4 ms (sd Quattro H); quarter DP2 render 209 → 198 ms |
 | GUI scope plot images built on first draw of their mode | Removes about 260,000 `ln` evaluations per scope reply from the UI thread when a mode is not shown |
+| X3F plane row sums in parallel after one serial pass finds each row's starting pair, run as their own phase from the file's thread | Exact. Fresh single-photo decode: DP2 Quattro 49.5 → 43.4 ms, sd Quattro H 59.5 → 51.5 ms, Merrill 40.9 → 36.6 ms. Overlapped decodes while browsing are not yet measured: the row phase now queues behind the next photo's fragments. A first version summed rows inside the plane tasks, which can deadlock a worker against a paused lower-tier job; `decode_pool::rows` now asserts that it runs outside the pool |
 
-| X3F plane row sums in parallel after one serial pass finds each row's starting pair, run as their own phase from the file's thread | Exact. Fresh decode: DP2 Quattro 49.5 → 43.4 ms, sd Quattro H 59.5 → 51.5 ms, Merrill 40.9 → 36.6 ms. A first version summed rows from inside the plane tasks, which can deadlock a worker against a paused lower-tier job; `decode_pool::rows` now asserts that it runs outside the pool |
+Rejected:
 
-Rejected: a tree sum, and separately a parallel division with an ordered sum, for Merrill's highlight blue correction table. Both changed renders: the tree by about 1e-4 of peak without Dehaze but up to 1% of peak over half the hazy coast with Auto Dehaze, the second by 4e-4 in 1% of samples, with no speed gain.
-
-Rejected: a fixed-order tree for the Classic flare statistics. The ~290,000-sample Float32 sum feeds a truncated Q14 offset, and the tree changed sd9 and sd10 by up to 0.5% of peak in under 1% of samples. Lane 0 keeps the original order.
-
-A first version with 64 lanes and an ordered lane-0 sum was exact on Metal but slower and not identical on DX12 in an uncontrolled run.
-
-Rejected: loading the Merrill bilateral weight table into workgroup memory was 4–6% slower on the M1 Pro. Cached device reads beat the per-group table load and its occupancy cost.
+- **Merrill bilateral weight table in workgroup memory.** 4–6% slower on the M1 Pro; cached device reads beat the per-group table load and its occupancy cost.
+- **Adaptive Tone with 64 lanes and an ordered lane-0 sum.** Exact on Metal, but filled at most a fifth of an RTX 3090 and was slower and not identical on DX12 in an uncontrolled run. Replaced by the 256-lane tree above.
+- **Tiling the Classic log-reconstruction row recurrences through workgroup memory.** Classic renders became 18–31% slower on the M1 Pro; the barrier between tiles cost more than the uncoalesced reads. Measured once in a batch disturbed by another session's test run, so worth one quiet recheck.
+- **A fixed-order tree for the Classic flare statistics.** The ~290,000-sample Float32 sum feeds a truncated Q14 offset, and the tree changed sd9 and sd10 by up to 0.5% of peak in under 1% of samples.
+- **A tree sum, and separately a parallel division with an ordered sum, for Merrill's highlight blue correction table.** The tree changed renders by about 1e-4 of peak without Dehaze but up to 1% of peak over half the hazy coast with Auto Dehaze; the second changed 1% of samples by 4e-4, with no speed gain.
 
 ## Stacked result
 
@@ -101,7 +94,7 @@ Ordered by expected value. Classes are the tolerance tiers above.
 8. [ ] **Classic ordered signed despeckle (GPU, exact). Parked:** the sweep is bound by per-row latency (two barriers per row over every row), so larger batches would not help; only the speculative rewrite would. About 10 ms per fresh Classic render. 56 dispatches bound by dispatch latency. Parallel pass with an ordered fix-up for changed neighbours.
 9. [x] **Dehaze colour estimate (GPU, exact).** Quality tail done; the Speed heap partition is unchanged. 256 single-lane workgroups in Quality, 16 in Speed. Integer atomics in 256-lane workgroups.
 10. [ ] **Smaller GPU items.** Merrill cluster matching to 256 lanes; Quattro dark-offset stage with 63 of 64 lanes idle; Quattro two-scale recursive mean with channels and directions in separate lanes; Merrill highlight blue table divisions in parallel; Classic recursive chroma pooled sums; Classic highlight stream bands; Quattro dynamic-range fit as wavefronts.
-11. [ ] **GUI host work.** Done: scope images are built lazily. Remaining: scopes build both modes on the UI thread for every update (about 5–10 ms). Rendered-preview readback runs about 8 million `powf` calls on one thread without cancellation.
+11. [ ] **GUI host work.** Done: scope images are built lazily. Remaining: rendered-preview readback runs about 8 million `powf` calls on one thread without cancellation.
 12. [ ] **Photo open.** Done: Quattro keeps 16-bit codes and plane row sums run in parallel (see Done). Quattro plane prefix sums run serially per plane. Embedded-preview preparation is serial.
 13. [ ] **Export.** Host RGB16 repacking, DNG profile fit, and the JPEG XL encoder's own thread pool outside the priority tiers.
 

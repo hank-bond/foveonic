@@ -337,6 +337,10 @@ mod tests {
                         };
                         let exact = curve_table_sampled(profile, exposure, controls, monochrome, 1);
                         let sampled = curve_table(profile, exposure, controls, monochrome);
+                        // Hermite segments can overshoot; the response must not fold back.
+                        for (e, s) in exact.windows(2).zip(sampled.windows(2)) {
+                            assert!(e[1] < e[0] || s[1] >= s[0], "sampled curve decreases");
+                        }
                         let difference = exact.iter().zip(&sampled).map(|(a, b)| a.abs_diff(*b));
                         worst = worst.max(difference.max().unwrap_or(0));
                     }

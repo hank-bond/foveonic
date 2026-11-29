@@ -1,4 +1,4 @@
-//! Splits sensor and calibration streams on verified Huffman boundaries.
+//! Splits sensor and calibration streams on verified Huffman boundaries, then joins planes and sums their rows apart.
 
 use super::{Bits, Difference, Plane, Table, PREFIX_TABLE_ENTRIES};
 use crate::{diagnostics, priority, source::Result};
