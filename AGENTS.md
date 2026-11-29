@@ -58,5 +58,6 @@ After changing indexed documents or source summaries, regenerate indexes and run
 - **[plans/](./plans/AGENTS.md)** Small implementation plans track actionable steps, progress, discoveries, and checks.
 - **[crates/](./crates/AGENTS.md)** Rust workspace crates carry their own source instructions and indexes.
 - **[scripts/](./scripts/AGENTS.md)** Supporting tools provide reproducible external measurements without becoming part of photographic processing.
+- **[site/](./site/AGENTS.md)** The static foveonic.app website is a placeholder that links to releases and source.
 
 <!-- INDEX:END -->
