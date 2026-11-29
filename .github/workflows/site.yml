@@ -36,7 +36,9 @@ jobs:
           cp -R site/. _site/
           rm -f _site/AGENTS.md
           cp crates/foveonic-gui/assets/logo.svg _site/
-          convert crates/foveonic-gui/assets/gui-screenshot.webp _site/screenshots/workspace.png
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends webp
+          dwebp -quiet crates/foveonic-gui/assets/gui-screenshot.webp -o _site/screenshots/workspace.png
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
