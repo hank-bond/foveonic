@@ -165,6 +165,21 @@ impl GpuTrace {
     }
 }
 
+/// The optional features processing uses, for whoever creates the device.
+/// Timestamp queries serve diagnostic captures. With unified memory, uploads
+/// write straight into the buffer the GPU reads. A discrete GPU would read such
+/// a buffer from host memory, so it keeps wgpu's staging copy. Only Metal has
+/// been measured, so other backends keep the staging copy too.
+pub fn device_features(supported: wgpu::Features, adapter: &wgpu::AdapterInfo) -> wgpu::Features {
+    let mut wanted = wgpu::Features::TIMESTAMP_QUERY;
+    if adapter.backend == wgpu::Backend::Metal
+        && adapter.device_type == wgpu::DeviceType::IntegratedGpu
+    {
+        wanted |= wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
+    }
+    supported & wanted
+}
+
 /// Keep Windows GUI and headless processing on the packaged DX12 compiler.
 pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
     #[cfg(target_os = "windows")]
@@ -297,7 +312,7 @@ impl Gpu {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("Foveonic image engine"),
                 required_limits: adapter.limits(),
-                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+                required_features: device_features(adapter.features(), &info),
                 ..Default::default()
             })).map_err(|error| failure("request-device", error.into(), serde_json::json!({
                 "adapter":info.name,"vendor":info.vendor,"device":info.device,
@@ -398,6 +413,14 @@ impl Gpu {
         id
     }
 
+    /// Whether uploads write into the buffer the GPU reads. Without the feature,
+    /// wgpu zeroes a staging buffer, takes the copy and copies again on the GPU.
+    fn maps_uploads(&self) -> bool {
+        self.device
+            .features()
+            .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+    }
+
     pub fn upload<T: bytemuck::Pod>(&self, label: &str, values: &[T]) -> Result<ReadGuard> {
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
@@ -415,11 +438,25 @@ impl Gpu {
             activity.upload_bytes += std::mem::size_of_val(values) as u64;
             activity.allocations += 1;
         }
+        let contents: &[u8] = bytemuck::cast_slice(values);
+        if self.maps_uploads() {
+            // Mapping needs the copy alignment. The padding stays zero.
+            let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: STORAGE_USAGE | wgpu::BufferUsages::MAP_WRITE,
+                mapped_at_creation: true,
+            });
+            buffer.slice(..).get_mapped_range_mut()[..contents.len()].copy_from_slice(contents);
+            buffer.unmap();
+            return Ok(ReadGuard::new(buffer, label));
+        }
         let buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
-                contents: bytemuck::cast_slice(values),
+                contents,
                 // The same usage as `storage`, so a later request can recycle it.
                 usage: STORAGE_USAGE,
             });
@@ -468,7 +505,11 @@ impl Gpu {
         let codes = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(PACKED_SENSOR_LABEL),
             size: packed_bytes,
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: if self.maps_uploads() {
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_WRITE
+            } else {
+                wgpu::BufferUsages::STORAGE
+            },
             mapped_at_creation: true,
         });
         let result = (|| -> Result<()> {

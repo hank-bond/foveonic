@@ -2054,7 +2054,10 @@ fn run() -> eframe::Result {
         instance_descriptor: foveonic::gpu_instance_descriptor(),
         device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("Shared GUI/image device"),
-            required_features: timing::required_features(adapter.features()),
+            required_features: foveonic::gpu_device_features(
+                adapter.features(),
+                &adapter.get_info(),
+            ),
             required_limits: adapter.limits(),
             ..Default::default()
         }),

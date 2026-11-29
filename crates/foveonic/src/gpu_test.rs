@@ -1,8 +1,43 @@
 //! Checks GPU black estimation, signed calibration, and RGB16 orientation on small images.
 
 use crate::gpu::Binding::{Read, Write};
-use crate::gpu::{Gpu, Kernel};
+use crate::gpu::{device_features, Gpu, Kernel};
 use crate::nodes::sensor::calibration::{CalibrationParams, EncodeParams};
+
+#[test]
+fn direct_uploads_are_requested_only_for_unified_memory_on_metal() {
+    use wgpu::{Backend, DeviceType, Features};
+    let adapter = |backend, device_type| wgpu::AdapterInfo {
+        name: String::new(),
+        vendor: 0,
+        device: 0,
+        device_type,
+        driver: String::new(),
+        driver_info: String::new(),
+        backend,
+    };
+    let supported = Features::TIMESTAMP_QUERY
+        | Features::MAPPABLE_PRIMARY_BUFFERS
+        | Features::FLOAT32_FILTERABLE;
+    let wanted = |backend, device_type| device_features(supported, &adapter(backend, device_type));
+    assert_eq!(
+        wanted(Backend::Metal, DeviceType::IntegratedGpu),
+        Features::TIMESTAMP_QUERY | Features::MAPPABLE_PRIMARY_BUFFERS
+    );
+    assert_eq!(
+        wanted(Backend::Metal, DeviceType::DiscreteGpu),
+        Features::TIMESTAMP_QUERY
+    );
+    assert_eq!(
+        wanted(Backend::Dx12, DeviceType::IntegratedGpu),
+        Features::TIMESTAMP_QUERY
+    );
+    assert!(device_features(
+        Features::FLOAT32_FILTERABLE,
+        &adapter(Backend::Metal, DeviceType::IntegratedGpu)
+    )
+    .is_empty());
+}
 
 #[test]
 fn device_loss_reports_name_the_last_submitted_stages_oldest_first() {
