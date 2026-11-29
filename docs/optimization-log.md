@@ -117,7 +117,7 @@ When a host loop evaluates the same arithmetic at many independent positions, pr
 
 ### Poll with a sleep, not a timed wait, on Windows
 
-A short timed wait (`recv_timeout`, `Condvar::wait_timeout`, `park_timeout`) on Windows rounds up to whole milliseconds and then to the system timer tick, 15.6 ms by default. `std::thread::sleep` uses a high-resolution timer. The GPU completion loop waited 100 µs on a channel between polls, which cost a whole tick per graph tick on Windows (16 ms measured against 0.5 ms for a sleep). Windows render and edit times clustered at multiples of 16 ms, and medians jumped between unrelated commits. Where a timeout only paces a poll, sleep and then check. Where a timeout is a fallback behind a notification, it is harmless.
+A short timed wait (`recv_timeout`, `Condvar::wait_timeout`, `park_timeout`) on Windows rounds up to whole milliseconds and then to the system timer tick, 15.6 ms by default. `std::thread::sleep` uses a high-resolution timer. The GPU completion loop waited 100 µs on a channel between polls, which cost a whole tick per graph tick on Windows (16 ms measured against 0.5 ms for a sleep). Windows render and edit times clustered at multiples of 16 ms, and medians jumped between unrelated commits. Where a timeout only paces a poll, sleep and then check. Where a timeout is a fallback behind a notification, it is harmless. A paused pool worker polling for new pool jobs, which never notify, had the same problem: it picked up a viewport job after 16 ms instead of 1 ms.
 
 ## Correctness
 
