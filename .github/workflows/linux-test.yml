@@ -119,10 +119,41 @@ jobs:
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/Foveonic-linux-x64.tar.gz" Foveonic-linux-x64
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/Foveonic-linux-x64-symbols.tar.gz" Foveonic-linux-x64-symbols
 
+      # The AppImage holds the archive's layout under usr/ and, like the
+      # archive, uses the desktop's own graphics libraries. AppStream is
+      # validated by the desktop_files job on a current AppStream.
+      - name: Build AppImage
+        env:
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+          # The runner lacks FUSE, so AppImages run from an extracted copy.
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          set -euo pipefail
+          id=app.foveonic.Foveonic
+          tools="$RUNNER_TEMP/appimage-tools"
+          appdir="$RUNNER_TEMP/Foveonic.AppDir"
+          image="$RUNNER_TEMP/Foveonic-linux-x64.AppImage"
+          mkdir -p "$tools" "$appdir/usr"
+          curl -fsSL -o "$tools/appimagetool" "$APPIMAGETOOL_URL"
+          curl -fsSL -o "$tools/runtime" "$RUNTIME_URL"
+          echo "$APPIMAGETOOL_SHA256  $tools/appimagetool" | sha256sum -c -
+          echo "$RUNTIME_SHA256  $tools/runtime" | sha256sum -c -
+          chmod +x "$tools/appimagetool"
+          cp -R "$RUNNER_TEMP/Foveonic-linux-x64/bin" "$RUNNER_TEMP/Foveonic-linux-x64/share" "$appdir/usr/"
+          ln -s usr/bin/foveonic-gui "$appdir/AppRun"
+          cp "$appdir/usr/share/applications/$id.desktop" "$appdir/usr/share/icons/hicolor/512x512/apps/$id.png" "$appdir/"
+          ARCH=x86_64 "$tools/appimagetool" --no-appstream --runtime-file "$tools/runtime" "$appdir" "$image"
+          "$image" --help
+
       - uses: actions/upload-artifact@v4
         with:
           name: Foveonic-linux-x64-${{ steps.build_cache.outputs.revision }}
-          path: ${{ runner.temp }}/Foveonic-linux-x64.tar.gz
+          path: |
+            ${{ runner.temp }}/Foveonic-linux-x64.tar.gz
+            ${{ runner.temp }}/Foveonic-linux-x64.AppImage
           if-no-files-found: error
       - name: Retain matching Linux symbols for developers
         uses: actions/upload-artifact@v4

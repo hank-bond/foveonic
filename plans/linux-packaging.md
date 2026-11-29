@@ -24,7 +24,9 @@ The Linux build runs on Wayland and X11 with Vulkan. CI builds a `.tar.gz` on Ub
    - [x] [`flake.nix`](../flake.nix) builds the package from `Cargo.lock`, installs the shared layout and wraps the binary with the run-time graphics libraries. Its development shell replaces the hand-made environment on the NixOS test machine.
    - [x] [`nix.yml`](../.github/workflows/nix.yml) builds the package on each push to `main`.
    - [ ] Push CI builds to the `foveonic` Cachix cache once the owner adds `CACHIX_AUTH_TOKEN`, and advertise the cache in the flake's `nixConfig` so `nix run` downloads instead of compiling.
-3. AppImage built in CI from the shared layout and attached to releases.
+3. AppImage
+   - [x] [`linux-test.yml`](../.github/workflows/linux-test.yml) builds it from the archive's staged layout with `appimagetool` 1.9.1 and the `type2-runtime` 20251108 static runtime, both pinned by checksum, and checks `--help`. Releases attach it beside the archive.
+   - [ ] Run the CI-built AppImage on the NixOS test machine through `appimage-run`.
 4. Flatpak manifest, CI-built test bundle, and Flathub submission with domain verification. Flathub's linter also wants `<screenshots>`, `<branding>` colors, `<supports>`/`<requires>` for controls and display length, and release descriptions, which offline validation does not check. `icon.png` keeps Apple's 100-pixel margins, so it may look small beside other icons; Flathub reviewers sometimes ask for less padding.
 
 ## Findings

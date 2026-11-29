@@ -283,7 +283,7 @@ jobs:
     uses: ./.github/workflows/linux-test.yml
 
   platform_draft:
-    name: Attach Windows and Linux archives to draft
+    name: Attach Windows and Linux packages to draft
     needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -302,7 +302,7 @@ jobs:
         with:
           name: Foveonic-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}/foveonic-release
-      - name: Verify draft and attach Windows and Linux archives
+      - name: Verify draft and attach Windows and Linux packages
         working-directory: ${{ runner.temp }}/foveonic-release
         run: |
           set -euo pipefail
@@ -317,11 +317,13 @@ jobs:
           mac="Foveonic-${RELEASE_TAG}-macos-arm64.zip"
           windows="Foveonic-${RELEASE_TAG}-windows-x64.zip"
           linux="Foveonic-${RELEASE_TAG}-linux-x64.tar.gz"
+          appimage="Foveonic-${RELEASE_TAG}-linux-x64.AppImage"
           gh release download "$RELEASE_TAG" --pattern "$mac"
           mv Foveonic-windows-x64.zip "$windows"
           mv Foveonic-linux-x64.tar.gz "$linux"
-          sha256sum "$mac" "$windows" "$linux" > SHA256SUMS
-          gh release upload "$RELEASE_TAG" "$windows" "$linux" SHA256SUMS --clobber
+          mv Foveonic-linux-x64.AppImage "$appimage"
+          sha256sum "$mac" "$windows" "$linux" "$appimage" > SHA256SUMS
+          gh release upload "$RELEASE_TAG" "$windows" "$linux" "$appimage" SHA256SUMS --clobber
 
   sequoia:
     name: Signed app binary loading on macOS 15
