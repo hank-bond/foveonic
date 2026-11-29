@@ -11,6 +11,8 @@ use crate::{
 pub(super) const LINEAR_CODE_WHITE: u32 = 16384;
 const SATURATION_CODE: usize = LINEAR_CODE_WHITE as usize;
 const CONTROL_SPACING: usize = 50;
+/// Curve positions evaluated together so the compiler can use vector lanes.
+const CURVE_LANES: usize = 8;
 const PROFILE_GAMMA: f64 = 2.222_222_222_222_222_3;
 pub(super) const MODES: [&str; 10] = [
     "Standard",
@@ -198,20 +200,31 @@ fn curve_table(
     let quarter: Vec<f32> = basic.into_iter().step_by(4).collect();
     let mut controls: Vec<f32> = quarter.iter().step_by(CONTROL_SPACING).copied().collect();
     controls.push(*quarter.last().unwrap());
-    let mut smoothed = Vec::with_capacity(scale / 4 + 1);
-    let mut scratch = controls.clone();
-    for index in 0..=scale / 4 {
-        let t = (1. / (domain * 0.25) as f32) * index as f32;
-        let remaining = 1. - t;
-        scratch.copy_from_slice(&controls);
+    let count = scale / 4 + 1;
+    let mut smoothed = Vec::with_capacity(count.next_multiple_of(CURVE_LANES));
+    let mut scratch = vec![[0_f32; CURVE_LANES]; controls.len()];
+    // Each lane evaluates one curve position with the same operations in the
+    // same order, so the samples match a one-at-a-time evaluation exactly.
+    for first in (0..count).step_by(CURVE_LANES) {
+        let t: [f32; CURVE_LANES] =
+            std::array::from_fn(|lane| (1. / (domain * 0.25) as f32) * (first + lane) as f32);
+        let remaining = t.map(|t| 1. - t);
+        for (lanes, &control) in scratch.iter_mut().zip(&controls) {
+            *lanes = [control; CURVE_LANES];
+        }
         for length in (1..scratch.len()).rev() {
             for j in 0..length {
-                // ARM64 rounds the right product before fusing the left.
-                scratch[j] = remaining.mul_add(scratch[j], t * scratch[j + 1]);
+                let next = scratch[j + 1];
+                for lane in 0..CURVE_LANES {
+                    // ARM64 rounds the right product before fusing the left.
+                    scratch[j][lane] =
+                        remaining[lane].mul_add(scratch[j][lane], t[lane] * next[lane]);
+                }
             }
         }
-        smoothed.push(scratch[0]);
+        smoothed.extend_from_slice(&scratch[0]);
     }
+    smoothed.truncate(count);
     let mut expanded = Vec::with_capacity(scale + 1);
     expanded.push(smoothed[0]);
     for pair in smoothed.windows(2) {
