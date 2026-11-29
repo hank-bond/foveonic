@@ -96,6 +96,21 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
 
 - [ ] **Adaptive Tone scoring: Windows check.** Done on the Mac (below). Confirm speed and rounding-level output on DX12 once the Windows harness builds exact revisions.
 
+## Round two (`perf/round-two`, 2026-11-29)
+
+- [x] **Windows timed waits.** Fixed on `main`: GPU completion polls sleep instead of waiting on a channel. On `perf/round-two`: a paused pool worker's idle loop sleeps too; Windows pickup of a new pool job fell from 16 ms to about 1 ms (test `paused_pool_workers_pick_up_new_jobs_within_milliseconds`). Spinning between completion polls instead of sleeping gained 0.2–3 ms per render on the RTX 3090 and was rejected.
+- [x] **Half-float display textures.** A photograph shown on its own uses `Rgba16Float`, halving resident display memory (about 235 → 118 MB for a full Merrill view). Inspection layouts and comparison pairs keep `Rgba32Float`. Needs the native GUI acceptance screenshots: 8-bit output may move by one code at rounding boundaries.
+- [ ] **GPU buffer recycling.** About 300 node call sites allocate temporaries through `Gpu::storage`; only image outputs go through `Scratch`, which saw no reuse. A throwaway exact-size pool, clearing each reused buffer, kept output identical (macOS, M1 Pro):
+
+  | Case | Now | 256 MiB spare | 1 GiB spare |
+  |---|---|---|---|
+  | Merrill quarter | 104 ms, 839 MiB peak | 103 ms, 839 MiB | 67 ms, 1136 MiB |
+  | DP2 Quattro quarter | 194 ms, 968 MiB | 154 ms, 855 MiB | 130 ms, 1481 MiB |
+  | Merrill native | 487 ms, 1987 MiB | 459 ms, 1987 MiB | 451 ms, 2042 MiB |
+  | sd14 quarter | 66 ms | 67 ms | 66 ms |
+
+  Without clearing, output differed: some node relies on wgpu's zero-filled buffers. The cost is buffer creation, not zero-fill. Reuse within a render is free in memory; Merrill's larger gain needs spare kept between renders, which is an owner decision on memory. Design under review.
+
 ## Queue
 
 Ordered by expected value. Classes are the tolerance tiers above.
