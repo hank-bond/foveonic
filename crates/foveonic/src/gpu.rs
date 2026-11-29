@@ -34,6 +34,16 @@ const SENSOR_WIDEN_WORKGROUP: u32 = 256;
 const SENSOR_WIDEN_ROW_GROUPS: u32 = 4096;
 const PACKED_SENSOR_LABEL: &str = "Packed sensor codes";
 
+/// Bytes `Gpu::upload_sensor` sends: Float32 samples as they are, 16-bit codes
+/// packed two to a word.
+pub(crate) fn sensor_upload_bytes(samples: &crate::source::SensorSamples) -> Option<u64> {
+    let bytes = match samples {
+        crate::source::SensorSamples::Float(values) => values.len().checked_mul(4)?,
+        _ => samples.len().checked_mul(2)?.next_multiple_of(4),
+    };
+    u64::try_from(bytes).ok()
+}
+
 pub(crate) fn submitted_stage(stage: &'static str) {
     let mut recent = RECENT
         .lock()
@@ -424,10 +434,7 @@ impl Gpu {
             }
             SensorSamples::Float(_) => unreachable!(),
         };
-        let packed_bytes = count
-            .checked_mul(2)
-            .ok_or("sensor upload size overflow")?
-            .next_multiple_of(4) as u64;
+        let packed_bytes = sensor_upload_bytes(values).ok_or("sensor upload size overflow")?;
         let bytes = count
             .checked_mul(std::mem::size_of::<f32>())
             .ok_or("sensor upload size overflow")? as u64;

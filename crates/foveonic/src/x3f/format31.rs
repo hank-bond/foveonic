@@ -11,7 +11,7 @@ const SPECIAL_ROW_STEP: usize = 4;
 
 pub(super) struct Decoded {
     pub storage: SourceStorage,
-    pub pixels: Vec<f32>,
+    pub pixels: Vec<u16>,
 }
 
 /// Returns RGB triplets for equal planes or R, G, B00, B01, B10, B11 cells.
@@ -92,7 +92,7 @@ pub(super) fn decode(section: &[u8], width: usize, height: usize, format: u32) -
         let row_samples = product(low_width, if equal { 3 } else { 6 })?;
         let mut output = {
             let _scope = diagnostics::scope(Category::Cpu, "decode.sensor.output.allocate");
-            vec![0.; product(row_samples, low_height)?]
+            vec![0; product(row_samples, low_height)?]
         };
         let red_rows = planes[0].0.chunks_exact(low_width);
         let green_rows = planes[1].0.chunks_exact(low_width);
@@ -126,10 +126,10 @@ pub(super) fn decode(section: &[u8], width: usize, height: usize, format: u32) -
     })
 }
 
-fn assemble_equal_row(output: &mut [f32], red: &[u16], green: &[u16], blue: &[u16], special: bool) {
+fn assemble_equal_row(output: &mut [u16], red: &[u16], green: &[u16], blue: &[u16], special: bool) {
     let cells = output.as_chunks_mut::<3>().0;
     for (cell, ((&red, &green), &blue)) in cells.iter_mut().zip(red.iter().zip(green).zip(blue)) {
-        *cell = [red, green, blue].map(f32::from);
+        *cell = [red, green, blue];
     }
     if special {
         for (cell, &blue) in cells
@@ -137,13 +137,13 @@ fn assemble_equal_row(output: &mut [f32], red: &[u16], green: &[u16], blue: &[u1
             .step_by(SPECIAL_COLUMN_STEP)
             .zip(&blue[red.len()..])
         {
-            cell[2] = f32::from(blue);
+            cell[2] = blue;
         }
     }
 }
 
 fn assemble_packed_row(
-    output: &mut [f32],
+    output: &mut [u16],
     red: &[u16],
     green: &[u16],
     top: &[u16],
@@ -157,14 +157,14 @@ fn assemble_packed_row(
         .iter_mut()
         .zip(red.iter().zip(green).zip(top.iter().zip(bottom)))
     {
-        *cell = [red, green, b00, b01, b10, b11].map(f32::from);
+        *cell = [red, green, b00, b01, b10, b11];
     }
     if special {
         let extra = top[red.len()..].iter().zip(&bottom[red.len()..]);
         for (cell, (&[b00, b01], &[b10, b11])) in
             cells.iter_mut().step_by(SPECIAL_COLUMN_STEP).zip(extra)
         {
-            cell[2..].copy_from_slice(&[b00, b01, b10, b11].map(f32::from));
+            cell[2..].copy_from_slice(&[b00, b01, b10, b11]);
         }
     }
 }

@@ -1420,7 +1420,8 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
             let activity = engine.gpu_activity().since(before);
             if index > 0 {
                 assert!(
-                    activity.upload_bytes < session.source().samples().len() as u64 * 4,
+                    activity.upload_bytes
+                        < crate::gpu::sensor_upload_bytes(&session.source().pixels).unwrap(),
                     "pan uploaded the complete original again: {name}"
                 );
             }

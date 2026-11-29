@@ -589,7 +589,7 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
     let source =
         std::sync::Arc::new(Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let native_cell_bytes = source.samples().len() as u64 * 4;
+    let native_cell_bytes = crate::gpu::sensor_upload_bytes(&source.pixels).unwrap();
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         for (noise_edit, combined_edit) in [(false, false), (true, false), (true, true)] {
             let mut settings = Settings::new("Auto", "Standard");
