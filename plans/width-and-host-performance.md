@@ -147,6 +147,27 @@ Output is identical on Metal for Quattro and sd14 and differs by at most 6.2e-4 
 
 Checks: the full required test plan passed on the M1 Pro and on the RTX 3090 under DX12 (15 commands each, including 186 original-photograph and 260 synthetic GPU tests), with workspace lints and unit tests on the M1 Pro. The Windows run predates the final review fixes, which changed no shader or storage rule. An audit of every shader loop (19 `loop` or `while` statements and 698 `for` headers) found each terminates for any buffer contents under the existing host checks. Independent reviews covered the recycler and the whole branch.
 
+The app scenarios on the final code (M1 Pro, three rounds, `main` → branch): opening one Merrill photograph 453 → 364 ms, eight Merrill 2319 → 1710 ms, eight mixed cameras 3313 → 2064 ms, an 8-photo warm edit 103 → 74 ms (mixed 121 → 88 ms), an 8-photo slider drag 233 → 173 ms and a native zoom 1284 → 1140 ms. Idle footprint stayed level (one photo 1271 → 1282 MiB, eight mixed 2778 → 2818 MiB, eight Merrill 2295 → 2401 MiB, within the spread of earlier runs).
+
+### Coverage audit of the caches
+
+Two read-only audits listed the intended cache rules, the tests that exercise each and the gaps. They led to one fix and these tests:
+
+- **Fixed: storage evicted while another job runs stayed resident as spare.** Trimming dropped spare before evicting, so the evicted storage became spare again and the trim reported memory within target while up to 512 MiB stayed resident. Spare is now also dropped after the eviction. `storage_evicted_while_a_job_runs_does_not_stay_as_spare` held 48 MiB before the fix.
+- **Recycler rules:** trimming at and over the target, a seeded random sequence of requests, releases, jobs and trims against a model, and a checkpoint held in a larger recycled buffer counted and freed at its held size.
+- **Warm against fresh:** seeded random sequences of edits, Before views, cancelled jobs and trims on a working photo large enough to recycle storage, with every completed render compared with a fresh one.
+- **Copy record:** a one-off render repairs in place, and requesting the repair input as an output forces one copy that the profile names.
+- **Decoded cache:** a long run of insertions of varied sizes stays within the budget, and what eviction counts matches the directory.
+- **Profiling harness:** each scripted run generated its own decoded-cache namespace with its own budget and nothing removed it, which filled a test machine's disk (212 GB). Runs now delete the namespace they generated.
+
+Open, for the owner to decide:
+
+- **A protected photo loses sensor data a later recipe did not need.** Committing a recipe releases versions that recipe did not plan, including sensor data only an earlier recipe used (the black table for color-field highlight recovery). Switching the setting back then needs the original again. Pixels stay correct and the cost is a decode. A test reproduces it and is not committed because it fails. Keeping such data needs a rule for when it may go.
+- **Interrupted decoded-cache writes.** A write interrupted by quitting leaves a `.writing` file that eviction neither counts nor removes until the cache is cleared or the machine restarts. Counting them would let another process's write in progress be evicted. Removing those of dead processes at startup is the alternative. Not confirmed on the app's exit path.
+- **Eviction stops at the first file it cannot delete**, and an unwritable cache directory is untested. Both need an agreed behavior before a test.
+- **Windows cache directory.** The directory key there is the process ID and time, so the audit expects each launch to delete the previous launch's decoded cache. Not verified on Windows.
+- **Tests that use the real cache location.** Some unit tests open the default decoded cache, which starts with a 10 GB budget, so running them can evict a larger real cache.
+
 Not done in this round: the Quattro reconstruction guides and the other in-place candidates listed below, skipping the clear of recycled storage for nodes that overwrite everything, direct uploads on integrated GPUs other than Apple's, and the delivery items other than channel size and the display wait.
 
 The sections below record the measurements and prototypes that led here.
