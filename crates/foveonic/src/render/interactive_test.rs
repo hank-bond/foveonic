@@ -280,6 +280,54 @@ fn session_image_profiled(
 
 #[test]
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn a_repair_copies_its_input_only_for_an_owner_the_profile_names() {
+    use crate::profile::{CopyReason, Mode};
+    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let engine = Engine::test_executor();
+    let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.parameters.working_scale = crate::render::Scale::new(4).unwrap();
+    // Nothing else holds the calibrated sensor in a one-off render.
+    let mut profile = Profile::new(Mode::Wall);
+    let fresh = engine.render(&source, &settings, &mut profile).unwrap();
+    assert!(
+        profile.copies.is_empty(),
+        "a one-off render repairs in place: {:?}",
+        profile.copies
+    );
+    // Asking for the calibrated sensor as an output gives it a second owner.
+    let mut session = NativePhoto::new(source);
+    let mut profile = Profile::new(Mode::Wall);
+    let mut artifacts = engine
+        .render_native_photo(
+            &mut session,
+            &settings,
+            &["calibration.layers", "final"],
+            || false,
+            &mut profile,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(
+            profile.copies.as_slice(),
+            [copy] if copy.reason == CopyReason::Requested && copy.bytes > 0
+        ),
+        "the requested output forces one named copy: {:?}",
+        profile.copies
+    );
+    let crate::inspection::Content::Image(cached) = artifacts.pop().unwrap().content else {
+        panic!("image expected")
+    };
+    assert_same_pixels(
+        "copied repair",
+        &engine.gpu.readback(&cached.buffer).unwrap(),
+        &engine.gpu.readback(&fresh.buffer).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn merrill_sharpen_session_matches_fresh_for_auto_and_explicit_off() {
     let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
@@ -602,7 +650,8 @@ fn sessions_bind_inputs_to_engine_and_selective_roots() {
         .unwrap()
         .unwrap();
     assert_eq!(artifacts[0].name, "sensor.layers");
-    assert_eq!(second.gpu_activity().since(before).dispatches, 0);
+    // Uploading the sensor layers widens their 16-bit codes in one dispatch.
+    assert_eq!(second.gpu_activity().since(before).dispatches, 1);
     let mut changed = settings.clone();
     changed.reconstruction = Some(Default::default());
     let before = second.gpu_activity();

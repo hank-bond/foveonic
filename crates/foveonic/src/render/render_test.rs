@@ -356,6 +356,56 @@ fn scalar_fields_preserve_geometry_and_values_without_rgb_storage() {
     }
 }
 
+/// IEEE half to f32, for reading back display textures without a dependency.
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1. } else { 1. };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    sign * match exponent {
+        0 => fraction * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        _ => (1. + fraction / 1024.) * 2f32.powi(exponent - 15),
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn display_textures_hold_the_same_view_in_half_floats() {
+    let engine = Engine::test_executor();
+    let pixels: Vec<f32> = (0..18).map(|i| i as f32 * 0.37 - 1.2).collect();
+    let photo = image(&engine, &pixels);
+    let full = engine
+        .view_texture(&photo, None, &mut Profile::default())
+        .unwrap();
+    let half = engine
+        .display_texture(&photo, None, &mut Profile::default())
+        .unwrap();
+    assert_eq!(half.description().layout, Layout::Rgba16FloatTexture);
+    assert_eq!(half.description().extent, full.description().extent);
+    let [width, height] = full.description().extent;
+    let full = engine
+        .gpu
+        .readback_texture(full.texture(), [width, height], 256)
+        .unwrap();
+    let half = engine
+        .gpu
+        .readback_texture(half.texture(), [width, height], 256)
+        .unwrap();
+    for y in 0..height as usize {
+        for x in 0..width as usize * 4 {
+            let at = y * 256 + x * 4;
+            let expected = f32::from_le_bytes(full[at..at + 4].try_into().unwrap());
+            let bits = u16::from_le_bytes([half[y * 256 + x * 2], half[y * 256 + x * 2 + 1]]);
+            let actual = half_to_f32(bits);
+            // Metal truncates when storing half floats, so allow a whole step.
+            assert!(
+                (actual - expected).abs() <= expected.abs() / 1024. + 2f32.powi(-24),
+                "({x}, {y}): {actual} against {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
@@ -697,7 +747,88 @@ fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn gpu_retained_results_survive_scratch_reuse_and_feed_texture_and_export() {
+fn retained_results_survive_storage_recycling() {
+    // Large enough for the recycler to keep its storage as spare.
+    const EXTENT: [u32; 2] = [320, 300];
+    let scale_rgb = |factor| calibration::ColorParams {
+        source: [0; 4],
+        matrix: [
+            [factor, 0., 0., 0.],
+            [0., factor, 0., 0.],
+            [0., 0., factor, 0.],
+        ],
+    };
+    let engine = Engine::new().unwrap();
+    let original: Vec<f32> = (0..EXTENT[0] * EXTENT[1] * 3)
+        .map(|index| (index % 251) as f32 / 251.)
+        .collect();
+    let small = image(&engine, &[0.; 18]);
+    let input = RenderedImage {
+        buffer: engine.gpu.upload("Retained fixture", &original).unwrap(),
+        description: Description {
+            extent: EXTENT,
+            ..small.description
+        },
+        view: View {
+            crop: [0, 0, EXTENT[0], EXTENT[1]],
+            rotation: 0,
+            extent: EXTENT,
+        },
+        ..small
+    };
+    let mut graph = Graph::default();
+    let root = graph
+        .add(
+            Operation::RenderedInput {
+                data: DataType::ToneMappedRgb(ColorSpace::Srgb),
+            },
+            &[],
+        )
+        .unwrap();
+    let mut scaled = |factor, input| {
+        graph
+            .add(
+                Operation::Saturation {
+                    params: scale_rgb(factor),
+                    space: ColorSpace::Srgb,
+                },
+                &[input],
+            )
+            .unwrap()
+    };
+    let a = scaled(2., root);
+    let b = scaled(3., a);
+    let c = scaled(0.5, b);
+    let run = |roots: &[usize]| {
+        engine
+            .run_graph(
+                Input::Rendered(&input),
+                &graph,
+                roots,
+                &mut Profile::default(),
+                &mut crate::interactive::Execution::default(),
+            )
+            .unwrap()
+    };
+    let retained = run(&[a]).pop().unwrap();
+    let doubled = engine.gpu.readback(&retained.buffer).unwrap();
+    let before = engine.gpu_activity().reused_bytes;
+    // The second render releases its own doubled image before the last node allocates.
+    let latest = run(&[c]).pop().unwrap();
+    assert!(engine.gpu_activity().reused_bytes > before);
+    assert_eq!(engine.gpu.readback(&retained.buffer).unwrap(), doubled);
+    let latest = engine.gpu.readback(&latest.buffer).unwrap();
+    for (actual, expected) in bytemuck::cast_slice::<u8, f32>(&latest)
+        .iter()
+        .zip(&original)
+    {
+        assert!((actual - expected * 3.).abs() < 1e-6);
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
     let scale_rgb = |factor| calibration::ColorParams {
         source: [99, 99, 0, 0],
         matrix: [
@@ -796,7 +927,6 @@ fn gpu_retained_results_survive_scratch_reuse_and_feed_texture_and_export() {
     {
         assert!((actual - expected * 3.).abs() < 1e-6);
     }
-    assert!(profile.scratch_reuses > 0);
     if engine
         .device()
         .features()

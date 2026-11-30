@@ -88,6 +88,7 @@ pub enum Kernel {
     PhaseExtraction,
     PhaseGain,
     BlueRefresh,
+    SensorWiden,
     HlpCalibration,
     UvConvert,
     UvClassify,
@@ -121,8 +122,7 @@ pub enum Kernel {
     DynamicRangeApply,
     HighlightPrepare,
     HighlightClassify,
-    HighlightHorizontal,
-    HighlightVertical,
+    HighlightInterpolate,
     HighlightFinish,
     BlueMismatch,
     SectorColor,
@@ -180,6 +180,7 @@ pub enum Kernel {
     Sharpen,
     ColorDq,
     View,
+    ViewHalf,
     Scopes,
     NoiseTile,
     NoiseBlock,
@@ -263,6 +264,7 @@ pub enum Kernel {
     OutputResize,
     FixedPointScale,
     FixedPointStatistics,
+    FixedPointSegments,
     FixedPointCorrection,
     FixedPointColor,
     RangePack,
@@ -432,6 +434,7 @@ impl Kernel {
             Self::PhaseExtraction => "extract sensor phases",
             Self::PhaseGain => "apply phase gain maps",
             Self::BlueRefresh => "refresh RGB blue from spatial phases",
+            Self::SensorWiden => "widen sensor codes",
             Self::HlpCalibration => "calibrate sparse highlight pixels",
             Self::UvConvert => "convert camera components",
             Self::UvClassify => "classify chroma neighborhoods",
@@ -465,8 +468,7 @@ impl Kernel {
             Self::DynamicRangeApply => "reconstruct highlight channel colors",
             Self::HighlightPrepare => "highlight prepare",
             Self::HighlightClassify => "highlight classify",
-            Self::HighlightHorizontal => "highlight horizontal",
-            Self::HighlightVertical => "highlight vertical",
+            Self::HighlightInterpolate => "highlight directional interpolation",
             Self::HighlightFinish => "highlight finish",
 
             Self::WbBlack => "weighted white balance black",
@@ -537,6 +539,7 @@ impl Kernel {
             Self::Sharpen => "sharpen",
             Self::ColorDq => "ColorDQ",
             Self::View => "view texture",
+            Self::ViewHalf => "half-float view texture",
             Self::Scopes => "current buffer scopes",
             Self::NoiseTile => "noise tile context",
             Self::NoiseBlock => "noise block means",
@@ -620,6 +623,7 @@ impl Kernel {
             Self::OutputResize => "photographic output resize",
             Self::FixedPointScale => "signed layer scaling",
             Self::FixedPointStatistics => "signed layer flare statistics",
+            Self::FixedPointSegments => "fixed-point gain segments",
             Self::FixedPointCorrection => "fixed-point layer correction",
             Self::FixedPointColor => "fixed-point nonlinear color",
             Self::RangePack => "floating RGB packing",
@@ -723,6 +727,7 @@ impl Gpu {
             activity: Default::default(),
             in_flight: Default::default(),
             diagnostics: Default::default(),
+            recycler: Default::default(),
         }
     }
 
@@ -779,12 +784,7 @@ impl Gpu {
             },
         );
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(entry),
-                source: wgpu::ShaderSource::Wgsl(kernel_code(index, module).into()),
-            });
+        let shader = shader_module(&self.device, entry, &kernel_code(index, module));
         let same_grid_constants = [("SAME_GRID_APPLICATION", 1.)];
         let compilation_options = if index == Kernel::AdaptiveToneGainSameGrid as usize {
             wgpu::PipelineCompilationOptions {
@@ -815,6 +815,29 @@ impl Gpu {
     }
 }
 
+/// Compiles WGSL without the countdown wgpu adds to every loop so that none can
+/// run forever. The countdown cost 2–13% of render time. Bounds checks stay on.
+pub(super) fn shader_module(device: &wgpu::Device, label: &str, code: &str) -> wgpu::ShaderModule {
+    let checks = wgpu::ShaderRuntimeChecks {
+        bounds_checks: true,
+        force_loop_bounding: false,
+    };
+    // SAFETY: wgpu requires that no loop in the module can run forever. Every
+    // `loop` and `while` moves a counter toward a fixed limit or follows a chain
+    // the shader keeps decreasing, and every `for` bound is a constant, a clamped
+    // setting or an image dimension the decoder limits. New shader loops must
+    // keep that property for any buffer contents.
+    unsafe {
+        device.create_shader_module_trusted(
+            wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(code.into()),
+            },
+            checks,
+        )
+    }
+}
+
 /// A kernel's shader module and entry point. Kernels share modules.
 pub(super) struct KernelSource {
     module: std::sync::Arc<str>,
@@ -835,6 +858,17 @@ fn kernel_sources() -> Vec<KernelSource> {
     let dng = include_str!("../dng/dng.wgsl");
     let mono = include_str!("../nodes/monochrome/mono.wgsl");
     let sensor_pair = include_str!("../nodes/sensor/pair_arithmetic.wgsl");
+    // WGSL cannot choose a storage format with an override, so the half-float
+    // view (see `Engine::display_texture`) substitutes it in the same shader.
+    let view_half = include_str!("shaders/view.wgsl").replace(
+        "texture_storage_2d<rgba32float",
+        "texture_storage_2d<rgba16float",
+    );
+    assert_ne!(
+        view_half,
+        include_str!("shaders/view.wgsl"),
+        "view shader declares its storage format"
+    );
     let scalar_bilateral = format!(
         "{sensor_pair}\n{}",
         include_str!("../nodes/color/scalar_bilateral.wgsl")
@@ -1185,6 +1219,10 @@ fn kernel_sources() -> Vec<KernelSource> {
             "blue_refresh",
         ),
         (
+            include_str!("../nodes/sensor/sensor_widen.wgsl"),
+            "sensor_widen",
+        ),
+        (
             include_str!("../nodes/sensor/hlp_calibration.wgsl"),
             "hlp_calibration",
         ),
@@ -1309,11 +1347,7 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             include_str!("../nodes/sensor/highlight_restoration.wgsl"),
-            "highlight_horizontal",
-        ),
-        (
-            include_str!("../nodes/sensor/highlight_restoration.wgsl"),
-            "highlight_vertical",
+            "highlight_interpolate",
         ),
         (
             include_str!("../nodes/sensor/highlight_restoration.wgsl"),
@@ -1451,6 +1485,7 @@ fn kernel_sources() -> Vec<KernelSource> {
         (sharpen, "main"),
         (include_str!("../nodes/color/color_dq.wgsl"), "main"),
         (include_str!("shaders/view.wgsl"), "main"),
+        (&view_half, "main"),
         (include_str!("shaders/scopes.wgsl"), "main"),
         (noise, "tile_input"),
         (noise, "block_mean"),
@@ -1542,6 +1577,10 @@ fn kernel_sources() -> Vec<KernelSource> {
         (
             include_str!("../nodes/sensor/fixed_point_correction.wgsl"),
             "statistics",
+        ),
+        (
+            include_str!("../nodes/sensor/fixed_point_correction.wgsl"),
+            "segments",
         ),
         (
             include_str!("../nodes/sensor/fixed_point_correction.wgsl"),
@@ -1756,6 +1795,7 @@ fn kernel_code(index: usize, code: &str) -> String {
     if [
         Kernel::Encode as usize,
         Kernel::View as usize,
+        Kernel::ViewHalf as usize,
         Kernel::Scopes as usize,
         Kernel::DngConvert as usize,
         Kernel::DngQuantize as usize,

@@ -233,6 +233,85 @@ fn target_evicts_the_least_recent_photo_first() {
 }
 
 #[test]
+#[ignore = "requires a working GPU adapter"]
+fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
+    const MIB: u64 = 1 << 20;
+    // A fresh engine: tests that share one executor also share its spare.
+    let engine = Engine::new().unwrap();
+    let mut working = WorkingSet::new();
+    let job = engine.gpu.reuse_scope();
+    drop(engine.gpu.storage("released by the job", 4 * MIB).unwrap());
+    assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
+    let held = MemoryReservation {
+        exclusive_bytes: 10,
+        ..Default::default()
+    };
+    let total = engine.memory_resources(&working, &held).total_bytes;
+    engine.trim_memory(&mut working, total, &held);
+    assert_eq!(
+        engine.gpu.spare_bytes(),
+        4 * MIB,
+        "at the target, spare stays"
+    );
+    engine.trim_memory(&mut working, total - 1, &held);
+    assert_eq!(engine.gpu.spare_bytes(), 0);
+    drop(job);
+}
+
+#[test]
+#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
+    const MIB: u64 = 1 << 20;
+    let engine = Engine::new().unwrap();
+    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let mut settings = super::super::Settings::new("Sunlight", "Standard");
+    // Large enough that the photo's checkpoints are storage the recycler keeps.
+    settings.parameters.working_scale = super::super::Scale::new(2).unwrap();
+    let mut reduced = WorkingSet::new();
+    for id in [1, 2] {
+        let super::super::ReducedPreparation::Prepared(session) = engine
+            .prepare_reduced_photo(
+                Source::open(&path).unwrap(),
+                &settings,
+                || false,
+                &mut Profile::default(),
+            )
+            .unwrap()
+        else {
+            panic!("preparation")
+        };
+        reduced
+            .insert_reduced(id, session, &engine, Purpose::Edit)
+            .unwrap();
+    }
+    assert!(
+        reduced
+            .memory_buffers()
+            .any(|buffer| buffer.capacity() >= MIB),
+        "the fixture must hold storage large enough to recycle"
+    );
+    assert_eq!(engine.gpu.spare_bytes(), 0, "spare ends with its render");
+    // Another photo's job is still running when memory is trimmed.
+    let running = engine.gpu.reuse_scope();
+    let reservation = MemoryReservation::default();
+    let target = reduced.most_recent_bytes() + MIB;
+    let trim = engine.trim_memory(&mut reduced, target, &reservation);
+    assert_eq!(
+        trim.evicted_photos,
+        vec![PhotoKey {
+            photo: 1,
+            resolution: Resolution::Reduced
+        }]
+    );
+    assert_eq!(
+        engine.gpu.spare_bytes(),
+        0,
+        "evicted storage must leave memory, not wait as spare"
+    );
+    drop(running);
+}
+
+#[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
 fn native_fine_edits_keep_their_restart_frontier_under_memory_pressure() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())

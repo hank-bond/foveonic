@@ -23,6 +23,8 @@ pub struct GpuActivity {
     pub upload_bytes: u64,
     pub uniform_bytes: u64,
     pub storage_bytes: u64,
+    /// The part of `storage_bytes` served from recycled storage.
+    pub reused_bytes: u64,
     pub allocations: u64,
     pub dispatches: u64,
     pub submissions: u64,
@@ -38,6 +40,7 @@ impl GpuActivity {
             upload_bytes: self.upload_bytes - before.upload_bytes,
             uniform_bytes: self.uniform_bytes - before.uniform_bytes,
             storage_bytes: self.storage_bytes - before.storage_bytes,
+            reused_bytes: self.reused_bytes - before.reused_bytes,
             allocations: self.allocations - before.allocations,
             dispatches: self.dispatches - before.dispatches,
             submissions: self.submissions - before.submissions,
@@ -217,9 +220,32 @@ pub struct GraphObservation {
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct BoundaryMemory {
     pub graph_bytes: u64,
-    pub scratch_bytes: u64,
     pub cache_bytes: u64,
     pub union_bytes: u64,
+}
+
+/// Who else held an input that a node would otherwise have rewritten in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyReason {
+    /// Another node of this graph reads the input afterwards.
+    LaterReader,
+    /// The planner keeps the input so edits can restart from it.
+    Checkpoint,
+    /// The caller asked for the input as an output.
+    Requested,
+    /// The session cache holds the input without planning a restart from it.
+    Cached,
+    /// No graph reader, target or cache explains the other owner.
+    Unexplained,
+}
+
+/// A full copy a node made because it could not rewrite its input.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ForcedCopy {
+    pub stage: &'static str,
+    pub bytes: u64,
+    pub reason: CopyReason,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -303,8 +329,8 @@ pub struct Profile {
     pub nodes: Vec<NodeObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub graphs: Vec<GraphObservation>,
-    pub scratch_allocations: u32,
-    pub scratch_reuses: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<ForcedCopy>,
 }
 
 impl Profile {
@@ -315,7 +341,8 @@ impl Profile {
             self.host.capacity() * size_of::<Timing>()
                 + self.gpu.capacity() * size_of::<Timing>()
                 + self.nodes.capacity() * size_of::<NodeObservation>()
-                + self.graphs.capacity() * size_of::<GraphObservation>(),
+                + self.graphs.capacity() * size_of::<GraphObservation>()
+                + self.copies.capacity() * size_of::<ForcedCopy>(),
         );
         for node in &self.nodes {
             retained.add_bytes(node.outputs.capacity() * size_of::<NodeOutput>());

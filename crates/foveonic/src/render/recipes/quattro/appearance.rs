@@ -11,6 +11,21 @@ use crate::{
 pub(super) const LINEAR_CODE_WHITE: u32 = 16384;
 const SATURATION_CODE: usize = LINEAR_CODE_WHITE as usize;
 const CONTROL_SPACING: usize = 50;
+/// Curve positions evaluated together so the compiler can use vector lanes.
+const CURVE_LANES: usize = 8;
+/// Quarter-grid positions between exact curve evaluations. The smoothing curve
+/// has one control point per 200 codes, so cubic interpolation across 32 codes
+/// stays within `SAMPLED_TOLERANCE` (tests). Evaluating every position grows
+/// with the square of the domain, which doubles per stop of negative exposure.
+const CURVE_STRIDE: usize = 8;
+/// The steeper neutral response shared by every monochrome table.
+const MONOCHROME_PROFILE: Profile = Profile {
+    start: -1.17,
+    end: 1.55,
+    first_slope: 3.25,
+    second_slope: 2.46,
+    join: 0.1,
+};
 const PROFILE_GAMMA: f64 = 2.222_222_222_222_222_3;
 pub(super) const MODES: [&str; 10] = [
     "Standard",
@@ -102,13 +117,7 @@ pub(super) fn prepare_monochrome(
     {
         return Err("invalid monochrome response controls".into());
     }
-    let profile = Profile {
-        start: -1.17,
-        end: 1.55,
-        first_slope: 3.25,
-        second_slope: 2.46,
-        join: 0.1,
-    };
+    let profile = MONOCHROME_PROFILE;
     let response: Vec<f32> = curve_table(profile, exposure, controls, true)
         .into_iter()
         .map(|value| f32::from(value) / 65536.)
@@ -121,6 +130,17 @@ fn curve_table(
     exposure: f64,
     controls: tone::Controls,
     monochrome: bool,
+) -> Vec<u16> {
+    curve_table_sampled(profile, exposure, controls, monochrome, CURVE_STRIDE)
+}
+
+/// `stride` 1 evaluates the smoothing curve at every quarter-grid position.
+fn curve_table_sampled(
+    profile: Profile,
+    exposure: f64,
+    controls: tone::Controls,
+    monochrome: bool,
+    stride: usize,
 ) -> Vec<u16> {
     // Exposure changes the input extent of the response. Its upper bound also
     // bounds the size of the reference's smoothing lattice.
@@ -198,20 +218,56 @@ fn curve_table(
     let quarter: Vec<f32> = basic.into_iter().step_by(4).collect();
     let mut controls: Vec<f32> = quarter.iter().step_by(CONTROL_SPACING).copied().collect();
     controls.push(*quarter.last().unwrap());
-    let mut smoothed = Vec::with_capacity(scale / 4 + 1);
-    let mut scratch = controls.clone();
-    for index in 0..=scale / 4 {
-        let t = (1. / (domain * 0.25) as f32) * index as f32;
-        let remaining = 1. - t;
-        scratch.copy_from_slice(&controls);
+    let count = scale / 4 + 1;
+    let t_scale = 1. / (domain * 0.25) as f32;
+    let mut knots: Vec<usize> = (0..count).step_by(stride).collect();
+    if knots.last() != Some(&(count - 1)) {
+        knots.push(count - 1);
+    }
+    let mut values = Vec::with_capacity(knots.len().next_multiple_of(CURVE_LANES));
+    let mut scratch = vec![[0_f32; CURVE_LANES]; controls.len()];
+    // Each lane evaluates one knot with the same operations in the same order,
+    // so a knot matches a one-at-a-time evaluation exactly.
+    for batch in knots.chunks(CURVE_LANES) {
+        let t: [f32; CURVE_LANES] = std::array::from_fn(|lane| {
+            t_scale * batch.get(lane).copied().unwrap_or(count - 1) as f32
+        });
+        let remaining = t.map(|t| 1. - t);
+        for (lanes, &control) in scratch.iter_mut().zip(&controls) {
+            *lanes = [control; CURVE_LANES];
+        }
         for length in (1..scratch.len()).rev() {
             for j in 0..length {
-                // ARM64 rounds the right product before fusing the left.
-                scratch[j] = remaining.mul_add(scratch[j], t * scratch[j + 1]);
+                let next = scratch[j + 1];
+                for lane in 0..CURVE_LANES {
+                    // ARM64 rounds the right product before fusing the left.
+                    scratch[j][lane] =
+                        remaining[lane].mul_add(scratch[j][lane], t[lane] * next[lane]);
+                }
             }
         }
-        smoothed.push(scratch[0]);
+        values.extend_from_slice(&scratch[0][..batch.len()]);
     }
+    // Hermite segments keep every knot exact; secant tangents need no solve.
+    let slope = |a: usize, b: usize| (values[b] - values[a]) / (knots[b] - knots[a]) as f32;
+    let mut smoothed = Vec::with_capacity(count);
+    for k in 0..knots.len() - 1 {
+        let span = knots[k + 1] - knots[k];
+        let width = span as f32;
+        let start = slope(k.saturating_sub(1), k + 1) * width;
+        let end = slope(k, (k + 2).min(knots.len() - 1)) * width;
+        for offset in 0..span {
+            let x = offset as f32 / width;
+            let (x2, x3) = (x * x, x * x * x);
+            smoothed.push(
+                (2. * x3 - 3. * x2 + 1.) * values[k]
+                    + (x3 - 2. * x2 + x) * start
+                    + (3. * x2 - 2. * x3) * values[k + 1]
+                    + (x3 - x2) * end,
+            );
+        }
+    }
+    smoothed.push(*values.last().unwrap());
     let mut expanded = Vec::with_capacity(scale + 1);
     expanded.push(smoothed[0]);
     for pair in smoothed.windows(2) {
@@ -253,6 +309,70 @@ mod tests {
 
     use super::*;
 
+    /// Sampling the smoothing curve may move a table entry by this many codes
+    /// of 65,535. The largest measured differences sit on the shoulder near
+    /// white, where every entry is normalized by the final curve sample.
+    const SAMPLED_TOLERANCE: u16 = 6;
+    fn exact_table(profile: Profile, exposure: f64, controls: tone::Controls) -> Vec<u16> {
+        curve_table_sampled(profile, exposure, controls, false, 1)
+    }
+    fn exact_monochrome(exposure: f64, controls: tone::Controls) -> Vec<u16> {
+        curve_table_sampled(MONOCHROME_PROFILE, exposure, controls, true, 1)
+    }
+    /// The largest difference between sampled and exact tables over the cases.
+    fn sampled_error(exposures: &[f64], tones: &[f64]) -> u16 {
+        let profiles = MODES
+            .iter()
+            .filter_map(|mode| profile(mode).ok().map(|p| (p, false)))
+            .chain([(MONOCHROME_PROFILE, true)]);
+        let mut worst = 0;
+        for (profile, monochrome) in profiles {
+            for &exposure in exposures {
+                for &contrast in tones {
+                    for &shadows in tones {
+                        let controls = tone::Controls {
+                            contrast,
+                            shadows,
+                            highlights: -shadows,
+                        };
+                        let exact = curve_table_sampled(profile, exposure, controls, monochrome, 1);
+                        let sampled = curve_table(profile, exposure, controls, monochrome);
+                        // Hermite segments can overshoot. Where the exact response does
+                        // not fall, rounding a nearly flat shoulder may still dip one code.
+                        for (e, s) in exact.windows(2).zip(sampled.windows(2)) {
+                            assert!(
+                                e[1] < e[0] || s[0].saturating_sub(s[1]) <= 1,
+                                "sampled curve folds back"
+                            );
+                        }
+                        let difference = exact.iter().zip(&sampled).map(|(a, b)| a.abs_diff(*b));
+                        worst = worst.max(difference.max().unwrap_or(0));
+                    }
+                }
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn sampled_curve_stays_within_tolerance_at_moderate_exposure() {
+        let worst = sampled_error(&[0., 1.], &[-1.5, 0.5]);
+        assert!(
+            worst <= SAMPLED_TOLERANCE,
+            "largest difference {worst} codes"
+        );
+    }
+
+    #[test]
+    #[ignore = "evaluates every exact curve at negative exposure; run in release"]
+    fn sampled_curve_stays_within_tolerance_across_controls() {
+        let worst = sampled_error(&[-2., -1.75, -1.3, 0., 0.7, 2.], &[-2., -0.5, 0., 0.5, 2.]);
+        assert!(
+            worst <= SAMPLED_TOLERANCE,
+            "largest difference {worst} codes"
+        );
+    }
+
     #[test]
     fn color_profiles_match_native_samples() {
         let positions = [0, 100, 1000, 4095, 8192, 16383, 32767, 65535];
@@ -282,7 +402,7 @@ mod tests {
             ),
             ("Cinema", [0, 209, 9410, 46421, 60992, 65535, 65535, 65535]),
         ] {
-            let table = tone_table(profile(mode).unwrap(), 0., tone::Controls::default());
+            let table = exact_table(profile(mode).unwrap(), 0., tone::Controls::default());
             assert_eq!(positions.map(|index| table[index]), expected);
         }
         assert!(profile("Monochrome").is_err());
@@ -334,7 +454,7 @@ mod tests {
                 [0, 259, 17166, 58209, 64997, 65535, 65535, 65535],
             ),
         ] {
-            let table = tone_table(profile("Standard").unwrap(), exposure, controls);
+            let table = exact_table(profile("Standard").unwrap(), exposure, controls);
             assert_eq!(positions.map(|index| table[index]), expected);
         }
     }
@@ -346,7 +466,7 @@ mod tests {
         let cases: Vec<serde_json::Value> =
             serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
         for case in cases {
-            let actual = tone_table(
+            let actual = exact_table(
                 profile(case["mode"].as_str().unwrap_or("Standard")).unwrap(),
                 case["exposure"].as_f64().unwrap(),
                 tone::Controls {
@@ -377,7 +497,7 @@ mod tests {
     fn neutral_standard_matches_complete_native_table() {
         let bytes = std::fs::read(std::env::var("QUATTRO_STANDARD_TONE").unwrap()).unwrap();
         assert_eq!(bytes.len(), 3 * 65536 * 2);
-        let tone = tone_table(profile("Standard").unwrap(), 0., tone::Controls::default());
+        let tone = exact_table(profile("Standard").unwrap(), 0., tone::Controls::default());
         for (index, word) in bytes.as_chunks::<2>().0.iter().enumerate() {
             assert_eq!(
                 tone[index % 65536],
@@ -391,14 +511,7 @@ mod tests {
     #[ignore = "requires QUATTRO_MONO_TONE captured native monochrome lookup"]
     fn monochrome_lattice_matches_complete_native_lookup() {
         let root = std::path::PathBuf::from(std::env::var_os("QUATTRO_MONO_TONE").unwrap());
-        let profile = Profile {
-            start: -1.17,
-            end: 1.55,
-            first_slope: 3.25,
-            second_slope: 2.46,
-            join: 0.1,
-        };
-        let actual = curve_table(profile, 0., tone::Controls::default(), true);
+        let actual = exact_monochrome(0., tone::Controls::default());
         let expected = std::fs::read(root.join("tone.u16")).unwrap();
         let expected: &[u16] = bytemuck::cast_slice(&expected);
         assert_eq!(expected.len(), actual.len() * 3);
@@ -417,13 +530,6 @@ mod tests {
     fn monochrome_edits_match_complete_native_lookup() {
         let root =
             std::path::PathBuf::from(std::env::var_os("QUATTRO_MONO_TONE_VARIANTS").unwrap());
-        let profile = Profile {
-            start: -1.17,
-            end: 1.55,
-            first_slope: 3.25,
-            second_slope: 2.46,
-            join: 0.1,
-        };
         for (name, exposure, controls) in [
             ("minus1", -1., tone::Controls::default()),
             ("plus1", 1., tone::Controls::default()),
@@ -437,7 +543,7 @@ mod tests {
                 },
             ),
         ] {
-            let actual = curve_table(profile, exposure, controls, true);
+            let actual = exact_monochrome(exposure, controls);
             let bytes =
                 std::fs::read(root.join(format!("monochrome-tone-{name}/tone.u16"))).unwrap();
             let expected: &[u16] = bytemuck::cast_slice(&bytes);

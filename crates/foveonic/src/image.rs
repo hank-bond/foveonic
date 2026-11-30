@@ -14,6 +14,8 @@ pub enum Layout {
     Scalar32Float,
     /// RGBA32Float texture. Alpha is one and RGB can retain negative values.
     Rgba32FloatTexture,
+    /// Half-float RGBA for photographic display, half the memory of Float32.
+    Rgba16FloatTexture,
     /// RGB16 in two u32 words per pixel. The final 16 bits are padding.
     PackedRgb16,
 }
@@ -123,6 +125,7 @@ impl Description {
                 Layout::Rgb32Float => 12,
                 Layout::Scalar32Float => 4,
                 Layout::Rgba32FloatTexture => 16,
+                Layout::Rgba16FloatTexture => 8,
                 Layout::PackedRgb16 => 8,
             }
     }

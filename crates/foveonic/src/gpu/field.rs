@@ -136,10 +136,7 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
                 )
             })?;
         device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Color-field optional kernels"),
-            source: wgpu::ShaderSource::Wgsl(code.into()),
-        });
+        let shader = super::kernels::shader_module(device, "Color-field optional kernels", code);
         for &entry in entries {
             let _scope = crate::diagnostics::scope_with(
                 crate::diagnostics::Category::Gpu,

@@ -1,0 +1,42 @@
+id: app.foveonic.Foveonic
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm22
+command: foveonic-gui
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Foveonic browses photograph folders, saves each photo's edits beside it,
+  # and imports from memory cards, so it needs the files where they are.
+  - --filesystem=host
+modules:
+  - name: foveonic
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
+      env:
+        CARGO_HOME: /run/build/foveonic/cargo
+        CARGO_NET_OFFLINE: 'true'
+        # bindgen loads libclang to generate libjxl's Rust bindings.
+        LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
+    build-commands:
+      - cargo build --release --locked -p foveonic-gui
+      - install -Dm755 target/release/foveonic-gui -t /app/bin
+      - sh crates/foveonic-gui/assets/linux/install-desktop-files.sh /app
+    sources:
+      # CI builds this checkout. The Flathub manifest names a release tag instead.
+      - type: dir
+        path: ../../../..
+        skip:
+          - target
+          - .local
+          - build
+          - repo
+          - Foveonic-linux-x64.flatpak
+      # Generated from Cargo.lock by flatpak-cargo-generator; not checked in.
+      - cargo-sources.json

@@ -466,7 +466,7 @@ impl Worker {
         let (sources, loader, source_control) =
             super::source_loader::start(cache.clone(), progress.clone(), pending.clone());
         let repaint = context.clone();
-        let (tx, results) = crossbeam_channel::bounded(2);
+        let (tx, results) = crossbeam_channel::bounded(crate::rendering::REPLY_SLOTS);
         let (diagnostics, diagnostic_work) = diagnostics::channel(pending.clone());
         let slot = pending.clone();
         let memory = Arc::new(Mutex::new(MemoryStatus::default()));
@@ -1162,6 +1162,13 @@ pub(crate) mod tests {
                 comparison.texture.description().space,
                 frame.texture.description().space
             );
+            // Difference views amplify small changes, so neither side is half float.
+            for texture in [&frame.texture, &comparison.texture] {
+                assert_eq!(
+                    texture.description().layout,
+                    foveonic::image::Layout::Rgba32FloatTexture
+                );
+            }
         }
         worker.show(
             vec![super::RenderRequest {

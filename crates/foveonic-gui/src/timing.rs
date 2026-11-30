@@ -48,9 +48,6 @@ pub fn enabled() -> bool {
 pub fn gpu_available() -> bool {
     GPU_AVAILABLE.load(Ordering::Relaxed)
 }
-pub fn required_features(supported: eframe::wgpu::Features) -> eframe::wgpu::Features {
-    supported & eframe::wgpu::Features::TIMESTAMP_QUERY
-}
 pub fn check_gpu_features(features: eframe::wgpu::Features) -> Result<(), &'static str> {
     GPU_AVAILABLE.store(
         features.contains(eframe::wgpu::Features::TIMESTAMP_QUERY),
@@ -394,7 +391,7 @@ impl Span {
                 } else if trace::current_context().is_none() {
                     fields.u64("revision", revision);
                 }
-                if matches!(phase, "view_completion_wait" | "reply_publication") {
+                if phase == "reply_publication" {
                     fields.str("measurement", "host_wait");
                 } else {
                     fields.str("measurement", "host_elapsed");

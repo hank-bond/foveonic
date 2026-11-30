@@ -651,11 +651,13 @@ impl WorkerHost {
                 display.texture.clone()
             } else {
                 let uncropped = request.framing_preview.then(|| image.without_composition());
-                Arc::new(engine.view_texture(
-                    uncropped.as_ref().unwrap_or(image.as_ref()),
-                    None,
-                    &mut profile,
-                )?)
+                let shown = uncropped.as_ref().unwrap_or(image.as_ref());
+                // See `Engine::display_texture` for why only a lone photograph is half float.
+                Arc::new(if root == "final" && comparison.is_none() {
+                    engine.display_texture(shown, None, &mut profile)?
+                } else {
+                    engine.view_texture(shown, None, &mut profile)?
+                })
             }
         };
         if comparison
@@ -664,10 +666,8 @@ impl WorkerHost {
         {
             return Err("comparison views have different geometry".into());
         }
-        if reused_display.is_none() {
-            let _span = crate::timing::Span::new(request.id.0, "view_completion_wait");
-            engine.wait_for_submitted_work()?;
-        }
+        // The UI samples the texture on the same ordered queue, so the display
+        // pass needs no completion wait here.
         if let Some(before) = view_before {
             foveonic::diagnostics::event(
                 foveonic::diagnostics::Category::Presentation,
@@ -780,7 +780,7 @@ impl WorkerHost {
         crate::timing::task(
             &task.stamp,
             "reply_ready",
-            || serde_json::json!({"mailbox":"image_replies","capacity":2}),
+            || serde_json::json!({"mailbox":"image_replies","capacity":crate::rendering::REPLY_SLOTS}),
         );
         if self
             .tx

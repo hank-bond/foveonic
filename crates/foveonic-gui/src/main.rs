@@ -691,7 +691,7 @@ impl App {
                     {
                         match result {
                             Ok(data) => {
-                                self.scope_images = Some(scopes::Images::new(&data));
+                                self.scope_images = Some(scopes::Images::default());
                                 self.scope_snapshot = Some(worker::ScopeSnapshot { key, data });
                                 timing::event(key.request_id.0, "scopes_received");
                             }
@@ -1909,6 +1909,9 @@ impl eframe::App for App {
                 .cache
                 .prefetch_window(paths, self.selected.clone());
         }
+        self.worker
+            .cache
+            .keep_selected_original(self.browser.import_mode);
         let (_, preparation_paths) = self.worker.cache.preparation_window();
         self.worker
             .configure_preparation(worker::PreparationConfig {
@@ -2054,7 +2057,10 @@ fn run() -> eframe::Result {
         instance_descriptor: foveonic::gpu_instance_descriptor(),
         device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("Shared GUI/image device"),
-            required_features: timing::required_features(adapter.features()),
+            required_features: foveonic::gpu_device_features(
+                adapter.features(),
+                &adapter.get_info(),
+            ),
             required_limits: adapter.limits(),
             ..Default::default()
         }),
@@ -2062,7 +2068,7 @@ fn run() -> eframe::Result {
     };
     let background = std::env::var_os("FOVEONIC_GUI_SCENARIO_BACKGROUND").is_some();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_app_id(preferences::APP_ID)
+        .with_app_id(preferences::DESKTOP_ID)
         .with_inner_size(if smoke::screenshot_active() {
             smoke::screenshot_recipe().window_size
         } else {
@@ -2103,9 +2109,8 @@ fn run() -> eframe::Result {
             })
         }),
         renderer: eframe::Renderer::Wgpu,
-        persistence_path: std::env::var_os("FOVEONIC_GUI_SMOKE_DIR")
-            .map(PathBuf::from)
-            .map(|d| d.join("app.ron")),
+        // eframe would otherwise name its storage folder after the window ID.
+        persistence_path: preferences::storage_directory().map(|d| d.join("app.ron")),
         viewport,
         event_loop_builder,
         wgpu_options: display::configure(egui_wgpu::WgpuConfiguration {

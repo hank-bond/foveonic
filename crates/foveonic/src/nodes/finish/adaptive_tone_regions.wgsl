@@ -31,16 +31,20 @@ fn window(index:u32)->vec3<u32> {
     let large=middle-225u;
     return vec3<u32>((large%7u)*32u,(large/7u)*32u,64u);
 }
-@compute @workgroup_size(64)
-fn summarize_regions(@builtin(global_invocation_id) id:vec3<u32>) {
-    if id.x>=REGION_COUNT { return; }
-    let w=window(id.x);
+// One workgroup summarizes each region with the fixed-stride, fixed-tree
+// pattern of the candidate scores, in 64 lanes for windows of up to 64 x 64.
+const SUMMARY_LANES: u32 = 64u;
+var<workgroup> summary_parts: array<array<vec4<f32>,4>,SUMMARY_LANES>; // all, bright, dark, support
+@compute @workgroup_size(SUMMARY_LANES)
+fn summarize_regions(@builtin(workgroup_id) group:vec3<u32>, @builtin(local_invocation_index) lane:u32) {
+    if group.x>=REGION_COUNT { return; }
+    let w=window(group.x);
     var sum=vec4<f32>(0.0);
     var high=vec4<f32>(0.0);
     var low=vec4<f32>(0.0);
-    var support=vec3<f32>(0.0);
-    for(var y=0u;y<w.z;y++) { for(var x=0u;x<w.z;x++) {
-        let v=samples[(w.y+y)*context.shape.z+w.x+x];
+    var support=vec4<f32>(0.0);
+    for(var i=lane;i<w.z*w.z;i+=SUMMARY_LANES) {
+        let v=samples[(w.y+i/w.z)*context.shape.z+w.x+i%w.z];
         if v.x < -20.0 { continue; }
         sum+=vec4<f32>(v.x,v.y,v.w,v.x*v.x);
         support.z+=1.0;
@@ -50,24 +54,35 @@ fn summarize_regions(@builtin(global_invocation_id) id:vec3<u32>) {
         low+=dark_weight*vec4<f32>(v.x,v.y,v.w,v.x*v.x);
         support.x+=bright_weight;
         support.y+=dark_weight;
-    } }
+    }
+    summary_parts[lane]=array<vec4<f32>,4>(sum,high,low,support);
+    for(var stride=SUMMARY_LANES/2u;stride>0u;stride/=2u) {
+        workgroupBarrier();
+        if lane<stride {
+            for(var k=0u;k<4u;k++) { summary_parts[lane][k]+=summary_parts[lane+stride][k]; }
+        }
+    }
+    workgroupBarrier();
+    if lane!=0u { return; }
+    sum=summary_parts[0][0];high=summary_parts[0][1];low=summary_parts[0][2];support=summary_parts[0][3];
     sum/=max(support.z,1.0);
     high/=max(support.x,1.0);
     low/=max(support.y,1.0);
     sum.w=sqrt(max(sum.w-sum.x*sum.x,0.0));
     high.w=sqrt(max(high.w-high.x*high.x,0.0));
     low.w=sqrt(max(low.w-low.x*low.x,0.0));
-    regions[id.x]=Region(sum,high,low,vec4<f32>(support,0.0));
+    regions[group.x]=Region(sum,high,low,support);
 }
 fn displayed_peak(light:f32,base:f32,offset:f32,amounts:vec4<f32>)->f32 {
     let gain=log2(max(hdr_gain(light-context.values.y,base-context.values.y,amounts),1e-8));
     return tone(light+offset+gain);
 }
-fn regional_score(amounts:vec4<f32>,strength:f32)->f32 {
+// Every lane of the workgroup must call it and receives the score.
+fn regional_score(amounts:vec4<f32>,strength:f32,lane:u32)->f32 {
     var bright_sum=0.0; var bright_max=0.0; var bright_count=0.0;
     var dark_sum=0.0; var dark_count=0.0; var guard=0.0;
     let anchor=reference_amounts();
-    for(var i=0u;i<REGION_COUNT;i++) {
+    for(var i=lane;i<REGION_COUNT;i+=SCORE_LANES) {
         let r=regions[i];
         // Fade small supports in smoothly as exposure moves samples between ranges.
         let bright_weight=smoothstep(2.0,6.0,r.support.x);
@@ -98,12 +113,18 @@ fn regional_score(amounts:vec4<f32>,strength:f32)->f32 {
             guard=max(guard,dark_weight*200.0*(pow(max(0.0,natural-after-0.002),2.0)+pow(max(0.0,natural_contrast-contrast-0.002),2.0)));
         }
     }
-    return guard+0.02*bright_sum/max(bright_count,1.0)+0.02*bright_max+0.015*dark_sum/max(dark_count,1.0);
+    score_sums[lane]=vec4<f32>(bright_sum,bright_count,dark_sum,dark_count);
+    score_peaks[lane]=vec4<f32>(bright_max,guard,0.0,0.0);
+    reduce_score_lanes(lane);
+    let sums=score_sums[0];
+    let peaks=score_peaks[0];
+    workgroupBarrier();
+    return peaks.y+0.02*sums.x/max(sums.y,1.0)+0.02*peaks.x+0.015*sums.z/max(sums.w,1.0);
 }
-@compute @workgroup_size(4)
-fn fit_regions(@builtin(global_invocation_id) id:vec3<u32>) {
-    if id.x>=CANDIDATES { return; }
-    let amounts=adjustment(id.x);
-    let score=global_score(amounts,context.values.z)+regional_score(amounts,context.values.z);
-    candidates[id.x]=vec4<f32>(score,amounts.yzw);
+@compute @workgroup_size(SCORE_LANES)
+fn fit_regions(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    if group.x>=CANDIDATES { return; }
+    let amounts=adjustment(group.x);
+    let score=global_score(amounts,context.values.z,lane)+regional_score(amounts,context.values.z,lane);
+    if lane==0u { candidates[group.x]=vec4<f32>(score,amounts.yzw); }
 }

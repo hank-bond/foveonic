@@ -72,7 +72,7 @@ fn single_and_general_match_independent_fixtures() {
         };
         let output = apply(
             &gpu,
-            &input,
+            input.clone(),
             &mask,
             &prepared,
             stage,
@@ -163,7 +163,7 @@ fn full_ordered_passes_match_actual_native_boundary() {
         let mask = gpu.upload("Actual chroma mask", &mask).unwrap();
         let output = apply(
             &gpu,
-            &input,
+            input.clone(),
             &mask,
             &prepared,
             stage,
@@ -266,7 +266,7 @@ fn directional_contrast_reduces_channels_after_neighbor_terms() {
         .unwrap();
     let output = apply(
         &gpu,
-        &input,
+        input.clone(),
         &mask,
         &prepared,
         Stage::Single,
@@ -347,7 +347,7 @@ fn parallel_batches_match_serial_record_order_exactly() {
         let run = |prepared: &Prepared| {
             let output = apply(
                 &gpu,
-                &input,
+                input.clone(),
                 &mask,
                 prepared,
                 stage,

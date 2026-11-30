@@ -28,6 +28,10 @@ Download the Mac app from the [latest release](https://github.com/hank-bond/fove
 
 The app is signed and notarized by Apple. Releases before 0.9.0 are not notarized and need **System Settings → Privacy & Security → Open Anyway** on first launch.
 
+On Linux, from 0.10.0 onward, download the `linux-x64.AppImage`, make it executable and open it. It needs a 64-bit desktop with Vulkan graphics drivers and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer). The `linux-x64.tar.gz` archive holds the same files; extract it anywhere and run `Foveonic-linux-x64/bin/foveonic-gui`.
+
+On NixOS with flakes enabled, run `nix run github:hank-bond/foveonic` (the first run compiles Foveonic, which takes several minutes), or add the flake's package to your system to get a menu entry.
+
 Want to try it out? Download a photograph from the [example collection](https://github.com/hank-bond/foveonic/releases/tag/example-photographs), then open the file or its folder in Foveonic.
 
 See the [changelog](CHANGELOG.md) for what's new.
@@ -60,4 +64,4 @@ The app is created at `target/release/Foveonic.app`. To build and launch it inst
 
 ## License
 
-Foveonic is licensed under the [GNU Affero General Public License, version 3](LICENSE). Third-party components retain their own licenses and notices.
+Foveonic is licensed under the [GNU Affero General Public License](LICENSE), version 3 or (at your option) any later version. Third-party components retain their own licenses and notices.

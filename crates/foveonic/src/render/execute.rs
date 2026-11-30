@@ -7,7 +7,6 @@ use crate::nodes::{
 };
 use crate::{
     gpu::{
-        scratch::Scratch,
         Binding::{Read, Write},
         Kernel,
     },
@@ -15,7 +14,7 @@ use crate::{
 };
 use crate::{
     graph::{DataType, Graph, Operation},
-    image::{Description, Layout, RenderedImage},
+    image::{Description, RenderedImage},
     interactive::Execution,
     profile::Profile,
     source::{Result, Source},
@@ -45,13 +44,15 @@ fn resource_observation(value: &Value) -> crate::profile::ResourceObservation {
 
 fn boundary_memory(
     values: &[Option<Value>],
-    scratch: &Scratch,
     execution: &Execution<'_>,
 ) -> crate::profile::BoundaryMemory {
     fn total<'a>(buffers: impl Iterator<Item = &'a crate::gpu::ReadGuard>) -> u64 {
         let mut seen = std::collections::HashSet::new();
         buffers
-            .filter_map(|buffer| seen.insert(buffer.identity().0).then_some(buffer.size()))
+            .filter_map(|buffer| {
+                seen.insert(buffer.identity().0)
+                    .then_some(buffer.capacity())
+            })
             .sum()
     }
     let graph = || values.iter().flatten().map(|value| &value.buffer);
@@ -64,9 +65,8 @@ fn boundary_memory(
     };
     crate::profile::BoundaryMemory {
         graph_bytes: total(graph()),
-        scratch_bytes: total(scratch.buffers()),
         cache_bytes: total(cache()),
-        union_bytes: total(graph().chain(scratch.buffers()).chain(cache())),
+        union_bytes: total(graph().chain(cache())),
     }
 }
 
@@ -130,8 +130,8 @@ fn trace_graph_outputs(
     }
 }
 
-// Bound completed spare retention separately from live graph and cache ownership.
-const COMPLETED_SCRATCH_SPARE_BYTES: u64 = 128 * 1024 * 1024;
+/// Image outputs the executor allocates for single-pass nodes.
+const IMAGE_LABEL: &str = "Image output";
 pub(crate) const TICK_WAIT_STAGE: &str = "complete graph tick";
 
 #[repr(C)]
@@ -141,7 +141,7 @@ struct ScalarParams {
     value: [f32; 4],
 }
 
-/// Tone may reuse scratch, but admission reserves a fresh RGB output.
+/// Tone may get recycled storage, but admission reserves a fresh RGB output.
 pub(super) fn tone_allocation(
     extent: [u32; 2],
     curve_len: usize,
@@ -199,6 +199,57 @@ fn check_residual_extents(
         return Err("residual finishing requires matching RGB and gain extents".into());
     }
     Ok(())
+}
+
+/// Runs a node that rewrites its input. The last graph reader takes the value,
+/// so the node rewrites the buffer when nothing else holds it. When the node
+/// copied instead, the profile records who held the input.
+#[allow(clippy::too_many_arguments)]
+fn rewrite_input(
+    values: &mut [Option<Value>],
+    consumers: &[usize],
+    targets: &[usize],
+    execution: &Execution<'_>,
+    profile: &mut Profile,
+    stage: &'static str,
+    id: usize,
+    apply: impl FnOnce(crate::gpu::ReadGuard, &mut Profile) -> Result<crate::gpu::ReadGuard>,
+) -> Result<crate::gpu::ReadGuard> {
+    use crate::profile::CopyReason;
+    let input = last_read_or_share(values, consumers, id);
+    let (allocation, bytes) = (input.identity().0, input.size());
+    let reason = profile.mode.enabled().then(|| {
+        let target = targets.contains(&id);
+        let shares = |held: &crate::gpu::ReadGuard| held.shares_storage(&input);
+        if consumers[id] > 1 + usize::from(target) {
+            CopyReason::LaterReader
+        } else if execution.checkpoints.contains(&id) {
+            CopyReason::Checkpoint
+        } else if target {
+            CopyReason::Requested
+        } else if execution
+            .cache
+            .as_deref()
+            .is_some_and(|cache| cache.buffers().any(shares))
+        {
+            CopyReason::Cached
+        } else if values.iter().flatten().any(|value| shares(&value.buffer)) {
+            // Another live value of this graph is an alias of the input.
+            CopyReason::LaterReader
+        } else {
+            CopyReason::Unexplained
+        }
+    });
+    let output = apply(input, profile)?;
+    // A node with nothing to repair returns its input, and a sole owner rewrites it.
+    if let (Some(reason), true) = (reason, output.identity().0 != allocation) {
+        profile.copies.push(crate::profile::ForcedCopy {
+            stage,
+            bytes,
+            reason,
+        });
+    }
+    Ok(output)
 }
 
 /// The graph's last reader takes the value, so its node can reuse the buffer
@@ -324,13 +375,13 @@ pub(super) struct Traversal {
     next_node: usize,
     graph_id: Option<u64>,
     trace: crate::gpu::GpuTrace,
-    scratch: Scratch,
     values: Vec<Option<Value>>,
     cached: Vec<bool>,
     required: Vec<bool>,
     reachable: Option<Vec<bool>>,
     reads: Vec<Vec<usize>>,
     consumers: Vec<usize>,
+    targets: Vec<usize>,
     stage_total: usize,
     stage_completed: usize,
     pending_stages: usize,
@@ -353,7 +404,6 @@ impl Engine {
             (profile.mode.enabled() || crate::diagnostics::enabled()).then(Instant::now);
         let gpu = &self.gpu;
         let trace = gpu.trace(profile.mode.gpu(), graph.nodes.len() as u32 * 2);
-        let scratch = Scratch::default();
         let values: Vec<Option<Value>> = graph
             .outputs
             .iter()
@@ -451,13 +501,13 @@ impl Engine {
             next_node: 0,
             graph_id,
             trace,
-            scratch,
             values,
             cached,
             required,
             reachable,
             reads,
             consumers,
+            targets: targets.to_vec(),
             stage_total,
             stage_completed,
             pending_stages: 0,
@@ -496,7 +546,7 @@ impl Traversal {
         let mut sizes: Vec<u64> = self
             .values
             .iter()
-            .map(|value| value.as_ref().map_or(0, |value| value.buffer.size()))
+            .map(|value| value.as_ref().map_or(0, |value| value.buffer.capacity()))
             .collect();
         let mut consumers = self.consumers.clone();
         let mut costs = vec![super::allocation::NodeCost::default(); graph.nodes.len()];
@@ -554,20 +604,16 @@ impl Traversal {
         for reads in &self.reads {
             retained.add_bytes(reads.capacity() * size_of::<usize>());
         }
-        retained.add_bytes(self.consumers.capacity() * size_of::<usize>());
+        retained
+            .add_bytes((self.consumers.capacity() + self.targets.capacity()) * size_of::<usize>());
         if let Some(ranges) = &self.shared_ranges {
             retained.add_bytes(ranges.capacity() * size_of::<(usize, usize, usize)>());
         }
-        self.scratch.account(retained);
         self.trace.account(retained)
     }
 
     pub(super) fn buffers(&self) -> impl Iterator<Item = &crate::gpu::ReadGuard> {
-        self.values
-            .iter()
-            .flatten()
-            .map(|value| &value.buffer)
-            .chain(self.scratch.buffers())
+        self.values.iter().flatten().map(|value| &value.buffer)
     }
 
     /// Run skipped nodes and at most one required node in the current GPU tick.
@@ -586,13 +632,13 @@ impl Traversal {
             next_node,
             graph_id,
             trace,
-            scratch,
             values,
             cached,
             required,
             reachable,
             reads,
             consumers,
+            targets,
             stage_total,
             stage_completed,
             pending_stages,
@@ -665,7 +711,7 @@ impl Traversal {
                     nested_gpu_end: profile.gpu.len(),
                     shared_gpu_start: None,
                     shared_gpu_end: None,
-                    memory_before: boundary_memory(values, scratch, execution),
+                    memory_before: boundary_memory(values, execution),
                     memory_after_publication: Default::default(),
                     memory_after_retirement: Default::default(),
                     diagnostic_overhead_ms: 0.,
@@ -1315,11 +1361,19 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("blue cluster extent does not match its input".into());
                     }
-                    Some(crate::nodes::sensor::luma_cluster::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
+                    Some(rewrite_input(
+                        values,
+                        consumers,
+                        targets,
+                        execution,
                         profile,
+                        node.operation.label(),
+                        node.inputs[0],
+                        |source, profile| {
+                            crate::nodes::sensor::luma_cluster::apply(
+                                gpu, source, prepared, profile,
+                            )
+                        },
                     )?)
                 }
                 Operation::ByteMaskDouble(params) => {
@@ -1419,25 +1473,40 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("RGB cluster extent does not match its input".into());
                     }
-                    Some(crate::nodes::sensor::chroma_clusters::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
+                    let mask = input(1).buffer.clone();
+                    Some(rewrite_input(
+                        values,
+                        consumers,
+                        targets,
+                        execution,
                         profile,
+                        node.operation.label(),
+                        node.inputs[0],
+                        |source, profile| {
+                            crate::nodes::sensor::chroma_clusters::apply(
+                                gpu, source, &mask, prepared, profile,
+                            )
+                        },
                     )?)
                 }
                 Operation::ChromaRepair { prepared, stage } => {
                     if inherited != prepared.extent() {
                         return Err("chroma repair extent does not match its input".into());
                     }
-                    Some(crate::nodes::sensor::chroma_repair::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        *stage,
+                    let mask = input(1).buffer.clone();
+                    Some(rewrite_input(
+                        values,
+                        consumers,
+                        targets,
+                        execution,
                         profile,
+                        node.operation.label(),
+                        node.inputs[0],
+                        |source, profile| {
+                            crate::nodes::sensor::chroma_repair::apply(
+                                gpu, source, &mask, prepared, *stage, profile,
+                            )
+                        },
                     )?)
                 }
                 Operation::SparseRepair(prepared) => {
@@ -1751,7 +1820,7 @@ impl Traversal {
                     if inherited != [metadata.width as u32, metadata.height as u32] {
                         return Err("calibration requires original sensor coordinates".into());
                     }
-                    let mut output = scratch.take(gpu, bytes)?;
+                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let grid = gpu.upload("Spatial gain grids", &calibration.grid_values)?;
                     let uniform = gpu.uniform(&calibration.params);
                     dispatch(
@@ -2077,13 +2146,21 @@ impl Traversal {
                     prepared,
                     profile,
                 )?),
-                Operation::Repair(prepared) => Some(camera_repair::apply(
-                    gpu,
-                    &input(1).buffer,
-                    &input(0).buffer,
-                    prepared,
-                    profile,
-                )?),
+                Operation::Repair(prepared) => {
+                    let original = input(1).buffer.clone();
+                    Some(rewrite_input(
+                        values,
+                        consumers,
+                        targets,
+                        execution,
+                        profile,
+                        node.operation.label(),
+                        node.inputs[0],
+                        |source, profile| {
+                            camera_repair::apply(gpu, &original, source, prepared, profile)
+                        },
+                    )?)
+                }
                 Operation::Color {
                     params, rectangle, ..
                 } => {
@@ -2097,8 +2174,10 @@ impl Traversal {
                         return Err("color conversion rectangle lies outside its input".into());
                     }
                     let extent = [right - left, bottom - top];
-                    let mut output =
-                        scratch.take(gpu, u64::from(extent[0]) * u64::from(extent[1]) * 12)?;
+                    let mut output = gpu.storage(
+                        IMAGE_LABEL,
+                        u64::from(extent[0]) * u64::from(extent[1]) * 12,
+                    )?;
                     let uniform = gpu.uniform(&crate::nodes::sensor::calibration::ColorUniform {
                         source: [extent[0], extent[1], inherited[0], 0],
                         origin: [left, top, 0, 0],
@@ -2116,7 +2195,7 @@ impl Traversal {
                     Some(output)
                 }
                 Operation::Saturation { params, .. } => {
-                    let mut output = scratch.take(gpu, bytes)?;
+                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let mut params = *params;
                     params.source[..2].copy_from_slice(&inherited);
                     let uniform = gpu.uniform(&params);
@@ -2132,7 +2211,7 @@ impl Traversal {
                     Some(output)
                 }
                 Operation::ColorDq { table, .. } => {
-                    let mut output = scratch.take(gpu, bytes)?;
+                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
                     let uniform = gpu.uniform(&[inherited[0], inherited[1], table.period, 0]);
                     dispatch(
@@ -2374,7 +2453,7 @@ impl Traversal {
                 Operation::Tone {
                     curve, exposure, ..
                 } => {
-                    let mut output = scratch.take(gpu, bytes)?;
+                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let curve = gpu.upload("Color-mode tone curve", curve)?;
                     let uniform = gpu.uniform(&ScalarParams {
                         source: dimensions,
@@ -2425,7 +2504,7 @@ impl Traversal {
                     if *amount == 0. {
                         Some(input(0).buffer.clone())
                     } else {
-                        let mut output = scratch.take(gpu, bytes)?;
+                        let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                         let uniform = gpu.uniform(&ScalarParams {
                             source: dimensions,
                             value: [*amount, 0., 0., 0.],
@@ -2512,7 +2591,7 @@ impl Traversal {
                     output.published = !cached[id] && values[id].is_some();
                     output.resource = values[id].as_ref().map(resource_observation);
                 }
-                observation.memory_after_publication = boundary_memory(values, scratch, execution);
+                observation.memory_after_publication = boundary_memory(values, execution);
                 observation.diagnostic_overhead_ms +=
                     diagnostic_started.elapsed().as_secs_f64() * 1000.;
             }
@@ -2532,23 +2611,14 @@ impl Traversal {
             for &id in &reads[node_index] {
                 consumers[id] -= 1;
                 if consumers[id] == 0 {
-                    if let Some(value) = values[id].take() {
-                        // The scratch pool can reuse ordinary image buffers, not tiled or
-                        // atomic workspaces. Release also checks for retained readers
-                        // so a later render cannot overwrite an earlier image.
-                        if value.description.is_some_and(|d| {
-                            matches!(d.layout, Layout::Rgb32Float | Layout::Scalar32Float)
-                        }) {
-                            scratch.release(value.buffer);
-                        }
-                    }
+                    values[id] = None;
                 }
             }
             if let Some((mut observation, started, shared_range)) = diagnostic {
                 observation.retirement_ms =
                     retirement.map(|start| start.elapsed().as_secs_f64() * 1000.);
                 let diagnostic_started = Instant::now();
-                observation.memory_after_retirement = boundary_memory(values, scratch, execution);
+                observation.memory_after_retirement = boundary_memory(values, execution);
                 observation.diagnostic_overhead_ms +=
                     diagnostic_started.elapsed().as_secs_f64() * 1000.;
                 observation.total_ms = Some(started.elapsed().as_secs_f64() * 1000.);
@@ -2566,8 +2636,7 @@ impl Traversal {
         Ok(false)
     }
 
-    /// Called after the tick's GPU wait. Publishes progress for the step and
-    /// releases spare scratch that the step's retired inputs left behind.
+    /// Called after the tick's GPU wait. Publishes progress for the step.
     pub(super) fn complete_tick(
         &mut self,
         waited: std::time::Duration,
@@ -2589,22 +2658,16 @@ impl Traversal {
                 });
             }
             self.pending_stages = 0;
-            self.scratch.trim_completed(COMPLETED_SCRATCH_SPARE_BYTES);
         }
     }
 
-    pub(super) fn finish(
-        self,
-        engine: &Engine,
-        targets: &[usize],
-        profile: &mut Profile,
-    ) -> Result<Vec<Value>> {
+    pub(super) fn finish(self, engine: &Engine, profile: &mut Profile) -> Result<Vec<Value>> {
         let Self {
             graph_id,
             trace,
-            scratch,
             mut values,
             shared_ranges,
+            targets,
             ..
         } = self;
         let gpu = &engine.gpu;
@@ -2615,10 +2678,6 @@ impl Traversal {
                 profile.nodes[index].shared_gpu_start = Some(base + start);
                 profile.nodes[index].shared_gpu_end = Some(base + end);
             }
-        }
-        if profile.mode.enabled() {
-            profile.scratch_allocations += scratch.allocations;
-            profile.scratch_reuses += scratch.reuses;
         }
         crate::diagnostics::event(
             crate::diagnostics::Category::Graph,
@@ -2941,7 +3000,7 @@ mod observation_tests {
             .unwrap());
         assert_eq!(profile.nodes.len(), 3);
         assert!(!profile.nodes[2].executed);
-        let values = state.finish(&engine, &[target], &mut profile).unwrap();
+        let values = state.finish(&engine, &mut profile).unwrap();
         let bytes = engine.gpu.readback(&values[0].buffer).unwrap();
         let samples: &[f32] = bytemuck::cast_slice(&bytes);
         assert_eq!(samples, [200_f32, -400., 24000.].repeat(4));

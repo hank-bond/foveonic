@@ -341,7 +341,7 @@ mod tests {
         let start = std::time::Instant::now();
         let output = crate::nodes::sensor::chroma_clusters::apply(
             &gpu,
-            &input,
+            input.clone(),
             &mask,
             &prepared,
             &mut Default::default(),

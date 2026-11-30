@@ -27,7 +27,7 @@ impl MemoryReservation {
     /// An upper estimate of the memory described: storage shared with other
     /// owners is counted in full.
     pub(super) fn bytes(&self) -> u64 {
-        let buffers: u64 = self.buffers.iter().map(|buffer| buffer.size()).sum();
+        let buffers: u64 = self.buffers.iter().map(|buffer| buffer.capacity()).sum();
         let metadata: u64 = self
             .metadata
             .iter()
@@ -144,7 +144,7 @@ impl Engine {
         let cpu_bytes = containers
             .saturating_add(retained.bytes() as u64)
             .saturating_add(buffer_owners);
-        let gpu_bytes = buffers.into_iter().map(|buffer| buffer.size()).sum();
+        let gpu_bytes = buffers.into_iter().map(|buffer| buffer.capacity()).sum();
         MemoryResources {
             cpu_bytes,
             gpu_bytes,
@@ -184,6 +184,11 @@ impl Engine {
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
         let mut resources = self.memory_resources_with(working, reservation, &account);
+        let over_target = resources.total_bytes > target_bytes;
+        if over_target {
+            // Spare is uncounted resident memory, so it goes before anything retained.
+            self.gpu.drop_spare();
+        }
         while resources.total_bytes > target_bytes && working.trim_optional() {
             resources = self.memory_resources_with(working, reservation, &account);
         }
@@ -216,6 +221,10 @@ impl Engine {
                 }
             }
             resources = self.memory_resources_with(working, reservation, &account);
+        }
+        if over_target {
+            // While another job runs, the storage just released became spare.
+            self.gpu.drop_spare();
         }
         crate::diagnostics::counter(
             crate::diagnostics::Category::Memory,

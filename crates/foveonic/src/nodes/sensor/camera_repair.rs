@@ -451,12 +451,12 @@ fn correct_lists(
 pub(crate) fn apply(
     gpu: &Gpu,
     original: &crate::gpu::ReadGuard,
-    input: &crate::gpu::ReadGuard,
+    input: crate::gpu::ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
-    let mut output = gpu.storage("Complete camera repaired layers", input.size())?;
-    gpu.copy(input, output.write(), input.size());
+    // The repairs are sparse, so the rest of the image is the input unchanged.
+    let mut output = gpu.own_or_copy(input, "Complete camera repaired layers")?;
     let mut records = gpu.upload("Main JPEG and detected repair records", &p.records)?;
     let uniform = gpu.uniform(&p.params);
     let mut trace = gpu.trace(

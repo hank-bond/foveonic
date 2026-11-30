@@ -53,8 +53,9 @@ fn packed_sensor_matches_every_reference_word() {
         .zip(reference.as_chunks::<4>().0.iter())
         .enumerate()
     {
+        // The captured reference stores Float32 codes.
         assert_eq!(
-            actual.to_bits(),
+            f32::from(*actual).to_bits(),
             u32::from_le_bytes(*expected),
             "sample {index}"
         );
@@ -134,11 +135,7 @@ fn packed_sensor_matches_serial_planes() {
                 planes[2][(y * 2 + 1) * blue_width + blue_x + 1],
             ];
             for (actual, expected) in cell.iter().zip(expected) {
-                assert_eq!(
-                    actual.to_bits(),
-                    f32::from(expected).to_bits(),
-                    "cell {index}"
-                );
+                assert_eq!(*actual, expected, "cell {index}");
             }
         }
     }
@@ -160,7 +157,7 @@ fn independent_planes_preserve_order_and_report_bounded_errors() {
     section[48..50].copy_from_slice(&1u16.to_le_bytes());
     assert_eq!(
         decode(&section, 2, 2, 37).unwrap().pixels,
-        [10., 20., 30., 30., 30., 30.]
+        [10, 20, 30, 30, 30, 30]
     );
     assert!(decode(&section[..129], 2, 2, 37).is_err());
     section[128] = 0xff;
@@ -235,13 +232,13 @@ fn unsigned_equal_resolution_planes_keep_rgb_and_reduced_special_columns() {
         assert_eq!(decoded.pixels.len(), 32 * 8 * 3);
         for (i, rgb) in decoded.pixels.as_chunks::<3>().0.iter().enumerate() {
             let blue = if extra != 0 && i == 0 {
-                31.
+                31
             } else if extra != 0 && i == 16 {
-                29.
+                29
             } else {
-                30.
+                30
             };
-            assert_eq!(*rgb, [10., 20., blue], "format {format}, pixel {i}");
+            assert_eq!(*rgb, [10, 20, blue], "format {format}, pixel {i}");
         }
         if extra != 0 {
             assert!(decode(&section, 32, 8, 37).is_err());
@@ -256,11 +253,11 @@ fn packed_special_columns_still_replace_physical_pairs() {
         let decoded = decode(&section, width, 8, 35).unwrap();
         assert_eq!(decoded.storage, SourceStorage::PackedRgbBluePhases);
         assert_eq!(decoded.pixels.len(), width / 2 * 4 * 6);
-        assert_eq!(&decoded.pixels[..6], &[10., 20., 31., 29., 30., 30.]);
+        assert_eq!(&decoded.pixels[..6], &[10, 20, 31, 29, 30, 30]);
         assert!(decoded.pixels[6..]
             .as_chunks::<6>()
             .0
             .iter()
-            .all(|v| *v == [10., 20., 30., 30., 30., 30.]));
+            .all(|v| *v == [10, 20, 30, 30, 30, 30]));
     }
 }

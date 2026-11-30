@@ -4,6 +4,9 @@ use crate::source::Result;
 use std::{sync::mpsc, time::Duration};
 
 // A render waits many times, once per tick, so a coarse interval adds up.
+// The interval is a sleep, not a timed channel wait: Windows rounds timed
+// parking up to its 15.6 ms timer tick, while sleep uses a high-resolution
+// timer. Callbacks run inside `poll`, so waking on the channel gains little.
 const POLL_INTERVAL: Duration = Duration::from_micros(100);
 
 /// The callback captures work submitted before registration, including any UI
@@ -33,9 +36,9 @@ pub(super) fn wait<T>(
         device.poll(wgpu::PollType::Poll).map_err(|error| {
             super::failure("poll-completion", error.into(), serde_json::Value::Null)
         })?;
-        match receiver.recv_timeout(POLL_INTERVAL) {
+        match receiver.try_recv() {
             Ok(value) => return Ok(value),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::TryRecvError::Empty) => std::thread::sleep(POLL_INTERVAL),
             Err(error) => {
                 return Err(super::failure(
                     "completion-channel",

@@ -16,7 +16,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 
 - **[decode_cache/](./decode_cache/AGENTS.md)** The decoded-source cache groups temporary bundles, shared disk eviction and bounded background prefetch.
 - **[dng/](./dng/AGENTS.md)** DNG export owns camera-coordinate storage, ordered presentation composition, and uncompressed TIFF-based packaging.
-- **[gpu/](./gpu/AGENTS.md)** GPU internals register node shaders and protect storage ownership and scratch reuse.
+- **[gpu/](./gpu/AGENTS.md)** GPU internals register node shaders and protect storage ownership and recycling.
 - **[graph/](./graph/AGENTS.md)** Graph operations define supported node parameters, typed ports, cache keys, and named output dependencies.
 - **[nodes/](./nodes/AGENTS.md)** Processing nodes group sensor corrections, color and monochrome reconstruction, and finishing with their shaders and tests.
 - **[noise_calibration/](./noise_calibration/AGENTS.md)** Cap calibration separates capture review, GPU reductions, statistical fitting and validated user profile storage.

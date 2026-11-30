@@ -124,7 +124,7 @@ pub(super) fn prepare(
     current: &impl Fn() -> bool,
 ) -> Result<()> {
     let prepared = prepare_assets(path, identity, metadata, original)?;
-    publish(root, path, original, prepared, settings, nearby, current)
+    publish(root, path, prepared, settings, nearby, current)
 }
 
 pub(super) struct PreparedSelection {
@@ -199,7 +199,6 @@ fn prepare_assets_cpu(
 pub(super) fn publish(
     root: &Path,
     path: &Path,
-    original: &[u8],
     prepared: PreparedSelection,
     settings: &Settings,
     nearby: &[std::path::PathBuf],
@@ -222,7 +221,6 @@ pub(super) fn publish(
     if !snapshot_current() {
         return Err("source or saved recipe changed during cache preparation".into());
     }
-    super::original::store(root, &identity, original, settings, nearby, current)?;
     if let Some(preview) = preview {
         previews::publish(root, preview, settings, nearby, current)?;
     }

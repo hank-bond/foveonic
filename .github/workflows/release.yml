@@ -278,9 +278,13 @@ jobs:
     name: Build Windows x64 app
     uses: ./.github/workflows/windows-test.yml
 
-  windows_draft:
-    name: Attach Windows archive to draft
-    needs: [macos, windows]
+  linux:
+    name: Build Linux x64 app
+    uses: ./.github/workflows/linux-test.yml
+
+  platform_draft:
+    name: Attach Windows and Linux packages to draft
+    needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -293,7 +297,12 @@ jobs:
         with:
           name: Foveonic-windows-x64-${{ github.sha }}
           path: ${{ runner.temp }}/foveonic-release
-      - name: Verify draft and attach Windows archive
+      - name: Download Linux archive
+        uses: actions/download-artifact@v4
+        with:
+          name: Foveonic-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/foveonic-release
+      - name: Verify draft and attach Windows and Linux packages
         working-directory: ${{ runner.temp }}/foveonic-release
         run: |
           set -euo pipefail
@@ -307,14 +316,18 @@ jobs:
           fi
           mac="Foveonic-${RELEASE_TAG}-macos-arm64.zip"
           windows="Foveonic-${RELEASE_TAG}-windows-x64.zip"
+          linux="Foveonic-${RELEASE_TAG}-linux-x64.tar.gz"
+          appimage="Foveonic-${RELEASE_TAG}-linux-x64.AppImage"
           gh release download "$RELEASE_TAG" --pattern "$mac"
           mv Foveonic-windows-x64.zip "$windows"
-          sha256sum "$mac" "$windows" > SHA256SUMS
-          gh release upload "$RELEASE_TAG" "$windows" SHA256SUMS --clobber
+          mv Foveonic-linux-x64.tar.gz "$linux"
+          mv Foveonic-linux-x64.AppImage "$appimage"
+          sha256sum "$mac" "$windows" "$linux" "$appimage" > SHA256SUMS
+          gh release upload "$RELEASE_TAG" "$windows" "$linux" "$appimage" SHA256SUMS --clobber
 
   sequoia:
     name: Signed app binary loading on macOS 15
-    needs: windows_draft
+    needs: platform_draft
     runs-on: macos-15
     timeout-minutes: 10
     env:

@@ -199,7 +199,7 @@ impl Prepared {
 }
 pub(crate) fn apply(
     gpu: &Gpu,
-    input: &ReadGuard,
+    input: ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
@@ -208,10 +208,9 @@ pub(crate) fn apply(
         return Err("luma cluster input does not match its extent".into());
     }
     if prepared.jobs.is_empty() {
-        return Ok(input.clone());
+        return Ok(input);
     }
-    let mut output = gpu.storage("Cluster-repaired blue", input.size())?;
-    gpu.copy(input, output.write(), input.size());
+    let mut output = gpu.own_or_copy(input, "Cluster-repaired blue")?;
     let points = gpu.upload("Luma cluster points", &prepared.points)?;
     let candidates = gpu.upload("Luma cluster candidates", &prepared.candidates)?;
     let jobs = gpu.upload("Luma cluster jobs", &prepared.jobs)?;

@@ -269,7 +269,7 @@ mod tests {
             )
             .unwrap();
         let mut profile = crate::profile::Profile::new(crate::profile::Mode::Gpu);
-        let output = luma_cluster::apply(&gpu, &input, &prepared, &mut profile).unwrap();
+        let output = luma_cluster::apply(&gpu, input.clone(), &prepared, &mut profile).unwrap();
         let actual = gpu.readback(&output).unwrap();
         let expected = read("output");
         let differences: Vec<_> = actual

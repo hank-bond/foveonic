@@ -844,7 +844,7 @@ mod tests {
                 .unwrap()
                 .cache
                 .buffers()
-                .map(|buffer| (buffer.identity(), buffer.size()))
+                .map(|buffer| (buffer.identity(), buffer.capacity()))
                 .collect::<Vec<_>>()
         };
         let before = engine.memory_resources(&working, &Default::default());

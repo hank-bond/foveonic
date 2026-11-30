@@ -339,7 +339,7 @@ fn gpu_complete_camera_matches_native_raw_detection_lists_and_clusters() {
         let input = gpu
             .upload("Immutable calibrated fixture", &samples)
             .unwrap();
-        let result = apply(&gpu, &original, &input, &p, &mut Profile::default()).unwrap();
+        let result = apply(&gpu, &original, input.clone(), &p, &mut Profile::default()).unwrap();
         let bytes = gpu.readback(&result).unwrap();
         for (i, (&actual, expected)) in bytemuck::cast_slice::<u8, f32>(&bytes)
             .iter()
@@ -494,7 +494,7 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
         let input = gpu
             .upload("Dark defect camera code fixture", &samples)
             .unwrap();
-        let output = apply(&gpu, &original, &input, &p, &mut Profile::default()).unwrap();
+        let output = apply(&gpu, &original, input.clone(), &p, &mut Profile::default()).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         for (&actual, expected) in bytemuck::cast_slice::<u8, f32>(&bytes)
             .iter()

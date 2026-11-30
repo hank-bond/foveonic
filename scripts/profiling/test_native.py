@@ -10,7 +10,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import MagicMock, patch
 
-from native import drag_points, record, recording_environment, source_tree_hash, workload_monitor
+from native import drag_points, record, recording_environment, remove_diagnostic_cache, source_tree_hash, workload_monitor
 
 
 class NativeTests(unittest.TestCase):
@@ -48,6 +48,25 @@ class NativeTests(unittest.TestCase):
                 self.assertFalse((root/'record'/'stderr.jsonl').exists())
                 saved=json.loads((root/'record'/'captures'/'saved-capture'/'manifest.json').read_text())
                 self.assertEqual(saved['application']['external_launch']['binary_sha256'],launch_data['binary_sha256'])
+
+    def test_a_generated_namespace_is_removed_and_others_are_kept(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            boots = Path(temporary) / 'foveonic-decoded-v1'
+            # The same namespace under two boot keys, a sibling namespace and the owner's cache.
+            for kept in ('boot-a/diagnostics/other/x.decode', 'boot-a/owner.decode'):
+                (boots / kept).parent.mkdir(parents=True, exist_ok=True)
+                (boots / kept).write_bytes(b'kept')
+            for removed in ('boot-a', 'boot-b'):
+                entry = boots / removed / 'diagnostics' / 'scenario-1' / 'x.decode'
+                entry.parent.mkdir(parents=True)
+                entry.write_bytes(b'removed')
+            remove_diagnostic_cache('scenario-1', {'TMPDIR': temporary})
+            remaining = sorted(str(path.relative_to(boots)) for path in boots.rglob('*') if path.is_file())
+            self.assertEqual(remaining, ['boot-a/diagnostics/other/x.decode', 'boot-a/owner.decode'])
+            for unsafe in ('*', '..', 'a/b', ''):
+                with self.assertRaises(ValueError):
+                    remove_diagnostic_cache(unsafe, {'TMPDIR': temporary})
+            self.assertEqual(len(list(boots.rglob('*.decode'))), 2)
 
     def test_manual_namespace_rejects_paths_and_invalid_components_before_launch(self):
         for namespace in ('','../owner','a/b','has space','x'*65):

@@ -64,6 +64,8 @@ enum Stage {
     ResizeMask = 12,
     CorrectPairs = 13,
     RestoreUnits = 14,
+    PhaseMeans = 15,
+    BlockerPrefix = 16,
 }
 
 struct Run<'a> {
@@ -122,8 +124,9 @@ impl Run<'_> {
         let [w, h] = self.prepared.extent();
         let n = u64::from(w) * u64::from(h);
         let compact = if vertical { [w, h / 4] } else { [w / 4, h] };
-        let field = self.step(
-            Stage::Field,
+        let per_line = [if vertical { h / 4 } else { w / 4 }, 1];
+        let means = self.step(
+            Stage::PhaseMeans,
             vertical,
             source,
             None,
@@ -133,6 +136,18 @@ impl Run<'_> {
             n / 4,
             0,
         )?;
+        let field = self.step(
+            Stage::Field,
+            vertical,
+            source,
+            Some(&means),
+            None,
+            None,
+            compact,
+            n / 4,
+            0,
+        )?;
+        drop(means);
         let clean = self.step(
             Stage::CleanRuns,
             vertical,
@@ -144,14 +159,25 @@ impl Run<'_> {
             n / 4,
             0,
         )?;
+        let blocker_prefix = self.step(
+            Stage::BlockerPrefix,
+            vertical,
+            source,
+            None,
+            Some(blockers),
+            None,
+            per_line,
+            0,
+            n / 4,
+        )?;
         let refined = self.step(
             Stage::Refine,
             vertical,
             source,
             Some(&clean),
-            Some(blockers),
+            Some(&blocker_prefix),
             None,
-            [if vertical { h / 4 } else { w / 4 }, 1],
+            per_line,
             0,
             n / 4,
         )?;

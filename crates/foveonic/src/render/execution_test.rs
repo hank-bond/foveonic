@@ -689,7 +689,7 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
         let resources = engine.execution_memory_resources(&working, &frontend, &executions);
         let mut buffers = working
             .memory_buffers()
-            .map(|buffer| (buffer.identity().0, buffer.size()))
+            .map(|buffer| (buffer.identity().0, buffer.capacity()))
             .collect::<std::collections::HashMap<_, _>>();
         for (index, execution) in executions.iter().enumerate() {
             for buffer in execution.recipe.traversal.buffers() {
@@ -698,11 +698,11 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
                     .any(|cached| cached.shares_storage(buffer));
                 cache_shared[index] |= retained;
                 cursor_only_seen |= !retained;
-                buffers.insert(buffer.identity().0, buffer.size());
+                buffers.insert(buffer.identity().0, buffer.capacity());
             }
         }
         for output in &displayed {
-            buffers.insert(output.buffer.identity().0, output.buffer.size());
+            buffers.insert(output.buffer.identity().0, output.buffer.capacity());
         }
         assert_eq!(resources.gpu_bytes, buffers.values().sum::<u64>());
         assert_eq!(resources.reserved_bytes, 257);

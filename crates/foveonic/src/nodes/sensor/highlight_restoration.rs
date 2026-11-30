@@ -315,7 +315,7 @@ pub(crate) fn apply(
     )?;
     let mut rgb = gpu.storage("Restored RGB", cells * 12)?;
     let mut mask = gpu.storage("Highlight green mask", cells * 4)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 5);
+    let mut trace = gpu.trace(profile.mode.gpu(), 4);
     let recovery_mask = if prepared.has_recovery_mask() {
         Some(super::dynamic_range::prepare(
             gpu,
@@ -360,15 +360,9 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::HighlightHorizontal,
+        Kernel::HighlightInterpolate,
         &mut [(1, Read(&params)), (3, Write(work.write()))],
-        [h.div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::HighlightVertical,
-        &mut [(1, Read(&params)), (3, Write(work.write()))],
-        [w.div_ceil(64), 1],
+        [w.div_ceil(8), h.div_ceil(8)],
         &mut trace,
     );
     gpu.dispatch(

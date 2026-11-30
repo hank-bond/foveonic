@@ -74,7 +74,7 @@ def captures(directory):
     return list(TARGETS)
 
 
-def verify(binary, source, directory, timeout):
+def verify(binary, source, directory, timeout, launcher=None):
     binary = Path(binary).resolve(strict=True)
     source = Path(source).resolve(strict=True)
     directory = Path(directory).resolve()
@@ -96,12 +96,13 @@ def verify(binary, source, directory, timeout):
     env.update(FOVEONIC_GUI_SMOKE_DIR=str(evidence), FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES='0')
     report = {'outcome': 'failed', 'scenario': 'smoke-workspace',
               'platform': platform.platform(), 'architecture': platform.machine(),
-              'binary_sha256': digest(binary), 'source_sha256': digest(staged),
+              'binary_sha256': digest(binary), 'launcher': launcher, 'source_sha256': digest(staged),
               'exit_code': None, 'checkpoints': [], 'timeout_seconds': timeout}
     process = None
     try:
         with (directory / 'stdout.log').open('wb') as out, (directory / 'stderr.log').open('wb') as err:
-            process = subprocess.Popen([str(binary), str(staged)], env=env,
+            command = ([launcher] if launcher else []) + [str(binary), str(staged)]
+            process = subprocess.Popen(command, env=env,
                                        stdout=out, stderr=err)
             report['exit_code'] = process.wait(timeout=timeout)
         if report['exit_code'] != 0:
@@ -125,11 +126,13 @@ def main():
     parser.add_argument('--source', type=Path, default=ROOT / '.local/example-photographs/blue-parking-sign.x3f')
     parser.add_argument('--directory', type=Path, required=True)
     parser.add_argument('--timeout', type=int, default=180)
+    # The report hashes the package, not the launcher, so it matches SHA256SUMS.
+    parser.add_argument('--launcher', help='command that runs the package, such as appimage-run')
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error('--timeout must be positive')
     try:
-        report = verify(args.binary, args.source, args.directory, args.timeout)
+        report = verify(args.binary, args.source, args.directory, args.timeout, args.launcher)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)
         return 1
