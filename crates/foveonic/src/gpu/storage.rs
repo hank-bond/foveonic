@@ -68,7 +68,7 @@ impl Recycler {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn recycles(size: u64) -> bool {
+    fn recycles(size: u64) -> bool {
         size >= MIN_RECYCLED_BYTES
     }
 

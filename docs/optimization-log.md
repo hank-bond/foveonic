@@ -37,6 +37,10 @@ Check the decoded coefficients used by the shader. Quattro’s RGB and blue shad
 
 Follow the reads in the consuming shader. In Clarity the vertical blur needs one horizontal mean per neighbor. Its accumulated correction belongs to the center pixel and can stay in that pixel’s state. A single scalar plane therefore serves all six horizontal passes. Check every consumer of the old channels before narrowing the buffer. [Clarity measurements](../plans/graph-node-performance.md#reusing-clarity-scratch-across-six-blur-levels)
 
+### Rewrite the input when the node is its only owner
+
+Look for a node that copies its whole input and then changes a small part of it. `Gpu::own_or_copy` returns the input itself when nothing else holds it and a copy otherwise, so retained images and later readers are unaffected. Check that no pass of the node also reads the original while writing. Merrill camera repair made a 193 MB copy for sparse repairs: without it a quarter render went from 104 to 90 ms and its peak from 840 to 721 MiB. A profile lists the copies still made and why (`profile.copies`). A copy forced by a later reader can often go by reordering. One forced by a checkpoint is a choice to weigh against faster edits. [Measurements](../plans/width-and-host-performance.md#round-three-2026-11-29)
+
 ### Size the patch margin for the active filters
 
 Look for a fixed border sized for the longest filter in any recipe. Keep the grid phase and derive the smaller border from the operations that actually run. Quattro native box contrast uses a smaller patch margin when Reference sharpening is off. Compare center and edge patches with their Whole crops, then measure first zoom, warm pans and footprint separately. [Quattro patch margin measurements](../plans/graph-node-performance.md#smaller-margins-for-quattro-box-contrast)
@@ -45,7 +49,9 @@ Look for a fixed border sized for the longest filter in any recipe. Keep the gri
 
 ### Count the cost of creating large GPU buffers
 
-Creating a large buffer costs time beyond the work it holds, mostly for fresh memory pages. Reusing storage buffers across renders, clearing each one so output stays identical, cut fresh quarter renders by about 36% on an M1 Pro (Merrill 104 → 67 ms with about 1 GiB spare). Reuse only within one render gained little, because few sizes repeat inside a render. Small per-dispatch uniform buffers showed no gain from reuse. In the app, spare storage kept between renders stayed resident at about its full size and only 8-up same-camera editing gained clearly (at 1 GiB), so it is deferred until the memory budget has room for it. [Measurements](../plans/width-and-host-performance.md#round-two-2026-11-29)
+Creating a large buffer costs time beyond the work it holds, mostly for fresh memory pages. A quarter-scale render requested 865 MiB (Merrill) to 1809 MiB (Quattro) of fresh storage, and GPU pass time was under half of its wall time. Trace every storage request with its size and lifetime before optimizing kernels. `Gpu::storage` now recycles storage released while a render job runs: a reused buffer is cleared, bound at the requested size and at most half again as large, spare is capped at 512 MiB and by the jobs' own high-water mark, and the last job frees it. Fresh renders became 10–28% faster on an M1 Pro with peak footprint equal or lower.
+
+Three things went wrong in trials and shaped the rule. Keeping spare between renders raised idle footprint by about its full size. Letting any larger buffer serve a request left cached images holding buffers several times their size. Capping spare without evicting the oldest first let sizes nobody wanted block useful ones. Buffers that exist but have not been written cost no physical memory, while spare always does, so compare process footprint, not requested bytes. [Measurements](../plans/width-and-host-performance.md#round-three-2026-11-29)
 
 ### Batch independent repairs
 
@@ -107,6 +113,10 @@ A long serial loop may depend on earlier work through only a few values. X3F pla
 
 Look for a host loop that converts samples to a wider type before upload. Upload the original codes and widen them in a small kernel that writes the destination layout. Merrill's 16-bit sensor codes were converted to Float32 on one thread, writing twice the bytes. Uploading the codes cut a quarter-resolution render from 137 to 123 ms, and halves the bytes crossing PCIe on a discrete GPU. [Upload measurements](../plans/width-and-host-performance.md#done)
 
+### Write uploads into the buffer the GPU reads
+
+wgpu serves `mapped_at_creation` on an unmappable buffer through a staging buffer: it zeroes the staging buffer, the host copies into it, and the GPU copies it again. With `MAPPABLE_PRIMARY_BUFFERS` the host writes into the final buffer. This suits unified memory, where the GPU reads the same pages. A discrete GPU would read such a buffer from host memory, so it keeps the staging copy. Uploading an 88 MB Merrill sensor this way made quarter renders about 8% faster on an M1 Pro. Only Metal has been measured.
+
 ### Sample a smooth curve and interpolate
 
 An exact evaluation at every table entry can be the main cost of preparing a smooth curve, and its cost can grow with the input. Evaluate exactly at regular knots and interpolate with cubic Hermite segments. Keep the exact evaluation as a test oracle and pin the largest table difference in a named tolerance. Quattro's tone curve evaluated a de Casteljau Bézier at every quarter code; its cost grew with the square of the domain, which doubles per stop of negative exposure. Every eighth position with cubic interpolation stays within 6 codes of 65,535, and Quattro edits at −1.75 EV became 37–65% faster. Linear interpolation at the same spacing was off by 19 codes. [Curve measurements](../plans/width-and-host-performance.md#done)
@@ -122,6 +132,14 @@ When a host loop evaluates the same arithmetic at many independent positions, pr
 ### Poll with a sleep, not a timed wait, on Windows
 
 A short timed wait (`recv_timeout`, `Condvar::wait_timeout`, `park_timeout`) on Windows rounds up to whole milliseconds and then to the system timer tick, 15.6 ms by default. `std::thread::sleep` uses a high-resolution timer. The GPU completion loop waited 100 µs on a channel between polls, which cost a whole tick per graph tick on Windows (16 ms measured against 0.5 ms for a sleep). Windows render and edit times clustered at multiples of 16 ms, and medians jumped between unrelated commits. Where a timeout only paces a poll, sleep and then check. Where a timeout is a fallback behind a notification, it is harmless. A paused pool worker polling for new pool jobs, which never notify, had the same problem: it picked up a viewport job after 16 ms instead of 1 ms. Spinning instead of sleeping between completion polls gained only 0.2–3 ms per render on the RTX 3090, so the sleep stays.
+
+### Compile shaders without the injected loop countdown
+
+wgpu adds a countdown to every shader loop so that none can run forever. Kernels built from long tap loops pay for it on every iteration. Compiling with `force_loop_bounding: false` made renders 2–13% faster on an M1 Pro and on an RTX 3090, with bounds checks left on. Removing bounds checks as well gained nothing more. The backend compiler then optimizes loops differently, so output changes at rounding level (up to 1e-3 of peak on DX12). A loop that could run forever becomes undefined behaviour, so every new loop must end for any buffer contents: move a counter toward a fixed limit, and clamp any bound that comes from a file.
+
+### Do not wait where queue order already protects the result
+
+A completion wait is needed before the host reads a result or releases memory the work uses. It is not needed before handing a texture to a drawer on the same ordered queue. Delivery waited for the whole shared queue after each display texture pass. Removing that wait, and sizing the reply channels so a tick that finishes eight photographs does not block until the next UI frame, took an 8-photo warm edit from 104 to 77 ms.
 
 ## Correctness
 

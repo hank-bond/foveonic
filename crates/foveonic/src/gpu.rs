@@ -439,7 +439,8 @@ impl Gpu {
             activity.allocations += 1;
         }
         let contents: &[u8] = bytemuck::cast_slice(values);
-        if self.maps_uploads() {
+        // wgpu cannot map an empty range.
+        if self.maps_uploads() && !contents.is_empty() {
             // Mapping needs the copy alignment. The padding stays zero.
             let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {

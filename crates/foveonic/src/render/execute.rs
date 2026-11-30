@@ -201,9 +201,11 @@ fn check_residual_extents(
     Ok(())
 }
 
-/// Hands a node the input it rewrites. When something else still holds the
-/// input the node copies it, and the profile records who made it copy.
-fn input_to_rewrite(
+/// Runs a node that rewrites its input. The last graph reader takes the value,
+/// so the node rewrites the buffer when nothing else holds it. When the node
+/// copied instead, the profile records who held the input.
+#[allow(clippy::too_many_arguments)]
+fn rewrite_input(
     values: &mut [Option<Value>],
     consumers: &[usize],
     targets: &[usize],
@@ -211,33 +213,43 @@ fn input_to_rewrite(
     profile: &mut Profile,
     stage: &'static str,
     id: usize,
-) -> crate::gpu::ReadGuard {
+    apply: impl FnOnce(crate::gpu::ReadGuard, &mut Profile) -> Result<crate::gpu::ReadGuard>,
+) -> Result<crate::gpu::ReadGuard> {
     use crate::profile::CopyReason;
-    let buffer = last_read_or_share(values, consumers, id);
-    if profile.mode.enabled() && (consumers[id] > 1 || !buffer.exclusive()) {
+    let input = last_read_or_share(values, consumers, id);
+    let (allocation, bytes) = (input.identity().0, input.size());
+    let reason = profile.mode.enabled().then(|| {
         let target = targets.contains(&id);
-        let reason = if consumers[id] > 1 + usize::from(target) {
+        let shares = |held: &crate::gpu::ReadGuard| held.shares_storage(&input);
+        if consumers[id] > 1 + usize::from(target) {
             CopyReason::LaterReader
-        } else if target && execution.checkpoints.contains(&id) {
+        } else if execution.checkpoints.contains(&id) {
             CopyReason::Checkpoint
         } else if target {
             CopyReason::Requested
         } else if execution
             .cache
             .as_deref()
-            .is_some_and(|cache| cache.buffers().any(|held| held.shares_storage(&buffer)))
+            .is_some_and(|cache| cache.buffers().any(shares))
         {
             CopyReason::Cached
+        } else if values.iter().flatten().any(|value| shares(&value.buffer)) {
+            // Another live value of this graph is an alias of the input.
+            CopyReason::LaterReader
         } else {
             CopyReason::Unexplained
-        };
+        }
+    });
+    let output = apply(input, profile)?;
+    // A node with nothing to repair returns its input, and a sole owner rewrites it.
+    if let (Some(reason), true) = (reason, output.identity().0 != allocation) {
         profile.copies.push(crate::profile::ForcedCopy {
             stage,
-            bytes: buffer.size(),
+            bytes,
             reason,
         });
     }
-    buffer
+    Ok(output)
 }
 
 /// The graph's last reader takes the value, so its node can reuse the buffer
@@ -592,7 +604,8 @@ impl Traversal {
         for reads in &self.reads {
             retained.add_bytes(reads.capacity() * size_of::<usize>());
         }
-        retained.add_bytes(self.consumers.capacity() * size_of::<usize>());
+        retained
+            .add_bytes((self.consumers.capacity() + self.targets.capacity()) * size_of::<usize>());
         if let Some(ranges) = &self.shared_ranges {
             retained.add_bytes(ranges.capacity() * size_of::<(usize, usize, usize)>());
         }
@@ -1348,7 +1361,7 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("blue cluster extent does not match its input".into());
                     }
-                    let source = input_to_rewrite(
+                    Some(rewrite_input(
                         values,
                         consumers,
                         targets,
@@ -1356,9 +1369,11 @@ impl Traversal {
                         profile,
                         node.operation.label(),
                         node.inputs[0],
-                    );
-                    Some(crate::nodes::sensor::luma_cluster::apply(
-                        gpu, source, prepared, profile,
+                        |source, profile| {
+                            crate::nodes::sensor::luma_cluster::apply(
+                                gpu, source, prepared, profile,
+                            )
+                        },
                     )?)
                 }
                 Operation::ByteMaskDouble(params) => {
@@ -1459,7 +1474,7 @@ impl Traversal {
                         return Err("RGB cluster extent does not match its input".into());
                     }
                     let mask = input(1).buffer.clone();
-                    let source = input_to_rewrite(
+                    Some(rewrite_input(
                         values,
                         consumers,
                         targets,
@@ -1467,9 +1482,11 @@ impl Traversal {
                         profile,
                         node.operation.label(),
                         node.inputs[0],
-                    );
-                    Some(crate::nodes::sensor::chroma_clusters::apply(
-                        gpu, source, &mask, prepared, profile,
+                        |source, profile| {
+                            crate::nodes::sensor::chroma_clusters::apply(
+                                gpu, source, &mask, prepared, profile,
+                            )
+                        },
                     )?)
                 }
                 Operation::ChromaRepair { prepared, stage } => {
@@ -1477,7 +1494,7 @@ impl Traversal {
                         return Err("chroma repair extent does not match its input".into());
                     }
                     let mask = input(1).buffer.clone();
-                    let source = input_to_rewrite(
+                    Some(rewrite_input(
                         values,
                         consumers,
                         targets,
@@ -1485,9 +1502,11 @@ impl Traversal {
                         profile,
                         node.operation.label(),
                         node.inputs[0],
-                    );
-                    Some(crate::nodes::sensor::chroma_repair::apply(
-                        gpu, source, &mask, prepared, *stage, profile,
+                        |source, profile| {
+                            crate::nodes::sensor::chroma_repair::apply(
+                                gpu, source, &mask, prepared, *stage, profile,
+                            )
+                        },
                     )?)
                 }
                 Operation::SparseRepair(prepared) => {
@@ -2129,7 +2148,7 @@ impl Traversal {
                 )?),
                 Operation::Repair(prepared) => {
                     let original = input(1).buffer.clone();
-                    let source = input_to_rewrite(
+                    Some(rewrite_input(
                         values,
                         consumers,
                         targets,
@@ -2137,9 +2156,9 @@ impl Traversal {
                         profile,
                         node.operation.label(),
                         node.inputs[0],
-                    );
-                    Some(camera_repair::apply(
-                        gpu, &original, source, prepared, profile,
+                        |source, profile| {
+                            camera_repair::apply(gpu, &original, source, prepared, profile)
+                        },
                     )?)
                 }
                 Operation::Color {
@@ -2642,17 +2661,13 @@ impl Traversal {
         }
     }
 
-    pub(super) fn finish(
-        self,
-        engine: &Engine,
-        targets: &[usize],
-        profile: &mut Profile,
-    ) -> Result<Vec<Value>> {
+    pub(super) fn finish(self, engine: &Engine, profile: &mut Profile) -> Result<Vec<Value>> {
         let Self {
             graph_id,
             trace,
             mut values,
             shared_ranges,
+            targets,
             ..
         } = self;
         let gpu = &engine.gpu;
@@ -2985,7 +3000,7 @@ mod observation_tests {
             .unwrap());
         assert_eq!(profile.nodes.len(), 3);
         assert!(!profile.nodes[2].executed);
-        let values = state.finish(&engine, &[target], &mut profile).unwrap();
+        let values = state.finish(&engine, &mut profile).unwrap();
         let bytes = engine.gpu.readback(&values[0].buffer).unwrap();
         let samples: &[f32] = bytemuck::cast_slice(&bytes);
         assert_eq!(samples, [200_f32, -400., 24000.].repeat(4));

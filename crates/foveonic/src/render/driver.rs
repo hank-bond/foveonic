@@ -100,7 +100,7 @@ impl Engine {
                     break;
                 }
             }
-            traversal.finish(self, targets, profile)
+            traversal.finish(self, profile)
         })()
         .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
     }
@@ -463,16 +463,9 @@ impl RecipeExecution {
         let finalizing_submissions = engine.gpu_activity().submissions;
         let values = diagnostics::with_context(context, || {
             outcome?;
-            traversal
-                .finish(engine, &plan.roots, &mut own_profile)
-                .map_err(|error| {
-                    report_graph_failure(
-                        error,
-                        source.metadata(),
-                        &prepared.built.graph,
-                        &plan.roots,
-                    )
-                })
+            traversal.finish(engine, &mut own_profile).map_err(|error| {
+                report_graph_failure(error, source.metadata(), &prepared.built.graph, &plan.roots)
+            })
         });
         let mut result = diagnostics::with_context(context, || -> Result<Vec<Artifact>> {
             let mut artifacts = engine.package_artifacts(

@@ -101,7 +101,7 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
 - [x] **Windows timed waits.** GPU completion polls sleep instead of waiting on a channel. A paused pool worker's idle loop sleeps too, and Windows pickup of a new pool job fell from 16 ms to about 1 ms (test `paused_pool_workers_pick_up_new_jobs_within_milliseconds`). Spinning between completion polls instead of sleeping gained 0.2–3 ms per render on the RTX 3090 and was rejected.
 - [x] **Half-float display textures.** A photograph shown on its own uses `Rgba16Float`, halving resident display memory (about 235 → 118 MB for a full Merrill view). Inspection layouts and comparison pairs keep `Rgba32Float`. The inspect and viewport acceptance smoke jobs (scopes, inspection, display, comparison, fast, smart, crop, rotate) passed on the M1 Pro, and the texture tests passed on DX12.
 - [x] **Rejected trials.** Submitting each graph tick as one command buffer, or sharing one encoder per tick, was 2–11% slower on the M1 Pro. Reusing the small per-dispatch uniform buffers changed fresh renders and edits by −1 to +6%, within noise.
-- [ ] **GPU buffer recycling. Deferred as a future option (owner, 2026-11-29).** About 300 node call sites allocate temporaries through `Gpu::storage`. Only image outputs go through `Scratch`, which saw no reuse. A throwaway exact-size pool, clearing each reused buffer, kept output identical (macOS, M1 Pro):
+- [x] **GPU buffer recycling. Deferred here, then done in round three by recycling only inside render jobs.** The measurements below are the cross-render pool the owner deferred. About 300 node call sites allocate temporaries through `Gpu::storage`. Only image outputs go through `Scratch`, which saw no reuse. A throwaway exact-size pool, clearing each reused buffer, kept output identical (macOS, M1 Pro):
 
   | Case | Now | 256 MiB spare | 1 GiB spare |
   |---|---|---|---|
@@ -125,9 +125,31 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
 
   Only 8-up same-camera editing gained clearly, and only at 1 GiB. Mixed cameras gained nothing, because sizes rarely repeat. The owner deferred it: the memory cache budget is usually used up quickly unless set very high, so there is rarely room for spare. If revisited, let spare use only the free part of the existing memory budget and release it first, rather than adding a setting. Measure DX12 on a discrete GPU first. The reviewed design: one recycler owned by `Gpu` and shared by its executors, buffers returned when their last guard drops (after their commands are submitted), cleared by the first encoder that uses them, spare counted in the engine's memory accounting and released before anything else under memory pressure, and eviction by sizes the last job did not request rather than oldest-first. `Scratch` would be removed.
 
-## Round three findings (2026-11-29)
+## Round three (2026-11-29)
 
-Findings only. Nothing here is implemented. Each item needs owner approval before work starts.
+Implemented with owner approval on 2026-11-29, as five slices: storage recycling inside render jobs, in-place repair through `Gpu::own_or_copy`, direct-mapped uploads on Apple unified memory, reply delivery in the app, and shaders compiled without wgpu's loop countdown. The owner accepts rounding-level changes. A patch must still match the same area of a whole render.
+
+Branch against `main`, alternating builds, medians of warm runs (M1 Pro: three rounds with peak footprint; RTX 3090: three rounds):
+
+| Case | M1 Pro | M1 Pro peak | RTX 3090 (DX12) |
+|---|---|---|---|
+| Merrill quarter | 104 → 79 ms | 840 → 727 MiB | 75 → 69 ms |
+| Merrill native | 493 → 405 ms | 1987 → 1993 MiB | 177 → 139 ms |
+| DP2 Quattro quarter | 197 → 132 ms | 967 → 821 MiB | 65 → 58 ms |
+| DP2 Quattro native | 681 → 556 ms | 1424 → 1461 MiB | 187 → 154 ms |
+| sd14 quarter | 65 → 53 ms | 376 → 263 MiB | 40 → 34 ms |
+| sd Quattro H native Speed | 781 → 612 ms | 1998 → 2012 MiB | not run |
+| Merrill noise edit | 18.1 → 17.1 ms | | 9.6 → 9.2 ms |
+| Quattro Exposure edit | 15.1 → 14.8 ms | | 19.0 → 16.7 ms |
+| Quattro noise edit | 59.4 → 55.9 ms | | 61 → 32 ms (noisy) |
+
+Output is identical on Metal for Quattro and sd14 and differs by at most 6.2e-4 of peak for Merrill, all from the loop countdown. On DX12 Merrill and Quattro differ by at most 1.0e-3 of peak. Without the loop countdown change every case was byte-identical on Metal. The sd14 Exposure edit read 0.7 ms slower in some runs. Its GPU pass time is lower (2.49 → 2.27 ms), so that is run-to-run noise.
+
+Checks: the full required test plan passed on the M1 Pro and on the RTX 3090 under DX12 (15 commands each, including 186 original-photograph and 260 synthetic GPU tests), with workspace lints and unit tests on the M1 Pro. The Windows run predates the final review fixes, which changed no shader or storage rule. An audit of every shader loop (19 `loop` or `while` statements and 698 `for` headers) found each terminates for any buffer contents under the existing host checks. Independent reviews covered the recycler and the whole branch.
+
+Not done in this round: the Quattro reconstruction guides and the other in-place candidates listed below, skipping the clear of recycled storage for nodes that overwrite everything, direct uploads on integrated GPUs other than Apple's, and the delivery items other than channel size and the display wait.
+
+The sections below record the measurements and prototypes that led here.
 
 A survey of the current code on the M1 Pro showed that GPU pass time is well under half of a quarter-scale render: 40 of 103 ms for Merrill, 105 of 193 ms for DP2 Quattro and 42 of 67 ms for sd14. A trace of every storage allocation showed where much of the rest goes. One quarter-scale render requests 865 MiB (Merrill) or 1809 MiB (Quattro) of fresh buffers, and a quarter-scale Quattro noise edit requests 530 MiB. A Merrill quarter render spends 552 MiB of its total on three sensor-size Float32 buffers (the widened sensor, calibration output and a full copy made by camera repair) before it reduces anything.
 

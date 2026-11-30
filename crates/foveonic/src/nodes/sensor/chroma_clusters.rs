@@ -202,10 +202,10 @@ pub(crate) fn apply(
     if input.size() != cells * 12 || mask.size() != cells * 4 {
         return Err("chroma cluster input geometry mismatch".into());
     }
-    let mut output = gpu.own_or_copy(input, "Ordered chroma clusters")?;
     if prepared.regions.is_empty() {
-        return Ok(output);
+        return Ok(input);
     }
+    let mut output = gpu.own_or_copy(input, "Ordered chroma clusters")?;
     let regions = gpu.upload("Cluster regions", &prepared.regions)?;
     let points = gpu.upload("Cluster target order", &prepared.points)?;
     let candidates = gpu.upload("Cluster candidates", &prepared.candidates)?;

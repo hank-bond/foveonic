@@ -780,7 +780,7 @@ impl WorkerHost {
         crate::timing::task(
             &task.stamp,
             "reply_ready",
-            || serde_json::json!({"mailbox":"image_replies","capacity":2}),
+            || serde_json::json!({"mailbox":"image_replies","capacity":crate::rendering::REPLY_SLOTS}),
         );
         if self
             .tx
