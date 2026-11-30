@@ -171,3 +171,33 @@ fn many_insertions_keep_the_directory_within_budget_and_match_the_count() {
     assert!(prune(&root, 0, &[]).unwrap().is_empty());
     assert_eq!(directory_bytes(&root), 0);
 }
+
+#[test]
+fn eviction_continues_past_an_entry_it_cannot_remove() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("cache");
+    fs::create_dir(&root).unwrap();
+    // A directory with an entry's name is listed and cannot be removed as a file.
+    let stuck = root.join("stuck.decode");
+    fs::create_dir(&stuck).unwrap();
+    let older = decoded(&root, &source(folder.path(), "older.x3f"), 6, 2);
+    let newer = decoded(&root, &source(folder.path(), "newer.x3f"), 6, 3);
+    let budget = fs::metadata(&stuck).unwrap().len() + 6;
+    let retained = prune(&root, budget, &[]).unwrap();
+    assert!(stuck.exists());
+    assert!(
+        retained.iter().any(|entry| entry.0 == stuck),
+        "it still occupies the disk"
+    );
+    assert!(
+        !older.exists() || !newer.exists(),
+        "eviction went on to the next entry"
+    );
+    // Room that depends on the stuck entry leaving cannot be promised.
+    let incoming = root.join(
+        Identity::read(&source(folder.path(), "next.x3f"))
+            .unwrap()
+            .name(),
+    );
+    assert!(!reserve(&root, &incoming, budget, budget, &[]).unwrap());
+}

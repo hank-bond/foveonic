@@ -242,8 +242,10 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
     let job = engine.gpu.reuse_scope();
     drop(engine.gpu.storage("released by the job", 4 * MIB).unwrap());
     assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
-    let mut held = MemoryReservation::default();
-    held.exclusive_bytes = 10;
+    let held = MemoryReservation {
+        exclusive_bytes: 10,
+        ..Default::default()
+    };
     let total = engine.memory_resources(&working, &held).total_bytes;
     engine.trim_memory(&mut working, total, &held);
     assert_eq!(

@@ -162,11 +162,13 @@ Two read-only audits listed the intended cache rules, the tests that exercise ea
 - **Decoded cache:** a long run of insertions of varied sizes stays within the budget, and what eviction counts matches the directory.
 - **Profiling harness:** each scripted run generated its own decoded-cache namespace with its own budget and nothing removed it, which filled a test machine's disk (212 GB). Runs now delete the namespace they generated.
 
+Opening photographs with the decoded disk cache off against warm, on the M1 Pro's internal SSD (three rounds, medians): one Merrill 362 against 342 ms, eight Merrill 1620 against 1670 ms, eight mixed cameras 2120 against 2179 ms. On fast storage the decoded cache gains nothing measurable now that decoding takes 35–52 ms. Its remaining value is on slow media, where it avoids reading the original.
+
 Open, for the owner to decide:
 
 - **A protected photo loses sensor data a later recipe did not need.** Committing a recipe releases versions that recipe did not plan, including sensor data only an earlier recipe used (the black table for color-field highlight recovery). Switching the setting back then needs the original again. Pixels stay correct and the cost is a decode. A test reproduces it and is not committed because it fails. Keeping such data needs a rule for when it may go.
 - **Interrupted decoded-cache writes.** A write interrupted by quitting leaves a `.writing` file that eviction neither counts nor removes until the cache is cleared or the machine restarts. Counting them would let another process's write in progress be evicted. Removing those of dead processes at startup is the alternative. Not confirmed on the app's exit path.
-- **Eviction stops at the first file it cannot delete**, and an unwritable cache directory is untested. Both need an agreed behavior before a test.
+- **Done: eviction continues past a file it cannot delete** and treats one that is already gone as removed. An insertion is refused when a planned removal fails. An unwritable cache directory is still untested.
 - **Windows cache directory.** The directory key there is the process ID and time, so the audit expects each launch to delete the previous launch's decoded cache. Not verified on Windows.
 - **Tests that use the real cache location.** Some unit tests open the default decoded cache, which starts with a 10 GB budget, so running them can evict a larger real cache.
 
