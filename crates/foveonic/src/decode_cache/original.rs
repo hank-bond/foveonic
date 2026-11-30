@@ -10,8 +10,34 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn store(
+/// Keep the original for a later import, unless it is already kept. Keeping it
+/// is its own step: a photograph opens and stays ready without it. `read` holds
+/// the file's bytes when the caller has just read them.
+pub(super) fn keep(
+    root: &Path,
+    path: &Path,
+    identity: &Identity,
+    read: Option<&[u8]>,
+    settings: &Settings,
+    nearby: &[PathBuf],
+    current: &impl Fn() -> bool,
+) -> Result<()> {
+    if kept(root, identity) {
+        return Ok(());
+    }
+    match read {
+        Some(original) => store(root, identity, original, settings, nearby, current),
+        None => store(root, identity, &fs::read(path)?, settings, nearby, current),
+    }
+}
+
+/// Whether the original kept for an import is present and whole.
+pub(super) fn kept(root: &Path, identity: &Identity) -> bool {
+    fs::metadata(root.join(identity.name()).with_extension("original"))
+        .is_ok_and(|m| m.is_file() && m.len() == identity.length)
+}
+
+fn store(
     root: &Path,
     identity: &Identity,
     original: &[u8],

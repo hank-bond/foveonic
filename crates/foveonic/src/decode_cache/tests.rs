@@ -129,7 +129,6 @@ impl Fixture {
             &identity,
             &self.image().metadata,
             &fs::read(&self.source).unwrap(),
-            true,
             &settings,
             &[],
             &|| true,
@@ -721,8 +720,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     super::selection::publish(
         &root,
         &fixture.source,
-        &original,
-        true,
         selection,
         &Settings::default(),
         &[],
@@ -743,8 +740,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     assert!(super::selection::publish(
         &root,
         &fixture.source,
-        &original,
-        true,
         stale,
         &Settings::default(),
         &[],
@@ -763,8 +758,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     assert!(super::selection::publish(
         &root,
         &fixture.source,
-        &original,
-        true,
         prepare_selection(),
         &too_small,
         &[],
@@ -787,8 +780,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     super::selection::publish(
         &root,
         &fixture.source,
-        &original,
-        true,
         prepare_selection(),
         &Settings::default(),
         &[],
@@ -798,9 +789,12 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     let selection = super::selection::read(&root, &identity, &Settings::default()).unwrap();
     assert_eq!(selection.settings, Some(recipe));
     assert_eq!(selection.original_checksum, crc32fast::hash(&original));
-    assert_eq!(
-        fs::read(root.join(identity.name()).with_extension("original")).unwrap(),
-        original
+    assert!(
+        !root
+            .join(identity.name())
+            .with_extension("original")
+            .exists(),
+        "publishing a selection does not keep the original"
     );
     let restored = load(
         &root.join(identity.name()),
@@ -816,7 +810,7 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
 }
 
 #[test]
-fn sidecar_change_during_original_publication_rejects_prepared_selection() {
+fn sidecar_change_during_publication_rejects_prepared_selection() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
     fs::create_dir_all(&root).unwrap();
@@ -832,16 +826,13 @@ fn sidecar_change_during_original_publication_rejects_prepared_selection() {
         ..Default::default()
     };
     let current = || {
-        let original_is_written = fs::read_dir(&root).unwrap().flatten().any(|entry| {
+        let writing = fs::read_dir(&root).unwrap().flatten().any(|entry| {
             entry
                 .path()
                 .extension()
                 .is_some_and(|extension| extension == "writing")
-                && entry
-                    .metadata()
-                    .is_ok_and(|metadata| metadata.len() == original.len() as u64)
         });
-        if original_is_written && !changed.replace(true) {
+        if writing && !changed.replace(true) {
             crate::sidecar::save(&fixture.source, &updated).unwrap();
         }
         true
@@ -849,8 +840,6 @@ fn sidecar_change_during_original_publication_rejects_prepared_selection() {
     assert!(super::selection::publish(
         &root,
         &fixture.source,
-        &original,
-        true,
         prepared,
         &Settings::default(),
         &[],
@@ -859,18 +848,14 @@ fn sidecar_change_during_original_publication_rejects_prepared_selection() {
     .is_err());
     assert!(
         changed.get(),
-        "the sidecar must change after the original payload was written"
-    );
-    assert_eq!(
-        fs::read(root.join(identity.name()).with_extension("original")).unwrap(),
-        original
+        "the sidecar must change while a companion file is being written"
     );
     assert!(
         !root
             .join(identity.name())
             .with_extension("metadata")
             .exists(),
-        "stale selection metadata must not make the original bundle ready"
+        "stale selection metadata must not make the bundle ready"
     );
 }
 
@@ -1080,7 +1065,6 @@ fn folder_readiness_obeys_foreground_priority_identity_and_policy() {
         &Identity::read(&fixture.source).unwrap(),
         &fixture.image().metadata,
         &fs::read(&fixture.source).unwrap(),
-        true,
         &Settings::default(),
         &[],
         &|| true,
@@ -1247,7 +1231,6 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
         &Identity::read(&fixture.source).unwrap(),
         &fixture.image().metadata,
         &fs::read(&fixture.source).unwrap(),
-        true,
         &Settings::default(),
         &[],
         &|| true,
@@ -1538,7 +1521,6 @@ fn navigation_keeps_nearest_decodes_when_the_window_exceeds_the_disk_budget() {
         &identity,
         &expected.metadata,
         &fs::read(&files[0]).unwrap(),
-        false,
         &Settings::default(),
         &[],
         &|| true,
