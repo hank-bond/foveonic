@@ -179,8 +179,43 @@ pub(super) struct BuiltRecipe {
     pub(super) rgb_extent: [u32; 2],
     /// Valid image bounds on that RGB grid, independent of sensor/output framing.
     pub(super) rgb_bounds: [u32; 4],
-    /// Cells of that grid covering the sensor, when the grid pads it with a filter halo.
-    pub(super) sensor_cells: Option<[u32; 4]>,
+}
+
+impl BuiltRecipe {
+    /// Keep one rectangle of the image. Later steps see it as the whole
+    /// image, with the photograph's position inside it restated. The image's
+    /// samples must lie on the sensor's axes, as every camera grid's do.
+    pub(super) fn cut(&mut self, rectangle: [u32; 4]) -> Result<()> {
+        let [left, top, right, bottom] = rectangle;
+        self.final_id = self.graph.add(
+            crate::graph::Operation::ImageRegion {
+                prepared: crate::nodes::finish::image_region::Prepared::new(
+                    self.rgb_extent,
+                    rectangle,
+                    3,
+                )?,
+                data: self.graph.outputs[self.final_id].data,
+                output: "frame.rgb",
+            },
+            &[self.final_id],
+        )?;
+        let inside = |bounds: [u32; 4]| {
+            [
+                bounds[0].max(left) - left,
+                bounds[1].max(top) - top,
+                bounds[2].min(right) - left,
+                bounds[3].min(bottom) - top,
+            ]
+        };
+        self.rgb_extent = [right - left, bottom - top];
+        self.rgb_bounds = inside(self.rgb_bounds);
+        self.params.source[..2].copy_from_slice(&self.rgb_extent);
+        self.params.crop = inside(self.params.crop);
+        self.rgb_to_native[0][2] += self.rgb_to_native[0][0] * f64::from(left);
+        self.rgb_to_native[1][2] += self.rgb_to_native[1][1] * f64::from(top);
+        self.graph.set_view(self.final_id, camera_view(self.params));
+        Ok(())
+    }
 }
 
 fn camera_view(params: calibration::EncodeParams) -> crate::image::View {

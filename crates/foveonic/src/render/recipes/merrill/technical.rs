@@ -137,7 +137,6 @@ pub(super) fn build(
                     rgb_to_native,
                     rgb_extent: [params.source[0], params.source[1]],
                     rgb_bounds: params.crop,
-                    sensor_cells: None,
                 }));
             }
         };
@@ -182,7 +181,6 @@ pub(super) fn build(
                 rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
                 rgb_extent: [params.source[0], params.source[1]],
                 rgb_bounds: params.crop,
-                sensor_cells: None,
             },
             names,
             profile,
@@ -206,7 +204,6 @@ pub(super) fn build(
                     recipe.rgb_to_native = frame.to_native;
                     recipe.rgb_extent = [frame.encode.source[0], frame.encode.source[1]];
                     recipe.rgb_bounds = frame.encode.crop;
-                    recipe.sensor_cells = None;
                 }
                 Ok(Prepared::Linear(recipe, mode, preview))
             }
@@ -275,7 +272,6 @@ pub(super) fn build(
                     rgb_to_native,
                     rgb_extent: [params.source[0], params.source[1]],
                     rgb_bounds: params.crop,
-                    sensor_cells: None,
                 }));
             }
             Some(reconstruction::Reconstructed {
@@ -431,7 +427,6 @@ pub(super) fn build(
         rgb_bounds: region
             .as_ref()
             .map_or(params.crop, |region| region.rgb_bounds),
-        sensor_cells: None,
     };
     Ok(Prepared::Linear(recipe, mode, preview))
 }

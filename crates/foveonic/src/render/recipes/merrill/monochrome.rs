@@ -215,7 +215,6 @@ pub(super) fn build(
     if let Some(grid) = grid {
         recipe.rgb_to_native = grid.grid.native_mapping();
     }
-    recipe.sensor_cells = grid.map(|grid| grid.grid.sensor_cells());
     if requested(&recipe.graph, names) {
         return Ok(Prepared::Requested(recipe));
     }

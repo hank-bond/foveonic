@@ -66,8 +66,18 @@ fn grids_cover_all_scales_and_preserve_fractional_camera_framing() {
                 rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
                 rgb_extent: grid.extent(),
                 rgb_bounds: grid.encode.crop,
-                sensor_cells: None,
             };
+            recipe.cut(grid.encode.crop).unwrap();
+            let [left, top, right, bottom] = grid.encode.crop;
+            let size = [right - left, bottom - top];
+            assert_eq!(recipe.rgb_extent, size);
+            assert_eq!(recipe.params.source[..2], size);
+            assert_eq!(recipe.params.crop, [0, 0, size[0], size[1]]);
+            assert_eq!(recipe.rgb_bounds, recipe.params.crop);
+            assert_eq!(
+                recipe.rgb_to_native,
+                [[1., 0., f64::from(left)], [0., 1., f64::from(top)]]
+            );
             grid.frame(&mut recipe).unwrap();
             assert_eq!(recipe.params.source[2], rotation);
             let operation =
@@ -75,9 +85,10 @@ fn grids_cover_all_scales_and_preserve_fractional_camera_framing() {
             let Operation::ResampleRgb { params, .. } = operation else {
                 panic!("missing photographic frame")
             };
+            // The frame is measured from the photograph's first cell.
             let expected = [
-                [242. / d, 0., 7. / d + 7.5, 1.],
-                [0., 182. / d, 5. / d + 7.5, 1.],
+                [242. / d, 0., (7. / d).fract() - 0.5, 1.],
+                [0., 182. / d, (5. / d).fract() - 0.5, 1.],
             ];
             for (actual, expected) in params
                 .mapping

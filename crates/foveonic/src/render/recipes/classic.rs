@@ -145,7 +145,6 @@ fn compose(
                     rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
                     rgb_extent: [params.source[0], params.source[1]],
                     rgb_bounds: params.crop,
-                    sensor_cells: None,
                 });
             }
         };
@@ -349,16 +348,21 @@ fn compose(
             Operation::SignedLinearDetail(Arc::new(linear)),
             &[final_id, detail],
         )?;
-        return Ok(BuiltRecipe {
+        let mut recipe = BuiltRecipe {
             graph,
             final_id,
             params,
             rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
             rgb_extent: [params.source[0], params.source[1]],
             rgb_bounds: params.crop,
-            sensor_cells: None,
-        });
+        };
+        recipe.cut(params.crop)?;
+        return Ok(recipe);
     }
+    // Shared edits and the DNG base receive the photograph alone. Classic
+    // records no exposed margin around it: stored samples are masked within a
+    // few pixels of it. A reduced grid keeps the photograph's cells, whose
+    // outermost may still average in masked samples.
     if preview.is_some()
         || super::linear_edits::active(settings)
         || names
@@ -390,8 +394,8 @@ fn compose(
                 }),
             rgb_extent: [params.source[0], params.source[1]],
             rgb_bounds: params.crop,
-            sensor_cells: preview.as_ref().map(|grid| grid.grid.sensor_cells()),
         };
+        recipe.cut(params.crop)?;
         super::linear_edits::alias(&mut recipe, space, "linear.base")?;
         if requested(&recipe.graph, names) {
             return Ok(recipe);
@@ -487,6 +491,5 @@ fn compose(
         rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
         rgb_extent: [params.source[0], params.source[1]],
         rgb_bounds: params.crop,
-        sensor_cells: None,
     })
 }

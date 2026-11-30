@@ -177,7 +177,6 @@ pub(super) fn build(
                     rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
                     rgb_extent: [params.source[0], params.source[1]],
                     rgb_bounds: params.crop,
-                    sensor_cells: None,
                 }));
             }
         };
@@ -348,7 +347,6 @@ pub(super) fn build(
             rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
             rgb_extent: [params.source[0], params.source[1]],
             rgb_bounds: params.crop,
-            sensor_cells: None,
         },
         highlights,
         calibration_gains,

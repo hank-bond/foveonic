@@ -1774,3 +1774,38 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR containing example photographs"]
+fn classic_dng_bakes_a_spatial_edit_into_the_photograph_alone() {
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let engine = Engine::test_executor();
+    // One photograph stored from the sensor's origin and one stored from row four.
+    for name in ["sd14.x3f", "sd10.x3f"] {
+        let source = Arc::new(Source::open(root.join(name)).unwrap());
+        let family = crate::render::family_of(&source.metadata).unwrap();
+        assert_eq!(family.id(), crate::source::ProcessingFamily::Classic);
+        let mut plain = family
+            .editing_defaults(&source.metadata, Rendering::Color)
+            .unwrap();
+        plain.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        plain.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        plain.photographic.tone_method = PhotographicMethod::Universal;
+        let mut edited = plain.clone();
+        edited.tonal_ranges.shadows = 0.5;
+        let photograph = super::super::native_extent(&source.metadata).unwrap();
+        let [plain, edited] = [&plain, &edited].map(|settings| {
+            let base = engine
+                .render_dng_base(&source, settings, &mut Profile::default())
+                .unwrap();
+            assert_eq!(base.description().extent, photograph, "{name}");
+            assert_eq!(
+                base.view().crop,
+                [0, 0, photograph[0], photograph[1]],
+                "{name}"
+            );
+            engine.readback_image(&base).unwrap()
+        });
+        assert!(plain != edited, "{name}");
+    }
+}

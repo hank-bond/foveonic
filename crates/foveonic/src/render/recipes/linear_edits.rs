@@ -278,16 +278,14 @@ pub(super) fn build(
                 profile,
                 execution,
             )?
-            .on_sensor(&mut recipe.graph, space, application_scope)?
         } else {
-            main.on_sensor(&mut recipe.graph, space, application_scope)?
-                .pooled(
-                    &mut recipe.graph,
-                    application_scale.divisor() / working.divisor(),
-                    application_scale,
-                    space,
-                    application_scope,
-                )?
+            main.pooled(
+                &mut recipe.graph,
+                application_scale.divisor() / working.divisor(),
+                application_scale,
+                space,
+                application_scope,
+            )?
         };
         let analysis = application.pooled(
             &mut recipe.graph,
@@ -533,21 +531,15 @@ pub(super) fn build(
                 profile,
                 execution,
             )?;
-            WholePhoto::appended(recipe, branch, guide_scale, scope).on_sensor(
+            WholePhoto::appended(recipe, branch, guide_scale, scope)
+        } else {
+            WholePhoto::main(recipe, scale).pooled(
                 &mut recipe.graph,
+                guide_scale.divisor() / working.divisor(),
+                guide_scale,
                 space,
                 scope,
             )?
-        } else {
-            WholePhoto::main(recipe, scale)
-                .on_sensor(&mut recipe.graph, space, scope)?
-                .pooled(
-                    &mut recipe.graph,
-                    guide_scale.divisor() / working.divisor(),
-                    guide_scale,
-                    space,
-                    scope,
-                )?
         };
         let guide = whole.guide(space, white)?;
         let operation = Operation::ToneMask { guide, space };
@@ -777,8 +769,6 @@ struct WholePhoto {
     /// Grid pixels per native pixel along each axis.
     sampling: f32,
     to_native: [[f64; 3]; 2],
-    /// Cells covering the sensor, when the grid pads it with a filter halo.
-    sensor_cells: Option<[u32; 4]>,
 }
 
 impl WholePhoto {
@@ -790,7 +780,6 @@ impl WholePhoto {
             bounds: recipe.rgb_bounds,
             sampling,
             to_native: recipe.rgb_to_native,
-            sensor_cells: recipe.sensor_cells,
         }
     }
 
@@ -803,7 +792,6 @@ impl WholePhoto {
             bounds: branch.rgb_bounds,
             sampling: scale.factor(),
             to_native: branch.rgb_to_native,
-            sensor_cells: branch.sensor_cells,
         }
     }
 
@@ -815,43 +803,6 @@ impl WholePhoto {
             space,
         )?
         .with_white(white))
-    }
-
-    /// Keep only the cells on the sensor. Reduced camera grids pad it with a
-    /// replicated filter halo that renders darker than the sensor edge, and a
-    /// guide's wide filter would read it. Grids without a halo are unchanged.
-    fn on_sensor(self, graph: &mut Graph, space: ColorSpace, scope: &str) -> Result<Self> {
-        let Some(cells) = self.sensor_cells else {
-            return Ok(self);
-        };
-        let rgb = graph.add_scoped(
-            Operation::ImageRegion {
-                prepared: crate::nodes::finish::image_region::Prepared::new(self.extent, cells, 3)?,
-                data: DataType::LinearRgb(space),
-                output: "whole-photo.sensor-rgb",
-            },
-            &[self.rgb],
-            scope,
-        )?;
-        let [left, top, right, bottom] = cells;
-        let [bounds_left, bounds_top, bounds_right, bounds_bottom] = self.bounds;
-        let [[x_step, _, x_offset], [_, y_step, y_offset]] = self.to_native;
-        Ok(Self {
-            rgb,
-            extent: [right - left, bottom - top],
-            bounds: [
-                bounds_left.max(left) - left,
-                bounds_top.max(top) - top,
-                bounds_right.min(right) - left,
-                bounds_bottom.min(bottom) - top,
-            ],
-            to_native: [
-                [x_step, 0., x_offset + x_step * f64::from(left)],
-                [0., y_step, y_offset + y_step * f64::from(top)],
-            ],
-            sensor_cells: None,
-            ..self
-        })
     }
 
     /// Area-average this image by `divisor`. A divisor of one is the image itself.
@@ -866,8 +817,7 @@ impl WholePhoto {
         if divisor == 1 {
             return Ok(self);
         }
-        // Pool the border beside the photo too. A guide's wide filter reads
-        // it in the source image, and stopping at the photo edge would change the guide.
+        // Pool the whole frame, margin included: a guide's wide filter reads it.
         let pool = crate::nodes::sensor::pool::Prepared::new(
             self.extent,
             divisor,
@@ -889,8 +839,6 @@ impl WholePhoto {
             bounds,
             sampling: self.sampling / divisor as f32,
             to_native,
-            // Pooling the halo would mix it into edge cells, so crop first.
-            sensor_cells: None,
         })
     }
 }
@@ -983,9 +931,7 @@ fn haze_analysis(
                 &[recipe.final_id],
             );
         }
-        // The main image holds the whole photo before Dehaze, so pool it. A
-        // Classic reduced grid still carries its halo here; Merrill's is cut
-        // to its image frame before shared edits.
+        // The main image holds the whole photo before Dehaze, so pool it.
         let whole = WholePhoto::main(recipe, settings.parameters.working_scale.factor()).pooled(
             &mut recipe.graph,
             analysis_scale.divisor() / settings.parameters.working_scale.divisor(),
@@ -1062,7 +1008,6 @@ fn aligned_color_guide(
     guide.rgb_extent = recipe.rgb_extent;
     guide.rgb_bounds = recipe.rgb_bounds;
     guide.rgb_to_native = recipe.rgb_to_native;
-    guide.sensor_cells = recipe.sensor_cells;
     Ok(guide)
 }
 

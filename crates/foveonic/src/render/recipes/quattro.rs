@@ -314,7 +314,6 @@ fn compose(
                     rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
                     rgb_extent: [params.output[0], params.output[1]],
                     rgb_bounds: [0, 0, params.output[0], params.output[1]],
-                    sensor_cells: None,
                 });
             }
         };
@@ -977,7 +976,6 @@ fn compose(
             rgb_to_native,
             rgb_extent: [params.output[0], params.output[1]],
             rgb_bounds: [0, 0, params.output[0], params.output[1]],
-            sensor_cells: None,
         });
     }
     if super::linear_edits::active(settings)
@@ -1001,7 +999,6 @@ fn compose(
             rgb_to_native,
             rgb_extent: [params.output[0], params.output[1]],
             rgb_bounds: [0, 0, params.output[0], params.output[1]],
-            sensor_cells: None,
         };
         super::linear_edits::alias(&mut recipe, space, "linear.base")?;
         if requested(&recipe.graph, names) {
@@ -1153,6 +1150,5 @@ fn compose(
         rgb_to_native,
         rgb_extent: [params.output[0], params.output[1]],
         rgb_bounds: [0, 0, params.output[0], params.output[1]],
-        sensor_cells: None,
     })
 }

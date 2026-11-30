@@ -494,6 +494,7 @@
         "render::recipes::finishing::tests::gpu_shared_finishing_original_color_mono_cache_and_dng",
         "render::recipes::finishing::tests::gpu_shared_spatial_finishing_matches_full_and_regional_views",
         "render::recipes::finishing::tests::gpu_tone_method_ignores_inactive_edits_in_the_rendered_result",
+        "render::recipes::linear_edits::tests::classic_dng_bakes_a_spatial_edit_into_the_photograph_alone",
         "render::recipes::linear_edits::tests::original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid",
         "render::recipes::linear_edits::tests::original_advanced_color_builds_full_fast_and_regional_previews",
         "render::recipes::linear_edits::tests::original_auto_exposure_matches_manual_preview_cache_and_dng_appearance",

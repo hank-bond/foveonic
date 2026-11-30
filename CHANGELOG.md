@@ -14,6 +14,7 @@ kind: reference
 ### Bug fixes
 
 - Merrill: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the left, right and bottom edges of a photograph. Their brightness guide read the sensor's masked border as black image, which shifted tones in a band several hundred pixels deep along those edges. Photographs edited with either control change there. Local Contrast changes slightly at the very edge. Photographs at default settings are unchanged.
+- Classic: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the edges of a photograph, for the same reason. These photographs are small, so the change reaches up to about 600 pixels in from every edge. Universal sharpening no longer reads the masked border at the outermost pixels. Photographs at default settings are unchanged.
 
 ### Behavior changes
 

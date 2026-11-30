@@ -293,7 +293,12 @@ fn classic_original_profile_appearance_residuals() {
         let photo = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
-        assert_eq!(base.view(), photo.view());
+        // The base stores the photograph alone; this fused render still
+        // shows it inside the stored samples. Both show the same photograph.
+        let base_view = base.view();
+        assert_eq!(base_view.extent, photo.view().extent);
+        assert_eq!(base_view.rotation, photo.view().rotation);
+        let base_width = base.description().extent[0];
         let photo_bytes = engine.readback_image(&photo).unwrap();
         let base_bytes = engine.readback_image(&base).unwrap();
         let photo_values = bytemuck::cast_slice::<u8, f32>(&photo_bytes);
@@ -324,6 +329,8 @@ fn classic_original_profile_appearance_residuals() {
                     _ => [x, y],
                 };
                 let physical = ((py + view.crop[1]) * width + px + view.crop[0]) as usize * 3;
+                let stored =
+                    ((py + base_view.crop[1]) * base_width + px + base_view.crop[0]) as usize * 3;
                 let stored_pixel = (y * view.extent[0] + x) as usize * 8;
                 let encoded = std::array::from_fn(|c| {
                     f64::from(u16::from_le_bytes(
@@ -342,9 +349,9 @@ fn classic_original_profile_appearance_residuals() {
                 }
                 let reader_input = unclipped_reader.map(|v| v.clamp(0., 1.));
                 let fitted = render_profile(&profile, reader_input, true);
-                let ideal_camera = prepared.mapping.apply(std::array::from_fn(|c| {
-                    f64::from(base_values[physical + c])
-                }));
+                let ideal_camera = prepared
+                    .mapping
+                    .apply(std::array::from_fn(|c| f64::from(base_values[stored + c])));
                 let ideal = response.evaluate_linear(prepared.camera_to_native.apply(ideal_camera));
                 let quantized_camera = encoded.map(|v| v * f64::from(scale));
                 let quantized =
@@ -353,7 +360,7 @@ fn classic_original_profile_appearance_residuals() {
                 let restored = storage_inverse.apply(ideal_camera);
                 let mut pixel_error = 0_f64;
                 for c in 0..3 {
-                    assert!((restored[c] - f64::from(base_values[physical + c])).abs() < 1e-6);
+                    assert!((restored[c] - f64::from(base_values[stored + c])).abs() < 1e-6);
                     let reference = f64::from(photo_values[physical + c]).clamp(0., 1.);
                     let errors = [
                         (ideal[c].clamp(0., 1.) - reference).abs(),

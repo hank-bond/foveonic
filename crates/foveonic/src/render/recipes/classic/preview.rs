@@ -66,11 +66,15 @@ impl Grid {
         if matches!(self.native.source[2], 90 | 270) {
             output.swap(0, 1);
         }
-        let extent = self.extent();
+        // RGB was cut to the photograph's cells.
+        let extent = recipe.rgb_extent;
+        let mut mapping = self.grid.frame_mapping(self.native.crop);
+        mapping[0][2] -= self.encode.crop[0] as f32;
+        mapping[1][2] -= self.encode.crop[1] as f32;
         recipe.final_id = recipe.graph.add(
             Operation::ResampleRgb {
                 params: EncodeParams {
-                    mapping: self.grid.frame_mapping(self.native.crop),
+                    mapping,
                     source: [extent[0], extent[1], 0, 0],
                     crop: [0, 0, extent[0], extent[1]],
                     output: [output[0], output[1], 0, 0],
@@ -92,7 +96,6 @@ impl Grid {
         ];
         recipe.rgb_extent = output;
         recipe.rgb_bounds = recipe.params.crop;
-        recipe.sensor_cells = None;
         recipe
             .graph
             .set_view(recipe.final_id, super::super::camera_view(recipe.params));
