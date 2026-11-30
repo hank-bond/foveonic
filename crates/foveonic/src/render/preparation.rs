@@ -5,7 +5,10 @@ use crate::{
     nodes::{
         color::color_mode,
         finish::tone,
-        sensor::{chroma_repair, highlight, ordered_blue_repair},
+        sensor::{
+            chroma_clusters, chroma_repair, highlight, hlp_calibration, luma_cluster,
+            ordered_blue_repair,
+        },
     },
     recipe::{Key, RetainedBytes, Shared},
     source::{Metadata, Result},
@@ -28,30 +31,59 @@ struct Clipping {
     grid: Option<super::WorkingGrid>,
     flags: Shared<u32>,
 }
-enum Repair {
-    Blue(Arc<ordered_blue_repair::Prepared>),
-    Chroma(Arc<chroma_repair::Prepared>),
+/// A preparation that depends only on a photograph's immutable metadata, so one
+/// photograph builds it once however many edits follow.
+pub(crate) trait Preparation: Send + Sync + 'static {
+    fn account(&self, retained: &mut RetainedBytes);
+}
+impl Preparation for ordered_blue_repair::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        self.account(retained);
+    }
+}
+impl Preparation for chroma_repair::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        self.account(retained);
+    }
+}
+impl Preparation for chroma_clusters::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        self.account(retained);
+    }
+}
+impl Preparation for luma_cluster::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        self.account(retained);
+    }
+}
+impl Preparation for hlp_calibration::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        self.account(retained);
+    }
+}
+
+/// A cached preparation of any type, with the accounting for that type.
+struct Repair {
+    prepared: Arc<dyn std::any::Any + Send + Sync>,
+    account: fn(&Arc<dyn std::any::Any + Send + Sync>, &mut RetainedBytes),
 }
 impl Repair {
-    fn account(&self, retained: &mut RetainedBytes) {
-        match self {
-            Self::Blue(prepared) => {
-                if retained.owner(
-                    prepared.clone(),
-                    std::mem::size_of::<ordered_blue_repair::Prepared>(),
-                ) {
+    fn new<T: Preparation>(prepared: Arc<T>) -> Self {
+        Self {
+            prepared,
+            account: |prepared, retained| {
+                let prepared = prepared.clone().downcast::<T>().expect("stored type");
+                if retained.owner(prepared.clone(), std::mem::size_of::<T>()) {
                     prepared.account(retained);
                 }
-            }
-            Self::Chroma(prepared) => {
-                if retained.owner(
-                    prepared.clone(),
-                    std::mem::size_of::<chroma_repair::Prepared>(),
-                ) {
-                    prepared.account(retained);
-                }
-            }
+            },
         }
+    }
+    fn get<T: Preparation>(&self) -> Option<Arc<T>> {
+        self.prepared.clone().downcast().ok()
+    }
+    fn account(&self, retained: &mut RetainedBytes) {
+        (self.account)(&self.prepared, retained);
     }
 }
 struct RepairEntry {
@@ -59,6 +91,7 @@ struct RepairEntry {
     prepared: Repair,
     bytes: usize,
 }
+
 fn same_metadata(previous: &Weak<Metadata>, metadata: &Arc<Metadata>) -> bool {
     previous
         .upgrade()
@@ -102,52 +135,30 @@ impl Cache {
         }
         false
     }
-    /// Metadata is immutable; the numerical stage is the only additional input.
-    /// Neither the cache nor these preparations retain decoded sensor storage.
-    fn blue_repair(
+    /// Metadata is immutable. `same` tells apart several preparations of one
+    /// type, such as the stages of a repair. Neither the cache nor these
+    /// preparations retain decoded sensor storage.
+    fn prepared<T: Preparation>(
         &mut self,
         metadata: &Arc<Metadata>,
-        stage: ordered_blue_repair::Stage,
-        build: impl FnOnce() -> Result<ordered_blue_repair::Prepared>,
-    ) -> Result<Arc<ordered_blue_repair::Prepared>> {
+        same: impl Fn(&T) -> bool,
+        build: impl FnOnce() -> Result<T>,
+    ) -> Result<Arc<T>> {
         self.repairs
             .retain(|entry| entry.metadata.strong_count() > 0);
-        if let Some(index) = self.repairs.iter().position(|entry| {
-            same_metadata(&entry.metadata, metadata)
-                && matches!(&entry.prepared, Repair::Blue(prepared) if prepared.stage() == stage)
-        }) {
+        let found = self.repairs.iter().enumerate().find_map(|(index, entry)| {
+            let prepared = entry.prepared.get::<T>()?;
+            (same_metadata(&entry.metadata, metadata) && same(&prepared))
+                .then_some((index, prepared))
+        });
+        if let Some((index, prepared)) = found {
+            // The most recently used preparation is the last to be trimmed.
             let entry = self.repairs.remove(index);
-            let Repair::Blue(prepared) = &entry.prepared else {
-                unreachable!()
-            };
-            let prepared = prepared.clone();
             self.repairs.push(entry);
             return Ok(prepared);
         }
         let prepared = Arc::new(build()?);
-        self.insert_repair(metadata, Repair::Blue(prepared.clone()));
-        Ok(prepared)
-    }
-    fn chroma_repair(
-        &mut self,
-        metadata: &Arc<Metadata>,
-        build: impl FnOnce() -> Result<chroma_repair::Prepared>,
-    ) -> Result<Arc<chroma_repair::Prepared>> {
-        self.repairs
-            .retain(|entry| entry.metadata.strong_count() > 0);
-        if let Some(index) = self.repairs.iter().position(|entry| {
-            same_metadata(&entry.metadata, metadata) && matches!(&entry.prepared, Repair::Chroma(_))
-        }) {
-            let entry = self.repairs.remove(index);
-            let Repair::Chroma(prepared) = &entry.prepared else {
-                unreachable!()
-            };
-            let prepared = prepared.clone();
-            self.repairs.push(entry);
-            return Ok(prepared);
-        }
-        let prepared = Arc::new(build()?);
-        self.insert_repair(metadata, Repair::Chroma(prepared.clone()));
+        self.insert_repair(metadata, Repair::new(prepared.clone()));
         Ok(prepared)
     }
     fn account(&self, retained: &mut RetainedBytes) {
@@ -220,26 +231,17 @@ impl Engine {
         }
         self.trim_cold_source_preparation(origins)
     }
-    pub(crate) fn prepare_blue_repair(
+    /// Build a metadata-only preparation once per photograph. See `Cache::prepared`.
+    pub(crate) fn prepare_once<T: Preparation>(
         &self,
         metadata: &Arc<Metadata>,
-        stage: ordered_blue_repair::Stage,
-        build: impl FnOnce() -> Result<ordered_blue_repair::Prepared>,
-    ) -> Result<Arc<ordered_blue_repair::Prepared>> {
+        same: impl Fn(&T) -> bool,
+        build: impl FnOnce() -> Result<T>,
+    ) -> Result<Arc<T>> {
         self.preparation
             .lock()
             .map_err(|_| "metadata preparation cache poisoned")?
-            .blue_repair(metadata, stage, build)
-    }
-    pub(crate) fn prepare_chroma_repair(
-        &self,
-        metadata: &Arc<Metadata>,
-        build: impl FnOnce() -> Result<chroma_repair::Prepared>,
-    ) -> Result<Arc<chroma_repair::Prepared>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .chroma_repair(metadata, build)
+            .prepared(metadata, same, build)
     }
     /// Adds cached payloads to a shared inventory of engine and session ownership.
     pub(crate) fn account_preparation(&self, retained: &mut RetainedBytes) {

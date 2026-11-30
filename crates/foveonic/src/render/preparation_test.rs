@@ -27,13 +27,21 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
         ordered_blue_repair::Stage::General,
     ] {
         let first = cache
-            .blue_repair(&metadata, stage, || {
-                builds += 1;
-                Ok(blue(stage))
-            })
+            .prepared(
+                &metadata,
+                |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
+                || {
+                    builds += 1;
+                    Ok(blue(stage))
+                },
+            )
             .unwrap();
         let second = cache
-            .blue_repair(&metadata, stage, || panic!("warm repair was rebuilt"))
+            .prepared(
+                &metadata,
+                |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
+                || panic!("warm repair was rebuilt"),
+            )
             .unwrap();
         assert!(Arc::ptr_eq(&first, &second));
         let mut retained = RetainedBytes::default();
@@ -50,10 +58,16 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
     assert_eq!(Arc::strong_count(&metadata), 1);
     let distinct = Arc::new((*metadata).clone());
     cache
-        .blue_repair(&distinct, ordered_blue_repair::Stage::Directional, || {
-            builds += 1;
-            Ok(blue(ordered_blue_repair::Stage::Directional))
-        })
+        .prepared(
+            &distinct,
+            |prepared: &ordered_blue_repair::Prepared| {
+                prepared.stage() == ordered_blue_repair::Stage::Directional
+            },
+            || {
+                builds += 1;
+                Ok(blue(ordered_blue_repair::Stage::Directional))
+            },
+        )
         .unwrap();
     assert_eq!(builds, 4);
     let chroma = || {
@@ -67,9 +81,15 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
             false,
         )
     };
-    let first = cache.chroma_repair(&metadata, chroma).unwrap();
+    let first = cache
+        .prepared(&metadata, |_: &chroma_repair::Prepared| true, chroma)
+        .unwrap();
     let second = cache
-        .chroma_repair(&metadata, || panic!("warm chroma was rebuilt"))
+        .prepared(
+            &metadata,
+            |_: &chroma_repair::Prepared| true,
+            || panic!("warm chroma was rebuilt"),
+        )
         .unwrap();
     assert!(Arc::ptr_eq(&first, &second));
 }
@@ -82,7 +102,11 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
     let mut oldest = None;
     for source in &sources {
         let prepared = cache
-            .blue_repair(source, stage, || Ok(blue(stage)))
+            .prepared(
+                source,
+                |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
+                || Ok(blue(stage)),
+            )
             .unwrap();
         oldest.get_or_insert_with(|| Arc::downgrade(&prepared));
     }
@@ -91,9 +115,13 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
     let current = sources.last().unwrap();
     cache.repairs.last_mut().unwrap().bytes = REPAIR_BYTES + 1;
     let second = cache
-        .blue_repair(current, ordered_blue_repair::Stage::General, || {
-            Ok(blue(ordered_blue_repair::Stage::General))
-        })
+        .prepared(
+            current,
+            |prepared: &ordered_blue_repair::Prepared| {
+                prepared.stage() == ordered_blue_repair::Stage::General
+            },
+            || Ok(blue(ordered_blue_repair::Stage::General)),
+        )
         .unwrap();
     assert_eq!(
         cache.repairs.len(),
@@ -101,14 +129,22 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
         "large current stages must not evict one another"
     );
     cache
-        .blue_repair(current, stage, || panic!("large current stage was rebuilt"))
+        .prepared(
+            current,
+            |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
+            || panic!("large current stage was rebuilt"),
+        )
         .unwrap();
     let weak = Arc::downgrade(&second);
     drop(second);
     drop(sources);
     let other = metadata();
     cache
-        .blue_repair(&other, stage, || Ok(blue(stage)))
+        .prepared(
+            &other,
+            |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
+            || Ok(blue(stage)),
+        )
         .unwrap();
     assert_eq!(
         cache.repairs.len(),

@@ -371,9 +371,9 @@ fn compose(
             (refreshed, corrected_blue)
         };
 
-        let prepared = hlp::prepare(metadata)?;
+        let prepared = engine.prepare_once(metadata, |_| true, || hlp::prepare(metadata))?;
         let calibrated = graph.add(
-            Operation::HlpCalibration(std::sync::Arc::new(prepared)),
+            Operation::HlpCalibration(prepared),
             &[refreshed, corrected_blue],
         )?;
         let blue = graph.named_output(calibrated, "hlp.blue")?;
@@ -415,7 +415,8 @@ fn compose(
         &[general, mask],
     )?;
     finish!(despeckled);
-    let cluster_controls = std::sync::Arc::new(defects::prepare_clusters(metadata)?);
+    let cluster_controls =
+        engine.prepare_once(metadata, |_| true, || defects::prepare_clusters(metadata))?;
     let chroma = graph.add(
         Operation::ChromaClusters(cluster_controls.clone()),
         &[despeckled, mask],
@@ -506,9 +507,11 @@ fn compose(
         )?;
         finish!(filtered);
         let clusters = graph.add(
-            Operation::LumaClusters(std::sync::Arc::new(luma_repair::prepare_clusters(
+            Operation::LumaClusters(engine.prepare_once(
                 metadata,
-            )?)),
+                |_| true,
+                || luma_repair::prepare_clusters(metadata),
+            )?),
             &[filtered],
         )?;
         finish!(clusters);

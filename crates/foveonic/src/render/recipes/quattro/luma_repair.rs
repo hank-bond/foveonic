@@ -24,9 +24,11 @@ pub(super) fn prepare_records(
     stage: ordered_blue_repair::Stage,
     profile: &mut Profile,
 ) -> Result<Arc<ordered_blue_repair::Prepared>> {
-    engine.prepare_blue_repair(metadata, stage, || {
-        profile.measure("prepare ordered blue repair", || records(metadata, stage))
-    })
+    engine.prepare_once(
+        metadata,
+        |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
+        || profile.measure("prepare ordered blue repair", || records(metadata, stage)),
+    )
 }
 
 fn records(

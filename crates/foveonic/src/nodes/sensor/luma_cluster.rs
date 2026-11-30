@@ -6,7 +6,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes},
     source::Result,
 };
 use std::collections::BTreeSet;
@@ -51,6 +51,8 @@ pub struct Prepared {
     batches: Vec<[u32; 2]>,
     points: Vec<[u32; 4]>,
     candidates: Vec<u32>,
+    /// Fingerprints every table once. Each edit asks for the key again.
+    key: Key,
 }
 impl Prepared {
     pub(crate) fn new(extent: [u32; 2], clusters: Vec<Cluster>, margin: u32) -> Result<Self> {
@@ -177,24 +179,35 @@ impl Prepared {
             batches.push([u32::try_from(jobs.len())?, u32::try_from(level.len())?]);
             jobs.extend(level);
         }
+        let key = Key::default()
+            .slice(&extent)
+            .slice(&jobs)
+            .slice(&batches)
+            .slice(&points)
+            .slice(&candidates);
         Ok(Self {
             extent,
             jobs,
             batches,
             points,
             candidates,
+            key,
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.extent
     }
     pub(crate) fn key(&self) -> Key {
-        Key::default()
-            .slice(&self.extent)
-            .slice(&self.jobs)
-            .slice(&self.batches)
-            .slice(&self.points)
-            .slice(&self.candidates)
+        self.key.clone()
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        retained.add_bytes(
+            std::mem::size_of_val(self.jobs.as_slice())
+                + std::mem::size_of_val(self.batches.as_slice())
+                + std::mem::size_of_val(self.points.as_slice())
+                + std::mem::size_of_val(self.candidates.as_slice()),
+        );
+        self.key.account(retained);
     }
 }
 pub(crate) fn apply(

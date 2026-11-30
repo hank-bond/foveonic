@@ -5,7 +5,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes},
     source::Result,
 };
 // Bounds and minimum search margin used by the reference template matcher.
@@ -37,6 +37,8 @@ pub struct Prepared {
     points: Vec<[u32; 2]>,
     candidates: Vec<[u32; 2]>,
     weights: Vec<u32>,
+    /// Fingerprints every table once. Each edit asks for the key again.
+    key: Key,
 }
 impl Prepared {
     pub(crate) fn new(
@@ -57,6 +59,7 @@ impl Prepared {
             points: vec![],
             candidates: vec![],
             weights: vec![],
+            key: Key::default(),
         };
         for c in clusters.into_iter().filter(|c| c.severity == severity) {
             let [cw, ch] = c.extent;
@@ -172,18 +175,29 @@ impl Prepared {
             ]);
             result.regions.extend(level);
         }
+        result.key = Key::pod(&result.extent)
+            .slice(&result.regions)
+            .slice(&result.batches)
+            .slice(&result.points)
+            .slice(&result.candidates)
+            .slice(&result.weights);
         Ok(result)
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.extent
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.extent)
-            .slice(&self.regions)
-            .slice(&self.batches)
-            .slice(&self.points)
-            .slice(&self.candidates)
-            .slice(&self.weights)
+        self.key.clone()
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        retained.add_bytes(
+            std::mem::size_of_val(self.regions.as_slice())
+                + std::mem::size_of_val(self.batches.as_slice())
+                + std::mem::size_of_val(self.points.as_slice())
+                + std::mem::size_of_val(self.candidates.as_slice())
+                + std::mem::size_of_val(self.weights.as_slice()),
+        );
+        self.key.account(retained);
     }
 }
 fn intersects(a: [u32; 4], b: [u32; 4]) -> bool {
