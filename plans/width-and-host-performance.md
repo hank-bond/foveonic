@@ -317,7 +317,21 @@ Still open: starting the sensor upload while the recipe is built would hide the 
 | Idle held, sd14 quarter session (24 MiB in use) | 320 MiB | 384 MiB | 512 MiB | 192 MiB |
 | Peak held, Merrill native | 2112 MiB | 2176 MiB | 2560 MiB | 1759 MiB |
 
-The Radeon integrated GPU gained 2–5% on the same Merrill and sd Quattro H renders and the Intel UHD 630 nothing, with the same memory figures. Edits did not change anywhere. Vulkan reads the hint differently and is not measured, so only DX12 gets it. The allocator holds several times what is in use at idle with any setting, because a block stays while anything in it is alive. Smaller image blocks would return about 300 MiB of that for 9–22 ms per fresh render.
+The Radeon integrated GPU gained 2–5% on the same Merrill and sd Quattro H renders and the Intel UHD 630 nothing, with the same memory figures. Edits did not change anywhere.
+
+On Vulkan (Linux, NVIDIA open driver and Mesa) the hint sets the allocator's chunk sizes and also its first pool for small buffers, so it cannot raise one without the other. wgpu reports no allocator memory there, so memory is GPU use sampled from outside the process: whole-GPU use above idle on the RTX 3050, and the process's DRM resident bytes on the Intel UHD 630. Fresh quarter renders, two rounds:
+
+| Vulkan | Default | 128 MiB | 256 MiB |
+|---|---|---|---|
+| RTX 3050, Merrill | 80 ms, 445 MiB peak | 78 ms, 525 MiB | 76.5 ms, 654 MiB |
+| RTX 3050, DP2 Quattro | 106 ms, 628 MiB | 104 ms, 620–702 MiB | 103 ms, 748 MiB |
+| RTX 3050, sd Quattro H | 120 ms, 506 MiB | 115 ms, 610 MiB | 111 ms, 742 MiB |
+| RTX 3050, sd14 | 56 ms, 158 MiB | 55 ms, 269 MiB | 55 ms, 397 MiB |
+| Intel UHD 630, Merrill | 508–521 ms, 604 MiB | not run | 485–498 ms, 941 MiB |
+| Intel UHD 630, sd Quattro H | 899–907 ms, 637 MiB | not run | 855 ms, 1014 MiB |
+| Intel UHD 630, sd14 | 209 ms, 311 MiB | not run | 206 ms, 679 MiB |
+
+Native renders did not change, and editing sessions held 60–340 MiB more with 256 MiB blocks. Buffer creation on the RTX 3050 costs about 17 ms per GiB, close to DX12, but the default allocator already gives large buffers their own memory, so the hint mostly changes the small-buffer pool. Vulkan keeps wgpu's defaults. The allocator holds several times what is in use at idle with any setting, because a block stays while anything in it is alive. Smaller image blocks would return about 300 MiB of that for 9–22 ms per fresh render.
 
 **Other measurements from this round, not yet acted on.** Direct-mapped uploads on DX12 integrated GPUs (trial build): Radeon −2 to −5% on fresh renders, Intel UHD 630 −1.4 to −6.6% at quarter scale, native unchanged, output identical. The decoded-source cache on Windows makes a new folder per launch and deletes the previous one, and a second running instance deletes the first one's live folder.
 

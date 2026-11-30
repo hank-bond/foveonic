@@ -174,8 +174,10 @@ const DX12_MEMORY_BLOCK_BYTES: u64 = 256 << 20;
 /// On DX12 an upload passes through host-visible memory, and one larger than
 /// a block gets a heap of its own, created and destroyed on every fresh
 /// render. An 88 MB Merrill sensor did not fit the default 64 MiB block. The
-/// larger block holds about 64 MiB more at idle. Vulkan reads the same hint
-/// differently and has not been measured, and Metal has no such allocator.
+/// larger block holds about 64 MiB more at idle. On Vulkan the same hint also
+/// enlarges the pool for small buffers, which held 100-370 MiB more for 1-8%
+/// faster quarter renders, so Vulkan keeps wgpu's defaults. Metal has no such
+/// allocator.
 pub fn memory_hints(adapter: &wgpu::AdapterInfo) -> wgpu::MemoryHints {
     if adapter.backend == wgpu::Backend::Dx12 {
         wgpu::MemoryHints::Manual {
