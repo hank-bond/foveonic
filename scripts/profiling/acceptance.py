@@ -10,7 +10,7 @@ import subprocess
 import sys
 import uuid
 
-from native import recording_environment
+from native import recording_environment, remove_diagnostic_cache
 from file_hash import digest
 from inputs import stage_inputs
 from watch_workloads import require_quiet
@@ -276,6 +276,10 @@ def execute(job, args, root):
                     process.send_signal(signal.SIGINT)
                     process.wait()
                 raise
+            finally:
+                # Delegated runners remove their own generated namespaces.
+                if job['driver'] == 'smoke' and process.poll() is not None:
+                    remove_diagnostic_cache(env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'], env)
         result.update(returncode=code, log=str(log), evidence=str(required))
         if code != 0:
             result.update(outcome='failed', reason='runner returned nonzero')

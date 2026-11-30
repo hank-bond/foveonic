@@ -126,3 +126,78 @@ fn smaller_budget_evicts_farther_neighbors_and_selection_changes_release_old_pre
     assert!(!selected_entry.exists());
     assert!(neighbor_entry.exists());
 }
+
+fn directory_bytes(root: &Path) -> u64 {
+    fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().metadata().unwrap().len())
+        .sum()
+}
+
+/// A long run of insertions of varied sizes, as browsing many folders makes them.
+/// The directory must stay within the budget after every one, and what eviction
+/// counts must be what the directory holds.
+#[test]
+fn many_insertions_keep_the_directory_within_budget_and_match_the_count() {
+    const BUDGET: u64 = 1000;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("cache");
+    fs::create_dir(&root).unwrap();
+    let mut state = 5_u64;
+    let mut admitted = 0;
+    for index in 0..60_u64 {
+        // A fixed sequence keeps failures reproducible.
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        // Some entries are larger than the whole budget and must be refused.
+        let bytes = 50 + (state >> 33) % 1100;
+        let photo = source(folder.path(), &format!("{index}.x3f"));
+        let incoming = root.join(Identity::read(&photo).unwrap().name());
+        if reserve(&root, &incoming, bytes, BUDGET, &[]).unwrap() {
+            decoded(&root, &photo, bytes as usize, index + 1);
+            admitted += 1;
+        } else {
+            assert!(bytes > BUDGET, "only an entry over the budget is refused");
+        }
+        assert!(directory_bytes(&root) <= BUDGET, "after insertion {index}");
+        let counted: u64 = prune(&root, BUDGET, &[]).unwrap().iter().map(|e| e.1).sum();
+        assert_eq!(counted, directory_bytes(&root), "after insertion {index}");
+    }
+    assert!(admitted > 30, "the sequence must exercise eviction");
+    // A launch with a smaller budget, or none, trims what an earlier one left.
+    prune(&root, BUDGET / 4, &[]).unwrap();
+    assert!(directory_bytes(&root) <= BUDGET / 4);
+    assert!(prune(&root, 0, &[]).unwrap().is_empty());
+    assert_eq!(directory_bytes(&root), 0);
+}
+
+#[test]
+fn eviction_continues_past_an_entry_it_cannot_remove() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("cache");
+    fs::create_dir(&root).unwrap();
+    // A directory with an entry's name is listed and cannot be removed as a file.
+    let stuck = root.join("stuck.decode");
+    fs::create_dir(&stuck).unwrap();
+    let older = decoded(&root, &source(folder.path(), "older.x3f"), 6, 2);
+    let newer = decoded(&root, &source(folder.path(), "newer.x3f"), 6, 3);
+    let budget = fs::metadata(&stuck).unwrap().len() + 6;
+    let retained = prune(&root, budget, &[]).unwrap();
+    assert!(stuck.exists());
+    assert!(
+        retained.iter().any(|entry| entry.0 == stuck),
+        "it still occupies the disk"
+    );
+    assert!(
+        !older.exists() || !newer.exists(),
+        "eviction went on to the next entry"
+    );
+    // Room that depends on the stuck entry leaving cannot be promised.
+    let incoming = root.join(
+        Identity::read(&source(folder.path(), "next.x3f"))
+            .unwrap()
+            .name(),
+    );
+    assert!(!reserve(&root, &incoming, budget, budget, &[]).unwrap());
+}

@@ -31,6 +31,7 @@ Keep plans self-contained. Referenced filesystem paths must be checked in; do no
 - **[coordination-overhead-profile](./coordination-overhead-profile.md)** Measure data movement, preparation, scheduling, synchronization and delivery overhead before selecting current-architecture optimizations.
 - **[cross-scale-reuse](./cross-scale-reuse.md)** Serve a requested buffer from the same buffer cached at a finer scale, as an engine capability enabled in Speed first and compared node by node.
 - **[dehaze](./dehaze.md)** Adapt recovered haze estimation and patch picking into a saved GPU Dehaze correction.
+- **[disk-warm-cache](./disk-warm-cache.md)** Deferred idea: use the disk cache as a warm tier of processing checkpoints under the memory cache, with the measurements that motivate it.
 - **[display-color-management](./display-color-management.md)** Integrate ICC-derived display limits, managed macOS presentation and gamut-preserving previews.
 - **[dng-export](./dng-export.md)** Implement uncompressed uint16 DNG export through the existing TIFF writer, with baked technical corrections and one embedded appearance; evaluate compression later.
 - **[early-sensor-reduction](./early-sensor-reduction.md)** Move the sensor reduction boundary earlier with working-resolution inputs, preserved native algorithms and existing recipe ownership.

@@ -22,25 +22,35 @@ enum EntryKind {
 }
 type Priority = (usize, EntryKind);
 
+/// Whether the entry is gone. Another instance may have removed it first, which
+/// is the outcome wanted. One file that cannot be removed must not stop the pass.
+fn evict(entry: &Entry, reason: &'static str, budget: u64) -> bool {
+    match fs::remove_file(&entry.0) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return false,
+    }
+    crate::diagnostics::event(
+        crate::diagnostics::Category::Cache,
+        "cache.disk.evicted",
+        |fields| {
+            fields.str("entry", &entry.0.to_string_lossy());
+            fields.str("reason", reason);
+            fields.u64("bytes", entry.1);
+            fields.u64("budget_bytes", budget);
+        },
+    );
+    true
+}
+
 pub(super) fn prune(root: &Path, budget: u64, nearby: &[PathBuf]) -> Result<Vec<Entry>> {
     let entries = entries(root)?;
     let remove = evictions(entries, budget, &priorities(root, nearby)?);
     let mut retained = Vec::new();
-    for (entry, evict) in remove {
+    for (entry, remove) in remove {
         crate::priority::checkpoint_or_cancel()?;
-        if evict {
-            fs::remove_file(&entry.0)?;
-            crate::diagnostics::event(
-                crate::diagnostics::Category::Cache,
-                "cache.disk.evicted",
-                |fields| {
-                    fields.str("entry", &entry.0.to_string_lossy());
-                    fields.str("reason", "disk_budget");
-                    fields.u64("bytes", entry.1);
-                    fields.u64("budget_bytes", budget);
-                },
-            );
-        } else {
+        // An entry that could not be removed still occupies the disk.
+        if !(remove && evict(&entry, "disk_budget", budget)) {
             retained.push(entry);
         }
     }
@@ -89,23 +99,15 @@ pub(super) fn reserve(
         );
         return Ok(false);
     }
-    for (entry, evict) in remove {
+    // Without every planned removal the new entry would exceed the budget.
+    let mut room = true;
+    for (entry, remove) in remove {
         crate::priority::checkpoint_or_cancel()?;
-        if evict {
-            fs::remove_file(&entry.0)?;
-            crate::diagnostics::event(
-                crate::diagnostics::Category::Cache,
-                "cache.disk.evicted",
-                |fields| {
-                    fields.str("entry", &entry.0.to_string_lossy());
-                    fields.str("reason", "disk_admission");
-                    fields.u64("bytes", entry.1);
-                    fields.u64("budget_bytes", budget);
-                },
-            );
+        if remove {
+            room &= evict(&entry, "disk_admission", budget);
         }
     }
-    Ok(true)
+    Ok(room)
 }
 
 fn entries(root: &Path) -> Result<Vec<Entry>> {

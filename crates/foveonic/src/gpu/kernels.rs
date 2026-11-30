@@ -727,6 +727,7 @@ impl Gpu {
             activity: Default::default(),
             in_flight: Default::default(),
             diagnostics: Default::default(),
+            recycler: Default::default(),
         }
     }
 
@@ -783,12 +784,7 @@ impl Gpu {
             },
         );
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(entry),
-                source: wgpu::ShaderSource::Wgsl(kernel_code(index, module).into()),
-            });
+        let shader = shader_module(&self.device, entry, &kernel_code(index, module));
         let same_grid_constants = [("SAME_GRID_APPLICATION", 1.)];
         let compilation_options = if index == Kernel::AdaptiveToneGainSameGrid as usize {
             wgpu::PipelineCompilationOptions {
@@ -816,6 +812,29 @@ impl Gpu {
                 serde_json::json!({"adapter":self.adapter_name,"kernel":index,"entry":entry}),
             )),
         }
+    }
+}
+
+/// Compiles WGSL without the countdown wgpu adds to every loop so that none can
+/// run forever. The countdown cost 2–13% of render time. Bounds checks stay on.
+pub(super) fn shader_module(device: &wgpu::Device, label: &str, code: &str) -> wgpu::ShaderModule {
+    let checks = wgpu::ShaderRuntimeChecks {
+        bounds_checks: true,
+        force_loop_bounding: false,
+    };
+    // SAFETY: wgpu requires that no loop in the module can run forever. Every
+    // `loop` and `while` moves a counter toward a fixed limit or follows a chain
+    // the shader keeps decreasing, and every `for` bound is a constant, a clamped
+    // setting or an image dimension the decoder limits. New shader loops must
+    // keep that property for any buffer contents.
+    unsafe {
+        device.create_shader_module_trusted(
+            wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(code.into()),
+            },
+            checks,
+        )
     }
 }
 

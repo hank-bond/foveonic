@@ -133,17 +133,8 @@ fn node_observations_distinguish_executed_cached_and_pruned_outputs() {
             node.memory_after_publication,
             node.memory_after_retirement,
         ] {
-            assert!(
-                memory.union_bytes
-                    >= memory
-                        .graph_bytes
-                        .max(memory.scratch_bytes)
-                        .max(memory.cache_bytes)
-            );
-            assert!(
-                memory.union_bytes
-                    <= memory.graph_bytes + memory.scratch_bytes + memory.cache_bytes
-            );
+            assert!(memory.union_bytes >= memory.graph_bytes.max(memory.cache_bytes));
+            assert!(memory.union_bytes <= memory.graph_bytes + memory.cache_bytes);
         }
     }
     assert!(wall

@@ -546,7 +546,7 @@ impl Cache {
                     .iter()
                     .any(|prior| prior.value.buffer.shares_storage(&entry.value.buffer))
             })
-            .map(|(_, entry)| entry.value.buffer.size())
+            .map(|(_, entry)| entry.value.buffer.capacity())
             .sum()
     }
     fn diagnostic_source(&self, fields: &mut diagnostics::Fields<'_>) {
@@ -613,7 +613,7 @@ impl Cache {
             "cache.checkpoint.evicted",
             reason,
             &entry.version,
-            entry.value.buffer.size(),
+            entry.value.buffer.capacity(),
             entry.value.buffer.identity(),
         );
     }
@@ -1009,7 +1009,7 @@ impl Cache {
         {
             entry.used = self.frame;
             let allocation = entry.value.buffer.identity();
-            let bytes = entry.value.buffer.size();
+            let bytes = entry.value.buffer.capacity();
             self.observe_checkpoint(
                 "cache.checkpoint.admitted",
                 "existing-version",
@@ -1029,7 +1029,7 @@ impl Cache {
             "cache.checkpoint.admitted",
             "new-version",
             &entry.version,
-            entry.value.buffer.size(),
+            entry.value.buffer.capacity(),
             entry.value.buffer.identity(),
         );
     }
@@ -1104,7 +1104,7 @@ impl Cache {
     /// What the optional versions hold, counting shared storage more than once.
     pub(crate) fn optional_bytes(&self) -> u64 {
         self.optional()
-            .map(|(_, entry)| entry.value.buffer.size())
+            .map(|(_, entry)| entry.value.buffer.capacity())
             .sum()
     }
     fn is_restart_input(&self, generation: u64) -> bool {
@@ -1966,7 +1966,7 @@ mod tests {
                 used: 0,
             },
         ];
-        assert_eq!(cache.bytes(), value.buffer.size());
+        assert_eq!(cache.bytes(), value.buffer.capacity());
     }
 
     #[test]

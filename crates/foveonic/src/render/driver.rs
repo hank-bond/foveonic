@@ -78,6 +78,8 @@ impl Engine {
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
+        // Declared first, so it outlives the traversal's storage.
+        let _reuse = self.gpu.reuse_scope();
         let graph_id =
             (profile.mode.enabled() || diagnostics::enabled()).then(crate::profile::next_graph_id);
         let _scope = graph_scope(
@@ -98,7 +100,7 @@ impl Engine {
                     break;
                 }
             }
-            traversal.finish(self, targets, profile)
+            traversal.finish(self, profile)
         })()
         .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
     }
@@ -246,6 +248,8 @@ pub(super) struct RecipeExecution {
     // Operations own their prepared parameters. Retain the request's immutable
     // calibration snapshot for the entire execution as well.
     _calibration: Option<Arc<crate::noise_calibration::Calibration>>,
+    // Last, so storage the fields above release can still serve other jobs.
+    _reuse: crate::gpu::ReuseScope,
 }
 
 impl RecipeExecution {
@@ -257,6 +261,7 @@ impl RecipeExecution {
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<Self> {
+        let reuse = engine.gpu.reuse_scope();
         let submissions = engine.gpu_activity().submissions;
         let names = match recipe {
             Recipe::Photographic(names) => names,
@@ -321,6 +326,7 @@ impl RecipeExecution {
                 armed: true,
             },
             _calibration: engine.noise_calibration.clone(),
+            _reuse: reuse,
         })
     }
 
@@ -457,16 +463,9 @@ impl RecipeExecution {
         let finalizing_submissions = engine.gpu_activity().submissions;
         let values = diagnostics::with_context(context, || {
             outcome?;
-            traversal
-                .finish(engine, &plan.roots, &mut own_profile)
-                .map_err(|error| {
-                    report_graph_failure(
-                        error,
-                        source.metadata(),
-                        &prepared.built.graph,
-                        &plan.roots,
-                    )
-                })
+            traversal.finish(engine, &mut own_profile).map_err(|error| {
+                report_graph_failure(error, source.metadata(), &prepared.built.graph, &plan.roots)
+            })
         });
         let mut result = diagnostics::with_context(context, || -> Result<Vec<Artifact>> {
             let mut artifacts = engine.package_artifacts(

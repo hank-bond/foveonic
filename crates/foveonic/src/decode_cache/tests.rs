@@ -334,6 +334,30 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    // Only an import copies the original, so browsing does not keep one.
+    let kept = cache
+        .root
+        .join(Identity::read(&fixture.source).unwrap().name())
+        .with_extension("original");
+    assert!(!kept.exists());
+    assert!(!cache
+        .copy_original(
+            &fixture.source,
+            &fixture.root.join("not-kept.x3f"),
+            &cache.import_identity(&fixture.source).unwrap(),
+            crate::importing::ConflictPolicy::Rename
+        )
+        .unwrap());
+    // Selecting the photograph while importing keeps it for the later copy.
+    cache.keep_selected_original(true);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !kept.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the selected original was not kept"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
     let identity = Identity::read(&fixture.source).unwrap();
     let selection = cache.selection(&fixture.source).unwrap();
@@ -696,7 +720,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     super::selection::publish(
         &root,
         &fixture.source,
-        &original,
         selection,
         &Settings::default(),
         &[],
@@ -717,7 +740,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     assert!(super::selection::publish(
         &root,
         &fixture.source,
-        &original,
         stale,
         &Settings::default(),
         &[],
@@ -736,7 +758,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     assert!(super::selection::publish(
         &root,
         &fixture.source,
-        &original,
         prepare_selection(),
         &too_small,
         &[],
@@ -759,7 +780,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     super::selection::publish(
         &root,
         &fixture.source,
-        &original,
         prepare_selection(),
         &Settings::default(),
         &[],
@@ -769,9 +789,12 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     let selection = super::selection::read(&root, &identity, &Settings::default()).unwrap();
     assert_eq!(selection.settings, Some(recipe));
     assert_eq!(selection.original_checksum, crc32fast::hash(&original));
-    assert_eq!(
-        fs::read(root.join(identity.name()).with_extension("original")).unwrap(),
-        original
+    assert!(
+        !root
+            .join(identity.name())
+            .with_extension("original")
+            .exists(),
+        "publishing a selection does not keep the original"
     );
     let restored = load(
         &root.join(identity.name()),
@@ -787,7 +810,7 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
 }
 
 #[test]
-fn sidecar_change_during_original_publication_rejects_prepared_selection() {
+fn sidecar_change_during_publication_rejects_prepared_selection() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
     fs::create_dir_all(&root).unwrap();
@@ -803,16 +826,13 @@ fn sidecar_change_during_original_publication_rejects_prepared_selection() {
         ..Default::default()
     };
     let current = || {
-        let original_is_written = fs::read_dir(&root).unwrap().flatten().any(|entry| {
+        let writing = fs::read_dir(&root).unwrap().flatten().any(|entry| {
             entry
                 .path()
                 .extension()
                 .is_some_and(|extension| extension == "writing")
-                && entry
-                    .metadata()
-                    .is_ok_and(|metadata| metadata.len() == original.len() as u64)
         });
-        if original_is_written && !changed.replace(true) {
+        if writing && !changed.replace(true) {
             crate::sidecar::save(&fixture.source, &updated).unwrap();
         }
         true
@@ -820,7 +840,6 @@ fn sidecar_change_during_original_publication_rejects_prepared_selection() {
     assert!(super::selection::publish(
         &root,
         &fixture.source,
-        &original,
         prepared,
         &Settings::default(),
         &[],
@@ -829,18 +848,14 @@ fn sidecar_change_during_original_publication_rejects_prepared_selection() {
     .is_err());
     assert!(
         changed.get(),
-        "the sidecar must change after the original payload was written"
-    );
-    assert_eq!(
-        fs::read(root.join(identity.name()).with_extension("original")).unwrap(),
-        original
+        "the sidecar must change while a companion file is being written"
     );
     assert!(
         !root
             .join(identity.name())
             .with_extension("metadata")
             .exists(),
-        "stale selection metadata must not make the original bundle ready"
+        "stale selection metadata must not make the bundle ready"
     );
 }
 
@@ -1245,8 +1260,8 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &mut families,
             &HashSet::new()
         ),
-        EntryState::Uncached,
-        "a truncated original must not advertise a complete local bundle"
+        EntryState::Ready,
+        "only an import reads the original, so it is not part of being ready"
     );
     fs::write(original, fs::read(&fixture.source).unwrap()).unwrap();
     let identity = Identity::read(&fixture.source).unwrap();
@@ -1571,8 +1586,8 @@ fn navigation_keeps_nearest_decodes_when_the_window_exceeds_the_disk_budget() {
             let identity = Identity::read(path).unwrap();
             let original_copy = cache.root.join(identity.name()).with_extension("original");
             assert!(
-                fs::read(original_copy).unwrap() == fs::read(path).unwrap(),
-                "complete neighbor original changed: {}",
+                !original_copy.exists(),
+                "browsing keeps no original: {}",
                 path.display()
             );
             assert!(cache.selection(path).is_some());

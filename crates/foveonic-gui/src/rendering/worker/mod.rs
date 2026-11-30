@@ -466,7 +466,7 @@ impl Worker {
         let (sources, loader, source_control) =
             super::source_loader::start(cache.clone(), progress.clone(), pending.clone());
         let repaint = context.clone();
-        let (tx, results) = crossbeam_channel::bounded(2);
+        let (tx, results) = crossbeam_channel::bounded(crate::rendering::REPLY_SLOTS);
         let (diagnostics, diagnostic_work) = diagnostics::channel(pending.clone());
         let slot = pending.clone();
         let memory = Arc::new(Mutex::new(MemoryStatus::default()));

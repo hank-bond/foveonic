@@ -24,16 +24,6 @@ fn disabled_probes_do_not_create_spans_or_drawing_state() {
     drop(Span(None));
 }
 #[test]
-fn device_capability_allows_later_manual_gpu_capture_without_enabling_queries() {
-    let supported =
-        eframe::wgpu::Features::TIMESTAMP_QUERY | eframe::wgpu::Features::FLOAT32_FILTERABLE;
-    assert_eq!(
-        required_features(supported),
-        eframe::wgpu::Features::TIMESTAMP_QUERY
-    );
-    assert!(required_features(eframe::wgpu::Features::FLOAT32_FILTERABLE).is_empty());
-}
-#[test]
 fn gui_profiles_keep_aggregate_vectors_disabled() {
     assert_eq!(mode(), Mode::Off);
     let mut profile = foveonic::profile::Profile::new(mode());

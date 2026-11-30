@@ -144,6 +144,10 @@ fn begin(
     }
 }
 
+fn step_job(engine: &Engine, working: &mut WorkingSet, execution: &mut RenderExecution) -> bool {
+    step(engine, working, execution, &|| false).unwrap()
+}
+
 /// One step alone in its own tick.
 fn step(
     engine: &Engine,
@@ -434,7 +438,7 @@ fn session_execution_matches_ordinary_pixels_geometry_and_completed_progress_und
 
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-fn live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend() {
+fn live_graph_shares_one_inventory_with_sessions_and_frontend() {
     let engine = Engine::new().unwrap();
     let source = fixture();
     let settings = settings();
@@ -447,14 +451,14 @@ fn live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend() {
         let graph = &execution.recipe.traversal;
         let retained: HashMap<_, _> = working
             .memory_buffers()
-            .map(|buffer| (buffer.identity().0, buffer.size()))
+            .map(|buffer| (buffer.identity().0, buffer.capacity()))
             .collect();
         let mut union = retained.clone();
         let mut frontend = MemoryReservation::default();
         frontend.exclusive_bytes = 257;
         for buffer in graph.buffers() {
             cursor_only_seen |= !retained.contains_key(&buffer.identity().0);
-            union.insert(buffer.identity().0, buffer.size());
+            union.insert(buffer.identity().0, buffer.capacity());
             frontend.add_buffer(buffer);
             frontend.add_buffer(buffer);
         }
@@ -489,21 +493,136 @@ fn live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend() {
         cursor_only_seen,
         "exercise buffers owned by the cursor rather than checkpoints"
     );
-    assert!(
-        execution
-            .recipe
-            .profile
-            .nodes
-            .iter()
-            .any(|node| node.memory_after_retirement.scratch_bytes > 0),
-        "exercise spare scratch in the live inventory"
-    );
     image(
         execution
             .finish(&engine, &mut working, Ok(()), &mut profile)
             .unwrap(),
     );
     working.clear().unwrap();
+}
+
+/// Random edits, Before views, cancelled jobs and trims on one working photo.
+/// The cache may restart from any stage it kept, in a recycled or rewritten
+/// buffer, so every completed render is compared with a fresh one.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn random_edits_views_cancels_and_trims_match_fresh_renders() {
+    const STEPS: usize = 30;
+    let engine = Engine::new().unwrap();
+    let source = fixture();
+    let key = PhotoKey {
+        photo: 1,
+        resolution: Resolution::Reduced,
+    };
+    let retained = MemoryReservation::default();
+    let check = |working: &mut WorkingSet, settings: &Settings, purpose: Purpose, label: &str| {
+        // An evicted photo is prepared again, as the app does.
+        if !working.contains(key) {
+            working
+                .insert_reduced(1, session(&engine, &source, settings), &engine, purpose)
+                .unwrap();
+        }
+        let observed = image(
+            working
+                .render_reduced(
+                    &engine,
+                    1,
+                    settings,
+                    purpose,
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap()
+                .unwrap(),
+        );
+        let mut fresh = session(&engine, &source, settings);
+        let expected = image(
+            engine
+                .render_reduced_photo(
+                    &mut fresh,
+                    settings,
+                    &["final"],
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(observed.description, expected.description, "{label}");
+        assert_eq!(observed.view, expected.view, "{label}");
+        assert!(
+            engine.readback_image(&observed).unwrap() == engine.readback_image(&expected).unwrap(),
+            "{label}: pixels differ from a fresh render"
+        );
+    };
+    for seed in [3_u64, 11, 29, 57] {
+        let mut state = seed;
+        // A fixed linear congruential sequence keeps failures reproducible.
+        let mut random = |bound: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % bound
+        };
+        let mut current = settings();
+        // Large enough that released images are storage the recycler keeps.
+        current.parameters.working_scale = Scale::new(4).unwrap();
+        current.reconstruction = Some(Default::default());
+        let before = current.clone();
+        let mut working = working(&engine, &source, &current);
+        for index in 0..STEPS {
+            let label = format!("seed {seed} step {index}");
+            match random(8) {
+                0..=3 => {
+                    // Small value tables revisit earlier values, which the cache may still hold.
+                    let value = random(3);
+                    let detail = current.reconstruction.as_mut().unwrap();
+                    match random(6) {
+                        0 => current.exposure = [-0.5, 0., 0.6][value],
+                        1 => current.tone.contrast = [0., 0.25, -0.2][value],
+                        2 => current.saturation = [1., 1.2, 0.8][value],
+                        3 => detail.chroma = [0, 1, 3][value],
+                        4 => detail.texture.fine = [0., 0.4, 1.2][value],
+                        _ => current.sharpen_amount = [None, Some(0.5), Some(1.)][value],
+                    }
+                    check(&mut working, &current, Purpose::Edit, &label);
+                }
+                4 => check(&mut working, &before, Purpose::View, &label),
+                5 if working.contains(key) => {
+                    let mut profile = profile();
+                    let mut execution = begin(&engine, &mut working, &current, &mut profile);
+                    let submitted = engine.gpu_activity().submissions;
+                    let mut more = true;
+                    while more && engine.gpu_activity().submissions == submitted {
+                        more = step_job(&engine, &mut working, &mut execution);
+                    }
+                    let outcome = if more {
+                        step(&engine, &mut working, &mut execution, &|| true).map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    execution
+                        .finish(&engine, &mut working, outcome, &mut profile)
+                        .unwrap();
+                }
+                6 => {
+                    let total = engine.memory_resources(&working, &retained).total_bytes;
+                    engine.trim_memory(&mut working, total * random(4) as u64 / 4, &retained);
+                }
+                _ => {
+                    working.set_eviction_protected([key]);
+                    engine.trim_memory(&mut working, 0, &retained);
+                    working.set_eviction_protected([]);
+                }
+            }
+        }
+        check(
+            &mut working,
+            &current,
+            Purpose::Edit,
+            &format!("seed {seed} final"),
+        );
+        working.clear().unwrap();
+    }
 }
 
 #[test]

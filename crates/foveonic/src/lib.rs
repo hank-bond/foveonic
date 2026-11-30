@@ -9,6 +9,7 @@ pub mod diagnostics;
 pub mod dng;
 mod gpu;
 pub mod priority;
+pub use gpu::device_features as gpu_device_features;
 pub use gpu::instance_descriptor as gpu_instance_descriptor;
 pub use gpu::map_readback;
 pub use gpu::recent_stages as recent_gpu_stages;

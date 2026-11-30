@@ -148,6 +148,8 @@ struct Control {
     clear: bool,
     watched: Vec<PathBuf>,
     selected: Option<PathBuf>,
+    /// Whether the owner is choosing photographs to import. See `keeps_original`.
+    importing: bool,
     nearby: Vec<PathBuf>,
     queue: VecDeque<PathBuf>,
     stores: HashSet<PathBuf>,
@@ -160,6 +162,13 @@ struct Control {
     recipe_updates: BTreeMap<PathBuf, crate::render::Settings>,
 }
 impl Control {
+    /// Only an import copies the original file, so only the photograph selected
+    /// while importing keeps a copy. By the time it is imported the copy comes
+    /// from fast storage. Decoding and display never read it.
+    fn keeps_original(&self, path: &Path) -> bool {
+        self.importing && self.selected.as_deref() == Some(path)
+    }
+
     fn restart_prefetch(&mut self) {
         self.nearby = window::around(
             &self.watched,
@@ -217,6 +226,7 @@ impl Cache {
             clear: false,
             watched: Vec::new(),
             selected: None,
+            importing: false,
             nearby: Vec::new(),
             queue: VecDeque::new(),
             stores: HashSet::new(),
@@ -293,6 +303,23 @@ impl Cache {
     }
 
     /// Replace speculative work with a bounded neighborhood of the selected photo.
+    /// Whether the owner is choosing photographs to import, which keeps the
+    /// selected photograph's original for the later copy.
+    pub fn keep_selected_original(&self, importing: bool) {
+        let mut state = self.control.lock().unwrap();
+        if state.importing == importing {
+            return;
+        }
+        state.importing = importing;
+        if importing {
+            // The selected photograph may be cached already, without its original.
+            state.restart_prefetch();
+            self.gate.interrupt_speculative();
+            drop(state);
+            let _ = self.writer.try_send(Command::Maintain);
+        }
+    }
+
     /// Paths follow visible browser order and may include an active concealed photo.
     /// Repeating the same request must not restart a completed or cleared pass.
     pub fn prefetch_window(&self, paths: Vec<PathBuf>, selected: Option<PathBuf>) {

@@ -101,7 +101,7 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
 - [x] **Windows timed waits.** GPU completion polls sleep instead of waiting on a channel. A paused pool worker's idle loop sleeps too, and Windows pickup of a new pool job fell from 16 ms to about 1 ms (test `paused_pool_workers_pick_up_new_jobs_within_milliseconds`). Spinning between completion polls instead of sleeping gained 0.2–3 ms per render on the RTX 3090 and was rejected.
 - [x] **Half-float display textures.** A photograph shown on its own uses `Rgba16Float`, halving resident display memory (about 235 → 118 MB for a full Merrill view). Inspection layouts and comparison pairs keep `Rgba32Float`. The inspect and viewport acceptance smoke jobs (scopes, inspection, display, comparison, fast, smart, crop, rotate) passed on the M1 Pro, and the texture tests passed on DX12.
 - [x] **Rejected trials.** Submitting each graph tick as one command buffer, or sharing one encoder per tick, was 2–11% slower on the M1 Pro. Reusing the small per-dispatch uniform buffers changed fresh renders and edits by −1 to +6%, within noise.
-- [ ] **GPU buffer recycling. Deferred as a future option (owner, 2026-11-29).** About 300 node call sites allocate temporaries through `Gpu::storage`. Only image outputs go through `Scratch`, which saw no reuse. A throwaway exact-size pool, clearing each reused buffer, kept output identical (macOS, M1 Pro):
+- [x] **GPU buffer recycling. Deferred here, then done in round three by recycling only inside render jobs.** The measurements below are the cross-render pool the owner deferred. About 300 node call sites allocate temporaries through `Gpu::storage`. Only image outputs go through `Scratch`, which saw no reuse. A throwaway exact-size pool, clearing each reused buffer, kept output identical (macOS, M1 Pro):
 
   | Case | Now | 256 MiB spare | 1 GiB spare |
   |---|---|---|---|
@@ -124,6 +124,139 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
   | 8-up mixed cameras, warm edit | 115 ms | 117 ms | 119 ms | 127 ms |
 
   Only 8-up same-camera editing gained clearly, and only at 1 GiB. Mixed cameras gained nothing, because sizes rarely repeat. The owner deferred it: the memory cache budget is usually used up quickly unless set very high, so there is rarely room for spare. If revisited, let spare use only the free part of the existing memory budget and release it first, rather than adding a setting. Measure DX12 on a discrete GPU first. The reviewed design: one recycler owned by `Gpu` and shared by its executors, buffers returned when their last guard drops (after their commands are submitted), cleared by the first encoder that uses them, spare counted in the engine's memory accounting and released before anything else under memory pressure, and eviction by sizes the last job did not request rather than oldest-first. `Scratch` would be removed.
+
+## Round three (2026-11-29)
+
+Implemented with owner approval on 2026-11-29, as five slices: storage recycling inside render jobs, in-place repair through `Gpu::own_or_copy`, direct-mapped uploads on Apple unified memory, reply delivery in the app, and shaders compiled without wgpu's loop countdown. The owner accepts rounding-level changes. A patch must still match the same area of a whole render.
+
+Branch against `main`, alternating builds, medians of warm runs (M1 Pro: three rounds with peak footprint; RTX 3090: three rounds):
+
+| Case | M1 Pro | M1 Pro peak | RTX 3090 (DX12) |
+|---|---|---|---|
+| Merrill quarter | 104 → 79 ms | 840 → 727 MiB | 75 → 69 ms |
+| Merrill native | 493 → 405 ms | 1987 → 1993 MiB | 177 → 139 ms |
+| DP2 Quattro quarter | 197 → 132 ms | 967 → 821 MiB | 65 → 58 ms |
+| DP2 Quattro native | 681 → 556 ms | 1424 → 1461 MiB | 187 → 154 ms |
+| sd14 quarter | 65 → 53 ms | 376 → 263 MiB | 40 → 34 ms |
+| sd Quattro H native Speed | 781 → 612 ms | 1998 → 2012 MiB | not run |
+| Merrill noise edit | 18.1 → 17.1 ms | | 9.6 → 9.2 ms |
+| Quattro Exposure edit | 15.1 → 14.8 ms | | 19.0 → 16.7 ms |
+| Quattro noise edit | 59.4 → 55.9 ms | | 61 → 32 ms (noisy) |
+
+Output is identical on Metal for Quattro and sd14 and differs by at most 6.2e-4 of peak for Merrill, all from the loop countdown. On DX12 Merrill and Quattro differ by at most 1.0e-3 of peak. Without the loop countdown change every case was byte-identical on Metal. The sd14 Exposure edit read 0.7 ms slower in some runs. Its GPU pass time is lower (2.49 → 2.27 ms), so that is run-to-run noise.
+
+Checks: the full required test plan passed on the M1 Pro and on the RTX 3090 under DX12 (15 commands each, including 186 original-photograph and 260 synthetic GPU tests), with workspace lints and unit tests on the M1 Pro. The Windows run predates the final review fixes, which changed no shader or storage rule. An audit of every shader loop (19 `loop` or `while` statements and 698 `for` headers) found each terminates for any buffer contents under the existing host checks. Independent reviews covered the recycler and the whole branch.
+
+The app scenarios on the final code (M1 Pro, three rounds, `main` → branch): opening one Merrill photograph 453 → 364 ms, eight Merrill 2319 → 1710 ms, eight mixed cameras 3313 → 2064 ms, an 8-photo warm edit 103 → 74 ms (mixed 121 → 88 ms), an 8-photo slider drag 233 → 173 ms and a native zoom 1284 → 1140 ms. Idle footprint stayed level (one photo 1271 → 1282 MiB, eight mixed 2778 → 2818 MiB, eight Merrill 2295 → 2401 MiB, within the spread of earlier runs).
+
+The native acceptance inventory on the M1 Pro passed all 47 jobs on the final code, including the cache-pressure scenarios and all 1,440 slider cases. The Tiger smoke job ran separately with the pinned sd Quattro H sample. The decoded cache folder was empty after the run, which confirms the harness cleanup.
+
+### Coverage audit of the caches
+
+Two read-only audits listed the intended cache rules, the tests that exercise each and the gaps. They led to one fix and these tests:
+
+- **Fixed: storage evicted while another job runs stayed resident as spare.** Trimming dropped spare before evicting, so the evicted storage became spare again and the trim reported memory within target while up to 512 MiB stayed resident. Spare is now also dropped after the eviction. `storage_evicted_while_a_job_runs_does_not_stay_as_spare` held 48 MiB before the fix.
+- **Recycler rules:** trimming at and over the target, a seeded random sequence of requests, releases, jobs and trims against a model, and a checkpoint held in a larger recycled buffer counted and freed at its held size.
+- **Warm against fresh:** seeded random sequences of edits, Before views, cancelled jobs and trims on a working photo large enough to recycle storage, with every completed render compared with a fresh one.
+- **Copy record:** a one-off render repairs in place, and requesting the repair input as an output forces one copy that the profile names.
+- **Decoded cache:** a long run of insertions of varied sizes stays within the budget, and what eviction counts matches the directory.
+- **Profiling harness:** each scripted run generated its own decoded-cache namespace with its own budget and nothing removed it, which filled a test machine's disk (212 GB). Runs now delete the namespace they generated.
+
+Opening photographs with the decoded disk cache off against warm, on the M1 Pro's internal SSD (three rounds, medians): one Merrill 362 against 342 ms, eight Merrill 1620 against 1670 ms, eight mixed cameras 2120 against 2179 ms. On fast storage the decoded cache gains nothing measurable now that decoding takes 35–52 ms. Its remaining value is on slow media, where it avoids reading the original.
+
+Open, for the owner to decide:
+
+- **A protected photo loses sensor data a later recipe did not need.** Committing a recipe releases versions that recipe did not plan, including sensor data only an earlier recipe used (the black table for color-field highlight recovery). Switching the setting back then needs the original again. Pixels stay correct and the cost is a decode. A test reproduces it and is not committed because it fails. Keeping such data needs a rule for when it may go.
+- **Interrupted decoded-cache writes.** A write interrupted by quitting leaves a `.writing` file that eviction neither counts nor removes until the cache is cleared or the machine restarts. Counting them would let another process's write in progress be evicted. Removing those of dead processes at startup is the alternative. Not confirmed on the app's exit path.
+- **Done: eviction continues past a file it cannot delete** and treats one that is already gone as removed. An insertion is refused when a planned removal fails. An unwritable cache directory is still untested.
+- **Windows cache directory.** The directory key there is the process ID and time, so the audit expects each launch to delete the previous launch's decoded cache. Not verified on Windows.
+- **Tests that use the real cache location.** Some unit tests open the default decoded cache, which starts with a 10 GB budget, so running them can evict a larger real cache.
+
+Not done in this round: the Quattro reconstruction guides and the other in-place candidates listed below, skipping the clear of recycled storage for nodes that overwrite everything, direct uploads on integrated GPUs other than Apple's, and the delivery items other than channel size and the display wait.
+
+The sections below record the measurements and prototypes that led here.
+
+A survey of the current code on the M1 Pro showed that GPU pass time is well under half of a quarter-scale render: 40 of 103 ms for Merrill, 105 of 193 ms for DP2 Quattro and 42 of 67 ms for sd14. A trace of every storage allocation showed where much of the rest goes. One quarter-scale render requests 865 MiB (Merrill) or 1809 MiB (Quattro) of fresh buffers, and a quarter-scale Quattro noise edit requests 530 MiB. A Merrill quarter render spends 552 MiB of its total on three sensor-size Float32 buffers (the widened sensor, calibration output and a full copy made by camera repair) before it reduces anything.
+
+Three throwaway experiments, each switched by an environment variable in one build so base and candidate share a binary (alternating runs, medians of warm renders):
+
+| Case | Now | Loop guard off | Direct-mapped uploads | Reuse within a render | All three |
+|---|---|---|---|---|---|
+| Merrill quarter | 106 ms | +1.5% to −3% | −6.5% | −10 to −14% | 73 ms (−31%) |
+| Merrill native | 487 ms | −4% | −2% | −10 to −12% | 389 ms (−21%) |
+| DP2 Quattro quarter | 200 ms | −2% | −4% | −25 to −29% | 132 ms (−34%) |
+| DP2 Quattro native | 677 ms | −5% | 0% | −12 to −15% | 523 ms (−23%) |
+| sd14 quarter | 67 ms | −13% | −5% | −1% | 54 ms (−20%) |
+| sd Quattro H native Speed | 780 ms | −5% | −1% | −16 to −21% | 566 ms (−27%) |
+| Merrill Exposure edit | 10.4 ms | noise | noise | noise | 8.3 ms |
+| Merrill noise edit | 19 ms | −6% | noise | −10% | 17.3 ms |
+| Quattro Exposure edit | 16 ms | −5% | −2% | −9% | 13.5 ms |
+| Quattro noise edit | 60 ms | −1% | 0% | −10% | 52 ms |
+
+On the RTX 3090 (DX12, three rounds, noisier), the loop guard and reuse together gave Merrill quarter 63 → 51 ms, Merrill native 176 → 148 ms, Quattro quarter 63 → 42 ms, Quattro native 187 → 141 ms and sd14 quarter 40 → 34 ms. Edits did not change beyond noise. Direct-mapped uploads were not tried on DX12.
+
+- **Loop guard.** wgpu adds a 64-bit countdown to every shader loop so a loop cannot run forever. `create_shader_module_trusted` with `force_loop_bounding: false` removes it. Output changed at rounding level on Merrill (at most 6.2e-4 of peak) on Metal, and on Merrill and Quattro (at most 1.0e-3 of peak) on DX12, because the backend compiler optimises the loops differently. The sd14 Exposure edit was about 9% slower in two of three runs and should be checked per kernel. Also disabling bounds checks gained nothing more, so those stay on. Before adopting, confirm every loop terminates. The loops whose end depends on data are in `color_field.wgsl` (`root_of`), `highlight_restoration.wgsl`, `shield_noise.wgsl`, `row_guard.wgsl`, `calibrated_defects.wgsl`, `dehaze_estimate.wgsl`, `mono.wgsl` and `noise_calibration/training.wgsl`.
+- **Direct-mapped uploads.** `mapped_at_creation` on a buffer without `MAP_WRITE` makes wgpu allocate a staging buffer, zero it, take the copy and then copy again on the GPU. With the `MAPPABLE_PRIMARY_BUFFERS` feature the upload buffer is mapped directly. Output is identical. This suits unified memory. On a discrete GPU the buffer would live in host-visible memory, so measure there first or keep the staging path.
+- **Reuse within a render.** A released storage buffer serves any later request it can hold, bound to the requested size, cleared before use, and everything is dropped when the job ends. Nothing is kept between renders, which is what separated this from the deferred pool. Output is identical. Exact-size matching reused too little. Holding spare only up to the job's own high-water mark kept peak footprint flat for Merrill (1987 → 1993 MiB native, 840 → 851 MiB quarter) and quarter Quattro (970 → 983 MiB), but native Quattro still peaked higher (1435 → 1928 MiB, sd Quattro H 2010 → 2697 MiB), probably because the spare defeats the deliberate handoff before residual RGB. That case needs a tighter rule before this can ship. Without clearing, Quattro output changed by up to 71% of peak, so the nodes that rely on zeroed buffers (atomic histograms and the comments in `range_reconstruction.wgsl`, `noise_base.wgsl`, `neighborhood_decorrelate*.wgsl` and `resample.wgsl`) would have to clear for themselves before clearing can be dropped. Dropping it was worth a further 3–8% on native renders.
+
+### Follow-up measurements
+
+**Spare and peak memory on native Quattro.** A footprint timeline per allocation showed why reuse raised the peak. Without reuse, many buffers at the logical peak are created but not yet physically backed, while spare buffers always are. Any-fit matching also put small requests in large buffers (61 MiB requests in 268 MiB buffers), which inflated what counted as live. The peak therefore follows the amount of spare, and a cap sets the trade:
+
+| Rule (M1 Pro) | DP2 Quattro native | sd Quattro H native | DP2 Quattro quarter | Merrill quarter | Merrill native |
+|---|---|---|---|---|---|
+| Spare capped at 256 MiB | −6%, +43 MiB | −7%, +26 MiB | −25%, −101 MiB | −16%, −12 MiB | −1%, +1 MiB |
+| Spare capped at 512 MiB | −16%, +160 MiB | −11%, +221 MiB | −26%, +14 MiB | −14%, +12 MiB | −11%, +7 MiB |
+| Up to the job's high-water mark | −15%, +490 MiB | −21%, +690 MiB | −25%, +13 MiB | −10%, +11 MiB | −12%, +6 MiB |
+
+The owner accepted about +160 MiB for −16% on 2026-11-29: latency matters more, and most editing is one photograph.
+
+**Idle memory in the app.** Two prototype faults raised idle footprint, and both are resolved in the experiment. Spare must belong to render jobs: the first version kept buffers freed after a render (0.2–2 GiB), and scoping it to ticks disabled most reuse, because a tick's storage is released after its wait. Spare is now kept while any render job is alive and dropped with the last one. Any-fit matching also left cached images in oversized buffers (a 61 MiB image in a 268 MiB buffer), which raised idle footprint by 110–140 MiB with mixed cameras and after a native zoom. The rule that fixed both:
+
+- a reused buffer is at most 1.5 times the request
+- spare is at most 512 MiB and never lifts live plus spare above the job's high-water mark
+- the oldest spare is evicted first, so stale sizes do not block fresh ones
+
+With that rule (M1 Pro, two rounds): DP2 Quattro native −10.5% and +65 MiB peak, sd Quattro H native −13% and +72 MiB, DP2 Quattro quarter −25% and −77 MiB, Merrill native −9% and +4 MiB, Merrill quarter −4% and +2 MiB. Idle footprint in the app matched the current build in every scenario below.
+
+**Node changes that lower the Quattro native peak (read-only analysis, exact, not yet built).** At the logical peak (1113 MiB on a DP2, 1507 MiB on an sd Quattro H) blue-guided reconstruction holds two full-size guides of 247 MiB each. Its restore pass reads both only at its own pixel, so it can compute them itself: about −331 MiB at the peak and −247 MiB of requests. Wavelet contrast can write its final pass into its input (−247 MiB of requests). "Extracted blue codes" (82 MiB) stays alive for the whole render although its only reader runs first, and the holder is not yet found. Six repair nodes copy their input and then patch it, and could patch in place (−511 MiB of requests and six full-image copies). Proportional sharpening, the pointwise calibration nodes, raw-colour blend and chroma sector are further in-place candidates.
+
+**Merrill camera repair in place (exact).** Repairing in the calibration output when it has no other reader: Merrill quarter 106 → 93 ms and peak 839 → 726 MiB. Native renders did not change.
+
+**The app (scenario runner, M1 Pro, two rounds, medians, decode cache emptied before each run).** "Reuse" is the rule above. "Engine" adds the loop guard off, direct-mapped uploads and in-place repair. "All" also sizes both reply channels at 16 and drops the wait after the display texture.
+
+| Scenario | Now | Reuse | Engine | All |
+|---|---|---|---|---|
+| Open 1 Merrill | 442 ms | 429 ms | 367 ms | 354 ms |
+| Open 8 Merrill | 2138 ms | 2145 ms | 1678 ms | 1736 ms |
+| Open 8 mixed cameras | 3182 ms | 3117 ms | 2769 ms | 2591 ms |
+| Warm edit, 1 Merrill | 38 ms | 38 ms | 40 ms | 35 ms |
+| Warm edit, 8 Merrill | 104 ms | 104 ms | 104 ms | 77 ms |
+| Warm edit, 8 mixed | 119 ms | 117 ms | 117 ms | 89 ms |
+| Slider drag, 8 Merrill | 238 ms | 213 ms | 234 ms | 153 ms |
+| Native zoom, 2 Merrill | 1313 ms | 1305 ms | 1142 ms | 1117 ms |
+| Idle footprint, 1 Merrill | 1271 MiB | 1268 MiB | 1272 MiB | 1260 MiB |
+| Idle footprint, 8 Merrill | 2416 MiB | 2378 MiB | 2438 MiB | 2358 MiB |
+| Idle footprint, 8 mixed | 2817 MiB | 2788 MiB | 2830 MiB | 2800 MiB |
+| Idle footprint after native zoom | 1872 MiB | 1878 MiB | 1830 MiB | 1842 MiB |
+
+Reuse alone changes little in these scenarios. Opening Merrill photographs gains from in-place repair, direct uploads and the loop guard. Reuse shows in the profiler's fresh renders, mostly on Quattro, which these scenarios hardly cover. Slider drag varied between rounds as before, so its 153 ms needs more rounds.
+
+The scenario runs also filled the test Mac's disk twice: the decoded-source cache in the temporary folder grew by about 1 GB per run to 212 GB and was never evicted. That is worth its own look.
+
+**Shader candidates.** With default settings none of the kernels named below costs more than about 3 ms of a native render (colour matrix 2.4 ms, sharpen 2.7 ms, tone 2.6 ms), and the pattern mask and box contrast do not run. They matter only when those tools are enabled, so they rank below the items above.
+
+Other candidates from the code audits, not yet measured:
+
+1. **Merrill sensor stage in fewer buffers (exact).** Camera repair copies its 193 MB input before applying sparse fixes. It can repair in place when it is the last reader, as packed Lab does. Calibration could also read the 16-bit codes directly, which removes the widened sensor. Together these cut a fresh Merrill render's sensor-size Float32 buffers from three to one.
+2. **Quattro per-photo preparation on every edit.** A CPU sample of Exposure edits shows 6.5 of 15 ms rebuilding preparation that does not depend on Exposure (`luma_cluster`, `hlp_calibration`, `hlp::prepare_for`, cluster preparation and recipe hashing). This is the item deferred to the [coherence cleanup](./coherence-cleanup.md), and it is now the largest part of a Quattro Exposure edit. sd14 spends 2.7 of 10 ms the same way.
+3. **Delivery in the app.** In 8-up, replies pass through two channels of two slots each, so the worker may block until the next UI frame. Each delivered image creates two browser preview textures on the UI thread while editing. Each delivered image waits for the whole GPU queue twice (the graph settle and the display texture). The selected photo of a multi-edit finishes only with the whole group. Scopes are computed while their section is collapsed. Discrete view jumps wait the 120 ms drag settle.
+4. **Memory in the app.** History photos keep full frames (about 73 MB each at quarter Merrill) that trimming cannot release. The browser keeps up to eight 2048-pixel previews (about 180 MB) for photos that already have a frame. The decode-cache writer holds a decoded source and its file bytes outside the inventory.
+5. **Startup.** Folder discovery and the first decode wait for all pipelines to build. Metal pipeline builds are serialised by a device lock in wgpu 25, removed in wgpu 28.
+6. **Shader work (exact).** Separable extrema for the pattern selection mask (81 reads per pixel today). Merrill stitch, colour matrix and DQ in one pass. The noise edge map in one tiled kernel. Column conditioning reading its source through the tile mapping. Box contrast with a precomputed luma plane and sliding integer sums.
+7. **Speed-only.** A real downsampled pyramid for the coarse local-contrast levels, and a two-pass (pseudo-separable) form for the wide bilaterals.
+
+Methods judged not to fit: bilateral grid and constant-time bilateral filters need one range kernel for the whole image, and these scale it per pixel by the noise model. The guided filter and permutohedral lattice would change the algorithm. Bilinear tap merging is not rounding-level.
 
 ## Queue
 

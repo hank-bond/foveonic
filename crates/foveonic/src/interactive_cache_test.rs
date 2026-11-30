@@ -78,6 +78,35 @@ fn existing_version_admission_keeps_its_original_buffer() {
     assert_eq!(cache.entries[0].used, 1);
 }
 
+#[test]
+#[ignore = "requires GPU"]
+fn checkpoint_in_a_larger_recycled_buffer_counts_and_frees_what_it_holds() {
+    const MIB: u64 = 1 << 20;
+    // A fresh device: executors of the shared test device also share its spare.
+    let gpu = crate::gpu::Gpu::new().unwrap();
+    let _job = gpu.reuse_scope();
+    drop(gpu.storage("released", 3 * MIB).unwrap());
+    let buffer = gpu.storage("checkpoint", 2 * MIB).unwrap();
+    assert_eq!((buffer.size(), buffer.capacity()), (2 * MIB, 3 * MIB));
+    let value = Value {
+        view_baked: false,
+        buffer,
+        description: None,
+        working_scale: crate::render::Scale::NATIVE,
+        view: None,
+    };
+    let mut cache = admission_cache();
+    retain_admission_value(&mut cache, "old", &value, 1);
+    drop(value);
+    // The budget must see the memory the checkpoint keeps resident.
+    assert_eq!(cache.bytes(), 3 * MIB);
+    assert_eq!(cache.optional_bytes(), 3 * MIB);
+    assert!(cache.trim_optional());
+    assert_eq!(cache.bytes(), 0);
+    gpu.drop_spare();
+    assert_eq!(gpu.spare_bytes(), 0);
+}
+
 /// A cache holding these restart inputs of one edit, stamped with its use.
 pub(crate) fn restart_inputs(gpu: &crate::gpu::Gpu, names: &[&str], edit_use: u64) -> Cache {
     let mut cache = admission_cache();

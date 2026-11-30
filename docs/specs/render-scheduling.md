@@ -87,7 +87,7 @@ Memory serves the photos being edited. The rules below follow from seven stateme
 - Speculative jobs **must never** cause eviction. They run only when their delivered result fits in free memory. The target describes the steady state, so their transient peak is not counted.
 - Width **must** be the number of jobs admitted under these rules. Users **must not** see a width or concurrency setting. Performance tests and profiling tools may cap width through one Scheduler setting that is off by default.
 - One tick **must** contain jobs from one priority tier only.
-- Every job **must** produce a memory estimate for every camera family, resolution, region, quality and diagnostic mode. The estimate is the peak new memory the remaining steps need: outputs accumulate, released inputs become reusable scratch, and each step's temporaries add while it runs. Diagnostics and profiling **must not** change estimates or admission. Until a case is covered, that job runs alone. Treat the gap as a defect to close, not a fallback.
+- Every job **must** produce a memory estimate for every camera family, resolution, region, quality and diagnostic mode. The estimate is the peak new memory the remaining steps need: outputs accumulate, released inputs become spare storage that later outputs reuse, and each step's temporaries add while it runs. Diagnostics and profiling **must not** change estimates or admission. Until a case is covered, that job runs alone. Treat the gap as a defect to close, not a fallback.
 - Between ticks, if retained memory has grown and admitted jobs no longer fit, the Scheduler **must** release cache as admission does and then return the latest-submitted jobs to the queue.
 
 ## Execution

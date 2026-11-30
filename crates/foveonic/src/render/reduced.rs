@@ -130,7 +130,7 @@ pub(super) fn unique_buffer_bytes<'a>(
             unique.push(buffer);
         }
     }
-    unique.into_iter().map(|buffer| buffer.size()).sum()
+    unique.into_iter().map(|buffer| buffer.capacity()).sum()
 }
 
 impl Engine {

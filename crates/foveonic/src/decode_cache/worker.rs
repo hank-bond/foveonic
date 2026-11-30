@@ -157,6 +157,20 @@ pub(super) fn start(
                                 && state.generation == generation
                                 && state.settings == settings
                         };
+                        // Read before the calls: `current` takes this lock as well.
+                        let keep_original = control.lock().unwrap().keeps_original(&path);
+                        if keep_original {
+                            // An import without it reads the source instead.
+                            let _ = super::original::keep(
+                                &root,
+                                &path,
+                                &identity,
+                                Some(&original),
+                                &settings,
+                                &nearby,
+                                &current,
+                            );
+                        }
                         let selection = super::selection::prepare(
                             &root,
                             &path,
@@ -476,11 +490,25 @@ fn prefetch(
         return Ok(());
     }
     let identity = Identity::read(path)?;
-    let rejected = control.lock().unwrap().rejected.contains(&identity);
+    let (rejected, keep_original) = {
+        let state = control.lock().unwrap();
+        (
+            state.rejected.contains(&identity),
+            state.keeps_original(path),
+        )
+    };
+    // An import without the original reads the source instead, so failing
+    // to keep it does not fail the photograph.
+    let keep = |read: Option<&[u8]>| {
+        if keep_original {
+            let _ = super::original::keep(root, path, &identity, read, settings, nearby, &current);
+        }
+    };
     if !rejected && complete_identity(root, &identity, settings) {
         diag::event(Category::Cache, "cache.prefetch.reused", |fields| {
             fields.str("source", &path.to_string_lossy());
         });
+        keep(None);
         published();
         return Ok(());
     }
@@ -494,6 +522,7 @@ fn prefetch(
         return Ok(());
     };
     source.validate()?;
+    keep(Some(&original));
     crate::priority::checkpoint_or_cancel()?;
     let decoded = crate::decode_pool::cpu(|| prepare_decoded(identity.clone(), &source))?;
     let selection = super::selection::prepare_assets(path, &identity, &source.metadata, &original)?;
@@ -518,7 +547,7 @@ fn prefetch(
             }
         }
         drop(source);
-        super::selection::publish(root, path, &original, selection, settings, nearby, &current)?;
+        super::selection::publish(root, path, selection, settings, nearby, &current)?;
         published();
     }
     Ok(())
@@ -528,8 +557,6 @@ fn complete_identity(root: &Path, identity: &Identity, settings: &Settings) -> b
         .ok()
         .is_some_and(|mut file| read_header(&mut file, identity, settings).is_ok());
     decoded
-        && fs::metadata(root.join(identity.name()).with_extension("original"))
-            .is_ok_and(|m| m.is_file() && m.len() == identity.length)
         && super::selection::read(root, identity, settings).is_ok_and(|s| {
             s.thumbnail.is_none()
                 || root

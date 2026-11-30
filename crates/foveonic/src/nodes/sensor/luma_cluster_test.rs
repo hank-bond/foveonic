@@ -30,11 +30,11 @@ fn batched_repair_matches_catalogue_order() {
     let input = gpu.upload("Luma cluster input", &samples).unwrap();
     let mut profile = Profile::default();
     let p = Prepared::new([64, 64], test_clusters(), 8).unwrap();
-    let batched = apply(&gpu, &input, &p, &mut profile).unwrap();
+    let batched = apply(&gpu, input.clone(), &p, &mut profile).unwrap();
     let mut serial = input;
     for cluster in test_clusters() {
         let p = Prepared::new([64, 64], vec![cluster], 8).unwrap();
-        serial = apply(&gpu, &serial, &p, &mut profile).unwrap();
+        serial = apply(&gpu, serial, &p, &mut profile).unwrap();
     }
     assert_eq!(
         gpu.readback(&batched).unwrap(),
@@ -81,7 +81,7 @@ fn bounded_native_clusters_match() {
                 bytemuck::cast_slice::<u8, f32>(&input),
             )
             .unwrap();
-        let output = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+        let output = apply(&gpu, input.clone(), &p, &mut Profile::default()).unwrap();
         let expected = std::fs::read(dir.join(format!("{name}-output.bin"))).unwrap();
         assert_eq!(gpu.readback(&output).unwrap(), expected, "{name}");
     }

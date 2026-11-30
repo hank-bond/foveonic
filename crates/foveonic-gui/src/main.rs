@@ -1909,6 +1909,9 @@ impl eframe::App for App {
                 .cache
                 .prefetch_window(paths, self.selected.clone());
         }
+        self.worker
+            .cache
+            .keep_selected_original(self.browser.import_mode);
         let (_, preparation_paths) = self.worker.cache.preparation_window();
         self.worker
             .configure_preparation(worker::PreparationConfig {
@@ -2054,7 +2057,10 @@ fn run() -> eframe::Result {
         instance_descriptor: foveonic::gpu_instance_descriptor(),
         device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("Shared GUI/image device"),
-            required_features: timing::required_features(adapter.features()),
+            required_features: foveonic::gpu_device_features(
+                adapter.features(),
+                &adapter.get_info(),
+            ),
             required_limits: adapter.limits(),
             ..Default::default()
         }),
