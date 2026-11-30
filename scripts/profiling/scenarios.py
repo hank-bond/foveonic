@@ -11,7 +11,7 @@ import struct
 import re
 import uuid
 
-from native import recording_environment, source_tree_hash, workload_monitor
+from native import recording_environment, remove_diagnostic_cache, source_tree_hash, workload_monitor
 from trace_analysis import analyze_capture, distribution
 from watch_workloads import require_quiet, concurrent_workloads
 from file_hash import digest
@@ -557,6 +557,7 @@ def validated_inputs(args):
         args.compare_images = args.compare_images.resolve(strict=True)
     if getattr(args, 'max_ui_gap_ms', None) is not None:
         summarize_ui_ticks([], args.max_ui_gap_ms)
+    args.generated_cache_namespace = not args.cache_namespace
     args.cache_namespace = args.cache_namespace or 'scenario-'+uuid.uuid4().hex
     if re.fullmatch(r'[A-Za-z0-9_-]{1,64}',args.cache_namespace) is None:
         raise ValueError('cache namespace must be one ASCII alphanumeric, dash or underscore component (up to 64 characters)')
@@ -581,6 +582,8 @@ def run(args):
             if results[-1]['workload_key'] != results[0]['workload_key']:
                 raise ValueError('trials have different matched workload keys; inspect inputs, resolved settings and hardware')
     finally:
+        if args.generated_cache_namespace:
+            remove_diagnostic_cache(args.cache_namespace)
         report = write_trial_report(args, directory, results)
     return report
 

@@ -9,6 +9,8 @@ import math
 import os
 import re
 from pathlib import Path
+import shutil
+import tempfile
 import signal
 import subprocess
 import sys
@@ -36,6 +38,22 @@ def recording_environment(home, mode):
            ['FOVEONIC_PROFILE', 'FOVEONIC_UI_TIMING', 'FOVEONIC_UI_GPU_PROFILE']}
     env.update(HOME=str(home), FOVEONIC_PROFILE=mode)
     return env
+
+
+def remove_diagnostic_cache(namespace, environment=None):
+    """Delete the decoded cache of one generated diagnostics namespace.
+
+    Each namespace is a separate cache with its own budget, and the app only
+    removes it when the owner clears the cache or the machine restarts. A run
+    that generated its namespace must remove it, or every run leaves up to one
+    budget of files behind.
+    """
+    if re.fullmatch(r'[A-Za-z0-9_-]{1,64}', namespace) is None:
+        raise ValueError('cache namespace must be one ASCII alphanumeric, dash or underscore component')
+    environment = os.environ if environment is None else environment
+    root = Path(environment.get('TMPDIR') or environment.get('TEMP') or tempfile.gettempdir())
+    for directory in (root / 'foveonic-decoded-v1').glob('*/diagnostics/' + namespace):
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def source_tree_hash(root):
@@ -103,7 +121,8 @@ def workload_monitor(output, cancelled=lambda: False, *, cohort=None):
 
 def record(args):
     namespace=getattr(args,'cache_namespace',None)
-    if namespace is None:namespace='record-'+uuid.uuid4().hex
+    generated=namespace is None
+    if generated:namespace='record-'+uuid.uuid4().hex
     if re.fullmatch(r'[A-Za-z0-9_-]{1,64}',namespace) is None:
         raise ValueError('cache namespace must be one ASCII alphanumeric, dash or underscore component (up to 64 characters)')
     directory = args.directory.resolve()
@@ -159,6 +178,7 @@ def record(args):
                 finally:
                     if process.poll() is None:stop(None,None)
                     process.wait()
+        if generated:remove_diagnostic_cache(namespace, env)
         contention = concurrent_workloads(monitor_output, owned_pids=[process.pid])
         manifest.update(contention=contention, timing_valid=contention['checked'] and contention['uncontended'])
         captures=[]
