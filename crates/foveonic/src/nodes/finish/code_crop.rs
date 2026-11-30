@@ -95,41 +95,6 @@ impl Prepared {
             },
         })
     }
-    /// Keep native Q16 framing while sampling a padded sensor working grid.
-    pub(crate) fn on_working_grid(
-        mut self,
-        scale: crate::render::Scale,
-        extent: [u32; 2],
-        origin: [u32; 2],
-    ) -> Result<Self> {
-        if extent.contains(&0)
-            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / 3
-        {
-            return Err("invalid padded crop geometry".into());
-        }
-        let divisor = i64::from(scale.divisor());
-        self.params.shape[..2].copy_from_slice(&extent);
-        let center = (divisor - 1) * 65536 / (2 * divisor);
-        for (axis, value) in self.params.column[..2].iter_mut().enumerate() {
-            *value =
-                (i64::from(*value) / divisor - center + i64::from(origin[axis]) * 65536) as u32;
-        }
-        for value in self.params.column[2..]
-            .iter_mut()
-            .chain(&mut self.params.row[..2])
-        {
-            *value = (i64::from(*value as i32) / divisor) as u32;
-        }
-        self.params.row[2] = 0;
-        let dx = ((self.params.column[2] as i32).unsigned_abs()
-            + (self.params.row[0] as i32).unsigned_abs())
-        .max(1);
-        let dy = ((self.params.column[3] as i32).unsigned_abs()
-            + (self.params.row[1] as i32).unsigned_abs())
-        .max(1);
-        self.kernel = interpolation_kernel(FIXED_ONE / f64::from(dx), FIXED_ONE / f64::from(dy));
-        Ok(self)
-    }
     /// Output sample centers on the input lattice, including Q16 step truncation.
     pub(crate) fn input_mapping(&self) -> [[f64; 3]; 2] {
         std::array::from_fn(|axis| {
@@ -304,30 +269,3 @@ pub(crate) fn apply(
 #[cfg(test)]
 #[path = "code_crop_test.rs"]
 mod tests;
-
-#[cfg(test)]
-mod preview_grid_tests {
-    use super::*;
-    #[test]
-    fn scaled_crop_maps_cell_centers_in_every_orientation() {
-        for divisor in [2, 4, 8, 16, 64, 1 << 31] {
-            for rotation in [0, 90, 180, 270] {
-                let original =
-                    Prepared::new([128, 96], [16, 8, 112, 88], [24, 20], rotation, true).unwrap();
-                let native = original.params;
-                let extent = [128_u32.div_ceil(divisor), 96_u32.div_ceil(divisor)].map(|v| v + 6);
-                let pooled = original
-                    .on_working_grid(crate::render::Scale::new(divisor).unwrap(), extent, [3; 2])
-                    .unwrap();
-                assert_eq!(pooled.input_extent(), extent);
-                assert_eq!(pooled.extent(), [24, 20]);
-                for axis in 0..2 {
-                    let expected = i64::from(native.column[axis]) / i64::from(divisor)
-                        - i64::from(divisor - 1) * 65536 / (2 * i64::from(divisor))
-                        + 3 * 65536;
-                    assert_eq!(pooled.params.column[axis] as i32 as i64, expected);
-                }
-            }
-        }
-    }
-}

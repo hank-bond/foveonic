@@ -1,4 +1,4 @@
-//! Pools corrected signed sensor codes and maps reduced Classic photographs onto their native frame.
+//! Pools the photograph's corrected signed sensor codes into whole cells for reduced Classic renders.
 
 use super::super::BuiltRecipe;
 use crate::{
@@ -11,6 +11,9 @@ use crate::{
 
 pub(super) struct Grid {
     native: EncodeParams,
+    /// The photograph's whole cells on the stored samples, counted from its
+    /// first sample. Samples past the last whole cell are left out.
+    window: [u32; 4],
     pub encode: EncodeParams,
     pub grid: WorkingGrid,
     pub divisor: u32,
@@ -23,18 +26,28 @@ impl Grid {
         halo: u32,
     ) -> Result<Self> {
         let native = encode;
-        let grid =
-            WorkingGrid::new([native.source[0], native.source[1]], scale, 8)?.with_halo(halo)?;
+        let divisor = scale.divisor();
+        let [left, top, right, bottom] = native.crop;
+        let cells = [(right - left) / divisor, (bottom - top) / divisor];
+        if cells.contains(&0) {
+            return Err("working scale leaves no whole cell of the photograph".into());
+        }
+        let size = cells.map(|count| count * divisor);
+        let grid = WorkingGrid::new(size, scale, 8)?.with_halo(halo)?;
         encode.source[..2].copy_from_slice(&grid.extent);
-        encode.crop = grid.bounds(native.crop);
-        encode.output[..2].copy_from_slice(
-            &output_size.unwrap_or_else(|| scale.extent([native.output[0], native.output[1]])),
-        );
+        encode.crop = grid.bounds([0, 0, size[0], size[1]]);
+        let shown = if matches!(native.source[2], 90 | 270) {
+            [cells[1], cells[0]]
+        } else {
+            cells
+        };
+        encode.output[..2].copy_from_slice(&output_size.unwrap_or(shown));
         Ok(Self {
             native,
+            window: [left, top, left + size[0], top + size[1]],
             encode,
             grid,
-            divisor: scale.divisor(),
+            divisor,
         })
     }
 
@@ -42,13 +55,26 @@ impl Grid {
         [self.encode.source[0], self.encode.source[1]]
     }
 
+    /// Working sample indices to stored sample indices.
+    pub fn to_native(&self) -> [[f64; 3]; 2] {
+        let mut mapping = self.grid.native_mapping();
+        mapping[0][2] += f64::from(self.window[0]);
+        mapping[1][2] += f64::from(self.window[1]);
+        mapping
+    }
+
     pub fn append(&self, graph: &mut Graph, mut input: usize) -> Result<usize> {
         let scope = graph.outputs[input].cache_name();
-        let prepared = pool::Prepared::new(self.grid.native, self.divisor, pool::Signal::Rgb)?
-            .with_signed_codes()
-            .with_extent(self.grid.extent)?
-            .with_origin(self.grid.origin)
-            .with_working_scale(self.grid.scale);
+        let prepared = pool::Prepared::window(
+            [self.native.source[0], self.native.source[1]],
+            self.window,
+            self.divisor,
+            pool::Signal::Rgb,
+        )?
+        .with_signed_codes()
+        .with_extent(self.grid.extent)?
+        .with_origin(self.grid.origin)
+        .with_working_scale(self.grid.scale);
         input = graph.add_scoped(
             Operation::ReduceLayers {
                 prepared,
@@ -61,45 +87,14 @@ impl Grid {
         Ok(input)
     }
 
+    /// Resize the photograph's cells when the request names a size of its
+    /// own. Otherwise the cells are the reduced image.
     pub fn frame(&self, recipe: &mut BuiltRecipe) -> Result<()> {
         let mut output = [self.encode.output[0], self.encode.output[1]];
         if matches!(self.native.source[2], 90 | 270) {
             output.swap(0, 1);
         }
-        // RGB was cut to the photograph's cells.
-        let extent = recipe.rgb_extent;
-        let mut mapping = self.grid.frame_mapping(self.native.crop);
-        mapping[0][2] -= self.encode.crop[0] as f32;
-        mapping[1][2] -= self.encode.crop[1] as f32;
-        recipe.final_id = recipe.graph.add(
-            Operation::ResampleRgb {
-                params: EncodeParams {
-                    mapping,
-                    source: [extent[0], extent[1], 0, 0],
-                    crop: [0, 0, extent[0], extent[1]],
-                    output: [output[0], output[1], 0, 0],
-                },
-                space: ColorSpace::ProPhotoRgb,
-            },
-            &[recipe.final_id],
-        )?;
-        recipe.params.source[..2].copy_from_slice(&output);
-        recipe.params.crop = [0, 0, output[0], output[1]];
-        let [l, t, r, b] = self.native.crop.map(f64::from);
-        let step = [
-            (r - l) / f64::from(output[0]),
-            (b - t) / f64::from(output[1]),
-        ];
-        recipe.rgb_to_native = [
-            [step[0], 0., l + 0.5 * step[0] - 0.5],
-            [0., step[1], t + 0.5 * step[1] - 0.5],
-        ];
-        recipe.rgb_extent = output;
-        recipe.rgb_bounds = recipe.params.crop;
-        recipe
-            .graph
-            .set_view(recipe.final_id, super::super::camera_view(recipe.params));
-        Ok(())
+        recipe.resize(output, self.window, ColorSpace::ProPhotoRgb)
     }
 }
 

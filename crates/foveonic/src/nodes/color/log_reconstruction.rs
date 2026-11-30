@@ -81,8 +81,8 @@ impl Prepared {
     /// Allocation padding supplies context; decay distances remain measured
     /// over the unpadded native sensor in physical pixel units.
     pub(crate) fn on_grid(mut self, grid: crate::render::WorkingGrid) -> Result<Self> {
-        if grid.native != self.native_extent || grid.extent.iter().any(|v| *v < 4) {
-            return Err("log reconstruction grid does not match its native sensor".into());
+        if grid.extent.iter().any(|v| *v < 4) {
+            return Err("log reconstruction grid is too small".into());
         }
         self.extent = grid.extent;
         self.scale = grid.scale;

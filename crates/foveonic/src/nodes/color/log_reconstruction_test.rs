@@ -43,8 +43,6 @@ fn log_decay_uses_native_physical_extent_and_ignores_allocation_padding() {
             );
         }
     }
-    let wrong = WorkingGrid::new([2632, 1760], Scale::new(2).unwrap(), 8).unwrap();
-    assert!(native.on_grid(wrong).is_err());
 }
 #[test]
 #[ignore = "requires a GPU"]

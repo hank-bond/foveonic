@@ -216,6 +216,52 @@ impl BuiltRecipe {
         self.graph.set_view(self.final_id, camera_view(self.params));
         Ok(())
     }
+
+    /// Resize the photograph this image shows to `output` samples, for a
+    /// request that names its own size. `window` is that photograph on the
+    /// stored samples. An image already that size is left alone.
+    pub(super) fn resize(
+        &mut self,
+        output: [u32; 2],
+        window: [u32; 4],
+        space: crate::color_space::ColorSpace,
+    ) -> Result<()> {
+        let [left, top, right, bottom] = self.params.crop;
+        if output == [right - left, bottom - top] {
+            return Ok(());
+        }
+        let extent = self.rgb_extent;
+        self.final_id = self.graph.add(
+            crate::graph::Operation::ResampleRgb {
+                params: calibration::EncodeParams {
+                    mapping: [
+                        [(right - left) as f32, 0., left as f32 - 0.5, 1.],
+                        [0., (bottom - top) as f32, top as f32 - 0.5, 1.],
+                    ],
+                    source: [extent[0], extent[1], 0, 0],
+                    crop: [0, 0, extent[0], extent[1]],
+                    output: [output[0], output[1], 0, 0],
+                },
+                space,
+            },
+            &[self.final_id],
+        )?;
+        self.params.source[..2].copy_from_slice(&output);
+        self.params.crop = [0, 0, output[0], output[1]];
+        let [l, t, r, b] = window.map(f64::from);
+        let step = [
+            (r - l) / f64::from(output[0]),
+            (b - t) / f64::from(output[1]),
+        ];
+        self.rgb_to_native = [
+            [step[0], 0., l + 0.5 * step[0] - 0.5],
+            [0., step[1], t + 0.5 * step[1] - 0.5],
+        ];
+        self.rgb_extent = output;
+        self.rgb_bounds = self.params.crop;
+        self.graph.set_view(self.final_id, camera_view(self.params));
+        Ok(())
+    }
 }
 
 fn camera_view(params: calibration::EncodeParams) -> crate::image::View {

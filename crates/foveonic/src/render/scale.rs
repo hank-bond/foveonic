@@ -50,6 +50,17 @@ impl Scale {
     pub fn extent(self, native: [u32; 2]) -> [u32; 2] {
         native.map(|v| v.div_ceil(self.0))
     }
+    /// The part of `native` made of whole cells counted from the grid's first
+    /// sample. A reduced image holds only such cells of its window: samples
+    /// that do not fill one are left out and nothing is interpolated.
+    pub fn snap(self, native: [u32; 4]) -> [u32; 4] {
+        [
+            native[0].div_ceil(self.0) * self.0,
+            native[1].div_ceil(self.0) * self.0,
+            native[2] / self.0 * self.0,
+            native[3] / self.0 * self.0,
+        ]
+    }
     pub fn bounds(self, native: [u32; 4]) -> [u32; 4] {
         [
             native[0] / self.0,
@@ -127,17 +138,6 @@ impl WorkingGrid {
         [
             [d, 0., (0.5 - f64::from(self.origin[0])) * d - 0.5],
             [0., d, (0.5 - f64::from(self.origin[1])) * d - 0.5],
-        ]
-    }
-
-    /// Map normalized photograph coordinates from native crop edges to working
-    /// sample indices. Pooled samples sit at block centers, including the halo.
-    pub fn frame_mapping(self, native: [u32; 4]) -> [[f32; 4]; 2] {
-        let divisor = self.scale.divisor() as f32;
-        let [left, top, right, bottom] = native.map(|edge| edge as f32 / divisor);
-        [
-            [right - left, 0., left + self.origin[0] as f32 - 0.5, 1.],
-            [0., bottom - top, top + self.origin[1] as f32 - 0.5, 1.],
         ]
     }
 

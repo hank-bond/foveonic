@@ -15,6 +15,45 @@ fn pooling_covers_partial_cells_at_every_power_of_two() {
 }
 
 #[test]
+fn a_windowed_pool_keeps_whole_cells_from_the_windows_first_sample() {
+    let pool = Prepared::window([64, 48], [5, 3, 60, 44], 8, Signal::Rgb).unwrap();
+    // 55 by 41 samples hold 6 by 5 whole cells; the rest is left out.
+    assert_eq!(pool.logical_extent(), [6, 5]);
+    assert_eq!(pool.output_extent(), [6, 5]);
+    assert_eq!(pool.start[..2], [5, 3]);
+    assert!(Prepared::window([64, 48], [5, 3, 12, 44], 8, Signal::Rgb).is_err());
+    assert!(Prepared::window([64, 48], [5, 3, 65, 44], 8, Signal::Rgb).is_err());
+    assert!(Prepared::window([64, 48], [5, 3, 5, 44], 8, Signal::Rgb).is_err());
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn a_windowed_pool_reads_no_sample_outside_its_window() {
+    let gpu = Gpu::test_executor();
+    let (width, height, window, divisor) = (16_u32, 12_u32, [3, 2, 14, 11], 4);
+    // Inside the window every sample is 1; outside, a value that would show in any mean.
+    let values: Vec<u32> = (0..width * height)
+        .map(|i| {
+            let (x, y) = (i % width, i / width);
+            let inside = x >= window[0] && x < window[2] && y >= window[1] && y < window[3];
+            (if inside { 1_f32 } else { 1000. }).to_bits()
+        })
+        .collect();
+    let input = gpu.upload("Pool source", &values).unwrap();
+    let pool = Prepared::window([width, height], window, divisor, Signal::Blue)
+        .unwrap()
+        .with_extent([8, 8])
+        .unwrap()
+        .with_origin([2, 2]);
+    let output = apply(&gpu, &input, &pool, &mut Profile::default()).unwrap();
+    let bytes = gpu.readback(&output).unwrap();
+    // Two by two cells, and the halo around them repeats them.
+    assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
+        .iter()
+        .all(|value| *value == 1.));
+}
+
+#[test]
 #[ignore = "requires GPU"]
 fn pooling_preserves_means_coverage_and_source() {
     let gpu = Gpu::test_executor();

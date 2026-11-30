@@ -361,8 +361,7 @@ fn compose(
     }
     // Shared edits and the DNG base receive the photograph alone. Classic
     // records no exposed margin around it: stored samples are masked within a
-    // few pixels of it. A reduced grid keeps the photograph's cells, whose
-    // outermost may still average in masked samples.
+    // few pixels of it. A reduced grid pools only the photograph, in whole cells.
     if preview.is_some()
         || super::linear_edits::active(settings)
         || names
@@ -389,9 +388,7 @@ fn compose(
             params,
             rgb_to_native: preview
                 .as_ref()
-                .map_or([[1., 0., 0.], [0., 1., 0.]], |grid| {
-                    grid.grid.native_mapping()
-                }),
+                .map_or([[1., 0., 0.], [0., 1., 0.]], preview::Grid::to_native),
             rgb_extent: [params.source[0], params.source[1]],
             rgb_bounds: params.crop,
         };

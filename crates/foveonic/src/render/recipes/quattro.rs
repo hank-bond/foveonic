@@ -738,9 +738,31 @@ fn compose(
     params =
         crate::nodes::sensor::calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
     let physical_extent = [params.source[0], params.source[1]];
+    let window = params.crop;
     params.source[..2].copy_from_slice(&output_geometry.extent);
-    let output_extent = grid.extent([params.output[0], params.output[1]]);
-    params.output[..2].copy_from_slice(&output_extent);
+    // A reduced image is the photograph's whole cells: samples that do not
+    // fill a cell are left out and nothing is interpolated. A request that
+    // names its own size has those cells resized to it.
+    let whole_cells = if reduced {
+        let window = output_geometry.scale.snap(window);
+        if window[0] >= window[2] || window[1] >= window[3] {
+            return Err("working scale leaves no whole cell of the photograph".into());
+        }
+        Some(output_geometry.bounds(window))
+    } else {
+        None
+    };
+    if let Some([left, top, right, bottom]) = whole_cells {
+        let cells = [right - left, bottom - top];
+        params.output[..2].copy_from_slice(&if matches!(metadata.rotation % 360, 90 | 270) {
+            [cells[1], cells[0]]
+        } else {
+            cells
+        });
+    } else {
+        let output_extent = grid.extent([params.output[0], params.output[1]]);
+        params.output[..2].copy_from_slice(&output_extent);
+    }
     if let Some(size) = settings.processing_output_size() {
         params.output[..2].copy_from_slice(&size);
     }
@@ -914,25 +936,27 @@ fn compose(
     } else {
         sharpened
     };
-    let crop = calibration::recorded_window(metadata)?;
-    // This crop's raw right/bottom are exclusive in the reference operation.
-    // Nominal output dimensions still include that final recorded pixel.
     let regional_origin = region.as_ref().map(|r| [r.physical[0], r.physical[1]]);
     let crop = if let Some(region) = region {
         region.crop
-    } else {
-        let crop = crate::nodes::finish::code_crop::Prepared::new(
-            physical_extent,
-            crop,
+    } else if let Some(cells) = whole_cells {
+        crate::nodes::finish::code_crop::Prepared::new(
+            output_geometry.extent,
+            cells,
             [params.output[0], params.output[1]],
             metadata.rotation,
             true,
-        )?;
-        if reduced {
-            crop.on_working_grid(grid, output_geometry.extent, output_geometry.origin)?
-        } else {
-            crop
-        }
+        )?
+    } else {
+        // The recorded right and bottom are exclusive in the reference
+        // operation. Nominal output dimensions still include that final pixel.
+        crate::nodes::finish::code_crop::Prepared::new(
+            physical_extent,
+            calibration::recorded_window(metadata)?,
+            [params.output[0], params.output[1]],
+            metadata.rotation,
+            true,
+        )?
     };
     let mut rgb_to_native = crop.input_mapping();
     for axis in 0..2 {

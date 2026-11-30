@@ -44,7 +44,7 @@ fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F, optional SMALL_PREVIEW_OUT"]
 fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
     let source = Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap();
-    let native = crate::render::native_extent(&source.metadata).unwrap();
+    let metadata = source.metadata.clone();
     let cap = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = Settings::new(
         cap.default_white_balance(&source.metadata).unwrap(),
@@ -84,7 +84,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
                 panic!("expected image")
             };
             assert_eq!(artifact.settings.parameters.working_scale, quality);
-            assert_eq!(image.view().extent, native.map(|v| v / quality.divisor()));
+            assert_eq!(image.view().extent, reduced_extent(&metadata, quality));
             let texture = engine
                 .view_texture(&image, None, &mut Profile::default())
                 .unwrap();
@@ -173,7 +173,6 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
     ] {
         let source = Arc::new(Source::open(directory.join(name)).unwrap());
         assert_eq!(source.metadata.processing_family().unwrap(), family);
-        let native = crate::render::native_extent(&source.metadata).unwrap();
         let cap = crate::render::family_of(&source.metadata).unwrap();
         let mut base = cap
             .editing_defaults(&source.metadata, Rendering::Color)
@@ -234,7 +233,10 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                     let Content::Image(image) = artifact.content else {
                         panic!("expected image")
                     };
-                    assert_eq!(image.view().extent, native.map(|v| v / quality.divisor()));
+                    assert_eq!(
+                        image.view().extent,
+                        reduced_extent(&source.metadata, quality)
+                    );
                     let fresh = verifier
                         .render(&source, &settings, &mut Profile::default())
                         .unwrap();
@@ -286,5 +288,35 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
             assert!(native.description().extent[0] > image.description().extent[0]);
             eprintln!("{name} {quality:?}: cached/fresh color edits exact, explicit native inspection preserved");
         }
+    }
+}
+
+/// The size of a reduced photograph: the whole cells of its window, turned
+/// as the camera was held. Classic counts cells from the photograph's first
+/// sample; Merrill and Quattro from the stored sensor's, so a photograph that
+/// starts inside a cell gives that cell up.
+pub(super) fn reduced_extent(metadata: &crate::source::Metadata, scale: Scale) -> [u32; 2] {
+    use crate::source::ProcessingFamily;
+    let d = scale.divisor();
+    let window = match metadata.processing_family().unwrap() {
+        ProcessingFamily::Classic => {
+            return super::native_extent(metadata).unwrap().map(|side| side / d);
+        }
+        ProcessingFamily::Merrill => crate::nodes::sensor::merrill_areas::window(metadata).unwrap(),
+        ProcessingFamily::Quattro => {
+            crate::nodes::sensor::calibration::encode(
+                metadata,
+                crate::color_space::ColorSpace::Srgb,
+            )
+            .unwrap()
+            .crop
+        }
+    };
+    let [left, top, right, bottom] = scale.snap(window);
+    let cells = [(right - left) / d, (bottom - top) / d];
+    if matches!(metadata.rotation % 360, 90 | 270) {
+        [cells[1], cells[0]]
+    } else {
+        cells
     }
 }

@@ -193,13 +193,22 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
             let mut reduced = settings.clone();
             reduced.parameters.working_scale = Scale::new(divisor).unwrap();
             reduced.parameters.preview_region = None;
-            let result = engine
-                .render(&source, &reduced, &mut Profile::default())
-                .unwrap();
             let native = crate::render::native_extent(&source.metadata).unwrap();
+            let result = engine.render(&source, &reduced, &mut Profile::default());
+            if native.iter().any(|side| *side / 2 < divisor) {
+                // No whole cell is certain to lie inside the photograph.
+                if let Err(error) = &result {
+                    assert!(error.to_string().contains("no whole cell"));
+                    continue;
+                }
+            }
+            let result = result.unwrap();
             assert_eq!(
                 result.description().extent,
-                reduced.parameters.working_scale.extent(native)
+                super::super::preview_tests::reduced_extent(
+                    &source.metadata,
+                    reduced.parameters.working_scale
+                )
             );
             let bytes = engine.readback_image(&result).unwrap();
             let pixels: &[f32] = bytemuck::cast_slice(&bytes);
@@ -347,16 +356,23 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             quality
         );
         settings.parameters.working_scale = quality;
-        let recipe = Quattro
-            .build(
-                &engine,
-                super::super::RecipeInput::Original(&source),
-                &settings,
-                &["final"],
-                &mut Profile::default(),
-                &mut Execution::default(),
-            )
-            .unwrap();
+        let recipe = Quattro.build(
+            &engine,
+            super::super::RecipeInput::Original(&source),
+            &settings,
+            &["final"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        );
+        let photograph = crate::render::native_extent(&source.metadata).unwrap();
+        if photograph.iter().any(|side| *side / 2 < divisor) {
+            // No whole cell is certain to lie inside the photograph.
+            if let Err(error) = &recipe {
+                assert!(error.to_string().contains("no whole cell"));
+                continue;
+            }
+        }
+        let recipe = recipe.unwrap();
         let restored = recipe
             .graph
             .outputs
@@ -462,9 +478,11 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
         assert_eq!(image.settings().parameters.working_scale, quality);
         assert_eq!(image.source_metadata().width, source.metadata.width);
         assert_eq!(image.source_metadata().height, source.metadata.height);
-        let expected = quality.extent(crate::render::native_extent(&source.metadata).unwrap());
-        assert_eq!(image.description().extent, expected);
-        assert_eq!(image.view().extent, expected);
+        assert_eq!(
+            image.description().extent,
+            super::super::preview_tests::reduced_extent(&source.metadata, quality)
+        );
+        assert_eq!(image.view().extent, image.description().extent);
         let bytes = engine.readback_image(&image).unwrap();
         let pixels: &[f32] = bytemuck::cast_slice(&bytes);
         assert!(pixels.iter().all(|v| v.is_finite()));

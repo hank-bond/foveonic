@@ -31,6 +31,8 @@ pub struct Prepared {
     // divisor, component count, mean/max/union/signed-mean, declared scale
     controls: [u32; 4],
     origin: [u32; 4],
+    // First input sample read, then whether a window limits the input.
+    start: [u32; 4],
 }
 impl Prepared {
     /// Means use only samples covered by the final partial cell. Mask coverage
@@ -56,7 +58,31 @@ impl Prepared {
                 0,
             ],
             origin: [0, 0, logical[0], logical[1]],
+            start: [0; 4],
         })
+    }
+    /// Pool only `window` of the input, in whole cells counted from its first
+    /// sample. Samples left over past the last whole cell are not read, so no
+    /// cell mixes the window with what lies beside it.
+    pub(crate) fn window(
+        extent: [u32; 2],
+        window: [u32; 4],
+        divisor: u32,
+        signal: Signal,
+    ) -> Result<Self> {
+        let mut pool = Self::new(extent, divisor, signal)?;
+        let [left, top, right, bottom] = window;
+        if left >= right || top >= bottom || right > extent[0] || bottom > extent[1] {
+            return Err("pooling window lies outside its input".into());
+        }
+        let cells = [(right - left) / divisor, (bottom - top) / divisor];
+        if cells.contains(&0) {
+            return Err("pooling window holds no whole cell".into());
+        }
+        pool.shape[2..].copy_from_slice(&cells);
+        pool.origin[2..].copy_from_slice(&cells);
+        pool.start = [left, top, 1, 0];
+        Ok(pool)
     }
     /// Classic signed codes narrow once after the completed two-dimensional mean.
     pub(crate) fn with_signed_codes(mut self) -> Self {
@@ -113,8 +139,19 @@ impl Prepared {
     }
     pub(crate) fn map_view(&self, mut view: crate::image::View) -> crate::image::View {
         let scale = crate::render::Scale::new(self.controls[0]).expect("validated pooling divisor");
-        view.crop = scale.bounds(view.crop);
-        view.extent = scale.extent(view.extent);
+        if self.start[2] != 0 {
+            // A windowed pool holds the photograph's whole cells and nothing else.
+            let [width, height] = self.logical_extent();
+            view.crop = [0, 0, width, height];
+            view.extent = if matches!(view.rotation % 360, 90 | 270) {
+                [height, width]
+            } else {
+                [width, height]
+            };
+        } else {
+            view.crop = scale.bounds(view.crop);
+            view.extent = scale.extent(view.extent);
+        }
         for axis in 0..2 {
             view.crop[axis] += self.origin[axis];
             view.crop[axis + 2] += self.origin[axis];
@@ -150,6 +187,7 @@ pub(crate) fn apply(
     if prepared.controls[0] == 1
         && [out_width, out_height] == [width, height]
         && prepared.origin[..2] == [0, 0]
+        && prepared.start == [0; 4]
     {
         return Ok(input.clone());
     }

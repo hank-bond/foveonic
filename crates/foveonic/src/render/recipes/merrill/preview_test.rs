@@ -18,7 +18,8 @@ fn encoding(rotation: u32) -> EncodeParams {
     }
 }
 
-fn framing(grid: &Grid) -> EncodeParams {
+/// The recipe after the reduced frame step, starting from the cut image frame.
+fn framed(grid: &Grid) -> BuiltRecipe {
     let mut graph = Graph::default();
     let rgb = graph
         .add(
@@ -28,46 +29,65 @@ fn framing(grid: &Grid) -> EncodeParams {
             &[],
         )
         .unwrap();
-    let encode = grid.image.map_or(grid.encode, |image| image.encode);
+    let image = grid.image.unwrap();
     let mut recipe = BuiltRecipe {
         graph,
         final_id: rgb,
-        params: encode,
-        rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
-        rgb_extent: [encode.source[0], encode.source[1]],
-        rgb_bounds: encode.crop,
+        params: image.encode,
+        rgb_to_native: image.to_native,
+        rgb_extent: [image.encode.source[0], image.encode.source[1]],
+        rgb_bounds: image.encode.crop,
     };
     grid.frame(&mut recipe, ColorSpace::Srgb).unwrap();
-    let Operation::ResampleRgb { params, .. } = &recipe.graph.nodes.last().unwrap().operation
-    else {
-        panic!("missing reduced camera frame")
-    };
-    *params
+    recipe
 }
 
 #[test]
-fn reduced_camera_frame_places_pooled_pixel_centers_on_native_pixel_centers() {
+fn a_reduced_photograph_is_its_whole_cells_and_is_never_resampled() {
     for rotation in [0, 90, 180, 270] {
         for divisor in [2, 4, 8, 16] {
+            let scale = Scale::new(divisor).unwrap();
             let mut native = encoding(rotation);
+            // Start the photograph inside a cell on both axes.
             native.crop[0] += 1;
             native.crop[1] += 3;
-            let grid = Grid::new(native, None, Scale::new(divisor).unwrap()).unwrap();
-            let params = framing(&grid);
-            for uv in [[0.01_f32, 0.03_f32], [0.5, 0.5], [0.97, 0.99]] {
-                for axis in 0..2 {
-                    let row = params.mapping[axis];
-                    let working = row[0] * uv[0] + row[1] * uv[1] + row[2];
-                    // Pooling averages indices 0..d-1. Its first sample is at
-                    // native index (d-1)/2, not the block's left/top edge.
-                    let actual = (working - grid.grid.origin[axis] as f32) * divisor as f32
-                        + (divisor - 1) as f32 * 0.5;
-                    let expected = native.crop[axis] as f32
-                        + uv[axis] * (native.crop[axis + 2] - native.crop[axis]) as f32
-                        - 0.5;
-                    assert!((actual - expected).abs() < 0.001,
-                        "rotation {rotation}, divisor {divisor}, axis {axis}: native {actual}, expected {expected}");
-                }
+            let grid = Grid::new(native, None, scale)
+                .unwrap()
+                .with_image_frame(FRAME);
+            let recipe = framed(&grid);
+            assert_eq!(recipe.graph.nodes.len(), 1, "nothing resamples the cells");
+            // The window keeps only cells that lie wholly inside the photograph.
+            let window = scale.snap(native.crop);
+            assert_eq!(grid.window, window);
+            let [left, top, right, bottom] = recipe.params.crop;
+            let cells = [right - left, bottom - top];
+            assert_eq!(
+                cells,
+                [
+                    (window[2] - window[0]) / divisor,
+                    (window[3] - window[1]) / divisor
+                ]
+            );
+            let shown = if matches!(rotation, 90 | 270) {
+                [cells[1], cells[0]]
+            } else {
+                cells
+            };
+            assert_eq!(recipe.params.output[..2], shown);
+            // The window's first cell center lies half a cell inside it.
+            for (axis, first) in [left, top].into_iter().enumerate() {
+                let [step, _, offset] = if axis == 0 {
+                    recipe.rgb_to_native[0]
+                } else {
+                    let [_, step, offset] = recipe.rgb_to_native[1];
+                    [step, 0., offset]
+                };
+                let center = step * f64::from(first) + offset;
+                assert_eq!(
+                    center,
+                    f64::from(window[axis]) + (f64::from(divisor) - 1.) / 2.,
+                    "rotation {rotation}, divisor {divisor}, axis {axis}"
+                );
             }
         }
     }
@@ -75,8 +95,8 @@ fn reduced_camera_frame_places_pooled_pixel_centers_on_native_pixel_centers() {
 
 #[test]
 #[ignore = "requires a GPU"]
-fn pooled_ramps_keep_native_registration_through_camera_framing() {
-    use crate::{gpu::Gpu, nodes::finish::resize, profile::Profile};
+fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
+    use crate::{gpu::Gpu, profile::Profile};
     let gpu = Gpu::test_executor();
     let pixels: Vec<f32> = (0..96)
         .flat_map(|y| (0..128).flat_map(move |x| [x as f32, y as f32, 1.]))
@@ -91,28 +111,33 @@ fn pooled_ramps_keep_native_registration_through_camera_framing() {
     for divisor in [2, 4, 8] {
         let grid = Grid::new(native, None, Scale::new(divisor).unwrap()).unwrap();
         let pooled = pool::apply(&gpu, &input, &grid.reduction, &mut Profile::default()).unwrap();
-        let params = framing(&grid);
-        let (output, _) = resize::apply(&gpu, &pooled, &params, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let bytes = gpu.readback(&pooled).unwrap();
         let values: &[f32] = bytemuck::cast_slice(&bytes);
-        let [w, h, _, _] = params.output;
-        let mut maximum = 0_f32;
-        for y in 2..h - 2 {
-            for x in 2..w - 2 {
+        let width = grid.grid.extent[0];
+        let [left, top, right, bottom] = grid.encode.crop;
+        // Each cell of the window holds the mean position of its own samples,
+        // all of which lie inside the photograph.
+        for y in top..bottom {
+            for x in left..right {
+                let center = |cell: u32, origin: u32| {
+                    ((cell - origin) * divisor) as f32 + (divisor - 1) as f32 / 2.
+                };
                 let expected = [
-                    9. + (x as f32 + 0.5) * 110. / w as f32 - 0.5,
-                    7. + (y as f32 + 0.5) * 80. / h as f32 - 0.5,
+                    center(x, grid.grid.origin[0]),
+                    center(y, grid.grid.origin[1]),
                 ];
                 for axis in 0..2 {
-                    maximum = maximum
-                        .max((values[((y * w + x) * 3) as usize + axis] - expected[axis]).abs());
+                    assert_eq!(
+                        values[((y * width + x) * 3) as usize + axis],
+                        expected[axis]
+                    );
+                    assert!(expected[axis] - (divisor - 1) as f32 / 2. >= native.crop[axis] as f32);
+                    assert!(
+                        expected[axis] + (divisor - 1) as f32 / 2. < native.crop[axis + 2] as f32
+                    );
                 }
             }
         }
-        eprintln!("divisor {divisor}: maximum native registration error {maximum}");
-        // The existing photographic interpolator has sixteen fractional phases.
-        // Allow its sub-cell approximation, never a half-cell framing displacement.
-        assert!(maximum < divisor as f32 * 0.125);
     }
 }
 
@@ -172,10 +197,22 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
         let mut native = encoding(0);
         native.source[0] -= 1;
         native.crop[0] += 1;
+        let window = scale.snap(native.crop);
+        if window[0] >= window[2] || window[1] >= window[3] {
+            // No whole cell lies inside the photograph.
+            assert!(Grid::new(native, None, scale).is_err());
+            continue;
+        }
         let grid = Grid::new(native, None, scale).unwrap();
         assert_eq!(grid.grid.logical, scale.extent([4927, 3264]));
         assert!(grid.grid.extent.into_iter().all(|v| v.is_multiple_of(8)));
-        assert_eq!(grid.encode.output[..2], scale.extent([4704, 3136]));
+        assert_eq!(
+            grid.encode.output[..2],
+            [
+                (window[2] - window[0]) / divisor,
+                (window[3] - window[1]) / divisor
+            ]
+        );
         assert_eq!(grid.reduction.working_scale(), Some(scale));
         for reduction in [0.375, 0.5, 0.625, 0.75, 0.875, 1.] {
             let mut params = crate::noise::Parameters::zeroed();
@@ -295,18 +332,16 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
         crate::sidecar::encode(fast.settings()).unwrap(),
         saved_edits
     );
-    assert_eq!(fast.description().extent, {
-        let [left, top, right, bottom] = full.view().crop;
-        [right - left, bottom - top].map(|v| v.div_ceil(2))
-    });
+    // The reduced image is its frame's whole cells and shows the photograph's.
     assert_eq!(
-        fast.view().crop,
-        [
-            0,
-            0,
-            fast.description().extent[0],
-            fast.description().extent[1]
-        ]
+        {
+            let [left, top, right, bottom] = fast.view().crop;
+            [right - left, bottom - top]
+        },
+        {
+            let [left, top, right, bottom] = full.view().crop;
+            [right - left, bottom - top].map(|v| v / 2)
+        }
     );
     assert_eq!(fast.view().extent, full.view().extent.map(|v| v / 2));
     assert!(bytemuck::cast_slice::<u8, f32>(&fast_bytes)
@@ -936,19 +971,21 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
 fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
     use crate::render::Scale;
     let mut native = encoding(90);
-    // Thumb must retain an active edge at a half reduced pixel.
+    // The photograph starts half a cell into Thumb's grid.
     native.crop[1] += 4;
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         let grid = Grid::new(native, None, quality).unwrap();
         let divisor = quality.divisor();
         assert_eq!(grid.reduction.working_scale(), Some(quality));
         assert_eq!(grid.reduction.output_extent(), grid.grid.extent);
+        // Its whole cells are shown, turned as the camera was held.
+        let window = quality.snap(native.crop);
         assert_eq!(
             grid.encode.output[..2],
-            native.output[..2]
-                .iter()
-                .map(|v| v / divisor)
-                .collect::<Vec<_>>()
+            [
+                (window[3] - window[1]) / divisor,
+                (window[2] - window[0]) / divisor
+            ]
         );
         let mut graph = crate::graph::Graph::default();
         let source = graph.add(crate::graph::Operation::Source, &[]).unwrap();
@@ -1085,7 +1122,7 @@ fn a_patch_stops_at_the_image_frame_and_the_whole_frame_shows_the_photograph() {
 }
 
 #[test]
-fn a_reduced_image_frame_keeps_whole_cells_and_never_cuts_into_the_photograph() {
+fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
     // Eightfold cells with a sixteen-cell halo. The frame's edges fall inside cells.
     let grid = Grid::new(encoding(0), None, Scale::new(8).unwrap())
         .unwrap()
@@ -1097,12 +1134,10 @@ fn a_reduced_image_frame_keeps_whole_cells_and_never_cuts_into_the_photograph() 
     assert_eq!(image.encode.crop, [11, 6, 599, 398]);
     // The first kept cell covers sensor columns 24..32 and rows 16..24.
     assert_eq!(image.to_native, [[8., 0., 27.5], [0., 8., 19.5]]);
-    let whole = framing(&Grid::new(encoding(0), None, Scale::new(8).unwrap()).unwrap());
-    let cut = framing(&grid);
-    assert_eq!(cut.source[..2], [609, 404]);
-    assert_eq!(cut.mapping[0][2], whole.mapping[0][2] - 19.);
-    assert_eq!(cut.mapping[1][2], whole.mapping[1][2] - 18.);
-    assert_eq!(cut.output, whole.output);
+    let recipe = framed(&grid);
+    assert_eq!(recipe.graph.nodes.len(), 1);
+    assert_eq!(recipe.rgb_extent, [609, 404]);
+    assert_eq!(recipe.params.output[..2], [588, 392]);
 
     // At a very coarse scale the frame's first whole cell lies inside the photograph's.
     let coarse = Grid::new(encoding(0), None, Scale::new(128).unwrap())

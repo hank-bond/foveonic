@@ -1047,14 +1047,7 @@ fn resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_out
         .filter(|(_, cost)| bytes(cost) > 0)
         .map(|(index, _)| recipe.prepared.built.graph.nodes[index].operation.kind())
         .collect();
-    for audited in [
-        "Texture",
-        "StitchLayers",
-        "Color",
-        "ColorDq",
-        "ResampleRgb",
-        "Tone",
-    ] {
+    for audited in ["Texture", "StitchLayers", "Color", "ColorDq", "Tone"] {
         assert!(operations.contains(&audited), "{audited} in {operations:?}");
     }
     let graph_forecast: u64 = reservation.costs.iter().map(bytes).sum();

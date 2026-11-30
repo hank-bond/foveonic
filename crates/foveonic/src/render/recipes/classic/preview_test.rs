@@ -16,19 +16,27 @@ fn native(rotation: u32) -> EncodeParams {
 }
 
 #[test]
-fn grids_cover_all_scales_and_preserve_fractional_camera_framing() {
+fn a_reduced_grid_holds_the_photographs_whole_cells_and_nothing_else() {
     for rotation in [0, 90, 180, 270] {
         for power in 1..32 {
             let scale = Scale::new(1 << power).unwrap();
+            let d = scale.divisor();
             let native = native(rotation);
+            // The photograph is 242 by 182 from (7, 5). Samples past its last
+            // whole cell are left out, and a scale too coarse for one cell is refused.
+            let cells = [242 / d, 182 / d];
+            if cells.contains(&0) {
+                assert!(Grid::new(native, scale, None, 8).is_err());
+                continue;
+            }
             let grid = Grid::new(native, scale, None, 8).unwrap();
-            let d = scale.divisor() as f32;
-            assert_eq!(grid.grid.logical, scale.extent([256, 192]));
-            assert!(grid
-                .extent()
-                .into_iter()
-                .zip(grid.grid.logical)
-                .all(|(extent, logical)| extent >= logical + 16));
+            assert_eq!(grid.grid.logical, cells);
+            assert_eq!(grid.window, [7, 5, 7 + cells[0] * d, 5 + cells[1] * d]);
+            assert_eq!(
+                grid.encode.crop,
+                [8, 8, 8 + cells[0], 8 + cells[1]],
+                "the filter halo surrounds the cells"
+            );
             let mut graph = Graph::default();
             let layers = graph
                 .add(
@@ -39,18 +47,12 @@ fn grids_cover_all_scales_and_preserve_fractional_camera_framing() {
                 )
                 .unwrap();
             let pooled = grid.append(&mut graph, layers).unwrap();
-            assert_eq!(
-                graph.outputs[pooled].data,
-                crate::graph::DataType::CalibratedLayers
-            );
-            assert_eq!(
-                graph
-                    .nodes
-                    .iter()
-                    .filter(|node| matches!(node.operation, Operation::ReduceLayers { .. }))
-                    .count(),
-                1
-            );
+            let Operation::ReduceLayers { prepared, .. } =
+                &graph.nodes[graph.outputs[pooled].producer].operation
+            else {
+                panic!("missing pooling")
+            };
+            assert_eq!(prepared.logical_extent(), cells);
             let rgb = graph
                 .add(
                     Operation::RenderedInput {
@@ -63,50 +65,69 @@ fn grids_cover_all_scales_and_preserve_fractional_camera_framing() {
                 graph,
                 final_id: rgb,
                 params: grid.encode,
-                rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
+                rgb_to_native: grid.to_native(),
                 rgb_extent: grid.extent(),
                 rgb_bounds: grid.encode.crop,
             };
             recipe.cut(grid.encode.crop).unwrap();
-            let [left, top, right, bottom] = grid.encode.crop;
-            let size = [right - left, bottom - top];
-            assert_eq!(recipe.rgb_extent, size);
-            assert_eq!(recipe.params.source[..2], size);
-            assert_eq!(recipe.params.crop, [0, 0, size[0], size[1]]);
+            assert_eq!(recipe.rgb_extent, cells);
+            assert_eq!(recipe.params.crop, [0, 0, cells[0], cells[1]]);
             assert_eq!(recipe.rgb_bounds, recipe.params.crop);
+            // The first cell's center lies half a cell inside the photograph.
+            let center = (f64::from(d) - 1.) / 2.;
             assert_eq!(
                 recipe.rgb_to_native,
-                [[1., 0., f64::from(left)], [0., 1., f64::from(top)]]
+                [
+                    [f64::from(d), 0., 7. + center],
+                    [0., f64::from(d), 5. + center]
+                ]
             );
+            // The cells are the reduced image: nothing resamples them.
+            let nodes = recipe.graph.nodes.len();
             grid.frame(&mut recipe).unwrap();
+            assert_eq!(recipe.graph.nodes.len(), nodes);
             assert_eq!(recipe.params.source[2], rotation);
-            let operation =
-                &recipe.graph.nodes[recipe.graph.outputs[recipe.final_id].producer].operation;
-            let Operation::ResampleRgb { params, .. } = operation else {
-                panic!("missing photographic frame")
+            let shown = if matches!(rotation, 90 | 270) {
+                [cells[1], cells[0]]
+            } else {
+                cells
             };
-            // The frame is measured from the photograph's first cell.
-            let expected = [
-                [242. / d, 0., (7. / d).fract() - 0.5, 1.],
-                [0., 182. / d, (5. / d).fract() - 0.5, 1.],
-            ];
-            for (actual, expected) in params
-                .mapping
-                .into_iter()
-                .flatten()
-                .zip(expected.into_iter().flatten())
-            {
-                assert!((actual - expected).abs() < 0.000001);
-            }
-            // Rotation is retained for presentation; this camera frame is unrotated.
-            assert_eq!(params.output[..2], scale.extent([242, 182]));
+            assert_eq!(recipe.params.output[..2], shown);
         }
     }
-    let mut odd = native(0);
-    odd.source[0] += 1;
-    let grid = Grid::new(odd, Scale::new(8).unwrap(), Some([19, 13]), 8).unwrap();
-    assert_eq!(grid.grid.logical, [33, 24]);
+}
+
+#[test]
+fn a_named_output_size_resizes_the_whole_cells() {
+    let grid = Grid::new(native(0), Scale::new(8).unwrap(), Some([19, 13]), 8).unwrap();
+    assert_eq!(grid.grid.logical, [30, 22]);
     assert_eq!(grid.encode.output[..2], [19, 13]);
+    let mut graph = Graph::default();
+    let rgb = graph
+        .add(
+            Operation::RenderedInput {
+                data: crate::graph::DataType::LinearRgb(ColorSpace::ProPhotoRgb),
+            },
+            &[],
+        )
+        .unwrap();
+    let mut recipe = BuiltRecipe {
+        graph,
+        final_id: rgb,
+        params: grid.encode,
+        rgb_to_native: grid.to_native(),
+        rgb_extent: grid.extent(),
+        rgb_bounds: grid.encode.crop,
+    };
+    recipe.cut(grid.encode.crop).unwrap();
+    grid.frame(&mut recipe).unwrap();
+    let Operation::ResampleRgb { params, .. } =
+        &recipe.graph.nodes[recipe.graph.outputs[recipe.final_id].producer].operation
+    else {
+        panic!("missing resize")
+    };
+    assert_eq!(params.mapping, [[30., 0., -0.5, 1.], [0., 22., -0.5, 1.]]);
+    assert_eq!(recipe.rgb_extent, [19, 13]);
 }
 
 #[test]
@@ -195,15 +216,14 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
                     );
                 }
                 if let Operation::RootDetail(root) = &node.operation {
+                    // The grid holds the photograph's whole cells and its filter halo.
+                    let photograph = crate::render::recipes::native_extent(&source.metadata)
+                        .unwrap()
+                        .map(|side| side / scale.divisor());
                     assert!(root.params.shape[..2]
                         .iter()
-                        .zip(
-                            scale.extent([
-                                source.metadata.width as u32,
-                                source.metadata.height as u32,
-                            ])
-                        )
-                        .all(|(actual, logical)| *actual >= logical));
+                        .zip(photograph)
+                        .all(|(actual, cells)| *actual >= cells));
                 }
             }
 
@@ -238,8 +258,8 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
                 assert_eq!(
                     cached.view().extent,
                     [
-                        full.output[0].div_ceil(scale.divisor()),
-                        full.output[1].div_ceil(scale.divisor())
+                        full.output[0] / scale.divisor(),
+                        full.output[1] / scale.divisor()
                     ]
                 );
                 let bytes = engine.readback_image(cached).unwrap();

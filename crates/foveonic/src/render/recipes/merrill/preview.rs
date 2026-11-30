@@ -1,4 +1,4 @@
-//! Prepares pooled calibrated sensor grids and preserves fractional active-image framing.
+//! Prepares pooled calibrated sensor grids and frames the photograph on its whole cells.
 
 use super::super::BuiltRecipe;
 use crate::{
@@ -28,6 +28,10 @@ pub(super) struct Grid {
     reduction: pool::Prepared,
     pub grid: WorkingGrid,
     native: EncodeParams,
+    /// The photograph's whole cells on the stored samples. This grid counts
+    /// cells from the sensor's first sample, so a photograph that starts or
+    /// ends inside a cell gives up that part of a cell.
+    window: [u32; 4],
     pub encode: EncodeParams,
 }
 impl Grid {
@@ -125,29 +129,42 @@ impl Grid {
             .with_origin(grid.origin);
         let extent = reduction.output_extent();
         encode.source[..2].copy_from_slice(&extent);
-        encode.crop = grid.bounds(native.crop);
-        let output = output_size.unwrap_or(quality.extent([native.output[0], native.output[1]]));
-        encode.output[..2].copy_from_slice(&output);
+        let window = quality.snap(native.crop);
+        if window[0] >= window[2] || window[1] >= window[3] {
+            return Err("working scale leaves no whole cell of the photograph".into());
+        }
+        encode.crop = grid.bounds(window);
+        let cells = [
+            encode.crop[2] - encode.crop[0],
+            encode.crop[3] - encode.crop[1],
+        ];
+        let shown = if matches!(native.source[2], 90 | 270) {
+            [cells[1], cells[0]]
+        } else {
+            cells
+        };
+        encode.output[..2].copy_from_slice(&output_size.unwrap_or(shown));
         Ok(Self {
             image: None,
             reduction,
             grid,
             native,
+            window,
             encode,
         })
     }
 
-    /// Cut later RGB to the native image frame: its whole cells, widened
-    /// where the photograph's own cells reach further.
+    /// Cut later RGB to the whole cells of the native image frame. They
+    /// contain the photograph's whole cells, since the frame contains it.
     pub fn with_image_frame(mut self, frame: [u32; 4]) -> Self {
         let divisor = self.grid.scale.divisor();
         let [x, y] = self.grid.origin;
         let photograph = self.encode.crop;
         let cells = [
-            (frame[0].div_ceil(divisor) + x).min(photograph[0]),
-            (frame[1].div_ceil(divisor) + y).min(photograph[1]),
-            (frame[2] / divisor + x).max(photograph[2]),
-            (frame[3] / divisor + y).max(photograph[3]),
+            frame[0].div_ceil(divisor) + x,
+            frame[1].div_ceil(divisor) + y,
+            frame[2] / divisor + x,
+            frame[3] / divisor + y,
         ];
         let mut encode = self.encode;
         encode.source[..2].copy_from_slice(&[cells[2] - cells[0], cells[3] - cells[1]]);
@@ -163,48 +180,14 @@ impl Grid {
         self
     }
 
-    /// Camera active edges can lie between reduced pixels. Materialize their exact
-    /// affine frame after reconstruction instead of rounding the photograph's crop.
+    /// Resize the photograph's cells when the request names a size of its
+    /// own. Otherwise the cells are the reduced image.
     pub fn frame(&self, recipe: &mut BuiltRecipe, space: ColorSpace) -> Result<()> {
         let mut output = [self.encode.output[0], self.encode.output[1]];
         if matches!(self.native.source[2], 90 | 270) {
             output.swap(0, 1);
         }
-        let extent = recipe.rgb_extent;
-        let mut mapping = self.grid.frame_mapping(self.native.crop);
-        if let Some(image) = &self.image {
-            mapping[0][2] -= image.cells[0] as f32;
-            mapping[1][2] -= image.cells[1] as f32;
-        }
-        recipe.final_id = recipe.graph.add(
-            Operation::ResampleRgb {
-                params: EncodeParams {
-                    mapping,
-                    source: [extent[0], extent[1], 0, 0],
-                    crop: [0, 0, extent[0], extent[1]],
-                    output: [output[0], output[1], 0, 0],
-                },
-                space,
-            },
-            &[recipe.final_id],
-        )?;
-        recipe.params.source[..2].copy_from_slice(&output);
-        recipe.params.crop = [0, 0, output[0], output[1]];
-        let [l, t, r, b] = self.native.crop.map(f64::from);
-        let step = [
-            (r - l) / f64::from(output[0]),
-            (b - t) / f64::from(output[1]),
-        ];
-        recipe.rgb_to_native = [
-            [step[0], 0., l + 0.5 * step[0] - 0.5],
-            [0., step[1], t + 0.5 * step[1] - 0.5],
-        ];
-        recipe.rgb_extent = output;
-        recipe.rgb_bounds = recipe.params.crop;
-        recipe
-            .graph
-            .set_view(recipe.final_id, super::super::camera_view(recipe.params));
-        Ok(())
+        recipe.resize(output, self.window, space)
     }
 }
 
