@@ -184,7 +184,8 @@ impl Engine {
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
         let mut resources = self.memory_resources_with(working, reservation, &account);
-        if resources.total_bytes > target_bytes {
+        let over_target = resources.total_bytes > target_bytes;
+        if over_target {
             // Spare is uncounted resident memory, so it goes before anything retained.
             self.gpu.drop_spare();
         }
@@ -220,6 +221,10 @@ impl Engine {
                 }
             }
             resources = self.memory_resources_with(working, reservation, &account);
+        }
+        if over_target {
+            // While another job runs, the storage just released became spare.
+            self.gpu.drop_spare();
         }
         crate::diagnostics::counter(
             crate::diagnostics::Category::Memory,

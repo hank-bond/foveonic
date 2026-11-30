@@ -150,6 +150,7 @@ impl<J: Job> Scheduler<J> {
         retained: &MemoryReservation,
         limit: u64,
     ) -> (MemoryReservation, MemoryTrim) {
+        let mut dropped = false;
         let held = loop {
             let held = self.with_cached_images(retained.clone());
             let total = self
@@ -159,7 +160,12 @@ impl<J: Job> Scheduler<J> {
             if total <= limit || !self.image_cache.drop_oldest() {
                 break held;
             }
+            dropped = true;
         };
+        if dropped {
+            // While a job runs, a dropped image's storage would stay resident as spare.
+            self.engine.gpu.drop_spare();
+        }
         let trim = self.engine.trim_memory(&mut self.working, limit, &held);
         (held, trim)
     }

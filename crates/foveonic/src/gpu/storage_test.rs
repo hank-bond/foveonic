@@ -111,6 +111,115 @@ fn spare_stays_within_the_jobs_own_high_water_mark() {
     drop(other);
 }
 
+/// Random requests, releases, jobs and trims against a model of the rules: what
+/// a request reuses, what is kept as spare, and when spare is freed.
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn random_storage_traffic_follows_the_recycling_rules() {
+    const STEPS: usize = 600;
+    // Sizes around the 1 MiB minimum and the 1.5 fit limit.
+    const SIZES: [u64; 8] = [
+        MIB - 4,
+        MIB,
+        MIB + MIB / 2,
+        MIB + MIB / 2 + 4,
+        2 * MIB,
+        3 * MIB,
+        4 * MIB,
+        6 * MIB,
+    ];
+    for seed in [1_u64, 7, 42] {
+        let gpu = Gpu::new().unwrap();
+        let mut state = seed;
+        let mut random = |bound: usize| {
+            // A fixed linear congruential sequence keeps failures reproducible.
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % bound
+        };
+        let mut held: Vec<ReadGuard> = Vec::new();
+        let mut jobs: Vec<ReuseScope> = Vec::new();
+        // The model: spare capacities oldest first, live recyclable bytes and their peak.
+        let (mut spare, mut live, mut high) = (Vec::<u64>::new(), 0_u64, 0_u64);
+        let trim = |spare: &mut Vec<u64>, live: u64, high: u64| {
+            while !spare.is_empty() && live + spare.iter().sum::<u64>() > high {
+                spare.remove(0);
+            }
+        };
+        for step in 0..STEPS {
+            match random(10) {
+                0..=4 => {
+                    let size = SIZES[random(SIZES.len())];
+                    let fit = (size >= MIB)
+                        .then(|| {
+                            spare
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, &capacity)| {
+                                    capacity >= size && capacity * 2 <= size * 3
+                                })
+                                .min_by_key(|(_, &capacity)| capacity)
+                                .map(|(index, _)| index)
+                        })
+                        .flatten();
+                    let capacity = fit.map_or(size, |index| spare.remove(index));
+                    let before = reused(&gpu);
+                    let buffer = gpu.storage("random", size).unwrap();
+                    assert_eq!(
+                        reused(&gpu) - before,
+                        if fit.is_some() { size } else { 0 },
+                        "seed {seed} step {step}: reuse of a {size} byte request"
+                    );
+                    assert_eq!((buffer.size(), buffer.capacity()), (size, capacity));
+                    if capacity >= MIB {
+                        live += capacity;
+                        high = high.max(live);
+                        trim(&mut spare, live, high);
+                    }
+                    held.push(buffer);
+                }
+                5..=7 if !held.is_empty() => {
+                    let buffer = held.swap_remove(random(held.len()));
+                    let capacity = buffer.capacity();
+                    drop(buffer);
+                    if capacity >= MIB {
+                        live -= capacity;
+                        if !jobs.is_empty() {
+                            spare.push(capacity);
+                            trim(&mut spare, live, high);
+                        }
+                    }
+                }
+                8 => {
+                    if jobs.is_empty() {
+                        high = live;
+                    }
+                    jobs.push(gpu.reuse_scope());
+                }
+                9 if !jobs.is_empty() => {
+                    jobs.pop();
+                    if jobs.is_empty() {
+                        spare.clear();
+                    }
+                }
+                _ => {
+                    gpu.drop_spare();
+                    spare.clear();
+                }
+            }
+            let actual = gpu.recycler.spare_bytes();
+            assert_eq!(
+                actual,
+                spare.iter().sum::<u64>(),
+                "seed {seed} step {step}: spare"
+            );
+            assert!(jobs.is_empty() <= (actual == 0), "spare outlived its jobs");
+            assert!(live + actual <= high.max(live), "spare lifted held storage");
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn a_node_rewrites_its_input_only_as_the_sole_owner() {

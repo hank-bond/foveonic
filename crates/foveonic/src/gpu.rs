@@ -247,6 +247,11 @@ impl Gpu {
         self.recycler.drop_spare();
     }
 
+    #[cfg(test)]
+    pub(crate) fn spare_bytes(&self) -> u64 {
+        self.recycler.spare_bytes()
+    }
+
     pub(crate) fn retirement(&self) -> Retirement {
         Retirement {
             device: self.device.clone(),
