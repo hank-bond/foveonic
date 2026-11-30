@@ -165,6 +165,27 @@ impl GpuTrace {
     }
 }
 
+/// wgpu's DX12 allocator takes this as its block size for image buffers and
+/// uses half of it for host-visible memory. The first is its default. The
+/// second is twice its default.
+const DX12_MEMORY_BLOCK_BYTES: u64 = 256 << 20;
+
+/// The allocator settings processing uses, for whoever creates the device.
+/// On DX12 an upload passes through host-visible memory, and one larger than
+/// a block gets a heap of its own, created and destroyed on every fresh
+/// render. An 88 MB Merrill sensor did not fit the default 64 MiB block. The
+/// larger block holds about 64 MiB more at idle. Vulkan reads the same hint
+/// differently and has not been measured, and Metal has no such allocator.
+pub fn memory_hints(adapter: &wgpu::AdapterInfo) -> wgpu::MemoryHints {
+    if adapter.backend == wgpu::Backend::Dx12 {
+        wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: DX12_MEMORY_BLOCK_BYTES..DX12_MEMORY_BLOCK_BYTES,
+        }
+    } else {
+        wgpu::MemoryHints::Performance
+    }
+}
+
 /// The optional features processing uses, for whoever creates the device.
 /// Timestamp queries serve diagnostic captures. With unified memory, uploads
 /// write straight into the buffer the GPU reads. A discrete GPU would read such
@@ -318,6 +339,7 @@ impl Gpu {
                 label: Some("Foveonic image engine"),
                 required_limits: adapter.limits(),
                 required_features: device_features(adapter.features(), &info),
+                memory_hints: memory_hints(&info),
                 ..Default::default()
             })).map_err(|error| failure("request-device", error.into(), serde_json::json!({
                 "adapter":info.name,"vendor":info.vendor,"device":info.device,

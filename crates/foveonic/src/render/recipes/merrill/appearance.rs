@@ -4,9 +4,11 @@ use crate::{
     color_space::ColorSpace,
     dng::appearance::{srgb_to_pcs, Matrix, MatrixAppearance, Prepared},
     nodes::{color::color_mode, finish::tone, sensor::calibration},
-    render::Settings,
+    recipe::Shared,
+    render::{Engine, Keep, Settings},
     source::{Metadata, Result},
 };
+use std::sync::Arc;
 
 // Technical linear RGB uses the recovered 12-bit nominal-white code.
 const LINEAR_CODE_WHITE: f64 = 4095.;
@@ -17,12 +19,22 @@ pub(super) fn curve(
     mode: &color_mode::Settings,
     settings: &Settings,
 ) -> Result<Vec<f32>> {
-    let camera = if settings.is_monochrome() {
-        tone::prepare_monochrome(metadata, settings.tone)?
-    } else {
-        tone::prepare(metadata, mode, settings.tone)?
-    };
-    Ok(camera)
+    tone::prepare_selected(metadata, mode, settings.tone, settings.is_monochrome())
+}
+
+/// The response for these controls from the engine's preparation cache.
+pub(super) fn cached_curve(
+    engine: &Engine,
+    metadata: &Arc<Metadata>,
+    mode: &color_mode::Settings,
+    controls: tone::Controls,
+    monochrome: bool,
+) -> Result<Shared<f32>> {
+    let key = tone::key(mode, controls, monochrome);
+    let curve: Arc<Shared<f32>> = engine.prepared(metadata, key, Keep::Recent, || {
+        Ok(tone::prepare_selected(metadata, mode, controls, monochrome)?.into())
+    })?;
+    Ok((*curve).clone())
 }
 
 pub(super) fn prepare(m: &Metadata, settings: &Settings) -> Result<Prepared> {

@@ -202,7 +202,13 @@ fn prepare_cluster_batches(p: &mut Prepared) {
     p.clusters = clusters;
 }
 
-/// Spreads pixel indexes with one multiplication. Nine lookups per record
+// The 64-bit golden-ratio multiplier.
+const PIXEL_HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
+// Brings the well-mixed high bits of the product down to where the map
+// reads its bucket index.
+const PIXEL_HASH_ROTATION: u32 = 26;
+
+/// Hashes a pixel index with one multiplication. Nine lookups per record
 /// through the default hasher took most of a fresh render's preparation. A
 /// table over every pixel was faster on macOS and slower on Windows.
 #[derive(Default)]
@@ -212,10 +218,10 @@ impl std::hash::Hasher for PixelHasher {
         unreachable!("pixel indexes hash as u32")
     }
     fn write_u32(&mut self, pixel: u32) {
-        self.0 = u64::from(pixel).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = u64::from(pixel).wrapping_mul(PIXEL_HASH_MULTIPLIER);
     }
     fn finish(&self) -> u64 {
-        self.0
+        self.0.rotate_left(PIXEL_HASH_ROTATION)
     }
 }
 

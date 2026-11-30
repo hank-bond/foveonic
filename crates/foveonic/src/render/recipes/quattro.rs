@@ -42,7 +42,8 @@ use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
     nodes::sensor::{calibration::EncodeParams, phase_extraction},
-    render::{Engine, Settings},
+    recipe::Key,
+    render::{Engine, Keep, Settings},
     source::{Result, Source, SourceStorage},
 };
 
@@ -371,7 +372,9 @@ fn compose(
             (refreshed, corrected_blue)
         };
 
-        let prepared = engine.prepare_once(metadata, |_| true, || hlp::prepare(metadata))?;
+        let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+            hlp::prepare(metadata)
+        })?;
         let calibrated = graph.add(
             Operation::HlpCalibration(prepared),
             &[refreshed, corrected_blue],
@@ -415,8 +418,9 @@ fn compose(
         &[general, mask],
     )?;
     finish!(despeckled);
-    let cluster_controls =
-        engine.prepare_once(metadata, |_| true, || defects::prepare_clusters(metadata))?;
+    let cluster_controls = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+        defects::prepare_clusters(metadata)
+    })?;
     let chroma = graph.add(
         Operation::ChromaClusters(cluster_controls.clone()),
         &[despeckled, mask],
@@ -507,9 +511,10 @@ fn compose(
         )?;
         finish!(filtered);
         let clusters = graph.add(
-            Operation::LumaClusters(engine.prepare_once(
+            Operation::LumaClusters(engine.prepared(
                 metadata,
-                |_| true,
+                Key::default(),
+                Keep::ForPhoto,
                 || luma_repair::prepare_clusters(metadata),
             )?),
             &[filtered],
@@ -1011,16 +1016,13 @@ fn compose(
             return Ok(recipe);
         }
         let prepare_response = || {
-            if settings.is_monochrome() {
-                appearance::prepare_monochrome(f64::from(settings.exposure), settings.tone)
-            } else {
-                appearance::prepare(
-                    metadata,
-                    color_mode,
-                    f64::from(settings.exposure),
-                    settings.tone,
-                )
-            }
+            appearance::response(
+                engine,
+                metadata,
+                (!settings.is_monochrome()).then_some(color_mode),
+                f64::from(settings.exposure),
+                settings.tone,
+            )
         };
         let mut response = None;
         let dehaze_basis = if super::linear_edits::needs_dehaze(settings, names) {
@@ -1038,11 +1040,13 @@ fn compose(
             None
         };
         let adaptive = if settings.adaptive_tone_active() {
-            let response = if settings.is_monochrome() {
-                appearance::prepare_monochrome(0., Default::default())?
-            } else {
-                appearance::prepare(metadata, color_mode, 0., Default::default())?
-            };
+            let response = appearance::response(
+                engine,
+                metadata,
+                (!settings.is_monochrome()).then_some(color_mode),
+                0.,
+                Default::default(),
+            )?;
             let curve =
                 super::linear_edits::response_curve(|code| response.evaluate_codes([code; 3])[1]);
             Some(super::linear_edits::Adaptive::new(
@@ -1099,7 +1103,7 @@ fn compose(
         };
         recipe.final_id = recipe.graph.add(
             Operation::LinearCodeResponse {
-                prepared: std::sync::Arc::new(response),
+                prepared: response,
                 space,
             },
             &[recipe.final_id],
@@ -1119,19 +1123,16 @@ fn compose(
         }
         return Ok(recipe);
     }
-    let response = if settings.is_monochrome() {
-        appearance::prepare_monochrome(f64::from(settings.exposure), settings.tone)?
-    } else {
-        appearance::prepare(
-            metadata,
-            color_mode,
-            f64::from(settings.exposure),
-            settings.tone,
-        )?
-    };
+    let response = appearance::response(
+        engine,
+        metadata,
+        (!settings.is_monochrome()).then_some(color_mode),
+        f64::from(settings.exposure),
+        settings.tone,
+    )?;
     let mut final_id = graph.add(
         Operation::CodeResponse {
-            prepared: std::sync::Arc::new(response),
+            prepared: response,
             space: crate::color_space::ColorSpace::Srgb,
         },
         &[response_input],

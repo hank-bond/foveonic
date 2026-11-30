@@ -2062,6 +2062,7 @@ fn run() -> eframe::Result {
                 &adapter.get_info(),
             ),
             required_limits: adapter.limits(),
+            memory_hints: foveonic::gpu_memory_hints(&adapter.get_info()),
             ..Default::default()
         }),
         ..Default::default()

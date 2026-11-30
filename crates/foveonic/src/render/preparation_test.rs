@@ -1,7 +1,10 @@
 //! Checks bounded preparation ownership, exact invalidation and sharing across repeated edits.
 
 use super::*;
-use crate::source::{Matrix, MatrixEncoding};
+use crate::{
+    nodes::{color::color_mode, finish::tone},
+    source::{Matrix, MatrixEncoding},
+};
 
 fn blue(stage: ordered_blue_repair::Stage) -> ordered_blue_repair::Prepared {
     ordered_blue_repair::Prepared::new(
@@ -27,21 +30,15 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
         ordered_blue_repair::Stage::General,
     ] {
         let first = cache
-            .prepared(
-                &metadata,
-                |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
-                || {
-                    builds += 1;
-                    Ok(blue(stage))
-                },
-            )
+            .prepared(&metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
+                builds += 1;
+                Ok(blue(stage))
+            })
             .unwrap();
         let second = cache
-            .prepared(
-                &metadata,
-                |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
-                || panic!("warm repair was rebuilt"),
-            )
+            .prepared(&metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
+                panic!("warm repair was rebuilt")
+            })
             .unwrap();
         assert!(Arc::ptr_eq(&first, &second));
         let mut retained = RetainedBytes::default();
@@ -60,9 +57,8 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
     cache
         .prepared(
             &distinct,
-            |prepared: &ordered_blue_repair::Prepared| {
-                prepared.stage() == ordered_blue_repair::Stage::Directional
-            },
+            Key::pod(&(ordered_blue_repair::Stage::Directional as u32)),
+            Keep::ForPhoto,
             || {
                 builds += 1;
                 Ok(blue(ordered_blue_repair::Stage::Directional))
@@ -82,14 +78,12 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
         )
     };
     let first = cache
-        .prepared(&metadata, |_: &chroma_repair::Prepared| true, chroma)
+        .prepared(&metadata, Key::default(), Keep::ForPhoto, chroma)
         .unwrap();
     let second = cache
-        .prepared(
-            &metadata,
-            |_: &chroma_repair::Prepared| true,
-            || panic!("warm chroma was rebuilt"),
-        )
+        .prepared(&metadata, Key::default(), Keep::ForPhoto, || {
+            panic!("warm chroma was rebuilt")
+        })
         .unwrap();
     assert!(Arc::ptr_eq(&first, &second));
 }
@@ -102,11 +96,9 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
     let mut oldest = None;
     for source in &sources {
         let prepared = cache
-            .prepared(
-                source,
-                |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
-                || Ok(blue(stage)),
-            )
+            .prepared(source, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
+                Ok(blue(stage))
+            })
             .unwrap();
         oldest.get_or_insert_with(|| Arc::downgrade(&prepared));
     }
@@ -117,9 +109,8 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
     let second = cache
         .prepared(
             current,
-            |prepared: &ordered_blue_repair::Prepared| {
-                prepared.stage() == ordered_blue_repair::Stage::General
-            },
+            Key::pod(&(ordered_blue_repair::Stage::General as u32)),
+            Keep::ForPhoto,
             || Ok(blue(ordered_blue_repair::Stage::General)),
         )
         .unwrap();
@@ -129,22 +120,39 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
         "large current stages must not evict one another"
     );
     cache
-        .prepared(
+        .prepared::<ordered_blue_repair::Prepared>(
             current,
-            |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
+            Key::pod(&(stage as u32)),
+            Keep::ForPhoto,
             || panic!("large current stage was rebuilt"),
         )
         .unwrap();
+    // An over-budget photograph still turns over its own responses and keeps
+    // its constants.
+    for step in 1..=3 {
+        let controls = tone::Controls {
+            contrast: f64::from(step) * 0.1,
+            ..Default::default()
+        };
+        merrill_tone(&mut cache, current, &mode(), controls, false).unwrap();
+    }
+    assert_eq!(cache.prepared.len(), 2 + RECENT_PER_PHOTO);
+    assert_eq!(
+        cache
+            .prepared
+            .iter()
+            .filter(|entry| entry.keep == Keep::ForPhoto)
+            .count(),
+        2
+    );
     let weak = Arc::downgrade(&second);
     drop(second);
     drop(sources);
     let other = metadata();
     cache
-        .prepared(
-            &other,
-            |prepared: &ordered_blue_repair::Prepared| prepared.stage() == stage,
-            || Ok(blue(stage)),
-        )
+        .prepared(&other, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
+            Ok(blue(stage))
+        })
         .unwrap();
     assert_eq!(
         cache.prepared.len(),
@@ -190,16 +198,28 @@ fn mode() -> color_mode::Settings {
         compensation: None,
     }
 }
+fn merrill_tone(
+    cache: &mut Cache,
+    metadata: &Arc<Metadata>,
+    mode: &color_mode::Settings,
+    controls: tone::Controls,
+    monochrome: bool,
+) -> Result<Shared<f32>> {
+    let curve: Arc<Shared<f32>> = cache.prepared(
+        metadata,
+        tone::key(mode, controls, monochrome),
+        Keep::Recent,
+        || Ok(tone::prepare_selected(metadata, mode, controls, monochrome)?.into()),
+    )?;
+    Ok((*curve).clone())
+}
+
 #[test]
 fn tone_preparation_reuses_exact_inputs_and_bounds_changed_responses() {
     let metadata = metadata();
     let mut cache = Cache::default();
-    let original = cache
-        .tone(&metadata, &mode(), Default::default(), false)
-        .unwrap();
-    let repeat = cache
-        .tone(&metadata, &mode(), Default::default(), false)
-        .unwrap();
+    let original = merrill_tone(&mut cache, &metadata, &mode(), Default::default(), false).unwrap();
+    let repeat = merrill_tone(&mut cache, &metadata, &mode(), Default::default(), false).unwrap();
     assert!(original.shares_storage(&repeat));
     assert_eq!(original.key(), repeat.key());
     assert_eq!(
@@ -221,32 +241,28 @@ fn tone_preparation_reuses_exact_inputs_and_bounds_changed_responses() {
             ..Default::default()
         },
     ] {
-        let changed = cache.tone(&metadata, &mode(), controls, false).unwrap();
+        let changed = merrill_tone(&mut cache, &metadata, &mode(), controls, false).unwrap();
         assert!(!original.shares_storage(&changed));
         assert_eq!(
             &*changed,
             tone::prepare(&metadata, &mode(), controls).unwrap()
         );
-        assert!(cache.bytes() <= TONES_PER_SOURCE * (65536 * 4 + 1024));
+        assert!(cache.bytes() <= RECENT_PER_PHOTO * (65536 * 4 + 1024));
     }
     let mut selected = mode();
     selected.contrast = 0.1;
-    let changed_mode = cache
-        .tone(&metadata, &selected, Default::default(), false)
-        .unwrap();
+    let changed_mode =
+        merrill_tone(&mut cache, &metadata, &selected, Default::default(), false).unwrap();
     assert_eq!(
         &*changed_mode,
         tone::prepare(&metadata, &selected, Default::default()).unwrap()
     );
     selected.compensation = Some([1.; 9]);
     assert!(changed_mode.shares_storage(
-        &cache
-            .tone(&metadata, &selected, Default::default(), false)
-            .unwrap()
+        &merrill_tone(&mut cache, &metadata, &selected, Default::default(), false).unwrap()
     ));
-    let monochrome = cache
-        .tone(&metadata, &selected, Default::default(), true)
-        .unwrap();
+    let monochrome =
+        merrill_tone(&mut cache, &metadata, &selected, Default::default(), true).unwrap();
     assert_eq!(
         &*monochrome,
         tone::prepare_monochrome(&metadata, Default::default()).unwrap()
@@ -257,15 +273,11 @@ fn immutable_metadata_identity_separates_sources_without_retaining_them() {
     let first = metadata();
     let second = Arc::new((*first).clone());
     let mut cache = Cache::default();
-    let a = cache
-        .tone(&first, &mode(), Default::default(), false)
-        .unwrap();
-    let b = cache
-        .tone(&second, &mode(), Default::default(), false)
-        .unwrap();
+    let a = merrill_tone(&mut cache, &first, &mode(), Default::default(), false).unwrap();
+    let b = merrill_tone(&mut cache, &second, &mode(), Default::default(), false).unwrap();
     assert!(!a.shares_storage(&b));
     assert_eq!(a, b);
-    assert_eq!(cache.tones.len(), 2);
+    assert_eq!(cache.prepared.len(), 2);
     assert_eq!(Arc::strong_count(&first), 1);
     assert_eq!(Arc::strong_count(&second), 1);
 }
@@ -315,9 +327,7 @@ fn highlight_thresholds_share_clipping_evidence_and_remain_exact() {
 fn preparation_inventory_deduplicates_payloads_retained_by_graph_keys() {
     let metadata = metadata();
     let mut cache = Cache::default();
-    let curve = cache
-        .tone(&metadata, &mode(), Default::default(), false)
-        .unwrap();
+    let curve = merrill_tone(&mut cache, &metadata, &mode(), Default::default(), false).unwrap();
     let highlights = cache.highlights(&metadata, None).unwrap();
     let curve_key = curve.key();
     let highlight_key = highlights.key();
@@ -334,6 +344,102 @@ fn preparation_inventory_deduplicates_payloads_retained_by_graph_keys() {
 }
 
 #[test]
+fn setting_dependent_entries_turn_over_without_displacing_photo_constants() {
+    let metadata = metadata();
+    let mut cache = Cache::default();
+    let stage = ordered_blue_repair::Stage::General;
+    let constant = cache
+        .prepared(&metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
+            Ok(blue(stage))
+        })
+        .unwrap();
+    let curve = |cache: &mut Cache, contrast: f64| {
+        let controls = tone::Controls {
+            contrast,
+            ..Default::default()
+        };
+        merrill_tone(cache, &metadata, &mode(), controls, false).unwrap()
+    };
+    let basis = curve(&mut cache, 0.);
+    // A drag asks for the basis and then a new response on every step.
+    for step in 1..=5 {
+        assert!(basis.shares_storage(&curve(&mut cache, 0.)));
+        curve(&mut cache, f64::from(step) * 0.05);
+        assert_eq!(cache.prepared.len(), 1 + RECENT_PER_PHOTO);
+    }
+    let same_constant = cache
+        .prepared::<ordered_blue_repair::Prepared>(
+            &metadata,
+            Key::pod(&(stage as u32)),
+            Keep::ForPhoto,
+            || panic!("a photo constant was displaced by responses"),
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&constant, &same_constant));
+    // One key holds one type: another type under the same key is its own entry.
+    let table: Arc<Shared<f32>> = cache
+        .prepared(&metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
+            Ok(vec![1.].into())
+        })
+        .unwrap();
+    assert_eq!(**table, [1.]);
+    assert!(Arc::ptr_eq(
+        &constant,
+        &cache
+            .prepared::<ordered_blue_repair::Prepared>(
+                &metadata,
+                Key::pod(&(stage as u32)),
+                Keep::ForPhoto,
+                || panic!("another type replaced the entry under its key"),
+            )
+            .unwrap()
+    ));
+}
+
+#[test]
+fn one_photograph_too_many_evicts_only_the_least_recent_photograph() {
+    let photos: Vec<_> = (0..PREPARED_SOURCES).map(|_| metadata()).collect();
+    let mut cache = Cache::default();
+    let stage = ordered_blue_repair::Stage::General;
+    let constant = |cache: &mut Cache, photo: &Arc<Metadata>| {
+        cache
+            .prepared(photo, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
+                Ok(blue(stage))
+            })
+            .unwrap()
+    };
+    for photo in &photos {
+        merrill_tone(&mut cache, photo, &mode(), Default::default(), false).unwrap();
+        constant(&mut cache, photo);
+    }
+    // Renders that stop before the response leave every response older than
+    // every constant. The first photograph is used last.
+    for photo in photos.iter().rev() {
+        constant(&mut cache, photo);
+    }
+    let extra = metadata();
+    constant(&mut cache, &extra);
+    assert_eq!(cache.prepared.len(), 2 * (PREPARED_SOURCES - 1) + 1);
+    assert!(
+        !cache
+            .prepared
+            .iter()
+            .any(|entry| same_metadata(&entry.metadata, photos.last().unwrap())),
+        "the least recently used photograph leaves whole"
+    );
+    for photo in &photos[..PREPARED_SOURCES - 1] {
+        assert_eq!(
+            cache
+                .prepared
+                .iter()
+                .filter(|entry| same_metadata(&entry.metadata, photo))
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
 fn alternating_photos_reuse_both_curves_with_bounded_weak_ownership() {
     let photos: Vec<_> = (0..8).map(|_| metadata()).collect();
     let mut cache = Cache::default();
@@ -344,31 +450,30 @@ fn alternating_photos_reuse_both_curves_with_bounded_weak_ownership() {
     let mut curves = Vec::new();
     for photo in &photos {
         curves.push([
-            cache
-                .tone(photo, &mode(), Default::default(), false)
-                .unwrap(),
-            cache.tone(photo, &mode(), adjusted, false).unwrap(),
+            merrill_tone(&mut cache, photo, &mode(), Default::default(), false).unwrap(),
+            merrill_tone(&mut cache, photo, &mode(), adjusted, false).unwrap(),
         ]);
     }
-    assert_eq!(cache.tones.len(), TONE_CAPACITY);
+    assert_eq!(cache.prepared.len(), PREPARED_SOURCES * RECENT_PER_PHOTO);
     for (photo, previous) in photos.iter().zip(curves) {
         assert!(previous[0].shares_storage(
-            &cache
-                .tone(photo, &mode(), Default::default(), false)
-                .unwrap()
+            &merrill_tone(&mut cache, photo, &mode(), Default::default(), false).unwrap()
         ));
-        assert!(previous[1].shares_storage(&cache.tone(photo, &mode(), adjusted, false).unwrap()));
+        assert!(previous[1]
+            .shares_storage(&merrill_tone(&mut cache, photo, &mode(), adjusted, false).unwrap()));
         assert_eq!(Arc::strong_count(photo), 1);
     }
     let extra = metadata();
-    cache
-        .tone(&extra, &mode(), Default::default(), false)
-        .unwrap();
-    assert_eq!(cache.tones.len(), TONE_CAPACITY);
-    assert!(cache.bytes() <= TONE_CAPACITY * (65536 * 4 + 1024));
+    merrill_tone(&mut cache, &extra, &mode(), Default::default(), false).unwrap();
+    // A ninth photograph displaces everything the least recent one held.
+    assert_eq!(
+        cache.prepared.len(),
+        (PREPARED_SOURCES - 1) * RECENT_PER_PHOTO + 1
+    );
+    assert!(cache.bytes() <= PREPARED_SOURCES * RECENT_PER_PHOTO * (65536 * 4 + 1024));
     drop(photos);
-    cache.tone(&extra, &mode(), adjusted, false).unwrap();
-    assert_eq!(cache.tones.len(), TONES_PER_SOURCE);
+    merrill_tone(&mut cache, &extra, &mode(), adjusted, false).unwrap();
+    assert_eq!(cache.prepared.len(), RECENT_PER_PHOTO);
 }
 
 #[test]
@@ -486,7 +591,12 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     );
     let selected = color_mode::prepare(&first.metadata, &settings.color_mode).unwrap();
     let previous_curve = engine
-        .prepare_tone(&first.metadata, &selected, settings.tone, false)
+        .prepared::<Shared<f32>>(
+            &first.metadata,
+            tone::key(&selected, settings.tone, false),
+            Keep::Recent,
+            || panic!("the render already prepared this curve"),
+        )
         .unwrap();
     let mut other = NativePhoto::new(second);
     compare(
@@ -505,7 +615,12 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     assert!(
         previous_curve.shares_storage(
             &engine
-                .prepare_tone(&first.metadata, &selected, settings.tone, false)
+                .prepared::<Shared<f32>>(
+                    &first.metadata,
+                    tone::key(&selected, settings.tone, false),
+                    Keep::Recent,
+                    || panic!("the render already prepared this curve"),
+                )
                 .unwrap()
         ),
         "alternating Engine reuses first photo's curve"
