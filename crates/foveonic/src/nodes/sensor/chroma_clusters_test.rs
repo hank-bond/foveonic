@@ -24,7 +24,7 @@ fn independent_and_overlapping_regions() -> Prepared {
 #[test]
 fn overlapping_search_regions_retain_catalogue_order() {
     let prepared = independent_and_overlapping_regions();
-    assert_eq!(prepared.batches, vec![[0, 2], [2, 2]]);
+    assert_eq!(*prepared.batches, [[0, 2], [2, 2]]);
     assert_eq!(
         prepared
             .regions
@@ -40,8 +40,13 @@ fn overlapping_search_regions_retain_catalogue_order() {
 fn parallel_cluster_regions_match_serial_order_exactly() {
     let parallel = independent_and_overlapping_regions();
     let mut serial = parallel.clone();
-    serial.regions.sort_by_key(|r| (r.rect[1], r.rect[0]));
-    serial.batches = (0..serial.regions.len() as u32).map(|i| [i, 1]).collect();
+    let mut regions = serial.regions.to_vec();
+    regions.sort_by_key(|r| (r.rect[1], r.rect[0]));
+    serial.regions = regions.into();
+    serial.batches = (0..serial.regions.len() as u32)
+        .map(|i| [i, 1])
+        .collect::<Vec<_>>()
+        .into();
     let values: Vec<f32> = (0..64 * 64 * 3)
         .map(|i| ((i * 73 + i * i * 7) % 4093) as f32 * 0.125)
         .collect();

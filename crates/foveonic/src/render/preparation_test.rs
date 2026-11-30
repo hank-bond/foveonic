@@ -97,7 +97,7 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
 #[test]
 fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
     let mut cache = Cache::default();
-    let sources: Vec<_> = (0..=REPAIR_SOURCES).map(|_| metadata()).collect();
+    let sources: Vec<_> = (0..=PREPARED_SOURCES).map(|_| metadata()).collect();
     let stage = ordered_blue_repair::Stage::Directional;
     let mut oldest = None;
     for source in &sources {
@@ -110,10 +110,10 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
             .unwrap();
         oldest.get_or_insert_with(|| Arc::downgrade(&prepared));
     }
-    assert_eq!(cache.repairs.len(), REPAIR_SOURCES);
+    assert_eq!(cache.prepared.len(), PREPARED_SOURCES);
     assert!(oldest.unwrap().upgrade().is_none());
     let current = sources.last().unwrap();
-    cache.repairs.last_mut().unwrap().bytes = REPAIR_BYTES + 1;
+    cache.prepared.last_mut().unwrap().bytes = PREPARED_BYTES + 1;
     let second = cache
         .prepared(
             current,
@@ -124,7 +124,7 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
         )
         .unwrap();
     assert_eq!(
-        cache.repairs.len(),
+        cache.prepared.len(),
         2,
         "large current stages must not evict one another"
     );
@@ -147,7 +147,7 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
         )
         .unwrap();
     assert_eq!(
-        cache.repairs.len(),
+        cache.prepared.len(),
         1,
         "expired metadata preparations must release their payloads"
     );

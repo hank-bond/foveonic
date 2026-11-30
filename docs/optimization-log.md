@@ -115,7 +115,9 @@ Look for a host loop that converts samples to a wider type before upload. Upload
 
 ### Write uploads into the buffer the GPU reads
 
-wgpu serves `mapped_at_creation` on an unmappable buffer through a staging buffer: it zeroes the staging buffer, the host copies into it, and the GPU copies it again. With `MAPPABLE_PRIMARY_BUFFERS` the host writes into the final buffer. This suits unified memory, where the GPU reads the same pages. A discrete GPU would read such a buffer from host memory, so it keeps the staging copy. Uploading an 88 MB Merrill sensor this way made quarter renders about 8% faster on an M1 Pro. Only Metal has been measured.
+wgpu serves `mapped_at_creation` on an unmappable buffer through a staging buffer: it zeroes the staging buffer, the host copies into it, and the GPU copies it again. With `MAPPABLE_PRIMARY_BUFFERS` the host writes into the final buffer. This suits unified memory, where the GPU reads the same pages. A discrete GPU would read such a buffer from host memory, so it keeps the staging copy. Uploading an 88 MB Merrill sensor this way made quarter renders about 8% faster on an M1 Pro. Radeon and Intel integrated GPUs on DX12 gained 1–7% in a trial that is not yet adopted.
+
+wgpu zeroes a buffer it maps at creation, and that zero-fill is the remaining 5–9 ms of a sensor upload on an M1 Pro. It is not avoidable waste: it is where the fresh pages get mapped. `write_buffer_with` hands out unzeroed staging memory, and using it for the sensor was 8–13 ms slower on the M1 Pro and no faster on an RTX 3090. Copying the planes on the decoding pool saved about 2 ms on the M1 Pro and nothing on the 3090, and a foreground render would then wait for pool workers busy with background decoding, so the copy stays on the render thread.
 
 ### Sample a smooth curve and interpolate
 
@@ -124,6 +126,18 @@ An exact evaluation at every table entry can be the main cost of preparing a smo
 ### Build input-free tables once
 
 Look for table builders that take no arguments, or only a few fixed ones, called while preparing every edit. Build them once in a static. Quattro's noise preparation ran about 30,000 `powf` calls per edit for tables that never change.
+
+### Build what depends only on the photo once per photo
+
+Sample the host during repeated edits and look for preparation whose inputs are only the photo's metadata. Keep it in the engine's preparation cache, which holds any prepared type by metadata identity. Hold its tables as shared tables, so they are fingerprinted once and a node key clones a pointer. Quattro rebuilt highlight calibration and both cluster lists on every edit and fingerprinted the cluster tables each time a key was asked for. Building them once took a Quattro Exposure edit from 14.9 to 8.5 ms on an M1 Pro and from 16.8 to 10.3 ms on an RTX 3090. [Host preparation measurements](../plans/width-and-host-performance.md#host-work-before-the-first-gpu-call-2026-11-30)
+
+### Give integer keys a cheap hash
+
+The default hasher resists crafted keys, which pixel indexes from a camera's own tables do not need. Merrill repair ordering looks up nine neighbors for every repair record. One multiplication as the hash, with the map sized up front, made fresh quarter renders 3–8 ms faster on an M1 Pro and 3 ms faster on an RTX 3090. A table over every pixel was as fast on macOS but 3 ms slower on Windows, which pays to zero 59 MB for each render.
+
+### Mark a grid once before testing every position against a list
+
+A loop that tests each position against every member of a list costs positions times members. Mark what the members exclude in a grid, then read the grid. Luma cluster preparation tested up to 255 bad points at each of up to 10,000 candidate centers per cluster. The candidates and their order are unchanged.
 
 ### Run independent positions in vector lanes
 

@@ -5,7 +5,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::{Key, RetainedBytes},
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 // Bounds and minimum search margin used by the reference template matcher.
@@ -32,13 +32,12 @@ struct Region {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     extent: [u32; 2],
-    regions: Vec<Region>,
-    batches: Vec<[u32; 2]>,
-    points: Vec<[u32; 2]>,
-    candidates: Vec<[u32; 2]>,
-    weights: Vec<u32>,
-    /// Fingerprints every table once. Each edit asks for the key again.
-    key: Key,
+    // Shared tables are fingerprinted once. Each edit asks for the key again.
+    regions: Shared<Region>,
+    batches: Shared<[u32; 2]>,
+    points: Shared<[u32; 2]>,
+    candidates: Shared<[u32; 2]>,
+    weights: Shared<u32>,
 }
 impl Prepared {
     pub(crate) fn new(
@@ -52,15 +51,11 @@ impl Prepared {
         {
             return Err("invalid chroma cluster geometry".into());
         }
-        let mut result = Self {
-            extent,
-            regions: vec![],
-            batches: vec![],
-            points: vec![],
-            candidates: vec![],
-            weights: vec![],
-            key: Key::default(),
-        };
+        let mut regions = Vec::<Region>::new();
+        let mut batches = vec![];
+        let mut points = vec![];
+        let mut candidates = vec![];
+        let mut weight_table = vec![];
         for c in clusters.into_iter().filter(|c| c.severity == severity) {
             let [cw, ch] = c.extent;
             let [x, y] = c.origin;
@@ -123,9 +118,9 @@ impl Prepared {
                 return Err("chroma cluster point-count mismatch".into());
             }
             targets.sort_by_key(|(support, _)| std::cmp::Reverse(*support));
-            let point_start = result.points.len() as u32;
-            result.points.extend(targets.into_iter().map(|(_, p)| p));
-            let candidate_start = result.candidates.len() as u32;
+            let point_start = points.len() as u32;
+            points.extend(targets.into_iter().map(|(_, p)| p));
+            let candidate_start = candidates.len() as u32;
             for py in 1..h - 2 {
                 for px in 1..w - 2 {
                     let mut good = true;
@@ -135,27 +130,27 @@ impl Prepared {
                         }
                     }
                     if good {
-                        result.candidates.push([px, py]);
+                        candidates.push([px, py]);
                     }
                 }
             }
-            result.regions.push(Region {
+            regions.push(Region {
                 rect: [left, top, w, h],
                 ranges: [
                     point_start,
-                    result.points.len() as u32 - point_start,
+                    points.len() as u32 - point_start,
                     candidate_start,
-                    result.candidates.len() as u32 - candidate_start,
+                    candidates.len() as u32 - candidate_start,
                 ],
-                weights: [result.weights.len() as u32, 0, 0, 0],
+                weights: [weight_table.len() as u32, 0, 0, 0],
             });
-            result.weights.extend(weights);
+            weight_table.extend(weights);
         }
         // Search regions read only their own rectangles. Disjoint rectangles
         // can run together, while intersections retain catalogue order.
         let mut levels: Vec<Vec<Region>> = Vec::new();
         let mut prior = Vec::new();
-        for region in result.regions.drain(..) {
+        for region in regions.drain(..) {
             let mut level = 0;
             for &(rect, previous_level) in &prior {
                 if intersects(region.rect, rect) {
@@ -169,35 +164,35 @@ impl Prepared {
             levels[level].push(region);
         }
         for level in levels {
-            result.batches.push([
-                u32::try_from(result.regions.len())?,
-                u32::try_from(level.len())?,
-            ]);
-            result.regions.extend(level);
+            batches.push([u32::try_from(regions.len())?, u32::try_from(level.len())?]);
+            regions.extend(level);
         }
-        result.key = Key::pod(&result.extent)
-            .slice(&result.regions)
-            .slice(&result.batches)
-            .slice(&result.points)
-            .slice(&result.candidates)
-            .slice(&result.weights);
-        Ok(result)
+        Ok(Self {
+            extent,
+            regions: regions.into(),
+            batches: batches.into(),
+            points: points.into(),
+            candidates: candidates.into(),
+            weights: weight_table.into(),
+        })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.extent
     }
     pub(crate) fn key(&self) -> Key {
-        self.key.clone()
+        Key::pod(&self.extent)
+            .join(self.regions.key())
+            .join(self.batches.key())
+            .join(self.points.key())
+            .join(self.candidates.key())
+            .join(self.weights.key())
     }
     pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        retained.add_bytes(
-            std::mem::size_of_val(self.regions.as_slice())
-                + std::mem::size_of_val(self.batches.as_slice())
-                + std::mem::size_of_val(self.points.as_slice())
-                + std::mem::size_of_val(self.candidates.as_slice())
-                + std::mem::size_of_val(self.weights.as_slice()),
-        );
-        self.key.account(retained);
+        self.regions.account(retained);
+        self.batches.account(retained);
+        self.points.account(retained);
+        self.candidates.account(retained);
+        self.weights.account(retained);
     }
 }
 fn intersects(a: [u32; 4], b: [u32; 4]) -> bool {
@@ -233,7 +228,7 @@ pub(crate) fn apply(
         .map(|b| b[1].div_ceil(maximum_groups))
         .sum();
     let mut trace = gpu.trace(profile.mode.gpu(), dispatch_count);
-    for &[start, count] in &prepared.batches {
+    for &[start, count] in prepared.batches.iter() {
         for offset in (0..count).step_by(maximum_groups as usize) {
             let count = (count - offset).min(maximum_groups);
             let p = gpu.uniform(&[w, h, count, start + offset]);

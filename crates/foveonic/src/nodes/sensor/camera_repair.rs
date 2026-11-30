@@ -202,17 +202,35 @@ fn prepare_cluster_batches(p: &mut Prepared) {
     p.clusters = clusters;
 }
 
+/// Spreads pixel indexes with one multiplication. Nine lookups per record
+/// through the default hasher took most of a fresh render's preparation. A
+/// table over every pixel was faster on macOS and slower on Windows.
+#[derive(Default)]
+struct PixelHasher(u64);
+impl std::hash::Hasher for PixelHasher {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("pixel indexes hash as u32")
+    }
+    fn write_u32(&mut self, pixel: u32) {
+        self.0 = u64::from(pixel).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 // Nearby pixel repairs can read each other's writes, including repeated centers.
 // Distant centers can run together when their radius-one neighborhoods are disjoint.
 fn prepare_phases(p: &mut Prepared) {
     let w = p.params.source[0];
     let h = p.params.source[1];
-    let mut levels = std::collections::HashMap::<u32, usize>::new();
+    let count = p.params.selection[2] as usize;
+    let mut levels = std::collections::HashMap::<u32, usize, _>::with_capacity_and_hasher(
+        count,
+        std::hash::BuildHasherDefault::<PixelHasher>::default(),
+    );
     let mut phases = Vec::<Vec<u32>>::new();
-    for (index, r) in p.records[..p.params.selection[2] as usize]
-        .iter()
-        .enumerate()
-    {
+    for (index, r) in p.records[..count].iter().enumerate() {
         let x = r[0] % w;
         let y = r[0] / w;
         if ((r[1] >> 8) & 15) < p.params.selection[0]

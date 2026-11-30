@@ -18,8 +18,8 @@ use std::sync::{Arc, Weak};
 const TONES_PER_SOURCE: usize = 2;
 // Eight photos can each retain their Adaptive basis and adjusted response.
 const TONE_CAPACITY: usize = 16;
-const REPAIR_SOURCES: usize = 8;
-pub(super) const REPAIR_BYTES: usize = 64 * 1024 * 1024;
+const PREPARED_SOURCES: usize = 8;
+pub(super) const PREPARED_BYTES: usize = 64 * 1024 * 1024;
 
 struct Tone {
     metadata: Weak<Metadata>,
@@ -63,11 +63,11 @@ impl Preparation for hlp_calibration::Prepared {
 }
 
 /// A cached preparation of any type, with the accounting for that type.
-struct Repair {
+struct Stored {
     prepared: Arc<dyn std::any::Any + Send + Sync>,
     account: fn(&Arc<dyn std::any::Any + Send + Sync>, &mut RetainedBytes),
 }
-impl Repair {
+impl Stored {
     fn new<T: Preparation>(prepared: Arc<T>) -> Self {
         Self {
             prepared,
@@ -86,9 +86,9 @@ impl Repair {
         (self.account)(&self.prepared, retained);
     }
 }
-struct RepairEntry {
+struct Entry {
     metadata: Weak<Metadata>,
-    prepared: Repair,
+    prepared: Stored,
     bytes: usize,
 }
 
@@ -102,7 +102,7 @@ fn same_metadata(previous: &Weak<Metadata>, metadata: &Arc<Metadata>) -> bool {
 pub(super) struct Cache {
     tones: Vec<Tone>,
     clipping: Option<Clipping>,
-    repairs: Vec<RepairEntry>,
+    prepared: Vec<Entry>,
 }
 impl Cache {
     fn trim_cold(&mut self, retained: &[&Arc<Metadata>]) -> bool {
@@ -126,10 +126,10 @@ impl Cache {
             self.clipping = None;
             return true;
         }
-        if let Some(index) = self.repairs.iter().position(|entry| cold(&entry.metadata)) {
-            self.repairs.remove(index);
-            if self.repairs.is_empty() {
-                self.repairs.shrink_to_fit();
+        if let Some(index) = self.prepared.iter().position(|entry| cold(&entry.metadata)) {
+            self.prepared.remove(index);
+            if self.prepared.is_empty() {
+                self.prepared.shrink_to_fit();
             }
             return true;
         }
@@ -144,21 +144,21 @@ impl Cache {
         same: impl Fn(&T) -> bool,
         build: impl FnOnce() -> Result<T>,
     ) -> Result<Arc<T>> {
-        self.repairs
+        self.prepared
             .retain(|entry| entry.metadata.strong_count() > 0);
-        let found = self.repairs.iter().enumerate().find_map(|(index, entry)| {
+        let found = self.prepared.iter().enumerate().find_map(|(index, entry)| {
             let prepared = entry.prepared.get::<T>()?;
             (same_metadata(&entry.metadata, metadata) && same(&prepared))
                 .then_some((index, prepared))
         });
         if let Some((index, prepared)) = found {
             // The most recently used preparation is the last to be trimmed.
-            let entry = self.repairs.remove(index);
-            self.repairs.push(entry);
+            let entry = self.prepared.remove(index);
+            self.prepared.push(entry);
             return Ok(prepared);
         }
         let prepared = Arc::new(build()?);
-        self.insert_repair(metadata, Repair::new(prepared.clone()));
+        self.insert(metadata, Stored::new(prepared.clone()));
         Ok(prepared)
     }
     fn account(&self, retained: &mut RetainedBytes) {
@@ -170,41 +170,41 @@ impl Cache {
         if let Some(entry) = &self.clipping {
             entry.flags.account(retained);
         }
-        retained.add_bytes(self.repairs.capacity() * std::mem::size_of::<RepairEntry>());
-        for entry in &self.repairs {
+        retained.add_bytes(self.prepared.capacity() * std::mem::size_of::<Entry>());
+        for entry in &self.prepared {
             entry.prepared.account(retained);
         }
     }
-    fn insert_repair(&mut self, metadata: &Arc<Metadata>, prepared: Repair) {
+    fn insert(&mut self, metadata: &Arc<Metadata>, prepared: Stored) {
         let mut retained = RetainedBytes::default();
         prepared.account(&mut retained);
-        self.repairs.push(RepairEntry {
+        self.prepared.push(Entry {
             metadata: Arc::downgrade(metadata),
             prepared,
             bytes: retained.bytes(),
         });
-        // Keep every lazily consumed stage of the current photo together. An
-        // unusually large catalogue can exceed the target alone; retaining that
-        // explicitly accounted bundle avoids rebuilding it on every edit.
+        // Keep every preparation of the current photo together. An unusually
+        // large catalogue can exceed the target alone. Retaining that explicitly
+        // accounted bundle avoids rebuilding it on every edit.
         loop {
-            let bytes: usize = self.repairs.iter().map(|entry| entry.bytes).sum();
+            let bytes: usize = self.prepared.iter().map(|entry| entry.bytes).sum();
             let mut sources = Vec::new();
-            for entry in &self.repairs {
+            for entry in &self.prepared {
                 if !sources.contains(&entry.metadata.as_ptr()) {
                     sources.push(entry.metadata.as_ptr());
                 }
             }
-            if bytes <= REPAIR_BYTES && sources.len() <= REPAIR_SOURCES {
+            if bytes <= PREPARED_BYTES && sources.len() <= PREPARED_SOURCES {
                 break;
             }
             let Some(index) = self
-                .repairs
+                .prepared
                 .iter()
                 .position(|entry| !same_metadata(&entry.metadata, metadata))
             else {
                 break;
             };
-            self.repairs.remove(index);
+            self.prepared.remove(index);
         }
     }
     #[cfg(test)]

@@ -222,7 +222,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
             // target under its separately accounted current-bundle policy.
             assert!(
                 engine.cached_preparation_bytes()
-                    < 8 * 1024 * 1024 + super::super::preparation::REPAIR_BYTES
+                    < 8 * 1024 * 1024 + super::super::preparation::PREPARED_BYTES
             );
             for edit in 0..5 {
                 if edit == 1 {

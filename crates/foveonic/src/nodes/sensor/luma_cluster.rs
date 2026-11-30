@@ -6,7 +6,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::{Key, RetainedBytes},
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 use std::collections::BTreeSet;
@@ -47,12 +47,11 @@ fn overlaps(a: [u32; 4], b: [u32; 4]) -> bool {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     extent: [u32; 2],
-    jobs: Vec<Job>,
-    batches: Vec<[u32; 2]>,
-    points: Vec<[u32; 4]>,
-    candidates: Vec<u32>,
-    /// Fingerprints every table once. Each edit asks for the key again.
-    key: Key,
+    // Shared tables are fingerprinted once. Each edit asks for the key again.
+    jobs: Shared<Job>,
+    batches: Shared<[u32; 2]>,
+    points: Shared<[u32; 4]>,
+    candidates: Shared<u32>,
 }
 impl Prepared {
     pub(crate) fn new(extent: [u32; 2], clusters: Vec<Cluster>, margin: u32) -> Result<Self> {
@@ -138,12 +137,20 @@ impl Prepared {
                 bad.remove(&(y, x));
             }
             let candidate_start = u32::try_from(candidates.len())?;
+            // A patch centered within one pixel of a bad point cannot donate.
+            // Marking those centers once replaced a test of every bad point
+            // at every center.
+            let mut blocked = vec![false; (rw * rh) as usize];
+            for &(by, bx) in &initial {
+                for y in by - 1..=by + 1 {
+                    for x in bx - 1..=bx + 1 {
+                        blocked[(y * rw + x) as usize] = true;
+                    }
+                }
+            }
             for y in 1..rh - 2 {
                 for x in 1..rw - 2 {
-                    if initial
-                        .iter()
-                        .all(|&(by, bx)| by.abs_diff(y) > 1 || bx.abs_diff(x) > 1)
-                    {
+                    if !blocked[(y * rw + x) as usize] {
                         candidates.push((top + y) * width + left + x);
                     }
                 }
@@ -179,35 +186,29 @@ impl Prepared {
             batches.push([u32::try_from(jobs.len())?, u32::try_from(level.len())?]);
             jobs.extend(level);
         }
-        let key = Key::default()
-            .slice(&extent)
-            .slice(&jobs)
-            .slice(&batches)
-            .slice(&points)
-            .slice(&candidates);
         Ok(Self {
             extent,
-            jobs,
-            batches,
-            points,
-            candidates,
-            key,
+            jobs: jobs.into(),
+            batches: batches.into(),
+            points: points.into(),
+            candidates: candidates.into(),
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.extent
     }
     pub(crate) fn key(&self) -> Key {
-        self.key.clone()
+        Key::pod(&self.extent)
+            .join(self.jobs.key())
+            .join(self.batches.key())
+            .join(self.points.key())
+            .join(self.candidates.key())
     }
     pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        retained.add_bytes(
-            std::mem::size_of_val(self.jobs.as_slice())
-                + std::mem::size_of_val(self.batches.as_slice())
-                + std::mem::size_of_val(self.points.as_slice())
-                + std::mem::size_of_val(self.candidates.as_slice()),
-        );
-        self.key.account(retained);
+        self.jobs.account(retained);
+        self.batches.account(retained);
+        self.points.account(retained);
+        self.candidates.account(retained);
     }
 }
 pub(crate) fn apply(
@@ -234,7 +235,7 @@ pub(crate) fn apply(
         .map(|b| b[1].div_ceil(maximum_groups))
         .sum();
     let mut trace = gpu.trace(profile.mode.gpu(), dispatch_count);
-    for &[start, count] in &prepared.batches {
+    for &[start, count] in prepared.batches.iter() {
         for offset in (0..count).step_by(maximum_groups as usize) {
             let uniform = gpu.uniform(&Batch {
                 width,
