@@ -149,6 +149,8 @@ Checks: the full required test plan passed on the M1 Pro and on the RTX 3090 und
 
 The app scenarios on the final code (M1 Pro, three rounds, `main` → branch): opening one Merrill photograph 453 → 364 ms, eight Merrill 2319 → 1710 ms, eight mixed cameras 3313 → 2064 ms, an 8-photo warm edit 103 → 74 ms (mixed 121 → 88 ms), an 8-photo slider drag 233 → 173 ms and a native zoom 1284 → 1140 ms. Idle footprint stayed level (one photo 1271 → 1282 MiB, eight mixed 2778 → 2818 MiB, eight Merrill 2295 → 2401 MiB, within the spread of earlier runs).
 
+The native acceptance inventory on the M1 Pro passed 46 of 47 jobs on the final code, including the cache-pressure scenarios and all 1,440 slider cases. The Tiger smoke job could not run because that machine has no Tiger original. The decoded cache folder was empty after the run, which confirms the harness cleanup.
+
 ### Coverage audit of the caches
 
 Two read-only audits listed the intended cache rules, the tests that exercise each and the gaps. They led to one fix and these tests:
