@@ -199,6 +199,8 @@ fn reference(
 #[test]
 fn multiscale_shader_validates_without_a_device() {
     let module = wgpu::naga::front::wgsl::parse_str(concat!(
+        include_str!("../boundary.wgsl"),
+        "\n",
         include_str!("calibration_common.wgsl"),
         "\n",
         include_str!("multiscale.wgsl")

@@ -54,6 +54,7 @@ fn analyze(@builtin(global_invocation_id) id:vec3<u32>){
     let v=transform(load_rgb(i)/CODE_WHITE,p.to_srgb);
     store_guide(i,vec4(linear_srgb_to_oklab(v),dot(v,SRGB_LUMA)));
 }
+const BOUNDARY: u32 = BOUNDARY_CLAMP;
 @compute @workgroup_size(8,8)
 fn regional_filter(@builtin(global_invocation_id) id:vec3<u32>){
     if any(id.xy>=p.geometry.xy){
@@ -72,8 +73,8 @@ fn regional_filter(@builtin(global_invocation_id) id:vec3<u32>){
         else{
             q.y+=k;
         }
-        q=clamp(q,vec2(0),vec2<i32>(p.geometry.xy)-1);
-        let n=u32(q.y)*p.geometry.x+u32(q.x);
+        let read=boundary(q,p.geometry.xy,BOUNDARY);
+        let n=read.y*p.geometry.x+read.x;
         let difference=(load_guide(n).x-center.x)/max(abs(center.x)*LIGHTNESS_RANGE_FRACTION,MIN_LIGHTNESS_RANGE);
         let distance=f32(k)/max(f32(radius)*SPATIAL_SIGMA_FRACTION,1.);
         let weight=exp(-0.5*(difference*difference+distance*distance));

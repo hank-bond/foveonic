@@ -49,8 +49,9 @@ fn reduce_guide(@builtin(global_invocation_id) id: vec3<u32>) {
     // Coarse cells only prepare their independent coefficient signal.
     if guide.sampling.z == u32(guide.smoothing.w) { output_mask[i] = ev; }
 }
+const BOUNDARY: u32 = BOUNDARY_CLAMP;
 fn at(point: vec2<i32>) -> vec4<f32> {
-    let p = vec2<u32>(clamp(point, vec2<i32>(0), vec2<i32>(guide.sampling.xy) - 1));
+    let p = boundary(point, guide.sampling.xy, BOUNDARY);
     return moments[p.y * guide.sampling.x + p.x];
 }
 @compute @workgroup_size(8, 8)

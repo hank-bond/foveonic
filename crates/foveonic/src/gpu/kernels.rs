@@ -886,19 +886,24 @@ fn kernel_sources() -> Vec<KernelSource> {
         include_str!("../nodes/finish/photographic/common.wgsl"),
         include_str!("../nodes/finish/photographic/tone.wgsl")
     );
+    let boundary = include_str!("../nodes/boundary.wgsl");
     let photographic_sharpen = format!(
-        "{}\n{}",
+        "{boundary}\n{}\n{}",
         include_str!("../nodes/finish/photographic/common.wgsl"),
         include_str!("../nodes/finish/photographic/sharpen.wgsl")
     );
     let photographic_local_contrast = format!(
-        "{}\n{}",
+        "{boundary}\n{}\n{}",
         include_str!("../nodes/finish/photographic/common.wgsl"),
         include_str!("../nodes/finish/photographic/local_contrast.wgsl")
     );
+    let resize = format!(
+        "{boundary}\n{}",
+        include_str!("../nodes/finish/resize.wgsl")
+    );
     let oklab = include_str!("../nodes/finish/oklab.wgsl");
     let shadow_neutralize = format!(
-        "{oklab}\n{}",
+        "{boundary}\n{oklab}\n{}",
         include_str!("../nodes/finish/shadow_neutralize.wgsl")
     );
     let saturation_guard = include_str!("../nodes/finish/saturation_guard.wgsl");
@@ -913,7 +918,7 @@ fn kernel_sources() -> Vec<KernelSource> {
     let color_selection = include_str!("../nodes/finish/color_editor_selection.wgsl");
     let saturation = include_str!("../nodes/finish/perceptual_saturation.wgsl");
     let color_editor = format!(
-        "{color_selection}\n{}\n{saturation}\n{}\n{}",
+        "{boundary}\n{color_selection}\n{}\n{saturation}\n{}\n{}",
         include_str!("../nodes/finish/perceptual_color.wgsl"),
         include_str!("../nodes/finish/color_editor.wgsl"),
         include_str!("../nodes/finish/color_editor_response.wgsl")
@@ -935,7 +940,7 @@ fn kernel_sources() -> Vec<KernelSource> {
     );
     let brightness_guide = include_str!("../nodes/finish/brightness_guide.wgsl");
     let tonal = format!(
-        "{brightness_guide}\n{}\n{}",
+        "{boundary}\n{brightness_guide}\n{}\n{}",
         include_str!("../nodes/finish/hdr_response.wgsl"),
         include_str!("../nodes/finish/tone_equalizer.wgsl")
     );
@@ -1071,6 +1076,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             concat!(
+                include_str!("../nodes/boundary.wgsl"),
+                "\n",
                 include_str!("../nodes/sensor/calibration_common.wgsl"),
                 "\n",
                 include_str!("../nodes/sensor/multiscale.wgsl")
@@ -1079,6 +1086,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             concat!(
+                include_str!("../nodes/boundary.wgsl"),
+                "\n",
                 include_str!("../nodes/sensor/calibration_common.wgsl"),
                 "\n",
                 include_str!("../nodes/sensor/multiscale.wgsl")
@@ -1087,6 +1096,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             concat!(
+                include_str!("../nodes/boundary.wgsl"),
+                "\n",
                 include_str!("../nodes/sensor/calibration_common.wgsl"),
                 "\n",
                 include_str!("../nodes/sensor/multiscale.wgsl")
@@ -1095,6 +1106,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             concat!(
+                include_str!("../nodes/boundary.wgsl"),
+                "\n",
                 include_str!("../nodes/sensor/calibration_common.wgsl"),
                 "\n",
                 include_str!("../nodes/sensor/multiscale.wgsl")
@@ -1103,6 +1116,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             concat!(
+                include_str!("../nodes/boundary.wgsl"),
+                "\n",
                 include_str!("../nodes/sensor/calibration_common.wgsl"),
                 "\n",
                 include_str!("../nodes/sensor/multiscale.wgsl")
@@ -1111,6 +1126,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             concat!(
+                include_str!("../nodes/boundary.wgsl"),
+                "\n",
                 include_str!("../nodes/sensor/calibration_common.wgsl"),
                 "\n",
                 include_str!("../nodes/sensor/multiscale.wgsl")
@@ -1119,6 +1136,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             concat!(
+                include_str!("../nodes/boundary.wgsl"),
+                "\n",
                 include_str!("../nodes/sensor/calibration_common.wgsl"),
                 "\n",
                 include_str!("../nodes/sensor/multiscale.wgsl")
@@ -1127,6 +1146,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             concat!(
+                include_str!("../nodes/boundary.wgsl"),
+                "\n",
                 include_str!("../nodes/sensor/calibration_common.wgsl"),
                 "\n",
                 include_str!("../nodes/sensor/multiscale.wgsl")
@@ -1135,6 +1156,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (
             concat!(
+                include_str!("../nodes/boundary.wgsl"),
+                "\n",
                 include_str!("../nodes/sensor/calibration_common.wgsl"),
                 "\n",
                 include_str!("../nodes/sensor/multiscale.wgsl")
@@ -1569,7 +1592,7 @@ fn kernel_sources() -> Vec<KernelSource> {
         (mono, "signal"),
         (mono, "expand"),
         (sharpen, "monochrome"),
-        (include_str!("../nodes/finish/resize.wgsl"), "main"),
+        (resize.as_str(), "main"),
         (
             include_str!("../nodes/sensor/fixed_point_correction.wgsl"),
             "scale",

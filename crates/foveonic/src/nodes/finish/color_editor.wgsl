@@ -38,6 +38,7 @@ fn adjustment_at(in_aux: bool, i: u32) -> vec4<f32> {
 fn log_brightness(guide: vec3<f32>) -> f32 {
     return log2(max(dot(guide,p.luma.xyz),p.values.x*SIGNAL_FLOOR));
 }
+const BOUNDARY: u32 = BOUNDARY_CLAMP;
 // Edge-aware smoothing along one axis, weighted by distance and brightness difference.
 fn smoothed(in_aux: bool, id: vec2<u32>, axis: u32) -> vec4<f32> {
     let center=adjustment_at(in_aux,id.y*p.shape.x+id.x).w;
@@ -46,8 +47,8 @@ fn smoothed(in_aux: bool, id: vec2<u32>, axis: u32) -> vec4<f32> {
     for(var k=-radius;k<=radius;k++) {
         var q=vec2<i32>(id);
         if axis==0u { q.x+=k; } else { q.y+=k; }
-        q=clamp(q,vec2(0),vec2<i32>(p.shape.xy)-1);
-        let value=adjustment_at(in_aux,u32(q.y)*p.shape.x+u32(q.x));
+        let read=boundary(q,p.shape.xy,BOUNDARY);
+        let value=adjustment_at(in_aux,read.y*p.shape.x+read.x);
         let difference=(value.w-center)/RANGE_SIGMA_STOPS;
         let distance=f32(k)/max(f32(radius)*SPATIAL_SIGMA_FRACTION,1.);
         let weight=exp(-0.5*(distance*distance+difference*difference));

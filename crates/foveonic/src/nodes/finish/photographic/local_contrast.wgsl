@@ -1,5 +1,10 @@
 // Six-scale log-brightness local contrast, independent of reconstruction.
 // Each pixel carries its current base and accumulated exposure correction.
+const BOUNDARY: u32 = BOUNDARY_CLAMP;
+fn index(point: vec2<i32>) -> u32 {
+    let q = boundary(point, p.shape.xy, BOUNDARY);
+    return q.y * p.shape.x + q.x;
+}
 @group(0) @binding(7) var<storage, read_write> state: array<vec2<f32>>;
 @group(0) @binding(8) var<storage, read_write> horizontal: array<f32>;
 const LOCAL_BAND_LIMIT_EV: f32 = 0.5;
