@@ -157,12 +157,15 @@ pub(super) fn start(
                                 && state.generation == generation
                                 && state.settings == settings
                         };
+                        // Read before the call: `current` takes this lock as well.
+                        let keep_original = control.lock().unwrap().keeps_original(&path);
                         let selection = super::selection::prepare(
                             &root,
                             &path,
                             &identity,
                             &source.metadata,
                             &original,
+                            keep_original,
                             &settings,
                             &nearby,
                             &current,
@@ -476,8 +479,17 @@ fn prefetch(
         return Ok(());
     }
     let identity = Identity::read(path)?;
-    let rejected = control.lock().unwrap().rejected.contains(&identity);
-    if !rejected && complete_identity(root, &identity, settings) {
+    let (rejected, keep_original) = {
+        let state = control.lock().unwrap();
+        (
+            state.rejected.contains(&identity),
+            state.keeps_original(path),
+        )
+    };
+    if !rejected
+        && complete_identity(root, &identity, settings)
+        && (!keep_original || original_ready(root, &identity))
+    {
         diag::event(Category::Cache, "cache.prefetch.reused", |fields| {
             fields.str("source", &path.to_string_lossy());
         });
@@ -518,7 +530,16 @@ fn prefetch(
             }
         }
         drop(source);
-        super::selection::publish(root, path, &original, selection, settings, nearby, &current)?;
+        super::selection::publish(
+            root,
+            path,
+            &original,
+            keep_original,
+            selection,
+            settings,
+            nearby,
+            &current,
+        )?;
         published();
     }
     Ok(())
@@ -528,8 +549,6 @@ fn complete_identity(root: &Path, identity: &Identity, settings: &Settings) -> b
         .ok()
         .is_some_and(|mut file| read_header(&mut file, identity, settings).is_ok());
     decoded
-        && fs::metadata(root.join(identity.name()).with_extension("original"))
-            .is_ok_and(|m| m.is_file() && m.len() == identity.length)
         && super::selection::read(root, identity, settings).is_ok_and(|s| {
             s.thumbnail.is_none()
                 || root
@@ -537,6 +556,13 @@ fn complete_identity(root: &Path, identity: &Identity, settings: &Settings) -> b
                     .with_extension("preview")
                     .is_file()
         })
+}
+
+/// Whether the original kept for an import is present. Only an import reads it,
+/// so it is not part of a photograph being ready to open.
+fn original_ready(root: &Path, identity: &Identity) -> bool {
+    fs::metadata(root.join(identity.name()).with_extension("original"))
+        .is_ok_and(|m| m.is_file() && m.len() == identity.length)
 }
 
 /// The family an existing cache entry records, whether or not the settings admit it.

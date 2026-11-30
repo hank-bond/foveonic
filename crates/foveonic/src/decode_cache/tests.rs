@@ -129,6 +129,7 @@ impl Fixture {
             &identity,
             &self.image().metadata,
             &fs::read(&self.source).unwrap(),
+            true,
             &settings,
             &[],
             &|| true,
@@ -331,6 +332,30 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
         assert!(
             Instant::now() < deadline,
             "complete cache preparation timed out"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Only an import copies the original, so browsing does not keep one.
+    let kept = cache
+        .root
+        .join(Identity::read(&fixture.source).unwrap().name())
+        .with_extension("original");
+    assert!(!kept.exists());
+    assert!(!cache
+        .copy_original(
+            &fixture.source,
+            &fixture.root.join("not-kept.x3f"),
+            &cache.import_identity(&fixture.source).unwrap(),
+            crate::importing::ConflictPolicy::Rename
+        )
+        .unwrap());
+    // Selecting the photograph while importing keeps it for the later copy.
+    cache.keep_selected_original(true);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !kept.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the selected original was not kept"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -697,6 +722,7 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
         &root,
         &fixture.source,
         &original,
+        true,
         selection,
         &Settings::default(),
         &[],
@@ -718,6 +744,7 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
         &root,
         &fixture.source,
         &original,
+        true,
         stale,
         &Settings::default(),
         &[],
@@ -737,6 +764,7 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
         &root,
         &fixture.source,
         &original,
+        true,
         prepare_selection(),
         &too_small,
         &[],
@@ -760,6 +788,7 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
         &root,
         &fixture.source,
         &original,
+        true,
         prepare_selection(),
         &Settings::default(),
         &[],
@@ -821,6 +850,7 @@ fn sidecar_change_during_original_publication_rejects_prepared_selection() {
         &root,
         &fixture.source,
         &original,
+        true,
         prepared,
         &Settings::default(),
         &[],
@@ -1050,6 +1080,7 @@ fn folder_readiness_obeys_foreground_priority_identity_and_policy() {
         &Identity::read(&fixture.source).unwrap(),
         &fixture.image().metadata,
         &fs::read(&fixture.source).unwrap(),
+        true,
         &Settings::default(),
         &[],
         &|| true,
@@ -1216,6 +1247,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
         &Identity::read(&fixture.source).unwrap(),
         &fixture.image().metadata,
         &fs::read(&fixture.source).unwrap(),
+        true,
         &Settings::default(),
         &[],
         &|| true,
@@ -1245,8 +1277,8 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &mut families,
             &HashSet::new()
         ),
-        EntryState::Uncached,
-        "a truncated original must not advertise a complete local bundle"
+        EntryState::Ready,
+        "only an import reads the original, so it is not part of being ready"
     );
     fs::write(original, fs::read(&fixture.source).unwrap()).unwrap();
     let identity = Identity::read(&fixture.source).unwrap();
@@ -1506,6 +1538,7 @@ fn navigation_keeps_nearest_decodes_when_the_window_exceeds_the_disk_budget() {
         &identity,
         &expected.metadata,
         &fs::read(&files[0]).unwrap(),
+        false,
         &Settings::default(),
         &[],
         &|| true,
@@ -1571,8 +1604,8 @@ fn navigation_keeps_nearest_decodes_when_the_window_exceeds_the_disk_budget() {
             let identity = Identity::read(path).unwrap();
             let original_copy = cache.root.join(identity.name()).with_extension("original");
             assert!(
-                fs::read(original_copy).unwrap() == fs::read(path).unwrap(),
-                "complete neighbor original changed: {}",
+                !original_copy.exists(),
+                "browsing keeps no original: {}",
                 path.display()
             );
             assert!(cache.selection(path).is_some());

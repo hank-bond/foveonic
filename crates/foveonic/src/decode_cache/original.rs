@@ -1,4 +1,4 @@
-//! Retains original X3F bytes for imports under the decoded cache's identity and budget.
+//! Retains the original X3F bytes of a photograph selected while importing, under the decoded cache's identity and budget.
 
 use super::{lru, Cache, Identity, Settings, TEMP_SEQUENCE};
 use crate::source::Result;

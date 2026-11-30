@@ -12,6 +12,8 @@ The decoded-source cache was built to hide a decode of about 500 ms by decoding 
 
 What still costs time on slow media is reading the original: about 500 ms for a 50 MB file from a 100 MB/s card. Copying originals to fast storage ahead of use remains useful there, most of all in Import mode, and needs no decode.
 
+A first small step is done: the cache keeps a photograph's original bytes only when that photograph is selected while importing, which is the one case that reads them. Browsing no longer stores a copy, and a photograph is ready to open without one.
+
 ## The idea
 
 Keep the memory cache as the hot tier and make the disk a warm tier of the same processing checkpoints. A photograph evicted from memory, or opened again later, restores a checkpoint from disk and renders only what follows it. Each camera family names the checkpoint that stands for a loaded file, which the recipes already mark as sensor data. The gain should be largest on machines with little memory, where the hot tier evicts constantly.

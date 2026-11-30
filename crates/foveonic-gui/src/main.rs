@@ -1909,6 +1909,9 @@ impl eframe::App for App {
                 .cache
                 .prefetch_window(paths, self.selected.clone());
         }
+        self.worker
+            .cache
+            .keep_selected_original(self.browser.import_mode);
         let (_, preparation_paths) = self.worker.cache.preparation_window();
         self.worker
             .configure_preparation(worker::PreparationConfig {
