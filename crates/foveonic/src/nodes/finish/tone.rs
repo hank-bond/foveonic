@@ -2,7 +2,11 @@
 //!
 //! Adapted from Foveonic's color tone generation. This module operates on metadata and curve samples.
 
-use crate::source::{MatrixEncoding, Metadata, Result};
+use crate::{
+    nodes::color::color_mode,
+    recipe::Key,
+    source::{MatrixEncoding, Metadata, Result},
+};
 
 const RECORD_VALUES: usize = 7;
 const LUT_ENTRIES: usize = 65536;
@@ -91,7 +95,7 @@ fn parameters(metadata: &Metadata, mode: u32) -> Result<Parameters> {
 
 pub fn prepare(
     metadata: &Metadata,
-    mode: &crate::nodes::color::color_mode::Settings,
+    mode: &color_mode::Settings,
     mut controls: Controls,
 ) -> Result<Vec<f32>> {
     let depth = metadata
@@ -107,6 +111,29 @@ pub fn prepare(
         &parameters(metadata, mode.tone_index)?,
         controls,
     )
+}
+
+/// The color or monochrome response a photograph's settings select.
+pub(crate) fn prepare_selected(
+    metadata: &Metadata,
+    mode: &color_mode::Settings,
+    controls: Controls,
+    monochrome: bool,
+) -> Result<Vec<f32>> {
+    if monochrome {
+        prepare_monochrome(metadata, controls)
+    } else {
+        prepare(metadata, mode, controls)
+    }
+}
+
+/// Identifies what `prepare_selected` builds for one photograph. Monochrome
+/// ignores the color mode.
+pub(crate) fn key(mode: &color_mode::Settings, controls: Controls, monochrome: bool) -> Key {
+    Key::pod(&[controls.contrast, controls.shadows, controls.highlights])
+        .with(&u32::from(monochrome))
+        .with(&if monochrome { 0 } else { mode.tone_index })
+        .with(&if monochrome { 0. } else { mode.contrast })
 }
 
 pub(crate) fn prepare_monochrome(metadata: &Metadata, controls: Controls) -> Result<Vec<f32>> {

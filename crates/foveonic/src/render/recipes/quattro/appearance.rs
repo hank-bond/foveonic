@@ -2,8 +2,11 @@
 
 use crate::{
     nodes::finish::{code_response, tone},
+    recipe::Key,
+    render::{Engine, Keep},
     source::{Metadata, Result},
 };
+use std::sync::Arc;
 
 // These profiles are the reference implementation's ordinary color responses.
 // Its lattice is sampled at quarter-code resolution, with a control every fifty
@@ -98,7 +101,31 @@ pub(super) fn prepare(
         .into_iter()
         .map(|value| f32::from(value) / 65536.)
         .collect();
-    code_response::Prepared::new(response.repeat(3))
+    code_response::Prepared::new(response.repeat(3).into())
+}
+
+/// The response for these controls from the engine's preparation cache. No color
+/// mode selects the monochrome response.
+pub(super) fn response(
+    engine: &Engine,
+    metadata: &Arc<Metadata>,
+    mode: Option<&str>,
+    exposure: f64,
+    controls: tone::Controls,
+) -> Result<Arc<code_response::Prepared>> {
+    let key = response_key(mode, exposure, controls);
+    engine.prepared(metadata, key, Keep::Recent, || match mode {
+        Some(mode) => prepare(metadata, mode, exposure, controls),
+        None => prepare_monochrome(exposure, controls),
+    })
+}
+
+/// Everything `prepare` and `prepare_monochrome` read besides the metadata.
+fn response_key(mode: Option<&str>, exposure: f64, controls: tone::Controls) -> Key {
+    Key::pod(&[controls.contrast, controls.shadows, controls.highlights])
+        .with(&exposure)
+        .with(&u32::from(mode.is_some()))
+        .slice(mode.unwrap_or_default().as_bytes())
 }
 
 fn tone_table(profile: Profile, exposure: f64, controls: tone::Controls) -> Vec<u16> {
@@ -122,7 +149,7 @@ pub(super) fn prepare_monochrome(
         .into_iter()
         .map(|value| f32::from(value) / 65536.)
         .collect();
-    code_response::Prepared::new(response.repeat(3))
+    code_response::Prepared::new(response.repeat(3).into())
 }
 
 fn curve_table(
@@ -308,6 +335,45 @@ fn curve_table_sampled(
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn response_keys_separate_every_input_the_tables_read() {
+        let base = response_key(Some("Standard"), 0., Default::default());
+        assert_eq!(base, response_key(Some("Standard"), 0., Default::default()));
+        // The recipe passes exposure through `f64::from(f32)`. Zero must meet
+        // the Adaptive basis, which asks with a literal zero.
+        assert_eq!(
+            base,
+            response_key(Some("Standard"), f64::from(0_f32), Default::default())
+        );
+        let contrast = tone::Controls {
+            contrast: 0.2,
+            ..Default::default()
+        };
+        let shadows = tone::Controls {
+            shadows: 0.2,
+            ..Default::default()
+        };
+        let highlights = tone::Controls {
+            highlights: 0.2,
+            ..Default::default()
+        };
+        let others = [
+            response_key(Some("Standard"), 0.5, Default::default()),
+            response_key(Some("Vivid"), 0., Default::default()),
+            response_key(Some(""), 0., Default::default()),
+            response_key(None, 0., Default::default()),
+            response_key(Some("Standard"), 0., contrast),
+            response_key(Some("Standard"), 0., shadows),
+            response_key(Some("Standard"), 0., highlights),
+        ];
+        for (index, key) in others.iter().enumerate() {
+            assert_ne!(*key, base, "key {index}");
+            for later in &others[index + 1..] {
+                assert_ne!(key, later, "key {index}");
+            }
+        }
+    }
 
     /// Sampling the smoothing curve may move a table entry by this many codes
     /// of 65,535. The largest measured differences sit on the shoulder near

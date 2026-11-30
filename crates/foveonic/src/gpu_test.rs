@@ -1,8 +1,36 @@
 //! Checks GPU black estimation, signed calibration, and RGB16 orientation on small images.
 
 use crate::gpu::Binding::{Read, Write};
-use crate::gpu::{device_features, Gpu, Kernel};
+use crate::gpu::{device_features, memory_hints, Gpu, Kernel};
 use crate::nodes::sensor::calibration::{CalibrationParams, EncodeParams};
+
+#[test]
+fn only_dx12_gets_the_larger_upload_block() {
+    let adapter = |backend| wgpu::AdapterInfo {
+        name: String::new(),
+        vendor: 0,
+        device: 0,
+        device_type: wgpu::DeviceType::DiscreteGpu,
+        driver: String::new(),
+        driver_info: String::new(),
+        backend,
+    };
+    let wgpu::MemoryHints::Manual {
+        suballocated_device_memory_block_size: block,
+    } = memory_hints(&adapter(wgpu::Backend::Dx12))
+    else {
+        panic!("DX12 keeps wgpu's default blocks");
+    };
+    // wgpu halves this for host-visible memory, which must hold a Merrill
+    // sensor's 16-bit codes: 4,800 by 3,200 pixels in three layers.
+    assert!(block.start / 2 >= 4800 * 3200 * 3 * 2);
+    for backend in [wgpu::Backend::Metal, wgpu::Backend::Vulkan] {
+        assert!(matches!(
+            memory_hints(&adapter(backend)),
+            wgpu::MemoryHints::Performance
+        ));
+    }
+}
 
 #[test]
 fn direct_uploads_are_requested_only_for_unified_memory_on_metal() {

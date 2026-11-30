@@ -1,10 +1,9 @@
-//! Reuses bounded immutable metadata preparation independently of decoded sensor ownership.
+//! Reuses bounded preparation per photograph, keyed by its other inputs, independently of decoded sensor ownership.
 
 use super::Engine;
 use crate::{
     nodes::{
-        color::color_mode,
-        finish::tone,
+        finish::code_response,
         sensor::{
             chroma_clusters, chroma_repair, highlight, hlp_calibration, luma_cluster,
             ordered_blue_repair,
@@ -15,50 +14,65 @@ use crate::{
 };
 use std::sync::{Arc, Weak};
 
-const TONES_PER_SOURCE: usize = 2;
-// Eight photos can each retain their Adaptive basis and adjusted response.
-const TONE_CAPACITY: usize = 16;
+// A photograph's Adaptive basis and its adjusted response. A Merrill table is
+// 256 KiB and a Quattro table 768 KiB.
+const RECENT_PER_PHOTO: usize = 2;
 const PREPARED_SOURCES: usize = 8;
 pub(super) const PREPARED_BYTES: usize = 64 * 1024 * 1024;
 
-struct Tone {
-    metadata: Weak<Metadata>,
-    key: Key,
-    table: Shared<f32>,
+/// How long the cache keeps a preparation for its photograph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keep {
+    /// Depends only on the photograph. Kept while the photograph is recent.
+    ForPhoto,
+    /// Depends on settings too, so edits keep making new ones. Each
+    /// photograph keeps its `RECENT_PER_PHOTO` most recently used, whatever
+    /// their types.
+    Recent,
 }
 struct Clipping {
     metadata: Weak<Metadata>,
     grid: Option<super::WorkingGrid>,
     flags: Shared<u32>,
 }
-/// A preparation that depends only on a photograph's immutable metadata, so one
-/// photograph builds it once however many edits follow.
+/// A preparation built from a photograph's immutable metadata and the inputs
+/// its key names, so repeated edits share it.
 pub(crate) trait Preparation: Send + Sync + 'static {
     fn account(&self, retained: &mut RetainedBytes);
 }
+impl Preparation for code_response::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        code_response::Prepared::account(self, retained);
+    }
+}
+impl Preparation for Shared<f32> {
+    fn account(&self, retained: &mut RetainedBytes) {
+        Shared::account(self, retained);
+    }
+}
 impl Preparation for ordered_blue_repair::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
-        self.account(retained);
+        ordered_blue_repair::Prepared::account(self, retained);
     }
 }
 impl Preparation for chroma_repair::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
-        self.account(retained);
+        chroma_repair::Prepared::account(self, retained);
     }
 }
 impl Preparation for chroma_clusters::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
-        self.account(retained);
+        chroma_clusters::Prepared::account(self, retained);
     }
 }
 impl Preparation for luma_cluster::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
-        self.account(retained);
+        luma_cluster::Prepared::account(self, retained);
     }
 }
 impl Preparation for hlp_calibration::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
-        self.account(retained);
+        hlp_calibration::Prepared::account(self, retained);
     }
 }
 
@@ -88,6 +102,8 @@ impl Stored {
 }
 struct Entry {
     metadata: Weak<Metadata>,
+    key: Key,
+    keep: Keep,
     prepared: Stored,
     bytes: usize,
 }
@@ -100,7 +116,6 @@ fn same_metadata(previous: &Weak<Metadata>, metadata: &Arc<Metadata>) -> bool {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    tones: Vec<Tone>,
     clipping: Option<Clipping>,
     prepared: Vec<Entry>,
 }
@@ -111,13 +126,6 @@ impl Cache {
                 .iter()
                 .any(|current| same_metadata(metadata, current))
         };
-        if let Some(index) = self.tones.iter().position(|entry| cold(&entry.metadata)) {
-            self.tones.remove(index);
-            if self.tones.is_empty() {
-                self.tones.shrink_to_fit();
-            }
-            return true;
-        }
         if self
             .clipping
             .as_ref()
@@ -135,21 +143,23 @@ impl Cache {
         }
         false
     }
-    /// Metadata is immutable. `same` tells apart several preparations of one
-    /// type, such as the stages of a repair. Neither the cache nor these
-    /// preparations retain decoded sensor storage.
+    /// The preparation of this type and key for the photograph, built when
+    /// absent. Metadata is immutable, so the key names every other input.
+    /// Neither the cache nor a preparation retains decoded sensor storage.
     fn prepared<T: Preparation>(
         &mut self,
         metadata: &Arc<Metadata>,
-        same: impl Fn(&T) -> bool,
+        key: Key,
+        keep: Keep,
         build: impl FnOnce() -> Result<T>,
     ) -> Result<Arc<T>> {
         self.prepared
             .retain(|entry| entry.metadata.strong_count() > 0);
         let found = self.prepared.iter().enumerate().find_map(|(index, entry)| {
-            let prepared = entry.prepared.get::<T>()?;
-            (same_metadata(&entry.metadata, metadata) && same(&prepared))
-                .then_some((index, prepared))
+            (same_metadata(&entry.metadata, metadata) && entry.key == key)
+                .then(|| entry.prepared.get::<T>())
+                .flatten()
+                .map(|prepared| (index, prepared))
         });
         if let Some((index, prepared)) = found {
             // The most recently used preparation is the last to be trimmed.
@@ -158,43 +168,58 @@ impl Cache {
             return Ok(prepared);
         }
         let prepared = Arc::new(build()?);
-        self.insert(metadata, Stored::new(prepared.clone()));
+        self.insert(metadata, key, keep, Stored::new(prepared.clone()));
         Ok(prepared)
     }
     fn account(&self, retained: &mut RetainedBytes) {
-        retained.add_bytes(self.tones.capacity() * size_of::<Tone>());
-        for entry in &self.tones {
-            entry.key.account(retained);
-            entry.table.account(retained);
-        }
         if let Some(entry) = &self.clipping {
             entry.flags.account(retained);
         }
         retained.add_bytes(self.prepared.capacity() * std::mem::size_of::<Entry>());
         for entry in &self.prepared {
+            entry.key.account(retained);
             entry.prepared.account(retained);
         }
     }
-    fn insert(&mut self, metadata: &Arc<Metadata>, prepared: Stored) {
+    fn insert(&mut self, metadata: &Arc<Metadata>, key: Key, keep: Keep, prepared: Stored) {
+        if keep == Keep::Recent {
+            let recent = |entry: &Entry| {
+                entry.keep == Keep::Recent && same_metadata(&entry.metadata, metadata)
+            };
+            if self.prepared.iter().filter(|entry| recent(entry)).count() == RECENT_PER_PHOTO {
+                // Entries are in order of last use.
+                let oldest = self.prepared.iter().position(recent).expect("counted");
+                self.prepared.remove(oldest);
+            }
+        }
         let mut retained = RetainedBytes::default();
+        key.account(&mut retained);
         prepared.account(&mut retained);
         self.prepared.push(Entry {
             metadata: Arc::downgrade(metadata),
+            key,
+            keep,
             prepared,
             bytes: retained.bytes(),
         });
         // Keep every preparation of the current photo together. An unusually
         // large catalogue can exceed the target alone. Retaining that explicitly
         // accounted bundle avoids rebuilding it on every edit.
+        // Photographs from the most to the least recently used.
+        let mut sources = Vec::new();
+        for entry in self.prepared.iter().rev() {
+            if !sources.contains(&entry.metadata.as_ptr()) {
+                sources.push(entry.metadata.as_ptr());
+            }
+        }
+        // A photograph leaves whole. Its entries need not be the oldest ones.
+        for cold in sources.drain(PREPARED_SOURCES.min(sources.len())..) {
+            self.prepared
+                .retain(|entry| entry.metadata.as_ptr() != cold);
+        }
         loop {
             let bytes: usize = self.prepared.iter().map(|entry| entry.bytes).sum();
-            let mut sources = Vec::new();
-            for entry in &self.prepared {
-                if !sources.contains(&entry.metadata.as_ptr()) {
-                    sources.push(entry.metadata.as_ptr());
-                }
-            }
-            if bytes <= PREPARED_BYTES && sources.len() <= PREPARED_SOURCES {
+            if bytes <= PREPARED_BYTES {
                 break;
             }
             let Some(index) = self
@@ -231,17 +256,19 @@ impl Engine {
         }
         self.trim_cold_source_preparation(origins)
     }
-    /// Build a metadata-only preparation once per photograph. See `Cache::prepared`.
-    pub(crate) fn prepare_once<T: Preparation>(
+    /// The preparation of this type and key for the photograph, built when
+    /// absent. The key names every input besides the metadata.
+    pub(crate) fn prepared<T: Preparation>(
         &self,
         metadata: &Arc<Metadata>,
-        same: impl Fn(&T) -> bool,
+        key: Key,
+        keep: Keep,
         build: impl FnOnce() -> Result<T>,
     ) -> Result<Arc<T>> {
         self.preparation
             .lock()
             .map_err(|_| "metadata preparation cache poisoned")?
-            .prepared(metadata, same, build)
+            .prepared(metadata, key, keep, build)
     }
     /// Adds cached payloads to a shared inventory of engine and session ownership.
     pub(crate) fn account_preparation(&self, retained: &mut RetainedBytes) {
@@ -283,19 +310,6 @@ impl Engine {
         }
     }
 
-    pub(crate) fn prepare_tone(
-        &self,
-        metadata: &Arc<Metadata>,
-        mode: &color_mode::Settings,
-        controls: tone::Controls,
-        monochrome: bool,
-    ) -> Result<Shared<f32>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .tone(metadata, mode, controls, monochrome)
-    }
-
     pub(crate) fn clipping_flags(
         &self,
         metadata: &Arc<Metadata>,
@@ -320,60 +334,6 @@ impl Engine {
 }
 
 impl Cache {
-    fn tone(
-        &mut self,
-        metadata: &Arc<Metadata>,
-        mode: &color_mode::Settings,
-        controls: tone::Controls,
-        monochrome: bool,
-    ) -> Result<Shared<f32>> {
-        let key = Key::pod(&[controls.contrast, controls.shadows, controls.highlights])
-            .with(&u32::from(monochrome))
-            .with(&if monochrome { 0 } else { mode.tone_index })
-            .with(&if monochrome { 0. } else { mode.contrast });
-        self.tones
-            .retain(|entry| entry.metadata.strong_count() != 0);
-        if let Some(index) = self
-            .tones
-            .iter()
-            .position(|entry| same_metadata(&entry.metadata, metadata) && entry.key == key)
-        {
-            let entry = self.tones.remove(index);
-            let value = entry.table.clone();
-            self.tones.push(entry);
-            return Ok(value);
-        }
-        let table: Shared<f32> = if monochrome {
-            tone::prepare_monochrome(metadata, controls)?
-        } else {
-            tone::prepare(metadata, mode, controls)?
-        }
-        .into();
-        if self
-            .tones
-            .iter()
-            .filter(|entry| same_metadata(&entry.metadata, metadata))
-            .count()
-            == TONES_PER_SOURCE
-        {
-            let index = self
-                .tones
-                .iter()
-                .position(|entry| same_metadata(&entry.metadata, metadata))
-                .unwrap();
-            self.tones.remove(index);
-        }
-        if self.tones.len() == TONE_CAPACITY {
-            self.tones.remove(0);
-        }
-        self.tones.push(Tone {
-            metadata: Arc::downgrade(metadata),
-            key,
-            table: table.clone(),
-        });
-        Ok(table)
-    }
-
     #[cfg(test)]
     fn highlights(
         &mut self,

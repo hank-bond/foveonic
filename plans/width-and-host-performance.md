@@ -304,6 +304,21 @@ Tried and not kept:
 
 Still open: starting the sensor upload while the recipe is built would hide the remaining 2–3 ms of build behind the upload, but needs the upload to start before the plan knows it is needed. The upload's zero-fill would go only if upload buffers were reused between photos.
 
+**Allocator blocks on DX12 (adopted with owner approval on 2026-11-30).** A native Merrill render requests 5.2 GB of storage and recycles 2.4 GB, so about 2.85 GB is created fresh, close to the render's own peak. What could be tuned is how wgpu's allocator places it. The allocator's report gave memory held against memory in use, at idle between edits and at peak. "Default" is 256 MiB blocks for image buffers and 64 MiB for host-visible memory. "128 host" raises only the second.
+
+| RTX 3090, fresh render | Default | 128 host | 256 host | 128 image blocks |
+|---|---|---|---|---|
+| Merrill quarter | 49–55 ms | 41–42 ms | 40–50 ms | 62 ms |
+| DP3 Merrill medium quarter | 33 ms | 24.5 ms | 28 ms | not run |
+| Merrill native | 125 ms | 117 ms | 117 ms | 140 ms |
+| sd Quattro H quarter | 64 ms | 59 ms | 59 ms | not run |
+| DP2 Quattro quarter | 52 ms | 52 ms | 52 ms | 58 ms |
+| Idle held, Merrill quarter session (97 MiB in use) | 576 MiB | 640 MiB | 768 MiB | 320 MiB |
+| Idle held, sd14 quarter session (24 MiB in use) | 320 MiB | 384 MiB | 512 MiB | 192 MiB |
+| Peak held, Merrill native | 2112 MiB | 2176 MiB | 2560 MiB | 1759 MiB |
+
+The Radeon integrated GPU gained 2–5% on the same Merrill and sd Quattro H renders and the Intel UHD 630 nothing, with the same memory figures. Edits did not change anywhere. Vulkan reads the hint differently and is not measured, so only DX12 gets it. The allocator holds several times what is in use at idle with any setting, because a block stays while anything in it is alive. Smaller image blocks would return about 300 MiB of that for 9–22 ms per fresh render.
+
 **Other measurements from this round, not yet acted on.** Direct-mapped uploads on DX12 integrated GPUs (trial build): Radeon −2 to −5% on fresh renders, Intel UHD 630 −1.4 to −6.6% at quarter scale, native unchanged, output identical. The decoded-source cache on Windows makes a new folder per launch and deletes the previous one, and a second running instance deletes the first one's live folder.
 
 ## Queue

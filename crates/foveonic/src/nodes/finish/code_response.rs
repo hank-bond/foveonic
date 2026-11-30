@@ -6,7 +6,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -14,12 +14,12 @@ const TABLE_LENGTH: usize = 65536;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Prepared {
-    tables: Vec<f32>,
+    tables: Shared<f32>,
 }
 
 impl Prepared {
     /// Three channel tables. Entries already express linear output components.
-    pub(crate) fn new(tables: Vec<f32>) -> Result<Self> {
+    pub(crate) fn new(tables: Shared<f32>) -> Result<Self> {
         if tables.len() != 3 * TABLE_LENGTH || tables.iter().any(|v| !v.is_finite()) {
             return Err("unsigned code response requires three finite 65536-entry tables".into());
         }
@@ -27,7 +27,10 @@ impl Prepared {
     }
 
     pub(crate) fn key(&self) -> Key {
-        Key::default().slice(&self.tables)
+        self.tables.key()
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.tables.account(retained);
     }
 
     /// Evaluate the same clamped integral-code lookup used by the GPU. Profile
@@ -82,10 +85,10 @@ mod tests {
 
     #[test]
     fn requires_complete_finite_channels() {
-        assert!(Prepared::new(vec![0.; TABLE_LENGTH]).is_err());
+        assert!(Prepared::new(vec![0.; TABLE_LENGTH].into()).is_err());
         let mut tables = vec![0.; 3 * TABLE_LENGTH];
         tables[TABLE_LENGTH] = f32::NAN;
-        assert!(Prepared::new(tables).is_err());
+        assert!(Prepared::new(tables.into()).is_err());
     }
 
     #[test]
@@ -93,7 +96,7 @@ mod tests {
     fn all_codes_select_their_channel_table_without_mutating_input() {
         let gpu = Gpu::test_executor();
         let tables: Vec<f32> = (0..3 * TABLE_LENGTH).map(|v| v as f32 / 65536.).collect();
-        let prepared = Prepared::new(tables).unwrap();
+        let prepared = Prepared::new(tables.into()).unwrap();
         let values: Vec<f32> = (0..TABLE_LENGTH).flat_map(|v| [v as f32; 3]).collect();
         let input = gpu.upload("unsigned RGB test", &values).unwrap();
         let output = apply(&gpu, &input, [256, 256], &prepared, &mut Profile::default()).unwrap();

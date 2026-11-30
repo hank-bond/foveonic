@@ -48,7 +48,8 @@ pub(super) fn build(
         return Ok(recipe);
     }
     let adaptive = if settings.adaptive_tone_active() {
-        let curve = engine.prepare_tone(
+        let curve = super::appearance::cached_curve(
+            engine,
             source.metadata(),
             &mode,
             Default::default(),
@@ -68,7 +69,8 @@ pub(super) fn build(
     let mut prepared_curve = None;
     let prepare_curve = |profile: &mut Profile| {
         profile.measure("prepare tone curve", || {
-            engine.prepare_tone(
+            super::appearance::cached_curve(
+                engine,
                 source.metadata(),
                 &mode,
                 settings.tone,

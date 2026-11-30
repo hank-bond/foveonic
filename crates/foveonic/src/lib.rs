@@ -12,6 +12,7 @@ pub mod priority;
 pub use gpu::device_features as gpu_device_features;
 pub use gpu::instance_descriptor as gpu_instance_descriptor;
 pub use gpu::map_readback;
+pub use gpu::memory_hints as gpu_memory_hints;
 pub use gpu::recent_stages as recent_gpu_stages;
 mod graph;
 pub mod image;

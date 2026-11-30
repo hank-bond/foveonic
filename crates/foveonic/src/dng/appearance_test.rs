@@ -486,7 +486,7 @@ fn sampled_unsigned_appearance_preserves_response_matrix_order() {
     let tables: Vec<f32> = (0..3 * 65536)
         .map(|i| ((i % 65536) as f64 / white).powi(2).min(1.) as f32)
         .collect();
-    let response = crate::nodes::finish::code_response::Prepared::new(tables).unwrap();
+    let response = crate::nodes::finish::code_response::Prepared::new(tables.into()).unwrap();
     assert_eq!(
         response.evaluate_codes([-1., 2.9, 100000.]),
         [0., (2. / white).powi(2), 1.]
