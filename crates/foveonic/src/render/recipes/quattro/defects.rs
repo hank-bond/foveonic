@@ -40,9 +40,11 @@ pub(super) fn prepare(
     metadata: &Arc<Metadata>,
     profile: &mut Profile,
 ) -> Result<Arc<Prepared>> {
-    engine.prepare_chroma_repair(metadata, || {
-        profile.measure("prepare ordered chroma repair", || records(metadata))
-    })
+    engine.prepare_once(
+        metadata,
+        |_| true,
+        || profile.measure("prepare ordered chroma repair", || records(metadata)),
+    )
 }
 
 fn records(metadata: &Metadata) -> Result<Prepared> {

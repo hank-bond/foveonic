@@ -15,7 +15,7 @@ fn test_clusters() -> Vec<Cluster> {
 #[test]
 fn batches_preserve_dependencies_through_the_donor_patch_halo() {
     let p = Prepared::new([64, 64], test_clusters(), 8).unwrap();
-    assert_eq!(p.batches, [[0, 2], [2, 1], [3, 1]]);
+    assert_eq!(*p.batches, [[0, 2], [2, 1], [3, 1]]);
     let order: Vec<_> = p.jobs.iter().map(|job| job.first_point).collect();
     assert_eq!(order, [0, 2, 1, 3]);
 }

@@ -258,6 +258,54 @@ Other candidates from the code audits, not yet measured:
 
 Methods judged not to fit: bilateral grid and constant-time bilateral filters need one range kernel for the whole image, and these scale it per pixel by the noise model. The guided filter and permutohedral lattice would change the algorithm. Bilinear tap merging is not rounding-level.
 
+### Host work before the first GPU call (2026-11-30)
+
+**How busy the GPU is.** Summed pass timestamps over wall time for a fresh render: the RTX 3090 is busy 20% of a Merrill quarter render, 42% of Merrill native, 14% of Quattro quarter, 31% of Quattro native and 41% of sd14. The M1 Pro is busy 37%, 79%, 60%, 75% and 63% of the same renders. The rest is host time.
+
+**Where the host time goes (temporary counters, not kept).**
+
+| Fresh render | 3090 Merrill quarter | 3090 Merrill native | 3090 Quattro native | M1 Pro Merrill native |
+|---|---|---|---|---|
+| Wall | 49 ms | 127 ms | 156 ms | 394 ms |
+| Creating buffers | 9 ms | 58 ms | 73 ms | 0.7 ms |
+| Submitting | 7 ms | 12 ms | 15 ms | 2 ms |
+| Small uploads and parameters | 6 ms | 10 ms | 10 ms | 14 ms |
+| Waiting for the GPU | 10 ms | 12 ms | 31 ms | 354 ms |
+| Before the first GPU call | 16 ms | 17 ms | 18 ms | 18 ms |
+
+On DX12 creating a buffer costs about 23–29 ms per GiB on the host thread, and a submission about 36 µs against about 10 µs on Metal. Those two are the next candidates for the 3090: create fewer fresh buffers, and make fewer submissions (fold the recycle clear into the dispatch that uses the buffer, and retest batching on DX12).
+
+**What was done, with owner approval on 2026-11-30.** A CPU sample split the time before the first GPU call into the sensor upload (5–9 ms on the M1 Pro, all of it wgpu zero-filling the mapped buffer), Merrill repair ordering (about 5 ms in the default hasher) and Quattro preparation (about 7 ms, the same tables every Quattro edit rebuilt).
+
+- Quattro HLP calibration and both cluster lists are built once per photo through the engine's preparation cache, which now holds any prepared type. The cluster tables are shared tables, so their keys are fingerprinted once.
+- Merrill repair ordering hashes pixel indexes with one multiplication.
+- Luma cluster preparation marks excluded centers in a grid.
+
+Against the previous `main`, alternating builds, medians of warm runs (M1 Pro four rounds, RTX 3090 nine rounds with the fastest run in brackets because its medians are bimodal). Output is identical in every case.
+
+| Case | M1 Pro | RTX 3090 (DX12) |
+|---|---|---|
+| Merrill quarter, fresh | 80.6 → 72.5 ms | 65.8 → 50.6 ms (48 → 45) |
+| Merrill native, fresh | 398.8 → 393.7 ms | 133.0 → 129.4 ms (126 → 123) |
+| DP3 Merrill medium quarter, fresh | 49.8 → 43.9 ms | 25.7 → 22.7 ms (25 → 21) |
+| DP2 Quattro quarter, fresh | 130.6 → 125.3 ms | 58.4 → 53.6 ms (57 → 52) |
+| sd Quattro H quarter, fresh | 136.9 → 137.8 ms | not run |
+| DP2 Quattro Exposure edit | 14.9 → 8.5 ms | 16.8 → 10.3 ms |
+| DP2 Quattro noise edit | 55.9 → 50.0 ms | 27.3 → 21.1 ms |
+| sd Quattro H Exposure edit | 10.5 → 10.0 ms | not run |
+| Merrill Exposure edit | 9.2 → 8.8 ms | 3.3 → 3.3 ms |
+
+Tried and not kept:
+
+- **Staged sensor upload without the zero-fill** (`write_buffer_with`): 8–13 ms slower on the M1 Pro, no change on the 3090.
+- **Sensor copy on the decoding pool:** −2 ms on the M1 Pro, nothing on the 3090, and a foreground render would wait for workers busy with background decoding.
+- **A level table over every pixel for Merrill repair ordering:** as fast as the cheap hash on the M1 Pro, 3 ms slower on the 3090.
+- **Parallel lanes for these loops:** repair ordering and cluster levels depend on earlier records in order, so they stay serial.
+
+Still open: starting the sensor upload while the recipe is built would hide the remaining 2–3 ms of build behind the upload, but needs the upload to start before the plan knows it is needed. The upload's zero-fill would go only if upload buffers were reused between photos.
+
+**Other measurements from this round, not yet acted on.** Direct-mapped uploads on DX12 integrated GPUs (trial build): Radeon −2 to −5% on fresh renders, Intel UHD 630 −1.4 to −6.6% at quarter scale, native unchanged, output identical. The decoded-source cache on Windows makes a new folder per launch and deletes the previous one, and a second running instance deletes the first one's live folder.
+
 ## Queue
 
 Ordered by expected value. Classes are the tolerance tiers above.
