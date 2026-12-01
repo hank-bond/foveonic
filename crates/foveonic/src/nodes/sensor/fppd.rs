@@ -6,7 +6,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -24,8 +24,8 @@ struct Params {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    gains: Vec<f32>,
-    defects: Vec<u32>,
+    gains: Shared<f32>,
+    defects: Shared<u32>,
 }
 impl Prepared {
     /// Grid contains origin x/y and spacing x/y. Gains are channel-major.
@@ -64,8 +64,8 @@ impl Prepared {
                 grid,
                 count: [count[0], count[1], 0, 0],
             },
-            gains,
-            defects: Vec::new(),
+            gains: gains.into(),
+            defects: Shared::default(),
         })
     }
     pub(crate) fn with_defects(mut self, positions: Vec<u32>) -> Result<Self> {
@@ -74,7 +74,7 @@ impl Prepared {
             return Err("phase-correction mask position outside image".into());
         }
         self.params.count[2] = u32::try_from(positions.len())?;
-        self.defects = positions;
+        self.defects = positions.into();
         Ok(self)
     }
     /// Correct R/G at the supplied sites while retaining the original blue channel.
@@ -94,8 +94,12 @@ impl Prepared {
     }
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
-            .slice(&self.gains)
-            .slice(&self.defects)
+            .join(self.gains.key())
+            .join(self.defects.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.gains.account(retained);
+        self.defects.account(retained);
     }
 }
 
