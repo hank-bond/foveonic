@@ -684,11 +684,22 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         before,
         "other source release"
     );
+    let repair = engine
+        .prepared::<camera_repair::Prepared>(
+            &first.metadata,
+            camera_repair::key(settings.repair.unwrap()),
+            Keep::Recent,
+            || panic!("the render stored its repair"),
+        )
+        .unwrap();
+    let mut repair_bytes = RetainedBytes::default();
+    repair.account(&mut repair_bytes);
+    drop(repair);
     engine.release_native_preparation(&first.metadata);
     // The flags leave, and so does the photo's camera repair, which runs
     // before reduction.
     let released = before - engine.cached_preparation_bytes();
-    assert!(released > native_bytes);
+    assert!(released >= native_bytes + repair_bytes.bytes());
     compare(
         &engine,
         &mut session,
