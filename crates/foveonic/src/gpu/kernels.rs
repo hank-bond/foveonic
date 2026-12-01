@@ -1862,3 +1862,7 @@ fn shader_writes(code: &str, entry: &str) -> u32 {
     }
     writes
 }
+
+#[cfg(test)]
+#[path = "kernels_test.rs"]
+mod tests;

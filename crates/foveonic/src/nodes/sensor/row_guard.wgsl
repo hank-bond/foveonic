@@ -49,7 +49,9 @@ fn reflect(value: i32, extent: u32) -> u32 {
         return u32(value);
     }
     let period = 2 * i32(extent);
-    let folded = ((value % period) + period) % period;
+    // Half-sample mirroring maps -1 - v to the same place as v, so fold the
+    // sign away first. Signed % of a negative value is undefined on Vulkan.
+    let folded = i32(u32(select(value, -1 - value, value < 0)) % u32(period));
     return u32(min(folded, period - 1 - folded));
 }
 fn span_value(offset: u32) -> vec3<f32> {

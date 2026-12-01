@@ -165,6 +165,10 @@ A completion wait is needed before the host reads a result or releases memory th
 
 ## Correctness
 
+### Keep signed remainders out of shaders
+
+Integer `%` of a negative value is defined in WGSL, but naga 25 translates it to a SPIR-V instruction that Vulkan leaves undefined for negative operands. An RTX 3050 returned the unsigned remainder, so mirrored edge reads in multiscale noise, row guard and directional banding fetched the wrong pixels on Linux. Their outputs moved by up to 46% of peak while Metal and DX12 were right. Fold the sign away before taking the remainder, as every mirror does now, and keep the check that fails on any signed `%` in a compiled shader. A later naga lowers signed `%` safely. Compare a new backend's output with the reference equations, not only with its own earlier builds.
+
 ### Check whether a long float sum feeds a rounding-sensitive step
 
 Reordering a sum is usually a rounding-level change. It is not when the sum is large enough to lose precision in Float32 and its result is truncated to an integer used everywhere afterwards. Classic flare statistics add about 290,000 samples per channel and truncate the average to a Q14 offset. A tree reduction changed sd9 and sd10 output by up to 0.5% of peak in under 1% of samples. Keep the serial order there.
