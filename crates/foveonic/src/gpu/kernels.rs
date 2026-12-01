@@ -728,6 +728,7 @@ impl Gpu {
             in_flight: Default::default(),
             diagnostics: Default::default(),
             recycler: Default::default(),
+            submission_pause: Default::default(),
         }
     }
 

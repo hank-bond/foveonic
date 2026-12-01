@@ -318,6 +318,8 @@ pub(crate) struct Output {
     pub image: Option<crate::gpu::ReadGuard>,
     pub rows: crate::gpu::ReadGuard,
 }
+const PACE_PIXEL_THRESHOLD: u64 = 4_000_000;
+
 pub(crate) fn apply(
     gpu: &crate::gpu::Gpu,
     input: &crate::gpu::ReadGuard,
@@ -326,6 +328,7 @@ pub(crate) fn apply(
     profile: &mut crate::profile::Profile,
 ) -> Result<Output> {
     use crate::gpu::Kernel;
+    let pace = u64::from(p.params.source[0]) * u64::from(p.params.source[1]) > PACE_PIXEL_THRESHOLD;
     let mut offsets = gpu.storage(
         "Applied row biases and sample counts",
         u64::from(p.params.source[1]) * 16,
@@ -383,6 +386,9 @@ pub(crate) fn apply(
         [(p.params.source[2] * MAX_FIT_COEFFICIENTS).div_ceil(32), 1],
         &mut trace,
     );
+    if pace {
+        gpu.pace_in_flight("banding-pace")?;
+    }
     for batch in p.batches.iter() {
         let batch_uniform = gpu.uniform(batch);
         gpu.dispatch(
@@ -424,6 +430,9 @@ pub(crate) fn apply(
             [batch[2].div_ceil(32), batch[1]],
             &mut trace,
         );
+        if pace {
+            gpu.pace_in_flight("banding-pace")?;
+        }
     }
     gpu.dispatch(
         Kernel::BandingReduce,

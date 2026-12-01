@@ -124,6 +124,7 @@ struct App {
     scope_snapshot: Option<worker::ScopeSnapshot>,
     scope_key: Option<worker::ScopeKey>,
     viewports: photo_views::PhotoViews,
+    viewport_motion_until: Option<std::time::Instant>,
     navigator: navigator::Navigator,
     previews: previews::Previews,
     busy: bool,
@@ -387,6 +388,7 @@ impl App {
             scope_snapshot: None,
             scope_key: None,
             viewports: Default::default(),
+            viewport_motion_until: None,
             navigator,
             busy: false,
             memory_key: Vec::new(),
@@ -787,7 +789,33 @@ impl App {
             }
         }
     }
+    pub(crate) fn viewport_moving(&self) -> bool {
+        self.viewport_motion_until.is_some()
+    }
+
+    fn update_viewport_motion(&mut self, ctx: &egui::Context) {
+        let moved = self.viewports.take_interacted()
+            | self.loupe.take_moved()
+            | self.browser.take_scrolled();
+        let now = std::time::Instant::now();
+        if moved {
+            self.viewport_motion_until = Some(now + rendering::view_plan::SETTLE);
+        }
+        let moving = self.viewport_motion_until.is_some_and(|until| now < until);
+        if let Some(until) = self.viewport_motion_until {
+            if moving {
+                ctx.request_repaint_after(until.saturating_duration_since(now));
+            } else {
+                self.viewport_motion_until = None;
+            }
+        }
+        self.worker.set_viewport_moving(moving);
+    }
+
     fn update_scopes(&mut self) {
+        if self.viewport_motion_until.is_some() {
+            return;
+        }
         if self.multi_edit.multiple() {
             self.scope_key = None;
             return;
@@ -1741,7 +1769,7 @@ impl eframe::App for App {
             self.previews.invalidate();
         }
         let tile_selected = self.apply_tile_selection();
-        self.smoke_tick(ctx);
+        self.smoke_tick(ctx, frame.info().cpu_usage);
         automation::begin_frame(ctx);
         editor::advanced_color::sync_photo(ctx, self.selected.as_deref());
         let toolbar_changed = egui::TopBottomPanel::top("toolbar")
@@ -1903,6 +1931,7 @@ impl eframe::App for App {
         if changed && !selection_applied && !tile_selected && !tile_clicked {
             self.exit_before();
         }
+        self.update_viewport_motion(ctx);
         self.submit_photos();
         if let Some(paths) = self.browser.take_prefetch_order(self.selected.as_deref()) {
             self.worker
@@ -1966,10 +1995,11 @@ impl eframe::App for App {
         let frame = active
             .as_ref()
             .and_then(|(key, origin)| self.view_images.whole(key, origin.as_ref()));
-        self.previews.update(frame, self.busy, ctx);
+        let pause_auxiliary = self.busy || self.viewport_moving();
+        self.previews.update(frame, pause_auxiliary, ctx);
         let navigator_source = frame.filter(|_| !self.multi_edit.multiple());
         self.navigator
-            .update(navigator_source, mapping, self.busy, ctx);
+            .update(navigator_source, mapping, pause_auxiliary, ctx);
         self.update_memory();
         self.sidecars.commit(editing);
     }

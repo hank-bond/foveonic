@@ -585,6 +585,11 @@ impl Painter {
             observe(crate::PaintStage::Present, start, end);
         }
 
+        // Retire completed UI frame resources incrementally so wgpu's lifetime
+        // tracker does not accumulate hundreds of frames and stall queue
+        // submission in one burst when a worker polls the device.
+        let _ = render_state.device.poll(wgpu::PollType::Poll);
+
         vsync_sec
     }
 
