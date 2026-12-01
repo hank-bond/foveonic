@@ -80,9 +80,10 @@ pub(super) enum Recipe<'a> {
 /// process a region alone. Shared recipe code selects a family once and never
 /// names one.
 pub(super) trait FamilyRecipe: super::Family {
-    /// Where the photograph lies on the stored samples. Its shown size is the
-    /// recipe's output size, before authored rotation and crop.
-    fn extent(&self, metadata: &crate::source::Metadata) -> Result<crate::source::Extent>;
+    /// The photograph on the stored samples, half-open. This runs while the
+    /// record is being built, so it reads only the calibration and the stored
+    /// size: the record's window and size are not yet set.
+    fn window(&self, metadata: &crate::source::Metadata) -> Result<[u32; 4]>;
 
     /// The photographic graph up to the shared RGB boundary.
     fn build(
@@ -164,15 +165,11 @@ pub(super) fn family_recipe(id: crate::source::ProcessingFamily) -> &'static dyn
 pub(super) fn family_recipe_of(
     metadata: &crate::source::Metadata,
 ) -> Result<&'static dyn FamilyRecipe> {
-    Ok(family_recipe(metadata.processing_family()?))
+    Ok(family_recipe(metadata.record.family))
 }
 
-pub(super) fn extent(metadata: &crate::source::Metadata) -> Result<crate::source::Extent> {
-    family_recipe_of(metadata)?.extent(metadata)
-}
-
-pub(super) fn native_extent(metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
-    Ok(extent(metadata)?.shown())
+pub(super) fn window(metadata: &crate::source::Metadata) -> Result<[u32; 4]> {
+    family_recipe_of(metadata)?.window(metadata)
 }
 
 pub(super) struct BuiltRecipe {
@@ -321,7 +318,7 @@ fn recipe_settings(
         resolved
     };
     let effective = input
-        .processing_settings(metadata.processing_family()?)
+        .processing_settings(metadata.record.family)
         .into_owned();
     Ok(RecipeSettings {
         authored,
@@ -389,7 +386,7 @@ impl Engine {
             .filter(|_| !requested.rotation.is_neutral())
         {
             Some(requested.rotation.regional(
-                native_extent(source.metadata())?,
+                source.metadata().record.extent.shown(),
                 requested.crop,
                 rect,
             )?)
@@ -588,10 +585,10 @@ pub(super) fn prepare_dng_appearance(
 ) -> Result<crate::dng::appearance::Prepared> {
     let resolved = settings.resolved_exposure(metadata);
     let settings = resolved.as_ref();
-    let effective_edits = settings.processing_settings(metadata.processing_family()?);
+    let effective_edits = settings.processing_settings(metadata.record.family);
     let baked_chromatic_edits = effective_edits.linear_chromatic_active();
     let dng = settings.dng_settings();
-    let effective = dng.processing_settings(metadata.processing_family()?);
+    let effective = dng.processing_settings(metadata.record.family);
     let settings = &effective;
     let family = family_recipe_of(metadata)?;
     let mut prepared = family.dng_appearance(metadata, settings, statistics)?;

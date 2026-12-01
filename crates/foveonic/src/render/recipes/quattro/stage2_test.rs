@@ -219,7 +219,10 @@ fn retained_calibration_history_matches_stage2b_entry() {
 fn original_dp_metadata_prepares_all_shared_color_stages() {
     let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
     let metadata = &source.metadata;
-    let expected = [(metadata.width / 2) as u32, (metadata.height / 2) as u32];
+    let expected = [
+        (metadata.width() / 2) as u32,
+        (metadata.height() / 2) as u32,
+    ];
     let noise = super::super::stage1::prepare_filter_on_grid(
         metadata,
         0,

@@ -4,20 +4,15 @@ use super::*;
 use crate::render::{MerrillNoiseMethod, PhotographicMethod, Scale, TiffColorSpace};
 
 fn classic_metadata() -> Metadata {
-    Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 1,
-        height: 1,
-        rotation: 0,
-        properties: [
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [1, 1],
+        [
             ("CAMMODEL".into(), "SIGMA SD14".into()),
             ("EXPCOMP".into(), "-1.5".into()),
         ]
         .into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    }
+    )
 }
 
 #[test]

@@ -24,12 +24,15 @@ fn put(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 fn fixture() -> Tracked {
+    fixture_with_property("x", "a😀")
+}
+fn fixture_with_property(name: &str, value: &str) -> Tracked {
     let mut properties = vec![0; 32];
     properties[..4].copy_from_slice(b"SECp");
     put(&mut properties, 4, SECTION_VERSION);
     put(&mut properties, 8, 1);
-    put(&mut properties, 28, 2);
-    let strings: Vec<_> = "x\0a😀\0".encode_utf16().collect();
+    put(&mut properties, 28, name.encode_utf16().count() as u32 + 1);
+    let strings: Vec<_> = format!("{name}\0{value}\0").encode_utf16().collect();
     put(&mut properties, 20, strings.len() as u32);
     properties.extend(strings.into_iter().flat_map(u16::to_le_bytes));
     // Intentionally invalid sensor/CAMF payloads: the capture reader must never parse them.
@@ -176,7 +179,8 @@ fn capture_reads_marks_from_version_specific_header_position() {
 /// The fixture with a sensor image header and legacy-coded camera metadata
 /// that holds one rectangle.
 fn fixture_with_calibration() -> Tracked {
-    let mut reader = fixture();
+    // Metadata is built for a camera family, which reads the photograph's window.
+    let mut reader = fixture_with_property("CAMMODEL", "SIGMA dp2 Quattro");
     let bytes = reader.bytes.get_mut();
     let image = 52;
     bytes[image..image + 4].copy_from_slice(b"SECi");
@@ -231,10 +235,11 @@ fn metadata_is_read_with_calibration_and_without_sensor_samples() {
     put(reader.bytes.get_mut(), 32, 3136);
     put(reader.bytes.get_mut(), 36, 90);
     let metadata = read_metadata(&mut reader).unwrap();
-    assert_eq!([metadata.width, metadata.height], [8, 6]);
-    assert_eq!(metadata.rotation, 90);
-    assert_eq!(metadata.recorded_extent, Some([4704, 3136]));
-    assert_eq!(metadata.properties["x"], "a😀");
+    assert_eq!([metadata.width(), metadata.height()], [8, 6]);
+    assert_eq!(metadata.record.extent.orientation, 90);
+    assert_eq!(metadata.record.extent.size, [4704, 3136]);
+    assert_eq!(metadata.record.extent.window, [0, 0, 8, 6]);
+    assert_eq!(metadata.record.properties["CAMMODEL"], "SIGMA dp2 Quattro");
     assert_eq!(
         metadata.fixed::<4>("ActiveImageArea").unwrap(),
         [0., 0., 7., 5.]

@@ -10,16 +10,11 @@ fn metadata(resolution: Option<&str>) -> Metadata {
     if let Some(resolution) = resolution {
         properties.insert("RESOLUTION".into(), resolution.into());
     }
-    Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 4928,
-        height: 3264,
-        rotation: 0,
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [4928, 3264],
         properties,
-        matrices: Default::default(),
-        lists: Default::default(),
-    }
+    )
 }
 
 #[test]

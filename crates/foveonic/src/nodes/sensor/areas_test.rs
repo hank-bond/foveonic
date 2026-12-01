@@ -4,16 +4,11 @@ use super::*;
 use crate::source::{Matrix, MatrixEncoding};
 
 pub(crate) fn metadata(extent: [usize; 2], areas: &[(&str, [f64; 4])]) -> Metadata {
-    let mut metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: extent[0],
-        height: extent[1],
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
-    };
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        extent.map(|side| side as u32),
+        Default::default(),
+    );
     for (name, values) in areas {
         metadata.matrices.insert(
             (*name).into(),

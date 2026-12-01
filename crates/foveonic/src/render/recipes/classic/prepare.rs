@@ -66,6 +66,7 @@ pub(crate) fn validate_request(metadata: &Metadata, settings: &Settings) -> Resu
 
 pub(super) fn capture_iso(metadata: &Metadata) -> Result<f64> {
     let request = metadata
+        .record
         .properties
         .get("ISO")
         .ok_or("missing ISO")?
@@ -140,7 +141,7 @@ pub(crate) use appearance::{
     prepare_dng_appearance, prepare_photographic, prepare_root, prepare_root_on_grid,
 };
 pub(crate) use calibration::{
-    extent, geometry, prepare, prepare_despeckle, prepare_red_detail, prepare_with_white_balance,
+    geometry, prepare, prepare_despeckle, prepare_red_detail, prepare_with_white_balance, window,
 };
 pub(crate) use color::{
     prepare_color, prepare_unselected_color, selected_camera, validate_color_mode,

@@ -12,13 +12,6 @@ fn metadata(w: usize, h: usize) -> Metadata {
         values,
     };
     Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: w,
-        height: h,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
         matrices: [
             (
                 "ActiveImageArea".into(),
@@ -30,6 +23,11 @@ fn metadata(w: usize, h: usize) -> Metadata {
             ),
         ]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [w as u32, h as u32],
+            Default::default(),
+        )
     }
 }
 #[test]

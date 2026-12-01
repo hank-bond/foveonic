@@ -106,7 +106,7 @@ pub(super) fn output_grid(
     if metadata.is_quattro_low() {
         return color_grid(metadata, scale);
     }
-    crate::render::WorkingGrid::new([metadata.width as u32, metadata.height as u32], scale, 8)?
+    crate::render::WorkingGrid::new(metadata.record.extent.stored, scale, 8)?
         .with_halo(sensor_halo(scale))
 }
 pub(super) fn pool_noise_energy(native: [u32; 2], scale: WorkingGrid) -> f64 {
@@ -122,8 +122,8 @@ pub(in crate::render) fn fast_available(metadata: &crate::source::Metadata) -> b
 pub(super) struct Quattro;
 
 impl FamilyRecipe for Quattro {
-    fn extent(&self, metadata: &crate::source::Metadata) -> Result<crate::source::Extent> {
-        calibration::extent(metadata)
+    fn window(&self, metadata: &crate::source::Metadata) -> Result<[u32; 4]> {
+        calibration::window(metadata)
     }
 
     fn build(
@@ -186,7 +186,7 @@ impl FamilyRecipe for Quattro {
         settings: &Settings,
         metadata: &crate::source::Metadata,
     ) -> Result<f32> {
-        controls::default_sharpen_amount(settings, metadata)
+        controls::default_sharpen_amount(settings, &metadata.record)
     }
 
     fn automatic_sharpening_matches(&self, settings: &Settings, other: &Settings) -> bool {
@@ -285,22 +285,27 @@ fn compose(
     )?;
     let sensor_view = |extent: [u32; 2]| crate::image::View {
         crop: [0, 0, extent[0], extent[1]],
-        rotation: metadata.rotation,
-        extent: if matches!(metadata.rotation, 90 | 270) {
+        rotation: metadata.record.extent.orientation,
+        extent: if matches!(metadata.record.extent.orientation, 90 | 270) {
             [extent[1], extent[0]]
         } else {
             extent
         },
     };
     let color_view = sensor_view([width, height]);
-    let blue_view = sensor_view([metadata.width as u32, metadata.height as u32]);
+    let blue_view = sensor_view(metadata.record.extent.stored);
     graph.set_view(raw, color_view);
     let raw_blue = graph.named_output(raw, "sensor.blue")?;
     graph.set_view(raw_blue, blue_view);
     let factor = if low { 1 } else { 2 };
     let mut params = EncodeParams {
         mapping: [[0.; 4]; 2],
-        source: [width * factor, height * factor, metadata.rotation, 0],
+        source: [
+            width * factor,
+            height * factor,
+            metadata.record.extent.orientation,
+            0,
+        ],
         crop: [0, 0, width * factor, height * factor],
         output: [width * factor, height * factor, 0, 0],
     };
@@ -562,7 +567,7 @@ fn compose(
     };
     let mut controls = match settings.reconstruction {
         Some(controls) => controls,
-        None => captured_noise_controls(metadata)?,
+        None => captured_noise_controls(&metadata.record)?,
     };
     if settings.is_monochrome() {
         controls.luminance = settings.monochrome.noise;
@@ -637,7 +642,7 @@ fn compose(
         let blue_geometry = if low { color_geometry } else { output_geometry };
         let blue = pool(
             blue,
-            [metadata.width as u32, metadata.height as u32],
+            metadata.record.extent.stored,
             blue_geometry,
             Signal::Blue,
             "sensor-blue-grid",
@@ -755,7 +760,10 @@ fn compose(
     };
     if let Some([left, top, right, bottom]) = whole_cells {
         let cells = [right - left, bottom - top];
-        params.output[..2].copy_from_slice(&if matches!(metadata.rotation % 360, 90 | 270) {
+        params.output[..2].copy_from_slice(&if matches!(
+            metadata.record.extent.orientation % 360,
+            90 | 270
+        ) {
             [cells[1], cells[0]]
         } else {
             cells
@@ -945,7 +953,7 @@ fn compose(
             output_geometry.extent,
             cells,
             [params.output[0], params.output[1]],
-            metadata.rotation,
+            metadata.record.extent.orientation,
             true,
         )?
     } else {
@@ -955,7 +963,7 @@ fn compose(
             physical_extent,
             calibration::recorded_window(metadata)?,
             [params.output[0], params.output[1]],
-            metadata.rotation,
+            metadata.record.extent.orientation,
             true,
         )?
     };

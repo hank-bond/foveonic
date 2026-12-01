@@ -115,7 +115,10 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
     let engine = Engine::test_executor();
     for rotation in [0, 90] {
         let mut source = Source::open(std::env::var_os("TIGER_X3F").unwrap()).unwrap();
-        Arc::make_mut(&mut source.metadata).rotation = rotation;
+        Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = rotation;
         let source_hash = fingerprint(bytemuck::cast_slice(source.samples().as_ref()));
         let mut session = NativePhoto::new(source);
         let mut settings = Settings::new(

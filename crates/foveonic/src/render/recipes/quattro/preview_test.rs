@@ -111,8 +111,8 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
     source.origin = Default::default();
     source.storage = SourceStorage::InterleavedRgb;
     let metadata = std::sync::Arc::make_mut(&mut source.metadata);
-    metadata.width /= 2;
-    metadata.height /= 2;
+    metadata.record.extent.stored[0] /= 2;
+    metadata.record.extent.stored[1] /= 2;
     for name in [
         "ActiveImageArea",
         "KeepImageArea",
@@ -127,11 +127,14 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         }
     }
     let active = metadata.fixed::<4>("ActiveImageArea").unwrap();
-    metadata.recorded_extent = Some([
-        (active[2] - active[0] + 1.) as u32,
-        (active[3] - active[1] + 1.) as u32,
-    ]);
+    *metadata = metadata
+        .reread(Some([
+            (active[2] - active[0] + 1.) as u32,
+            (active[3] - active[1] + 1.) as u32,
+        ]))
+        .unwrap();
     metadata
+        .record
         .properties
         .insert("RESOLUTION".into(), "LOW".into());
     source.validate().unwrap();
@@ -148,10 +151,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
-        assert_eq!(
-            image.view().extent,
-            crate::render::native_extent(&source.metadata).unwrap()
-        );
+        assert_eq!(image.view().extent, source.metadata.record.extent.shown());
         let bytes = engine.readback_image(&image).unwrap();
         let pixels: &[f32] = bytemuck::cast_slice(&bytes);
         assert!(pixels.iter().all(|v| v.is_finite()));
@@ -189,7 +189,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
             let mut reduced = settings.clone();
             reduced.parameters.working_scale = Scale::new(divisor).unwrap();
             reduced.parameters.preview_region = None;
-            let native = crate::render::native_extent(&source.metadata).unwrap();
+            let native = source.metadata.record.extent.shown();
             let result = engine.render(&source, &reduced, &mut Profile::default());
             if native.iter().any(|side| *side / 2 < divisor) {
                 // No whole cell is certain to lie inside the photograph.
@@ -242,7 +242,7 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
     let engine = Engine::test_executor();
     let cap = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = cap
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = cap.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = cap.default_color_mode(&source.metadata).unwrap();
@@ -320,7 +320,7 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
         };
         assert_eq!(
             corrected.description().extent,
-            [source.metadata.width as u32, source.metadata.height as u32]
+            source.metadata.record.extent.stored
         );
         let pixels = engine.readback_image(&corrected).unwrap();
         let raw = engine.readback_image(&raw).unwrap();
@@ -360,7 +360,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             &mut Profile::default(),
             &mut Execution::default(),
         );
-        let photograph = crate::render::native_extent(&source.metadata).unwrap();
+        let photograph = source.metadata.record.extent.shown();
         if photograph.iter().any(|side| *side / 2 < divisor) {
             // No whole cell is certain to lie inside the photograph.
             if let Err(error) = &recipe {
@@ -472,8 +472,8 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         assert_eq!(image.settings().parameters.working_scale, quality);
-        assert_eq!(image.source_metadata().width, source.metadata.width);
-        assert_eq!(image.source_metadata().height, source.metadata.height);
+        assert_eq!(image.source_metadata().width(), source.metadata.width());
+        assert_eq!(image.source_metadata().height(), source.metadata.height());
         assert_eq!(
             image.description().extent,
             super::super::preview_tests::reduced_extent(&source.metadata, quality)
@@ -568,8 +568,11 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         assert_eq!(composed.settings().parameters.working_scale, quality);
-        assert_eq!(composed.source_metadata().width, source.metadata.width);
-        assert_eq!(composed.source_metadata().height, source.metadata.height);
+        assert_eq!(composed.source_metadata().width(), source.metadata.width());
+        assert_eq!(
+            composed.source_metadata().height(),
+            source.metadata.height()
+        );
         assert_eq!(composed.uncropped_view(), image.uncropped_view());
         assert!(
             engine.readback_image(&composed).unwrap() == engine.readback_image(&image).unwrap()
@@ -753,12 +756,7 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
         for low in [false, true] {
             let sensor = native.map(|v| if low { v / 2 } else { v });
             let metadata = Metadata {
-                width: sensor[0],
-                height: sensor[1],
-                rotation: 0,
-                recorded_extent: None,
                 processing_version: Some([major, 0, 0, 0]),
-                properties: [("CAMMODEL".into(), model.into())].into(),
                 matrices: [(
                     "CAMERAID".into(),
                     Matrix {
@@ -769,7 +767,11 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
                     },
                 )]
                 .into(),
-                lists: Default::default(),
+                ..Metadata::synthetic(
+                    crate::source::ProcessingFamily::from_camera_model(model).unwrap(),
+                    sensor.map(|side| side as u32),
+                    [("CAMMODEL".into(), model.into())].into(),
+                )
             };
             assert_eq!(metadata.is_quattro_low(), low);
             let native_color = calibration::color_extent(&metadata).unwrap();
@@ -828,7 +830,10 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
                             2
                         })
                 );
-                assert_eq!([metadata.width, metadata.height], sensor);
+                assert_eq!(
+                    [metadata.width(), metadata.height()],
+                    sensor.map(|side| side as usize)
+                );
             }
         }
     }

@@ -3,7 +3,7 @@
 use super::appearance;
 use crate::{
     render::{Rendering, Settings},
-    source::{Metadata, Result},
+    source::{CaptureAdjustments, Metadata, MetadataSummary, Result},
 };
 
 /// The native Smooth/Crisp value selects seven discrete restoration levels.
@@ -134,9 +134,9 @@ pub(in crate::render) fn default_noise_controls() -> crate::noise::Controls {
 
 /// Saved normalized controls take precedence over the file-loader fallbacks.
 pub(in crate::render) fn captured_noise_controls(
-    metadata: &Metadata,
+    record: &MetadataSummary,
 ) -> Result<crate::noise::Controls> {
-    let captured = metadata.capture_adjustments()?;
+    let captured = CaptureAdjustments::from_properties(&record.properties)?;
     let baseline = default_noise_controls();
     let step = |value: Option<f32>, fallback: u32| -> Result<u32> {
         match value {
@@ -211,8 +211,8 @@ fn default_color_mode(metadata: &Metadata) -> Result<String> {
 }
 
 /// Initialize a new photo before explicit edits are applied.
-fn apply_capture_defaults(settings: &mut Settings, metadata: &Metadata) -> Result<()> {
-    let captured = metadata.capture_adjustments()?;
+fn apply_capture_defaults(settings: &mut Settings, record: &MetadataSummary) -> Result<()> {
+    let captured = CaptureAdjustments::from_properties(&record.properties)?;
     let (exposure, contrast, shadows, highlights) = if settings.is_monochrome() {
         (
             captured.mono_exposure,
@@ -245,8 +245,8 @@ fn apply_capture_defaults(settings: &mut Settings, metadata: &Metadata) -> Resul
 }
 
 /// Header mark interpretation belongs beside the family's saved adjustments.
-fn default_rendering(metadata: &Metadata) -> Result<Rendering> {
-    let marks = metadata
+fn default_rendering(record: &MetadataSummary) -> Result<Rendering> {
+    let marks = record
         .properties
         .get("X3F_MARK_BITS")
         .map(|value| value.parse::<u32>())
@@ -260,16 +260,17 @@ fn default_rendering(metadata: &Metadata) -> Result<Rendering> {
 }
 
 /// Resolve the values displayed and restored by the family's editing controls.
-fn editing_defaults(metadata: &Metadata, rendering: Rendering) -> Result<Settings> {
+fn editing_defaults(record: &MetadataSummary, rendering: Rendering) -> Result<Settings> {
     let mut defaults = Settings {
         rendering,
         ..Settings::default()
     };
-    apply_capture_defaults(&mut defaults, metadata)?;
-    let captured = metadata.capture_adjustments()?;
-    defaults.reconstruction = Some(captured_noise_controls(metadata)?);
+    apply_capture_defaults(&mut defaults, record)?;
+    let captured = CaptureAdjustments::from_properties(&record.properties)?;
+    defaults.reconstruction = Some(captured_noise_controls(record)?);
     defaults.monochrome_smoothness = Some(captured.mono_smoothness.unwrap_or(0.5));
-    defaults.sharpen_amount = Some(defaults.effective_sharpen_amount(metadata)?);
+    // Fresh defaults leave the amount to the capture, so this is what they resolve to.
+    defaults.sharpen_amount = Some(default_sharpen_amount(&defaults, record)?);
     defaults.highlight_amount = Some(captured.highlight_correction.unwrap_or(1.));
     Ok(defaults)
 }
@@ -277,9 +278,9 @@ fn editing_defaults(metadata: &Metadata, rendering: Rendering) -> Result<Setting
 /// Optional channel sharpening follows the saved color or monochrome adjustment.
 pub(in crate::render) fn default_sharpen_amount(
     settings: &Settings,
-    metadata: &Metadata,
+    record: &MetadataSummary,
 ) -> Result<f32> {
-    let captured = metadata.capture_adjustments()?;
+    let captured = CaptureAdjustments::from_properties(&record.properties)?;
     Ok(if settings.is_monochrome() {
         captured.mono_sharpness
     } else {
@@ -325,11 +326,11 @@ impl crate::render::Family for super::Quattro {
         &self,
         metadata: &Metadata,
     ) -> Result<crate::noise::Controls> {
-        captured_noise_controls(metadata)
+        captured_noise_controls(&metadata.record)
     }
 
-    fn default_rendering(&self, metadata: &Metadata) -> Result<Rendering> {
-        default_rendering(metadata)
+    fn default_rendering(&self, record: &MetadataSummary) -> Result<Rendering> {
+        default_rendering(record)
     }
 
     fn default_white_balance(&self, metadata: &Metadata) -> Result<String> {
@@ -340,12 +341,16 @@ impl crate::render::Family for super::Quattro {
         default_color_mode(metadata)
     }
 
-    fn apply_capture_defaults(&self, settings: &mut Settings, metadata: &Metadata) -> Result<()> {
-        apply_capture_defaults(settings, metadata)
+    fn apply_capture_defaults(
+        &self,
+        settings: &mut Settings,
+        record: &MetadataSummary,
+    ) -> Result<()> {
+        apply_capture_defaults(settings, record)
     }
 
-    fn editing_defaults(&self, metadata: &Metadata, rendering: Rendering) -> Result<Settings> {
-        editing_defaults(metadata, rendering)
+    fn editing_defaults(&self, record: &MetadataSummary, rendering: Rendering) -> Result<Settings> {
+        editing_defaults(record, rendering)
     }
 
     /// Full metadata checks the variant's geometry and processing version.

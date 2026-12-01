@@ -98,10 +98,9 @@ fn restore(
     // including explicit neutral values, are complete edits.
     let settings = saved.unwrap_or_else(|| {
         cached
-            .map(foveonic::decode_cache::Selection::summary)
-            .unwrap_or_else(|| cache.metadata_summary(path))
-            .ok()
-            .and_then(|summary| defaults.from_properties(&summary.properties).ok())
+            .map(|selection| selection.record)
+            .or_else(|| cache.metadata_summary(path).ok())
+            .and_then(|record| defaults.for_record(&record).ok())
             .unwrap_or_default()
     });
     (settings, warning)
@@ -127,7 +126,7 @@ impl CachedRecipes {
         if let Some(settings) = selection.settings.filter(|_| self.enabled) {
             return Ok(settings);
         }
-        self.defaults.from_properties(&selection.properties)
+        self.defaults.for_record(&selection.record)
     }
 }
 

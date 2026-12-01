@@ -5,16 +5,11 @@ use crate::source::{Matrix, MatrixEncoding};
 use std::collections::BTreeMap;
 
 fn metadata(iso: f64) -> Metadata {
-    let mut m = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 32,
-        height: 32,
-        rotation: 0,
-        properties: BTreeMap::from([("ISO".into(), iso.to_string())]),
-        matrices: BTreeMap::new(),
-        lists: BTreeMap::new(),
-    };
+    let mut m = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [32, 32],
+        BTreeMap::from([("ISO".into(), iso.to_string())]),
+    );
     for (name, values) in [
         ("CaptureISO", vec![iso]),
         ("SensorISO", vec![100.]),
@@ -164,7 +159,7 @@ fn dp2_channel_correction_attenuates_above_combined_gain_thresholds() {
     ] {
         for (iso, expected) in [(1000., 1.), (1100., 0.5), (2000., 0.5), (2100., 0.25)] {
             let mut m = metadata(iso);
-            m.properties.insert("CAMMODEL".into(), camera.into());
+            m.record.properties.insert("CAMMODEL".into(), camera.into());
             let c = controls(&m, &input(iso as f32), &settings(), true).unwrap();
             let attenuation = if camera.starts_with("SIGMA DP2") {
                 expected

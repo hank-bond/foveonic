@@ -33,14 +33,12 @@ fn all_recorded_alias_grids_match_native_tables() {
 fn camera_recorded_white_balance_names_are_separate_from_edit_controls() {
     use crate::source::{Matrix, MatrixEncoding};
     let mut metadata = Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            Default::default(),
+        )
     };
     for (number, name) in [
         (0, "Auto"),

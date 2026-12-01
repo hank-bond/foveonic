@@ -67,16 +67,11 @@ struct PreviewHeader {
 
 fn default_key(
     defaults: &crate::render::RecipeDefaults,
-    properties: &std::collections::BTreeMap<String, String>,
+    record: &crate::source::MetadataSummary,
     unedited: bool,
 ) -> Result<Option<Vec<u8>>> {
-    if unedited
-        && ProcessingFamily::from_properties(properties)
-            .is_ok_and(|family| defaults.configured(family))
-    {
-        Ok(Some(sidecar::encode(
-            &defaults.from_properties(properties)?,
-        )?))
+    if unedited && defaults.configured(record.family) {
+        Ok(Some(sidecar::encode(&defaults.for_record(record)?)?))
     } else {
         Ok(None)
     }
@@ -109,12 +104,11 @@ impl Cache {
                 .cloned()
                 .ok_or("selection invalidated")?;
             return Ok(Key {
-                calibration: self
-                    .calibration_for(ProcessingFamily::from_properties(&selection.properties)?),
+                calibration: self.calibration_for(selection.record.family),
                 source,
                 default_recipe: default_key(
                     &defaults,
-                    &selection.properties,
+                    &selection.record,
                     selection.settings.is_none(),
                 )?,
                 recipe: selection
@@ -126,13 +120,10 @@ impl Cache {
         }
         let mut key = Key::read(path)?;
         if self.control.lock().unwrap().noise_calibration.is_some() {
-            key.calibration = self.calibration_for(ProcessingFamily::from_properties(
-                &self.capture_properties(path)?,
-            )?);
+            key.calibration = self.calibration_for(self.metadata_summary(path)?.family);
         }
-
         if key.recipe.is_none() && !defaults.is_empty() {
-            key.default_recipe = default_key(&defaults, &self.capture_properties(path)?, true)?;
+            key.default_recipe = default_key(&defaults, &self.metadata_summary(path)?, true)?;
         }
         Ok(key)
     }
@@ -185,7 +176,7 @@ impl Cache {
         if settings.adaptive_tone_active() {
             return Ok(false);
         }
-        let family = metadata.processing_family()?;
+        let family = metadata.record.family;
         let control = self.control.lock().unwrap();
         Ok(control.settings.permits(family) && !control.clear)
     }
@@ -204,7 +195,7 @@ impl Cache {
             return Ok(());
         }
         let key = self.preview_key(path)?;
-        let family = metadata.processing_family()?;
+        let family = metadata.record.family;
         let calibration =
             calibration.filter(|_| crate::render::family(family).uses_cap_calibration());
         if key.calibration.as_deref() != calibration {
@@ -215,7 +206,7 @@ impl Cache {
             Some(bytes) => sidecar::decode(bytes)?,
             None => match &key.default_recipe {
                 Some(bytes) => sidecar::decode(bytes)?,
-                None => crate::render::camera_settings(metadata, None)?,
+                None => crate::render::camera_settings(&metadata.record, None)?,
             },
         };
         if sidecar::encode(&expected)? != sidecar::encode(settings)? {
@@ -389,10 +380,18 @@ pub(super) fn store(root: &Path, write: PendingPreview, control: &Mutex<Control>
     };
     if write.header.rendered && write.header.key.recipe.is_none() {
         let expected = if defaults.configured(write.header.family) {
-            let properties = super::selection::read(root, &write.header.key.source, &settings)
-                .map(|selection| selection.properties)
-                .or_else(|_| crate::source::read_capture_properties(&write.path))?;
-            default_key(&defaults, &properties, true)?
+            let source = &write.header.key.source;
+            // The key was made from this record, read from the selection or the file.
+            let record = super::selection::read(root, source, &settings)
+                .map(|selection| selection.record)
+                .ok()
+                .or_else(|| {
+                    let state = control.lock().unwrap();
+                    let (identity, record) = state.summaries.get(&write.path)?;
+                    (identity == source).then(|| record.clone())
+                })
+                .ok_or("no capture record for a rendered preview")?;
+            default_key(&defaults, &record, true)?
         } else {
             None
         };

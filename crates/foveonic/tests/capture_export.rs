@@ -88,7 +88,7 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
     let source = Source::open(&local).unwrap();
     assert_eq!(
         capture.get("EXIF_CAPTURE_TAGS"),
-        source.metadata.properties.get("EXIF_CAPTURE_TAGS"),
+        source.metadata.record.properties.get("EXIF_CAPTURE_TAGS"),
         "browser/source metadata differ: {file}"
     );
     // Export must use loaded metadata even after the source path disappears.

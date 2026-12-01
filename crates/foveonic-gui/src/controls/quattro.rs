@@ -16,16 +16,14 @@ pub(super) fn show(
     menus: &mut crate::editor::Menus<'_>,
 ) -> bool {
     let exposure = Some(super::capture_exposure(summary));
-    let early = metadata
-        .is_none()
-        .then(|| crate::metadata::processing_metadata(summary.properties.clone()));
-    let source = metadata.or(early.as_ref());
     let family = foveonic::render::family(summary.family);
-    if let Some(source) = source.filter(|_| family.editing_available(metadata)) {
+    if family.editing_available(metadata) {
         let mut changed = common::rendering(ui, settings);
         let mono = settings.is_monochrome();
+        // Quattro's defaults come from the capture record, so the controls
+        // are complete before the photograph is decoded.
         let defaults = family
-            .editing_defaults(source, settings.rendering)
+            .editing_defaults(summary, settings.rendering)
             .unwrap_or_default();
         changed |= common::color_mode(ui, settings, metadata, family.color_mode_active(settings));
         let available = if mono {
@@ -69,7 +67,7 @@ pub(super) fn show(
                 }
                 EditingSection::Noise => noise_and_detail(ui, settings, &defaults, family),
                 EditingSection::Sharpening => {
-                    common::sharpening_with_range(ui, settings, Some(source), -2. ..=2.)
+                    common::sharpening_with_range(ui, settings, defaults.sharpen_amount, -2. ..=2.)
                 }
                 EditingSection::Corrections => corrections(ui, settings, &defaults),
                 _ => false,

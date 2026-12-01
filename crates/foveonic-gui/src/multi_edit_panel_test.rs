@@ -23,7 +23,7 @@ fn path(index: usize) -> PathBuf {
 
 fn metadata(compensation: &str) -> Metadata {
     use foveonic::source::PropertyList;
-    let mut metadata = crate::metadata::processing_metadata(
+    let mut metadata = crate::metadata::test_metadata(
         [
             ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
             ("EXPCOMP".into(), compensation.into()),
@@ -126,7 +126,7 @@ impl Panel {
                 let settings = runtime.settings(&paths[0]).unwrap().clone();
                 let metadata = runtime.metadata(&paths[0]);
                 let summary = foveonic::source::MetadataSummary::new(
-                    metadata.as_ref().unwrap().properties.clone(),
+                    metadata.as_ref().unwrap().record.properties.clone(),
                     Default::default(),
                 )
                 .unwrap();

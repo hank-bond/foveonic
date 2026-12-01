@@ -11,7 +11,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// A photo's settings when the user has no default recipe.
 fn capture_defaults(summary: MetadataSummary) -> foveonic::source::Result<Settings> {
-    foveonic::render::RecipeDefaults::default().from_properties(&summary.properties)
+    foveonic::render::RecipeDefaults::default().for_record(&summary)
 }
 
 #[test]
@@ -25,11 +25,15 @@ fn idle_recipe_snapshot_uses_requested_then_saved_then_camera_defaults_without_i
         exposure: -1.,
         ..Default::default()
     };
-    let selection = || {
-        serde_json::from_value(serde_json::json!({
-            "properties":{"CAMMODEL":"SIGMA DP2 Merrill"}, "extent":foveonic::source::Extent::default(), "settings":saved, "thumbnail":null,
-        }))
-        .unwrap()
+    let summary = MetadataSummary::new(
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+        Default::default(),
+    )
+    .unwrap();
+    let selection = || foveonic::decode_cache::Selection {
+        record: summary.clone(),
+        settings: Some(saved.clone()),
+        thumbnail: None,
     };
     let mut recipes = CachedRecipes {
         defaults: Default::default(),
@@ -41,20 +45,10 @@ fn idle_recipe_snapshot_uses_requested_then_saved_then_camera_defaults_without_i
     assert_eq!(recipes.resolve(&path, selection()).unwrap(), requested);
     recipes.recent.clear();
     recipes.enabled = false;
-    let summary = MetadataSummary::new(
-        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-        Default::default(),
-    )
-    .unwrap();
     assert_eq!(
         recipes.resolve(&path, selection()).unwrap(),
         capture_defaults(summary).unwrap()
     );
-    let unsupported = serde_json::from_value(serde_json::json!({
-        "properties":{}, "extent":foveonic::source::Extent::default(), "settings":null, "thumbnail":null,
-    }))
-    .unwrap();
-    assert!(recipes.resolve(&path, unsupported).is_err());
 }
 struct Directory(PathBuf);
 impl Directory {

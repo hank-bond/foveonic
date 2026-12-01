@@ -15,7 +15,7 @@ fn families(photos: &[Photo]) -> impl Fn(&std::path::Path) -> Option<ProcessingF
     let families: std::collections::HashMap<_, _> = photos
         .iter()
         .filter_map(|(path, _, _, metadata)| {
-            Some((path.clone(), metadata.as_deref()?.processing_family().ok()?))
+            Some((path.clone(), metadata.as_deref()?.record.family))
         })
         .collect();
     move |path| families.get(path).copied()
@@ -31,14 +31,14 @@ fn photo(
     Settings,
     Option<Arc<foveonic::source::Metadata>>,
 ) {
-    let metadata = crate::metadata::processing_metadata(
+    let metadata = crate::metadata::test_metadata(
         [
             ("CAMMODEL".into(), model.into()),
             ("EXPCOMP".into(), compensation.into()),
         ]
         .into(),
     );
-    let mut settings = camera_settings(&metadata, None).unwrap();
+    let mut settings = camera_settings(&metadata.record, None).unwrap();
     settings.exposure += 0.75;
     settings.exposure_auto = false;
     settings.saturation = 0.6;
@@ -69,7 +69,7 @@ fn a_reset_gives_each_photo_its_own_camera_values() {
     let paths = photos.clone().map(|photo| photo.0);
     let cameras = photos
         .clone()
-        .map(|photo| camera_settings(photo.3.as_deref().unwrap(), None).unwrap());
+        .map(|photo| camera_settings(&photo.3.as_deref().unwrap().record, None).unwrap());
     assert_ne!(
         cameras[0].reconstruction, cameras[1].reconstruction,
         "the photos need different camera values for this check to mean anything"

@@ -99,8 +99,8 @@ pub(crate) fn prepare(metadata: &Metadata, threshold: Threshold) -> Result<Prepa
     {
         return Err("invalid bad-red noise model".into());
     }
-    if metadata.width > u16::MAX as usize
-        || metadata.height > u16::MAX as usize
+    if metadata.width() > u16::MAX as usize
+        || metadata.height() > u16::MAX as usize
         || model.values.iter().any(|v| !(*v as f32).is_finite())
     {
         return Err("unsupported bad-red geometry or noise model".into());

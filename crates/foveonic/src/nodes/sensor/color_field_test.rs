@@ -351,7 +351,7 @@ fn check_real_inputs(full: bool) {
                 let mut clipped = 0;
                 for row in top..top + side {
                     for col in left..left + side {
-                        let off = (row * metadata.width + col) * 3;
+                        let off = (row * metadata.width() + col) * 3;
                         let stressed = (0..3).any(|c| {
                             (source_samples[off + c] - black[c])
                                 / (prepared.params.white[c] - black[c])
@@ -368,7 +368,7 @@ fn check_real_inputs(full: bool) {
             }
         }
         let (left, top, width, height) = if full {
-            (0, 0, metadata.width, metadata.height)
+            (0, 0, metadata.width(), metadata.height())
         } else {
             (chosen.0, chosen.1, side, side)
         };
@@ -382,7 +382,7 @@ fn check_real_inputs(full: bool) {
         let mut local_sites = Vec::new();
         for row in top..top + height {
             for col in left..left + width {
-                let pixel = row * metadata.width + col;
+                let pixel = row * metadata.width() + col;
                 let off = pixel * 3;
                 raw.extend_from_slice(&source_samples[off..off + 3]);
                 calibrated.extend_from_slice(&after[off..off + 3]);
@@ -456,7 +456,7 @@ fn check_real_inputs(full: bool) {
             .map(|pixel| {
                 let row = top + pixel / width;
                 let col = left + pixel % width;
-                let off = (row * metadata.width + col) * 3;
+                let off = (row * metadata.width() + col) * 3;
                 std::array::from_fn(|c| {
                     f64::from(
                         (source_samples[off + c] - black[c])

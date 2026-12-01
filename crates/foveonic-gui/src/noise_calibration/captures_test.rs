@@ -11,7 +11,12 @@ fn capture(path: PathBuf) -> (Capture, Properties) {
         ("SH_DESC".into(), "1/60".into()),
     ]);
     (
-        Capture::from_properties(path, &properties).unwrap(),
+        Capture::from_record(
+            path,
+            &foveonic::source::MetadataSummary::new(properties.clone(), Default::default())
+                .unwrap(),
+        )
+        .unwrap(),
         properties,
     )
 }

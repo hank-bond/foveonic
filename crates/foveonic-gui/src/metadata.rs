@@ -1,7 +1,7 @@
 //! Formats available X3F metadata as photographic readouts.
 
 use eframe::egui;
-use foveonic::source::{CaptureFacts, Metadata, MetadataSummary};
+use foveonic::source::{CaptureFacts, Metadata};
 use std::collections::BTreeMap;
 
 fn compact(value: f64) -> String {
@@ -114,31 +114,17 @@ pub fn capture_values(facts: &CaptureFacts) -> Vec<String> {
     .collect()
 }
 
-/// `summary` is the browser's, already resolved; without it the facts are read here.
-pub fn rows(metadata: &Metadata, summary: Option<&MetadataSummary>) -> Vec<(&'static str, String)> {
-    let resolved;
-    let facts = match summary {
-        Some(summary) => &summary.capture,
-        None => {
-            resolved = CaptureFacts::from_properties(&metadata.properties);
-            &resolved
-        }
-    };
-    let mut rows = property_rows(facts, &metadata.properties);
-    if let Some([left, top, right, bottom]) = summary.map(|summary| summary.extent.window) {
-        rows.insert(
-            rows.len().min(12),
-            ("Dimensions", format!("{} × {}", right - left, bottom - top)),
-        );
-    } else if metadata.width > 0 && metadata.height > 0 {
-        rows.push((
-            "Sensor size",
-            format!("{} × {}", metadata.width, metadata.height),
-        ));
-    }
+pub fn rows(metadata: &Metadata) -> Vec<(&'static str, String)> {
+    let record = &metadata.record;
+    let mut rows = property_rows(&record.capture, &record.properties);
+    let [left, top, right, bottom] = record.extent.window;
+    rows.insert(
+        rows.len().min(12),
+        ("Dimensions", format!("{} × {}", right - left, bottom - top)),
+    );
     rows
 }
-pub fn show(ui: &mut egui::Ui, metadata: Option<&Metadata>, summary: Option<&MetadataSummary>) {
+pub fn show(ui: &mut egui::Ui, metadata: Option<&Metadata>) {
     let Some(metadata) = metadata else {
         ui.weak("No metadata loaded");
         return;
@@ -147,7 +133,7 @@ pub fn show(ui: &mut egui::Ui, metadata: Option<&Metadata>, summary: Option<&Met
         .num_columns(2)
         .spacing([12., 7.])
         .show(ui, |ui| {
-            for (label, value) in rows(metadata, summary) {
+            for (label, value) in rows(metadata) {
                 ui.weak(label);
                 ui.add(egui::Label::new(value.clone()).truncate())
                     .on_hover_text(value);
@@ -155,17 +141,14 @@ pub fn show(ui: &mut egui::Ui, metadata: Option<&Metadata>, summary: Option<&Met
             }
         });
 }
-/// Adapt early capture properties to processing-owned defaults without decoding pixels.
-pub(crate) fn processing_metadata(
+/// Made-up metadata without calibration, for a camera the properties name.
+#[cfg(test)]
+pub(crate) fn test_metadata(
     properties: std::collections::BTreeMap<String, String>,
 ) -> foveonic::source::Metadata {
     foveonic::source::Metadata {
-        recorded_extent: None,
+        record: foveonic::source::MetadataSummary::new(properties, Default::default()).unwrap(),
         processing_version: None,
-        width: 0,
-        height: 0,
-        rotation: 0,
-        properties,
         matrices: Default::default(),
         lists: Default::default(),
     }

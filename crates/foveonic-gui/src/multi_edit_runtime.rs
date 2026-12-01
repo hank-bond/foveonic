@@ -196,7 +196,7 @@ impl Runtime {
                     if let Some(metadata) = &photo.metadata {
                         let capture =
                             foveonic::source::CaptureExposureCompensation::from_properties(
-                                &metadata.properties,
+                                &metadata.record.properties,
                             );
                         numeric.exposure = numeric
                             .exposure_auto_compensation
@@ -466,7 +466,7 @@ fn apply_fields(photo: &mut Photo, edits: &[multi_edit_controls::Edit]) {
                 .as_deref()
                 .map_or(numeric.exposure, |metadata| {
                     let capture = foveonic::source::CaptureExposureCompensation::from_properties(
-                        &metadata.properties,
+                        &metadata.record.properties,
                     );
                     settings
                         .exposure_auto_compensation
@@ -641,7 +641,7 @@ fn per_photo_ranges(
         if pointer == "/exposure" {
             let mut bounds = family.exposure_range();
             let capture = foveonic::source::CaptureExposureCompensation::from_properties(
-                &metadata.properties,
+                &metadata.record.properties,
             );
             if let Some(calculated) = settings.exposure_auto_compensation.inverse(capture) {
                 bounds[0] = bounds[0].min(calculated);
@@ -1314,7 +1314,7 @@ mod tests {
             ("b.x3f", "SIGMA DP2 Merrill", 3.9),
         ] {
             let photo = runtime.photos.get_mut(Path::new(path)).unwrap();
-            photo.metadata = Some(Arc::new(crate::metadata::processing_metadata(
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [("CAMMODEL".into(), model.into())].into(),
             )));
             photo.settings.as_mut().unwrap().exposure = exposure;
@@ -1332,7 +1332,7 @@ mod tests {
     fn pending_rendering_defaults_block_only_dependent_manual_actions() {
         let mut runtime = runtime();
         for photo in runtime.photos.values_mut() {
-            photo.metadata = Some(Arc::new(crate::metadata::processing_metadata(
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
             )));
             photo.settings.as_mut().unwrap().exposure = 0.;
@@ -1406,7 +1406,7 @@ mod tests {
     fn wb_dependent_automatic_defaults_wait_for_a_render_while_exposure_edits_apply() {
         let mut runtime = runtime();
         for photo in runtime.photos.values_mut() {
-            photo.metadata = Some(Arc::new(crate::metadata::processing_metadata(
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
             )));
             photo.settings.as_mut().unwrap().white_balance = "Overcast".into();
@@ -1481,7 +1481,7 @@ mod tests {
         let mut runtime = runtime();
         for (path, compensation) in [("a.x3f", "-1"), ("b.x3f", "-2")] {
             let photo = runtime.photos.get_mut(Path::new(path)).unwrap();
-            photo.metadata = Some(Arc::new(crate::metadata::processing_metadata(
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [
                     ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
                     ("EXPCOMP".into(), compensation.into()),

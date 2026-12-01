@@ -132,6 +132,7 @@ pub(super) fn write<W: Write + Seek>(
     }
 
     let model = metadata
+        .record
         .properties
         .get("CAMMODEL")
         .ok_or("missing DNG camera model")?;
@@ -242,7 +243,7 @@ pub(super) fn write<W: Write + Seek>(
         )
     };
     let mut baked_controls = baked_controls.to_vec();
-    let effective = settings.processing_settings(metadata.processing_family()?);
+    let effective = settings.processing_settings(metadata.record.family);
     let active = effective.active_tone_settings();
     if !active.is_monochrome() && !active.neutralize_shadows.is_neutral() {
         baked_controls.push("neutralize_shadows");
@@ -357,21 +358,17 @@ mod tests {
     #[test]
     fn dng_exports_shared_capture_metadata() {
         let (prepared, profile) = super::super::appearance::synthetic_writer_appearance();
-        let mut metadata = Metadata {
-            width: 1,
-            height: 2,
-            rotation: 90,
-            recorded_extent: None,
-            processing_version: None,
-            properties: [
+        let mut metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [1, 2],
+            [
                 ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
                 ("ISO".into(), "200".into()),
                 ("TIME".into(), "1790791918".into()),
             ]
             .into(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        };
+        );
+        metadata.record.extent.orientation = 90;
         let embedded = [
             crate::capture_metadata::EmbeddedTag {
                 ifd: 1,
@@ -388,7 +385,7 @@ mod tests {
                 data: b"N\0".to_vec(),
             },
         ];
-        metadata.properties.insert(
+        metadata.record.properties.insert(
             "EXIF_CAPTURE_TAGS".into(),
             serde_json::to_string(&embedded).unwrap(),
         );

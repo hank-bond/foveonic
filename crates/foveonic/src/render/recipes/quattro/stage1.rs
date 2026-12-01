@@ -185,6 +185,7 @@ fn ambient_mean(metadata: &Metadata) -> Result<f64> {
 
 fn photographic_property(metadata: &Metadata, name: &str) -> Result<f64> {
     let value = metadata
+        .record
         .properties
         .get(name)
         .ok_or_else(|| format!("missing capture {name}"))?

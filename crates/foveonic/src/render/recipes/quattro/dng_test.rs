@@ -10,12 +10,7 @@ fn metadata() -> Metadata {
         values,
     };
     Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
         matrices: [
             ("CaptureISO".into(), matrix(vec![800.])),
             ("daylight".into(), matrix(vec![1.2, 1., 1.4])),
@@ -64,6 +59,11 @@ fn metadata() -> Metadata {
             ),
         ]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+        )
     }
 }
 

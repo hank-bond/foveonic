@@ -28,8 +28,8 @@ impl Before {
         }
         let metadata = metadata.ok_or("camera metadata is not ready")?;
         let mut baseline = match self.active {
-            Rendition::Defaults => defaults.for_metadata(metadata)?,
-            _ => foveonic::render::camera_settings(metadata, None)?,
+            Rendition::Defaults => defaults.for_record(&metadata.record)?,
+            _ => foveonic::render::camera_settings(&metadata.record, None)?,
         };
         baseline.parameters.working_scale = current.parameters.working_scale;
         baseline.parameters.output_size = current.parameters.output_size;
@@ -107,7 +107,7 @@ mod tests {
     use foveonic::render::{EditScope, EditSection, PhotographicMethod, RecipeDefaults, Settings};
     #[test]
     fn camera_and_default_renditions_never_replace_authored_values() {
-        let metadata = crate::metadata::processing_metadata(
+        let metadata = crate::metadata::test_metadata(
             [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
         );
         let mut current = Settings {
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn group_baselines_use_each_cameras_defaults_and_authored_geometry() {
         let metadata = ["SIGMA DP2 Merrill", "SIGMA SD14"].map(|model| {
-            crate::metadata::processing_metadata([("CAMMODEL".into(), model.into())].into())
+            crate::metadata::test_metadata([("CAMMODEL".into(), model.into())].into())
         });
         let mut defaults = RecipeDefaults::default();
         let universal = Settings {

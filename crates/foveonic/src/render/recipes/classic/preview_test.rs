@@ -160,12 +160,12 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
             continue;
         }
         let source = std::sync::Arc::new(Source::open(&path).unwrap());
-        if source.metadata.processing_family().unwrap() != ProcessingFamily::Classic {
+        if source.metadata.record.family != ProcessingFamily::Classic {
             continue;
         }
         let family = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = family
-            .editing_defaults(&source.metadata, Rendering::Color)
+            .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -225,8 +225,11 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
                 }
                 if let Operation::RootDetail(root) = &node.operation {
                     // The grid holds the photograph's whole cells and its filter halo.
-                    let photograph = crate::render::recipes::native_extent(&source.metadata)
-                        .unwrap()
+                    let photograph = source
+                        .metadata
+                        .record
+                        .extent
+                        .shown()
                         .map(|side| side / scale.divisor());
                     assert!(root.params.shape[..2]
                         .iter()

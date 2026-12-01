@@ -358,7 +358,7 @@ impl LifecycleJourney {
                     .selected_metadata()
                     .ok_or("missing metadata for reset")?;
                 let camera = foveonic::render::camera_settings(
-                    &metadata,
+                    &metadata.record,
                     Some(app.smoke_recipe().rendering),
                 )
                 .map_err(|e| e.to_string())?;
@@ -455,9 +455,11 @@ impl LifecycleJourney {
                         .multi_edit
                         .metadata(path)
                         .ok_or("reset needs metadata")?;
-                    let camera =
-                        foveonic::render::camera_settings(&metadata, Some(settings.rendering))
-                            .map_err(|e| e.to_string())?;
+                    let camera = foveonic::render::camera_settings(
+                        &metadata.record,
+                        Some(settings.rendering),
+                    )
+                    .map_err(|e| e.to_string())?;
                     if (settings.exposure, settings.exposure_auto)
                         == (camera.exposure, camera.exposure_auto)
                     {

@@ -25,15 +25,17 @@ fn source() -> Source {
     Source {
         origin: Default::default(),
         storage: SourceStorage::PackedRgbBluePhases,
-        metadata: Arc::new(Metadata {
-            recorded_extent: None,
-            processing_version: Some([3, 1, 2, 0]),
-            width: 6,
-            height: 4,
-            rotation: 90,
-            properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-            matrices: Default::default(),
-            lists: Default::default(),
+        metadata: Arc::new({
+            let mut metadata = Metadata {
+                processing_version: Some([3, 1, 2, 0]),
+                ..Metadata::synthetic(
+                    crate::source::ProcessingFamily::Quattro,
+                    [6, 4],
+                    [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+                )
+            };
+            metadata.record.extent.orientation = 90;
+            metadata
         }),
         pixels: (0..6)
             .flat_map(|i| [2100. + i as f32, 2200., 2300., 2400., 2500., 2600.])
@@ -47,8 +49,8 @@ fn source() -> Source {
 fn supported_source() -> Source {
     let mut source = source();
     let metadata = Arc::make_mut(&mut source.metadata);
-    metadata.width = 5888;
-    metadata.height = 3672;
+    metadata.record.extent.stored[0] = 5888;
+    metadata.record.extent.stored[1] = 3672;
     metadata.matrices.insert(
         "CAMERAID".into(),
         crate::source::Matrix {
@@ -58,7 +60,7 @@ fn supported_source() -> Source {
             values: vec![81.],
         },
     );
-    source.pixels = (0..metadata.width * metadata.height / 4)
+    source.pixels = (0..metadata.width() * metadata.height() / 4)
         .flat_map(|i| [2100. + (i % 6) as f32, 2200., 2300., 2400., 2500., 2600.])
         .collect::<Vec<_>>()
         .into();
@@ -70,10 +72,10 @@ fn raw_catalogue_does_not_require_calibration_fields() {
     let mut source = source();
     let m = Arc::make_mut(&mut source.metadata);
     m.processing_version = Some([4, 0, 0, 0]);
-    assert_eq!(m.processing_family().unwrap(), ProcessingFamily::Quattro);
+    assert_eq!(m.record.family, ProcessingFamily::Quattro);
     let settings = Settings::new("", "");
     assert_eq!(
-        crate::inspection::output_names(&settings, m.processing_family().unwrap(), Some(m)),
+        crate::inspection::output_names(&settings, m.record.family, Some(m)),
         ["sensor.rgb", "sensor.blue"]
     );
 }
@@ -214,7 +216,7 @@ fn original_quattro_planes_have_independent_geometry() {
     };
     let names = crate::inspection::output_names(
         &settings,
-        source.metadata.processing_family().unwrap(),
+        source.metadata.record.family,
         Some(&source.metadata),
     );
     for name in names.into_iter().filter(|name| {
@@ -292,6 +294,7 @@ fn composed_calibration_matches_stopped_native_boundaries() {
     // The retained native request explicitly uses f/4. BData still selects its
     // aperture from CAMF independently of this request field.
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("APERTURE".into(), "4".into());
     let directory =
@@ -338,7 +341,7 @@ fn composed_calibration_matches_stopped_native_boundaries() {
         let expected: &[f32] = bytemuck::cast_slice(&expected);
         // Native scratch has an unwritten trailing row and column. Compare only
         // the compact initialized samples, respecting its physical row stride.
-        let scratch_width = (session.source().metadata.width / 2) / 16;
+        let scratch_width = (session.source().metadata.width() / 2) / 16;
         let valid_width = image.description().extent[0] as usize;
         let mut maximum = 0_f32;
         let mut total = 0_f64;
@@ -394,6 +397,7 @@ fn composed_calibration_matches_stopped_native_boundaries() {
 fn composed_preprocess_and_noise_match_native_active_image() {
     let mut source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("APERTURE".into(), "4".into());
     let pre = std::path::PathBuf::from(std::env::var_os("QUATTRO_PREPROCESS_BOUNDARY").unwrap());
@@ -519,14 +523,17 @@ fn complete_color_photograph_and_tiff() {
         (area[2] - area[0] + 1.) as u32,
         (area[3] - area[1] + 1.) as u32,
     ];
-    if matches!(session.source.metadata.rotation, 90 | 270) {
+    if matches!(session.source.metadata.record.extent.orientation, 90 | 270) {
         expected_extent.swap(0, 1);
     }
     assert_eq!(
         image.view().crop,
         [0, 0, expected_extent[0], expected_extent[1]]
     );
-    assert_eq!(working.view().rotation, session.source.metadata.rotation);
+    assert_eq!(
+        working.view().rotation,
+        session.source.metadata.record.extent.orientation
+    );
     assert!(!working.description().view_baked);
     assert!(image.description().view_baked);
     let bytes = engine.readback_image(image).unwrap();
@@ -561,16 +568,21 @@ fn compare_complete_native_photograph(recorded_range_cutoff_witness: bool) {
         source.metadata.scalar("CaptureISO").unwrap(),
     );
     // The reference diagnostic requests unrotated output explicitly.
-    Arc::make_mut(&mut source.metadata).rotation = 0;
+    Arc::make_mut(&mut source.metadata)
+        .record
+        .extent
+        .orientation = 0;
     if recorded_range_cutoff_witness {
         assert_eq!(source.metadata.scalar("CAMERAID").unwrap(), 82.);
         assert_eq!(source.metadata.scalar("CaptureISO").unwrap(), 800.);
         assert_eq!(source.metadata.scalar("SensorISO").unwrap(), 400.);
     }
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("APERTURE".into(), "4".into());
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("SHUTTER".into(), "0.01".into());
     let mut settings = Settings::new(
@@ -825,6 +837,7 @@ fn compare_complete_native_photograph(recorded_range_cutoff_witness: bool) {
 fn composed_preprocess_matches_native_camera() {
     let mut source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("APERTURE".into(), "4".into());
     let reference =
@@ -837,7 +850,7 @@ fn composed_preprocess_matches_native_camera() {
     let settings = diagnostic_settings();
     let outputs = crate::inspection::image_outputs(
         &settings,
-        source.metadata.processing_family().unwrap(),
+        source.metadata.record.family,
         Some(&source.metadata),
     );
     let blue = if outputs

@@ -145,7 +145,9 @@ impl Engine {
                             let extent = description.extent;
                             let rotation = value
                                 .view
-                                .map_or(source.metadata().rotation, |view| view.rotation);
+                                .map_or(source.metadata().record.extent.orientation, |view| {
+                                    view.rotation
+                                });
                             View {
                                 crop: [0, 0, extent[0], extent[1]],
                                 rotation,

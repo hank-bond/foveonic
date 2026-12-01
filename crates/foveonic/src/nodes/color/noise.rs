@@ -231,7 +231,7 @@ pub(crate) fn banding_parameters(
     controls: crate::render::MerrillBandingControls,
     grid: Option<crate::render::WorkingGrid>,
 ) -> Result<super::directional_banding::Prepared> {
-    let native = [metadata.width as u32, metadata.height as u32];
+    let native = metadata.record.extent.stored;
     if native.contains(&0) {
         return Err("invalid native banding extent".into());
     }
@@ -290,6 +290,7 @@ pub(crate) fn pattern_parameters(
         capture
     } else {
         metadata
+            .record
             .properties
             .get("ISO")
             .ok_or("missing pattern capture ISO")?
@@ -394,6 +395,7 @@ pub(crate) fn processing_gain(metadata: &Metadata) -> Result<(f32, f32)> {
         capture
     } else {
         metadata
+            .record
             .properties
             .get("ISO")
             .ok_or("missing capture ISO")?
@@ -422,11 +424,13 @@ fn effective_iso(metadata: &Metadata, wb: [f64; 3]) -> Result<f32> {
     let f = |key, default| scalar(metadata, key, default, MatrixEncoding::Float32);
     let (capture, gain) = processing_gain(metadata)?;
     let aperture = metadata
+        .record
         .properties
         .get("APERTURE")
         .ok_or("missing aperture")?
         .parse::<f64>()?;
     let shutter = metadata
+        .record
         .properties
         .get("SHUTTER")
         .ok_or("missing shutter")?
@@ -566,7 +570,7 @@ fn recipe(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Recipe> {
 pub(crate) fn prepare(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Parameters> {
     controls.validate()?;
     let controls = controls.base_controls();
-    let (w, h) = (metadata.width as u32, metadata.height as u32);
+    let [w, h] = metadata.record.extent.stored;
     if !w.is_multiple_of(4) || !h.is_multiple_of(4) || w < 512 || h < 512 {
         return Err(
             "Merrill noise filtering requires four-by-four tiles with 64-pixel context".into(),

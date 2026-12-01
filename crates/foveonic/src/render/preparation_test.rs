@@ -119,16 +119,11 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
 }
 
 fn metadata() -> Arc<Metadata> {
-    let mut value = Metadata {
-        width: 64,
-        height: 128,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let mut value = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [64, 128],
+        Default::default(),
+    );
     for (name, values) in [
         ("ActiveImageArea", vec![8., 34., 48., 64.]),
         ("DarkShieldColRange", vec![0., 2., 56., 63.]),
@@ -257,7 +252,7 @@ fn highlight_thresholds_share_clipping_evidence_and_remain_exact() {
         changed.key(),
         highlight::prepare(&metadata, Some(-1.)).unwrap().key()
     );
-    assert_eq!(cache.bytes(), metadata.width * metadata.height * 4);
+    assert_eq!(cache.bytes(), metadata.width() * metadata.height() * 4);
     assert!(cache.highlights(&metadata, Some(f32::NAN)).is_err());
     assert!(changed.flags.as_ref().unwrap().shares_storage(
         cache
@@ -432,7 +427,10 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     // explicitly so this release check owns a real native payload.
     let native = engine.clipping_flags(&first.metadata, None).unwrap();
     let native_bytes = native.len() * std::mem::size_of::<u32>();
-    assert_eq!(native.len(), first.metadata.width * first.metadata.height);
+    assert_eq!(
+        native.len(),
+        first.metadata.width() * first.metadata.height()
+    );
     let before = engine.cached_preparation_bytes();
     assert!(before >= native_bytes);
     engine.release_native_preparation(&second.metadata);
@@ -537,14 +535,10 @@ fn clipping_cache_shares_consumers_and_separates_native_and_working_grids() {
     let metadata = metadata();
     let mut cache = Cache::default();
     let native = cache.clipping_flags(&metadata, None).unwrap();
-    let grid = WorkingGrid::new(
-        [metadata.width as u32, metadata.height as u32],
-        Scale::new(4).unwrap(),
-        8,
-    )
-    .unwrap()
-    .with_halo(4)
-    .unwrap();
+    let grid = WorkingGrid::new(metadata.record.extent.stored, Scale::new(4).unwrap(), 8)
+        .unwrap()
+        .with_halo(4)
+        .unwrap();
     let reduced = cache.clipping_flags(&metadata, Some(grid)).unwrap();
     assert!(!native.shares_storage(&reduced));
     assert_eq!(reduced.len(), (grid.extent[0] * grid.extent[1]) as usize);

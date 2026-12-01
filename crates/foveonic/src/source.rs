@@ -191,18 +191,49 @@ impl PropertyList {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// A decoded photograph's record and its camera's calibration.
+#[derive(Clone, Debug)]
 pub struct Metadata {
-    pub width: usize,
-    pub height: usize,
-    pub rotation: u32,
+    pub record: MetadataSummary,
     /// Version-4 processing words, distinct from camera identity and compression.
     pub processing_version: Option<[u16; 4]>,
+    pub matrices: BTreeMap<String, Matrix>,
+    pub lists: BTreeMap<String, PropertyList>,
+}
+
+/// What a format's reader hands over for one photograph.
+pub(crate) struct MetadataParts {
+    pub stored: [usize; 2],
+    /// Clockwise degrees as the file records them.
+    pub rotation: u32,
     /// The photograph size the file declares, before orientation and independent of sensor sampling.
-    pub recorded_extent: Option<[u32; 2]>,
+    pub declared: Option<[u32; 2]>,
+    pub processing_version: Option<[u16; 4]>,
     pub properties: BTreeMap<String, String>,
     pub matrices: BTreeMap<String, Matrix>,
     pub lists: BTreeMap<String, PropertyList>,
+}
+
+/// `foveonic inspect` prints these fields. The photograph size is the declared
+/// one, or the window's for a file that declares none.
+impl Serialize for Metadata {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let extent = &self.record.extent;
+        let mut fields = serializer.serialize_struct("Metadata", 8)?;
+        fields.serialize_field("width", &extent.stored[0])?;
+        fields.serialize_field("height", &extent.stored[1])?;
+        fields.serialize_field("rotation", &extent.orientation)?;
+        fields.serialize_field("processing_version", &self.processing_version)?;
+        fields.serialize_field("recorded_extent", &extent.size)?;
+        fields.serialize_field("properties", &self.record.properties)?;
+        fields.serialize_field("matrices", &self.matrices)?;
+        fields.serialize_field("lists", &self.lists)?;
+        fields.end()
+    }
 }
 
 /// Optional photographic choices recorded in the version-4 file header.
@@ -312,9 +343,101 @@ impl CaptureAdjustments {
 }
 
 impl Metadata {
+    /// Build the record from what a reader found. The camera family states
+    /// the photograph's window, so a file of no family, or one whose window
+    /// cannot be derived, has no metadata.
+    pub(crate) fn new(parts: MetadataParts) -> Result<Self> {
+        Self::of_family(ProcessingFamily::from_properties(&parts.properties)?, parts)
+    }
+
+    fn of_family(family: ProcessingFamily, parts: MetadataParts) -> Result<Self> {
+        let orientation = parts.rotation % 360;
+        if ![0, 90, 180, 270].contains(&orientation) {
+            return Err("unsupported image orientation".into());
+        }
+        let stored = parts.stored.map(|side| side as u32);
+        // The family reads its window from the calibration and the stored
+        // size, so it is asked with the whole stored area standing in.
+        let mut metadata = Self {
+            record: MetadataSummary {
+                family,
+                extent: Extent {
+                    stored,
+                    window: [0, 0, stored[0], stored[1]],
+                    size: stored,
+                    orientation,
+                },
+                capture: CaptureFacts::from_properties(&parts.properties),
+                properties: parts.properties,
+            },
+            processing_version: parts.processing_version,
+            matrices: parts.matrices,
+            lists: parts.lists,
+        };
+        let window = crate::render::window(&metadata)?;
+        let extent = &mut metadata.record.extent;
+        extent.window = window;
+        extent.size = parts
+            .declared
+            .unwrap_or([window[2] - window[0], window[3] - window[1]]);
+        Ok(metadata)
+    }
+
+    /// Made-up metadata for tests and examples: no calibration, and the whole
+    /// stored area as the photograph.
+    pub fn synthetic(
+        family: ProcessingFamily,
+        stored: [u32; 2],
+        properties: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            record: MetadataSummary {
+                family,
+                extent: Extent {
+                    stored,
+                    window: [0, 0, stored[0], stored[1]],
+                    size: stored,
+                    orientation: 0,
+                },
+                capture: CaptureFacts::from_properties(&properties),
+                properties,
+            },
+            processing_version: None,
+            matrices: BTreeMap::new(),
+            lists: BTreeMap::new(),
+        }
+    }
+
+    /// Build this metadata again after a test changed its stored size,
+    /// calibration or orientation, with the size the file would declare.
+    #[cfg(test)]
+    pub(crate) fn reread(&self, declared: Option<[u32; 2]>) -> Result<Self> {
+        Self::of_family(
+            self.record.family,
+            MetadataParts {
+                stored: [self.width(), self.height()],
+                rotation: self.record.extent.orientation,
+                declared,
+                processing_version: self.processing_version,
+                properties: self.record.properties.clone(),
+                matrices: self.matrices.clone(),
+                lists: self.lists.clone(),
+            },
+        )
+    }
+
+    pub fn width(&self) -> usize {
+        self.record.extent.stored[0] as usize
+    }
+
+    pub fn height(&self) -> usize {
+        self.record.extent.stored[1] as usize
+    }
+
     /// Logical metadata storage, excluding allocator and map-node overhead.
     pub fn retained_bytes(&self) -> u64 {
         let properties: usize = self
+            .record
             .properties
             .iter()
             .map(|(k, v)| k.capacity() + v.capacity())
@@ -348,25 +471,21 @@ impl Metadata {
     }
     /// Equal-resolution RGB storage used by Quattro LOW captures.
     pub(crate) fn is_quattro_low(&self) -> bool {
-        self.processing_family().ok() == Some(ProcessingFamily::Quattro)
+        self.record.family == ProcessingFamily::Quattro
             && matches!(
-                [self.width, self.height],
+                [self.width(), self.height()],
                 [2944, 1836] | [2944, 1888] | [3328, 2240]
             )
     }
 
     /// Read saved numeric choices without substituting family defaults.
     pub fn capture_adjustments(&self) -> Result<CaptureAdjustments> {
-        CaptureAdjustments::from_properties(&self.properties)
-    }
-
-    pub fn processing_family(&self) -> Result<ProcessingFamily> {
-        ProcessingFamily::from_properties(&self.properties)
+        CaptureAdjustments::from_properties(&self.record.properties)
     }
 
     /// Camera-ordered illuminants. Classic monochrome is a separate rendering choice.
     pub fn white_balance_presets(&self) -> Vec<&str> {
-        let classic = self.processing_family().ok() == Some(ProcessingFamily::Classic);
+        let classic = self.record.family == ProcessingFamily::Classic;
         self.white_balance_catalogue()
             .map(|list| {
                 list.names()
@@ -380,7 +499,7 @@ impl Metadata {
     pub fn color_mode_presets(&self) -> Vec<&str> {
         if let Some(list) = self.lists.get("ColorModeCompensations") {
             list.names().collect()
-        } else if self.processing_family().ok() == Some(ProcessingFamily::Classic) {
+        } else if self.record.family == ProcessingFamily::Classic {
             vec!["Standard"]
         } else {
             Vec::new()
@@ -388,7 +507,7 @@ impl Metadata {
     }
 
     fn white_balance_catalogue(&self) -> Option<&PropertyList> {
-        let name = if self.processing_family().ok() == Some(ProcessingFamily::Classic)
+        let name = if self.record.family == ProcessingFamily::Classic
             && self.lists.contains_key("DP1_WhiteBalanceGains")
         {
             "DP1_WhiteBalanceGains"
@@ -396,7 +515,7 @@ impl Metadata {
             "WhiteBalanceGains"
         };
         self.lists.get(name).or_else(|| {
-            (self.processing_family().ok() == Some(ProcessingFamily::Classic))
+            (self.record.family == ProcessingFamily::Classic)
                 .then(|| self.lists.get("WhiteBalanceCorrections"))
                 .flatten()
         })
@@ -405,6 +524,7 @@ impl Metadata {
     /// Resolve the recorded WB label to this file's canonical CAMF preset name.
     pub(crate) fn recorded_white_balance(&self) -> Result<String> {
         let recorded = self
+            .record
             .properties
             .get("WB_DESC")
             .ok_or("missing recorded white balance (WB_DESC)")?
@@ -425,13 +545,14 @@ impl Metadata {
     }
 
     pub(crate) fn recorded_color_mode(&self) -> Result<String> {
-        if self.processing_family().ok() == Some(ProcessingFamily::Classic)
-            && !self.properties.contains_key("CM_DESC")
+        if self.record.family == ProcessingFamily::Classic
+            && !self.record.properties.contains_key("CM_DESC")
             && !self.lists.contains_key("ColorModeCompensations")
         {
             return Ok("Standard".into());
         }
         let recorded = self
+            .record
             .properties
             .get("CM_DESC")
             .ok_or("missing recorded color mode (CM_DESC)")?
@@ -492,23 +613,6 @@ pub struct Extent {
 }
 
 impl Extent {
-    /// `window` is the camera family's. The size is the one the file
-    /// declares, which need not be the window's, or else the window's.
-    pub(crate) fn new(metadata: &Metadata, window: [u32; 4]) -> Result<Self> {
-        let orientation = metadata.rotation % 360;
-        if ![0, 90, 180, 270].contains(&orientation) {
-            return Err("unsupported image orientation".into());
-        }
-        Ok(Self {
-            stored: [metadata.width as u32, metadata.height as u32],
-            window,
-            size: metadata
-                .recorded_extent
-                .unwrap_or([window[2] - window[0], window[3] - window[1]]),
-            orientation,
-        })
-    }
-
     /// The size as shown, before authored rotation and crop. Rendering produces this size.
     pub fn shown(&self) -> [u32; 2] {
         let [width, height] = self.size;
@@ -522,14 +626,36 @@ impl Extent {
 
 /// A photograph's camera-neutral record: what browsing, planning and shared
 /// code read about it. Another raw format only has to produce this.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(from = "StoredSummary")]
 pub struct MetadataSummary {
     pub family: ProcessingFamily,
     pub extent: Extent,
     /// Every recorded property, for display and recipe defaults.
     pub properties: BTreeMap<String, String>,
     /// Capture details resolved once from the properties.
+    #[serde(skip_serializing)]
     pub capture: CaptureFacts,
+}
+
+/// A summary as the decode cache keeps it. The capture details are resolved
+/// again from the properties when it is read.
+#[derive(serde::Deserialize)]
+struct StoredSummary {
+    family: ProcessingFamily,
+    extent: Extent,
+    properties: BTreeMap<String, String>,
+}
+
+impl From<StoredSummary> for MetadataSummary {
+    fn from(stored: StoredSummary) -> Self {
+        Self {
+            family: stored.family,
+            extent: stored.extent,
+            capture: CaptureFacts::from_properties(&stored.properties),
+            properties: stored.properties,
+        }
+    }
 }
 
 impl MetadataSummary {
@@ -542,25 +668,6 @@ impl MetadataSummary {
             properties,
         })
     }
-}
-
-pub(crate) fn read_capture_properties(path: impl AsRef<Path>) -> Result<BTreeMap<String, String>> {
-    let path = path.as_ref();
-    let _scope = crate::diagnostics::scope_with(
-        crate::diagnostics::Category::Io,
-        "source.capture_properties",
-        |fields| {
-            fields.str("source", &path.to_string_lossy());
-        },
-    );
-    crate::input_error::read(path, || {
-        let file = std::fs::File::open(path)?;
-        let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-metadata", path);
-        let properties = crate::x3f::capture::read_for_export(&mut file)?;
-        file.complete();
-        ProcessingFamily::from_properties(&properties)?;
-        Ok(properties)
-    })
 }
 
 /// Ordering of immutable samples returned by `Source::samples`.
@@ -712,8 +819,8 @@ impl Source {
             SourceStorage::PackedRgbBluePhases => 2,
         };
         [
-            self.metadata.width / divisor,
-            self.metadata.height / divisor,
+            self.metadata.width() / divisor,
+            self.metadata.height() / divisor,
         ]
     }
 
@@ -760,12 +867,13 @@ impl Source {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
-        match self.metadata.processing_family()? {
+        match self.metadata.record.family {
             ProcessingFamily::Merrill => {
-                let extent = [self.metadata.width, self.metadata.height];
+                let extent = [self.metadata.width(), self.metadata.height()];
                 let reduced = matches!(
                     (
                         self.metadata
+                            .record
                             .properties
                             .get("RESOLUTION")
                             .map(String::as_str),
@@ -819,12 +927,13 @@ impl Source {
 
 fn classic_extent_supported(metadata: &Metadata) -> bool {
     let model = metadata
+        .record
         .properties
         .get("CAMMODEL")
         .map(|m| m.trim().to_ascii_uppercase());
     let early = matches!(model.as_deref(), Some("SIGMA SD9" | "SIGMA SD10"));
     let full = if early { [2304, 1531] } else { [2688, 1792] };
-    let stored = [metadata.width, metadata.height];
+    let stored = [metadata.width(), metadata.height()];
     if stored == full {
         return true;
     }
@@ -839,7 +948,12 @@ fn classic_extent_supported(metadata: &Metadata) -> bool {
     }
     // Reduced storage is described by each file's CAMF rectangles. The reference
     // manager selects these photograph sizes independently of that storage.
-    let photograph = match metadata.properties.get("RESOLUTION").map(String::as_str) {
+    let photograph = match metadata
+        .record
+        .properties
+        .get("RESOLUTION")
+        .map(String::as_str)
+    {
         Some("MED") => {
             if early {
                 [1512, 1008]
@@ -856,7 +970,7 @@ fn classic_extent_supported(metadata: &Metadata) -> bool {
         }
         _ => return false,
     };
-    metadata.recorded_extent == Some(photograph)
+    metadata.record.extent.size == photograph
 }
 
 fn family(model: Option<&str>) -> Option<ProcessingFamily> {

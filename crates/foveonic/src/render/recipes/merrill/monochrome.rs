@@ -140,7 +140,7 @@ pub(super) fn build(
     let (mono, neighbors) = if let Some(region) = region {
         // Column blocks and histogram recurrences retain the native strip geometry.
         // Extract their results only after those whole-frame operations have completed.
-        let source = [metadata.width as u32, metadata.height as u32];
+        let source = metadata.record.extent.stored;
         let mut extract = |input, output| {
             // A moved patch cuts the same whole-frame results again.
             if settings.parameters.preview_region.is_some() {

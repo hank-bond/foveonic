@@ -130,17 +130,15 @@ pub(crate) fn clipping(
     grid: Option<crate::render::WorkingGrid>,
 ) -> Result<Vec<u32>> {
     let count = metadata
-        .width
-        .checked_mul(metadata.height)
+        .width()
+        .checked_mul(metadata.height())
         .ok_or("saturation geometry overflow")?;
-    let extent = grid.map_or([metadata.width as u32, metadata.height as u32], |g| {
-        g.extent
-    });
+    let extent = grid.map_or(metadata.record.extent.stored, |g| g.extent);
     let mut flags = vec![0_u32; extent[0] as usize * extent[1] as usize];
     let mut mark = |mut begin: usize, end: usize, bit: u32| {
         if let Some(grid) = grid {
             let d = grid.scale.divisor() as usize;
-            let width = metadata.width;
+            let width = metadata.width();
             while begin < end {
                 let row = begin / width;
                 let stop = end.min((row + 1) * width);
@@ -258,10 +256,10 @@ fn prepare_description(
 ) -> Result<Prepared> {
     validate_threshold(threshold_ev)?;
     let count = metadata
-        .width
-        .checked_mul(metadata.height)
+        .width()
+        .checked_mul(metadata.height())
         .ok_or("highlight geometry overflow")?;
-    if metadata.width < 5 || metadata.height < 5 || count > u32::MAX as usize / 3 {
+    if metadata.width() < 5 || metadata.height() < 5 || count > u32::MAX as usize / 3 {
         return Err("unsupported highlight geometry".into());
     }
     if flags.as_ref().is_some_and(|flags| flags.len() != count) {
@@ -271,13 +269,13 @@ fn prepare_description(
     // Reduced captures leave less padding. Keep the work region inside the
     // sensor while reserving the kernel’s two-pixel halo.
     area[1] = area[1].max(2);
-    area[3] = area[3].min(metadata.height as u32 - 3);
+    area[3] = area[3].min(metadata.height() as u32 - 3);
     if area[0] < 2
         || area[1] < 2
         || area[0] > area[2]
         || area[1] > area[3]
-        || area[2] as usize + 2 >= metadata.width
-        || area[3] as usize + 2 >= metadata.height
+        || area[2] as usize + 2 >= metadata.width()
+        || area[3] as usize + 2 >= metadata.height()
     {
         return Err("invalid highlight work rectangle".into());
     }
@@ -299,7 +297,7 @@ fn prepare_description(
     let threshold = ramp.mul_add(3000., 4000.) as f32 * threshold_ev.unwrap_or(0.).exp2();
     Ok(Prepared {
         params: Params {
-            extent: [metadata.width as u32, metadata.height as u32],
+            extent: metadata.record.extent.stored,
             donor_step: 0,
             donor_columns: 0,
             area,

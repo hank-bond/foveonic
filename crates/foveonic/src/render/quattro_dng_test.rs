@@ -11,7 +11,7 @@ fn controls(source: &Source) -> Settings {
     let mut settings = Settings::default();
     crate::render::family_of(&source.metadata)
         .unwrap()
-        .apply_capture_defaults(&mut settings, &source.metadata)
+        .apply_capture_defaults(&mut settings, &source.metadata.record)
         .unwrap();
     settings.white_balance = "Sunlight".into();
     settings.color_mode = "Standard".into();
@@ -42,11 +42,7 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     assert_eq!(base.description().space, Space::LinearCodeRgb);
     assert!(base.description().view_baked);
     let params = crate::nodes::sensor::calibration::encode(
-        &crate::source::Extent::new(
-            &source.metadata,
-            crate::nodes::sensor::areas::rectangle(&source.metadata, "ActiveImageArea").unwrap(),
-        )
-        .unwrap(),
+        &source.metadata.record.extent,
         crate::color_space::ColorSpace::Srgb,
     );
     let extent = [params.output[0], params.output[1]];
@@ -113,9 +109,9 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
 
     let values: &[f32] = bytemuck::cast_slice(&expected);
     let report = serde_json::json!({
-        "camera": source.metadata.properties.get("CAMMODEL"),
+        "camera": source.metadata.record.properties.get("CAMMODEL"),
         "extent": extent,
-        "source_rotation": source.metadata.rotation,
+        "source_rotation": source.metadata.record.extent.orientation,
         "components": values.len(),
         "nominal_white": 16384,
         "minimum": values.iter().copied().fold(f32::INFINITY, f32::min),
@@ -209,11 +205,11 @@ fn quattro_dng_exports_native_oriented_review_pairs() {
             "recorded" => {
                 settings = Settings::default();
                 let family = crate::render::family_of(&source.metadata).unwrap();
-                settings.rendering = family.default_rendering(&source.metadata).unwrap();
+                settings.rendering = family.default_rendering(&source.metadata.record).unwrap();
                 settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
                 settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
                 family
-                    .apply_capture_defaults(&mut settings, &source.metadata)
+                    .apply_capture_defaults(&mut settings, &source.metadata.record)
                     .unwrap();
                 settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
             }

@@ -90,11 +90,7 @@ pub(super) fn prepare(metadata: &Metadata, controls: Controls, mode: &str) -> Re
     let low = metadata.is_quattro_low();
     let (sharp_threshold, adaptive) = detail_controls(iso_gain, controls, mode == "Portrait", low)?;
     let sharp_threshold = sharp_threshold
-        * super::pool_noise_energy(
-            [metadata.width as u32, metadata.height as u32],
-            controls.grid,
-        )
-        .sqrt() as f32;
+        * super::pool_noise_energy(metadata.record.extent.stored, controls.grid).sqrt() as f32;
     // Standard's zero-level adaptive blend discards the filtered plane.
     // Portrait retains a nonzero blend at level zero, so filtering is required.
     let blend = if controls.luma == 0 && mode != "Portrait" {
@@ -142,7 +138,7 @@ pub(super) fn prepare_reconstruction(
     let grid = controls.grid;
     let output_extent = super::output_grid(metadata, grid)?.extent;
     let color_extent = super::color_grid(metadata, grid)?.extent;
-    let energy = super::pool_noise_energy([metadata.width as u32, metadata.height as u32], grid);
+    let energy = super::pool_noise_energy(metadata.record.extent.stored, grid);
     let noise = BLUE_VARIANCE.map(|v| v * energy);
     let kernel = |native: u32, sampling: super::WorkingGrid| {
         if sampling.is_native() {
@@ -474,7 +470,7 @@ mod tests {
         let data = std::fs::read(directory.join("apply-residual-data.bin")).unwrap();
         let mask = f32::from_le_bytes(data[0x28..0x2c].try_into().unwrap());
         let native = residual_finish::Params::new(
-            [source.metadata.width as u32, source.metadata.height as u32],
+            source.metadata.record.extent.stored,
             field(0x3c),
             field(0xf0),
             0,
@@ -515,7 +511,7 @@ mod tests {
         let native_scale = f32::from_le_bytes(data[0x38..0x3c].try_into().unwrap());
         assert_eq!(native_scale, field(0x3c));
         let native = residual_finish::Params::new(
-            [source.metadata.width as u32, source.metadata.height as u32],
+            source.metadata.record.extent.stored,
             native_scale,
             sharp,
             0,

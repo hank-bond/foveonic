@@ -329,10 +329,10 @@ pub(crate) fn parse_settings_for_camera(
     let noise =
         foveonic::render::family_of(metadata)?.default_noise_controls_for_metadata(metadata)?;
     // Options may choose the rendering, which selects the camera's defaults.
-    let (chosen, _, _) = parse_settings(args, camera_settings(metadata, None)?, noise)?;
+    let (chosen, _, _) = parse_settings(args, camera_settings(&metadata.record, None)?, noise)?;
     parse_settings(
         args,
-        camera_settings(metadata, Some(chosen.rendering))?,
+        camera_settings(&metadata.record, Some(chosen.rendering))?,
         noise,
     )
 }
@@ -357,25 +357,20 @@ pub(crate) fn parse_args(
 mod tests {
     #[test]
     fn command_line_starts_from_the_camera_defaults_the_app_uses() {
-        let metadata = foveonic::source::Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 1,
-            height: 1,
-            rotation: 0,
-            properties: [
+        let metadata = foveonic::source::Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Merrill,
+            [1, 1],
+            [
                 ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
                 ("CM_DESC".into(), "Monochrome".into()),
             ]
             .into(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        };
+        );
         let parse = |args: &[&str]| {
             let args: Vec<OsString> = args.iter().map(OsString::from).collect();
             parse_settings_for_camera(&args, &metadata).unwrap().0
         };
-        let camera = foveonic::render::camera_settings(&metadata, None).unwrap();
+        let camera = foveonic::render::camera_settings(&metadata.record, None).unwrap();
         let defaults = parse(&[]);
         assert_eq!(defaults, camera);
         assert_eq!(defaults.rendering, Rendering::Monochrome);
@@ -386,23 +381,19 @@ mod tests {
             color,
             Settings {
                 white_balance: "Shade".into(),
-                ..foveonic::render::camera_settings(&metadata, Some(Rendering::Color)).unwrap()
+                ..foveonic::render::camera_settings(&metadata.record, Some(Rendering::Color))
+                    .unwrap()
             }
         );
     }
 
     #[test]
     fn a_quattro_noise_edit_keeps_the_files_other_noise_controls() {
-        let metadata = foveonic::source::Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 1,
-            height: 1,
-            rotation: 0,
-            properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        };
+        let metadata = foveonic::source::Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Quattro,
+            [1, 1],
+            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+        );
         let recorded = foveonic::render::family_of(&metadata)
             .unwrap()
             .default_noise_controls_for_metadata(&metadata)

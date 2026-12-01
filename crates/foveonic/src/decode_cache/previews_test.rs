@@ -88,14 +88,12 @@ fn preview_storage_policy_avoids_unused_handoffs_and_source_access() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("cache"));
     let metadata = Metadata {
-        width: 8,
-        height: 6,
-        rotation: 0,
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        properties: [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [8, 6],
+            [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
+        )
     };
     let mut settings = crate::render::Settings::new("Sunlight", "Standard");
     let preview = fixture.write(true, [100; 3]).preview;
@@ -117,7 +115,11 @@ fn preview_storage_policy_avoids_unused_handoffs_and_source_access() {
 fn user_defaults_invalidate_only_unsaved_rendered_previews_and_protect_them_from_late_jpegs() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
-    let properties = [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into();
+    let record = crate::source::MetadataSummary::new(
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+        Default::default(),
+    )
+    .unwrap();
     let mut defaults = crate::render::RecipeDefaults::default();
     let recipe = crate::render::Settings {
         exposure: 0.5,
@@ -128,11 +130,9 @@ fn user_defaults_invalidate_only_unsaved_rendered_previews_and_protect_them_from
         crate::render::EditScope::All,
         &recipe,
     );
-    let fingerprint = default_key(&defaults, &properties, true).unwrap();
+    let fingerprint = default_key(&defaults, &record, true).unwrap();
     assert!(fingerprint.is_some());
-    assert!(default_key(&defaults, &properties, false)
-        .unwrap()
-        .is_none());
+    assert!(default_key(&defaults, &record, false).unwrap().is_none());
     let mut write = fixture.write(true, [110, 150, 210]);
     write.header.key.default_recipe = fingerprint;
     let key = write.header.key.clone();
@@ -390,20 +390,19 @@ fn rendered_handoff_rejects_settings_that_are_newer_or_older_than_the_recipe() {
     let activity = cache.priority().demand(crate::priority::Priority::Viewport);
     let settings = crate::render::Settings::new("Sunlight", "Standard");
     sidecar::save(&fixture.source, &settings).unwrap();
-    let metadata = Metadata {
-        width: 8,
-        height: 6,
-        rotation: 90,
-        recorded_extent: None,
+    let mut metadata = Metadata {
         processing_version: Some([3, 1, 2, 0]),
-        properties: [
-            ("CAMMODEL".into(), "SIGMA dp0 Quattro".into()),
-            ("COLORSPACE".into(), "AdobeRGB".into()),
-        ]
-        .into(),
-        matrices: Default::default(),
-        lists: Default::default(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [8, 6],
+            [
+                ("CAMMODEL".into(), "SIGMA dp0 Quattro".into()),
+                ("COLORSPACE".into(), "AdobeRGB".into()),
+            ]
+            .into(),
+        )
     };
+    metadata.record.extent.orientation = 90;
     let mut edited = settings.clone();
     edited.exposure = 1.;
     cache

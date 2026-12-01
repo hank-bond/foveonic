@@ -1220,7 +1220,7 @@ impl Scenario {
                         (size[0] / native_extent[0].max(1) as f32)
                             .max(size[1] / native_extent[1].max(1) as f32) * pixels_per_point
                     });
-                    serde_json::json!({"source":path,"family":frame.artifact.metadata.processing_family().ok(),
+                    serde_json::json!({"source":path,"family":frame.artifact.metadata.record.family,
                         "processing_quality":frame.processing_quality(),
                         "requested_processing_quality":app.preferences.value.processing_quality,
                         "display_density":display_density,"display_size_points":display_size_points,

@@ -176,7 +176,7 @@ pub fn write_source(
             component: Some("export".into()), phase: Some(phase.into()),
             destination: Some(destination.to_string_lossy().into_owned()),
             settings: Some(serde_json::json!({"requested":crate::support::settings_snapshot(settings),"export_recipe":crate::support::settings_snapshot(&settings.for_export()),
-                "camera":source.metadata.properties.get("CAMMODEL"),"extent":[source.metadata.width,source.metadata.height],
+                "camera":source.metadata.record.properties.get("CAMMODEL"),"extent":[source.metadata.width(),source.metadata.height()],
                 "temporary":temporary_path.as_ref().map(|path|path.to_string_lossy()),"cleanup":cleanup})), ..Default::default()
         };
         crate::support::reported_error("dng.write", error, context)

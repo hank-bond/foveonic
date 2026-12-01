@@ -144,7 +144,7 @@ fn capture_views(adaptive_variants: bool) {
     }
     initial.parameters.preview_region = None;
     initial.parameters.working_scale = Scale::NATIVE;
-    let photo_extent = super::super::native_extent(&source.metadata).unwrap();
+    let photo_extent = source.metadata.record.extent.shown();
     let rect = if let Ok(value) = std::env::var("FOVEONIC_FINISH_REGION") {
         let values: Vec<u32> = value.split(',').map(|v| v.parse().unwrap()).collect();
         <[u32; 4]>::try_from(values).unwrap()
@@ -185,7 +185,7 @@ fn capture_views(adaptive_variants: bool) {
         settings.parameters.working_scale = Scale::new(divisor).unwrap();
         settings.parameters.preview_region = regional.then_some(rect);
         let resolved = settings.resolved_exposure(&source.metadata);
-        let effective = resolved.processing_settings(source.metadata.processing_family().unwrap());
+        let effective = resolved.processing_settings(source.metadata.record.family);
         let mut execution = Execution::default();
         let mut profile = Profile::default();
         let input = || super::super::RecipeInput::Original(&source);

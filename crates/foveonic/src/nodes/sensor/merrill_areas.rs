@@ -23,7 +23,7 @@ pub(crate) fn frame(metadata: &Metadata) -> Result<[u32; 4]> {
         left as u32,
         top.max(0) as u32,
         right as u32,
-        bottom.min(metadata.height as i64) as u32,
+        bottom.min(metadata.height() as i64) as u32,
     ])
 }
 
@@ -36,7 +36,7 @@ pub(crate) fn frame_with_whole_margin(metadata: &Metadata) -> Result<[i64; 4]> {
     };
     let left = i64::from(left) + i64::from(LEFT_INSET);
     let right = i64::from(right) - i64::from(RIGHT_INSET);
-    if left >= right || right > metadata.width as i64 {
+    if left >= right || right > metadata.width() as i64 {
         return Err("dark shields leave no sensor frame".into());
     }
     Ok([

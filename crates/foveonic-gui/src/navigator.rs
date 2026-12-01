@@ -500,16 +500,11 @@ mod tests {
         let a = Key {
             revision: 1,
             rotation: None,
-            source: SourceId(Arc::new(foveonic::source::Metadata {
-                recorded_extent: None,
-                processing_version: None,
-                width: 3136,
-                height: 4704,
-                rotation: 0,
-                properties: Default::default(),
-                lists: Default::default(),
-                matrices: Default::default(),
-            })),
+            source: SourceId(Arc::new(foveonic::source::Metadata::synthetic(
+                foveonic::source::ProcessingFamily::Merrill,
+                [3136, 4704],
+                Default::default(),
+            ))),
             path: "one.x3f".into(),
             root: "final".into(),
             mapping: viewport::Mapping::normal(-1),

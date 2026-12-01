@@ -430,7 +430,7 @@ pub(crate) fn embedded_tags(properties: &BTreeMap<String, String>) -> Vec<Embedd
 
 impl<'a> Capture<'a> {
     pub fn new(metadata: &'a Metadata) -> Self {
-        let properties = &metadata.properties;
+        let properties = &metadata.record.properties;
         let embedded = embedded_tags(properties);
         Self {
             properties,

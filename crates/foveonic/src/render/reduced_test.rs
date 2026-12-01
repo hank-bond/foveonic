@@ -189,7 +189,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
     let original = Source::open(&path).unwrap();
     let family = super::super::family_of(&original.metadata).unwrap();
     let mut base = family
-        .editing_defaults(&original.metadata, super::super::Rendering::Color)
+        .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
     base.white_balance = family.default_white_balance(&original.metadata).unwrap();
     base.color_mode = family.default_color_mode(&original.metadata).unwrap();
@@ -232,8 +232,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     settings.white_balance_bias.warmth = 0.2;
                 }
                 if edit == 3
-                    && session.metadata().processing_family().unwrap()
-                        == crate::source::ProcessingFamily::Merrill
+                    && session.metadata().record.family == crate::source::ProcessingFamily::Merrill
                 {
                     if let Some(controls) = &mut settings.reconstruction {
                         controls.chroma = 4;
@@ -242,8 +241,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     }
                 }
                 if edit == 4
-                    && session.metadata().processing_family().unwrap()
-                        == crate::source::ProcessingFamily::Merrill
+                    && session.metadata().record.family == crate::source::ProcessingFamily::Merrill
                 {
                     if settings.highlight_mode == super::super::HighlightMode::Classic {
                         settings.highlight_threshold_ev = Some(-1.);
@@ -302,9 +300,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     "pixels {name} scale{divisor} edit{edit}"
                 );
             }
-            if session.metadata().processing_family().unwrap()
-                == crate::source::ProcessingFamily::Merrill
-            {
+            if session.metadata().record.family == crate::source::ProcessingFamily::Merrill {
                 if settings.directional_banding_selected()
                     && settings.merrill_noise_method
                         == super::super::MerrillNoiseMethod::MultiscaleRows
@@ -590,7 +586,7 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
     let engine = Engine::test_executor();
     let family = super::super::family_of(&original.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&original.metadata, super::super::Rendering::Color)
+        .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&original.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
@@ -707,7 +703,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     let weak = Arc::downgrade(&source);
     let family = super::super::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, super::super::Rendering::Color)
+        .editing_defaults(&source.metadata.record, super::super::Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -716,7 +712,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     let mut region = settings.clone();
     region.parameters.preview_region = Some([100, 100, 300, 300]);
     let engine = Engine::test_executor();
-    let native_names: &[&str] = match source.metadata.processing_family().unwrap() {
+    let native_names: &[&str] = match source.metadata.record.family {
         crate::source::ProcessingFamily::Merrill | crate::source::ProcessingFamily::Classic => {
             &["sensor.layers", "calibration.layers"]
         }
@@ -882,7 +878,7 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
     let original = Source::open(&path).unwrap();
     let family = super::super::family_of(&original.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&original.metadata, super::super::Rendering::Color)
+        .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
     settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
     let choices: Vec<_> = original
@@ -953,7 +949,7 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
 fn reduced_as_shot_renders_the_recorded_presets() {
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let metadata = Source::open(&path).unwrap().metadata.clone();
-    let mut as_shot = crate::render::camera_settings(&metadata, None).unwrap();
+    let mut as_shot = crate::render::camera_settings(&metadata.record, None).unwrap();
     as_shot.parameters.working_scale = Scale::new(4).unwrap();
     let named = as_shot.with_camera_choices(&metadata).into_owned();
     assert_ne!(as_shot, named, "fixture must record its choices");

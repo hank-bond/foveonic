@@ -8,21 +8,16 @@ use std::io::Cursor;
 mod exif_checks;
 
 fn metadata() -> crate::source::Metadata {
-    crate::source::Metadata {
-        width: 17,
-        height: 9,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: [
+    crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [17, 9],
+        [
             ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
             ("ISO".into(), "200".into()),
             ("SHUTTER".into(), "0.01".into()),
         ]
         .into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    }
+    )
 }
 fn fixture() -> ([u32; 2], Vec<u8>, Vec<u16>) {
     let extent = [17, 9];
@@ -684,12 +679,15 @@ fn metadata_with_embedded_tags() -> crate::source::Metadata {
         },
     ];
     let mut m = metadata();
-    m.properties.insert(
+    m.record.properties.insert(
         "EXIF_CAPTURE_TAGS".into(),
         serde_json::to_string(&tags).unwrap(),
     );
-    m.properties.insert("TIME".into(), "1790791918".into());
-    m.properties
+    m.record
+        .properties
+        .insert("TIME".into(), "1790791918".into());
+    m.record
+        .properties
         .insert("ARTIST".into(), "A Photographer".into());
     m
 }
@@ -828,7 +826,7 @@ fn jpeg_rejects_oversized_exif_without_writing_a_corrupt_segment() {
             value
         },
     };
-    metadata.properties.insert(
+    metadata.record.properties.insert(
         "EXIF_CAPTURE_TAGS".into(),
         serde_json::to_string(&[entry]).unwrap(),
     );
@@ -854,10 +852,10 @@ fn jpeg_rejects_oversized_exif_without_writing_a_corrupt_segment() {
 fn x3f_embedded_capture_reaches_every_photographic_encoder() {
     use image::ImageDecoder;
     let original = crate::decode_cache::tests::small_x3f_with_exif();
-    let properties = crate::x3f::capture::read_for_export(&mut Cursor::new(original)).unwrap();
+    let properties = crate::x3f::capture::read_with_embedded(&mut Cursor::new(original)).unwrap();
     assert!(properties.contains_key("EXIF_CAPTURE_TAGS"));
     let mut metadata = metadata();
-    metadata.properties = properties;
+    metadata.record.properties = properties;
     for format in [Format::Tiff, Format::Jpeg, Format::Png, Format::Jxl] {
         let (extent, packed, _) = fixture();
         let mut file = Cursor::new(Vec::new());

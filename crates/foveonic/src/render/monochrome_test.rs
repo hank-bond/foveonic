@@ -78,7 +78,10 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
     let engine = Engine::test_executor();
     for rotation in [0, 90, 180, 270] {
         let mut source = Source::open(path).unwrap();
-        Arc::make_mut(&mut source.metadata).rotation = rotation;
+        Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = rotation;
         let mut session = NativePhoto::new(source);
         for noise in [0, 2] {
             let mut settings = Settings::new("Sunlight", "Standard");
@@ -479,7 +482,7 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut s = family
-        .editing_defaults(&source.metadata, Rendering::Monochrome)
+        .editing_defaults(&source.metadata.record, Rendering::Monochrome)
         .unwrap();
     s.white_balance = family.default_white_balance(&source.metadata).unwrap();
     s.monochrome.mix = [0., 0., 1.];

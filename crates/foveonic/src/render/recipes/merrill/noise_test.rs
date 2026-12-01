@@ -727,7 +727,10 @@ fn monochrome_regional_views_match_whole_frame() {
                 .join("blue-parking-sign.x3f"),
         )
         .unwrap();
-        Arc::make_mut(&mut source.metadata).rotation = rotation;
+        Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = rotation;
         let source = Arc::new(source);
         for (noise, texture) in [(0, false), (2, true)] {
             let mut settings = settings();

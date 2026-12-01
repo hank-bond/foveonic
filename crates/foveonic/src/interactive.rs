@@ -1406,16 +1406,11 @@ mod tests {
         let mut cache = Cache::default();
         let saved = Arc::new(Prepared::default());
         cache.retain_repair(Threshold::Camera, &saved);
-        let metadata = crate::source::Metadata {
-            width: 1,
-            height: 1,
-            rotation: 0,
-            recorded_extent: None,
-            processing_version: None,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        };
+        let metadata = crate::source::Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [1, 1],
+            Default::default(),
+        );
         let mut execution = Execution {
             cache: Some(&mut cache),
             ..Execution::default()

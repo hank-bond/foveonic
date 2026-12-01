@@ -600,16 +600,11 @@ mod tests {
     fn source() -> Arc<Source> {
         Arc::new(Source {
             origin: Default::default(),
-            metadata: Arc::new(Metadata {
-                width: 1,
-                height: 1,
-                rotation: 0,
-                recorded_extent: None,
-                processing_version: None,
-                properties: Default::default(),
-                matrices: Default::default(),
-                lists: Default::default(),
-            }),
+            metadata: Arc::new(Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [1, 1],
+                Default::default(),
+            )),
             pixels: vec![1., 2., 3.].into(),
             storage: SourceStorage::InterleavedRgb,
             camf: vec![],

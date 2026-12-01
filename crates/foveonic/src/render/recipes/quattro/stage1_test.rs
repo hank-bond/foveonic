@@ -11,16 +11,7 @@ fn metadata() -> Metadata {
         values,
     };
     Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        properties: [
-            ("APERTURE".into(), "2.8".into()),
-            ("SHUTTER".into(), (1. / 60.).to_string()),
-        ]
-        .into(),
         matrices: [
             ("CAMERAID".into(), matrix(vec![81.])),
             ("CamsysVersion".into(), matrix(vec![0., 4., 3.])),
@@ -42,6 +33,15 @@ fn metadata() -> Metadata {
             PropertyList::new(vec![("Sunlight".into(), "SunlightWBGain".into())]).unwrap(),
         )]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            [
+                ("APERTURE".into(), "2.8".into()),
+                ("SHUTTER".into(), (1. / 60.).to_string()),
+            ]
+            .into(),
+        )
     }
 }
 
@@ -77,7 +77,7 @@ fn rejects_unproved_routes_and_missing_photographic_inputs() {
     m.processing_version = Some([4, 0, 1, 0]);
     assert!(prepare(&m, chroma_step).is_err());
     let mut m = metadata();
-    m.properties.remove("SHUTTER");
+    m.record.properties.remove("SHUTTER");
     assert!(prepare(&m, chroma_step).is_err());
     assert!(prepare(&metadata(), 5).is_err());
     let mut m = metadata();

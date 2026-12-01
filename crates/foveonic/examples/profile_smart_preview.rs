@@ -36,7 +36,7 @@ struct Completed {
 
 /// Camera defaults with the fixed choices the measurements compare across photographs.
 fn fixed_choice_settings(source: &Source) -> Result<Settings> {
-    let mut settings = foveonic::render::camera_settings(&source.metadata, None)?;
+    let mut settings = foveonic::render::camera_settings(&source.metadata.record, None)?;
     settings.white_balance = "Sunlight".into();
     settings.color_mode = "Standard".into();
     Ok(settings)
@@ -392,7 +392,7 @@ fn warm_edit_benchmark(
     region_only: bool,
 ) -> Result<()> {
     let initial = settings.clone();
-    let native_extent = foveonic::render::native_extent(&source.metadata)?;
+    let native_extent = source.metadata.record.extent.shown();
     let mut session = NativePhoto::new(source);
     settings.parameters.working_scale = Scale::new(2).unwrap();
     let overview = region_completed(engine, &mut session, &settings, Mode::Off)?;

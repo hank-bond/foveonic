@@ -165,7 +165,7 @@ fn main() -> Result<()> {
         }
         selected += 1;
         let source = Arc::new(Source::open(&case.source)?);
-        let mut initial = foveonic::render::camera_settings(&source.metadata, None)?;
+        let mut initial = foveonic::render::camera_settings(&source.metadata.record, None)?;
         initial.white_balance = "Sunlight".into();
         initial.color_mode = "Standard".into();
         initial.parameters.processing_quality = processing_quality;

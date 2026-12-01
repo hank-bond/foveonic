@@ -14,6 +14,7 @@ pub(super) struct CameraPolicy {
 impl CameraPolicy {
     pub fn from_metadata(metadata: &Metadata) -> Self {
         let model = metadata
+            .record
             .properties
             .get("CAMMODEL")
             .map_or("", String::as_str);

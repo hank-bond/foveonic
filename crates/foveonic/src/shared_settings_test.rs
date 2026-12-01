@@ -4,16 +4,11 @@ use super::*;
 use crate::render::Scale;
 
 fn merrill() -> Metadata {
-    Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 0,
-        height: 0,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    }
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [0, 0],
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    )
 }
 
 /// A saved recipe with named choices. As Shot needs the file's recorded
@@ -22,7 +17,7 @@ fn named_choices() -> Settings {
     Settings {
         white_balance: "Sunlight".into(),
         color_mode: "Standard".into(),
-        ..camera_settings(&merrill(), None).unwrap()
+        ..camera_settings(&merrill().record, None).unwrap()
     }
 }
 
@@ -59,7 +54,7 @@ fn settings_with_three_looks() -> SharedSettings {
 #[test]
 fn each_choice_gives_its_own_recipe_and_only_for_its_family() {
     let mut shared = settings_with_three_looks();
-    let camera = camera_settings(&merrill(), None).unwrap();
+    let camera = camera_settings(&merrill().record, None).unwrap();
     assert_eq!(shared.preview_recipe(&merrill()).unwrap(), camera);
 
     let recipes = &mut shared.finder_preview.recipes;
@@ -91,7 +86,7 @@ fn each_choice_gives_its_own_recipe_and_only_for_its_family() {
 #[test]
 fn a_preset_that_is_missing_or_not_a_whole_family_recipe_gives_camera_defaults() {
     let mut shared = settings_with_three_looks();
-    let camera = camera_settings(&merrill(), None).unwrap();
+    let camera = camera_settings(&merrill().record, None).unwrap();
     for name in ["Deleted", "Other family", "Section"] {
         shared.finder_preview.recipes.insert(
             ProcessingFamily::Merrill,
@@ -124,7 +119,7 @@ fn a_recipe_the_camera_cannot_use_is_an_error_for_the_caller_to_replace() {
     assert!(shared.preview_recipe(&merrill()).is_err());
 
     // As Shot in a saved recipe needs a choice the photograph recorded.
-    shared.editor.presets[0].settings = camera_settings(&merrill(), None).unwrap();
+    shared.editor.presets[0].settings = camera_settings(&merrill().record, None).unwrap();
     let error = shared.preview_recipe(&merrill()).unwrap_err().to_string();
     assert!(error.contains("As Shot is unavailable"), "{error}");
 }

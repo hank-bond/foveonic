@@ -157,7 +157,7 @@ fn reset_baselines(
             return Ok(Vec::new());
         };
         let rendering = (scope != Scope::All).then_some(settings.rendering);
-        let camera = camera_settings(&metadata, rendering)?;
+        let camera = camera_settings(&metadata.record, rendering)?;
         baselines.push(match defaults {
             Some(defaults) => defaults.apply(family, &camera),
             None => camera,

@@ -182,11 +182,11 @@ pub(crate) fn prepare(
     adjustment = adjustment.map(|v| v * f64::from(noise_scale));
     let active = super::merrill_areas::window(metadata)?;
     let keep = super::areas::rectangle(metadata, "KeepImageArea")?;
-    if keep != [0, 0, metadata.width as u32, metadata.height as u32] {
+    if keep != [0, 0, metadata.width() as u32, metadata.height() as u32] {
         return Err("despeckle requires full-sensor keep geometry".into());
     }
     Ok(Prepared {
-        params: parameters(metadata.width as u32, metadata.height as u32, active)?,
+        params: parameters(metadata.width() as u32, metadata.height() as u32, active)?,
         tables: tables(gains, adjustment)?,
     })
 }

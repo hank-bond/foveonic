@@ -818,8 +818,7 @@ impl App {
         }
         let mapping = self.displayed_mapping();
         let quattro_smart = self.active_image().is_some_and(|frame| {
-            frame.artifact.metadata.processing_family().ok()
-                == Some(foveonic::source::ProcessingFamily::Quattro)
+            frame.artifact.metadata.record.family == foveonic::source::ProcessingFamily::Quattro
         });
         let regional_smart = self.active_image().is_some_and(|frame| {
             frame
@@ -1829,11 +1828,7 @@ impl App {
                         self.submit_photos();
                     }
                     "dehaze-reset" => {
-                        let family = self
-                            .selected_metadata()
-                            .unwrap()
-                            .processing_family()
-                            .unwrap();
+                        let family = self.selected_metadata().unwrap().record.family;
                         let scope = crate::editor::Scope::Tool(crate::editor::Section::Corrections);
                         // Restore a distinct saved amount, so this reset must render an actual change.
                         let mut defaults = self.smoke_recipe().clone();

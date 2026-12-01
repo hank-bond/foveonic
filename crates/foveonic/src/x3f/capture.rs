@@ -16,7 +16,11 @@ pub(crate) fn read(reader: &mut (impl Read + Seek)) -> Result<BTreeMap<String, S
     Ok(read_impl(reader, false)?.properties)
 }
 
-pub(crate) fn read_for_export(reader: &mut (impl Read + Seek)) -> Result<BTreeMap<String, String>> {
+/// The properties with those of the embedded preview, as `read_metadata` records them.
+#[cfg(test)]
+pub(crate) fn read_with_embedded(
+    reader: &mut (impl Read + Seek),
+) -> Result<BTreeMap<String, String>> {
     Ok(read_impl(reader, true)?.properties)
 }
 
@@ -52,12 +56,11 @@ pub(crate) fn read_metadata(reader: &mut (impl Read + Seek)) -> Result<Metadata>
     // caller's priority keeps an interrupted background pass from failing it.
     let (_, matrices, lists) =
         crate::priority::with_context(None, || super::camf::read(&section, &mut Vec::new()))?;
-    Ok(Metadata {
-        width,
-        height,
+    Metadata::new(crate::source::MetadataParts {
+        stored: [width, height],
         rotation: super::rotation(&capture.header)?,
+        declared: super::recorded_extent(&capture.header)?,
         processing_version: super::processing_version(&capture.header)?,
-        recorded_extent: super::recorded_extent(&capture.header)?,
         properties: capture.properties,
         matrices,
         lists,

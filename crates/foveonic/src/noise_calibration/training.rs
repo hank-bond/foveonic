@@ -167,10 +167,10 @@ fn measure_group(
             path: path.clone(),
             source: e,
         })?;
-        if Condition::from_properties(&source.metadata.properties)? != *condition {
+        if Condition::from_record(&source.metadata.record)? != *condition {
             return Err(format!("Capture identity or exposure changed: {}", path.display()).into());
         }
-        let extent = [source.metadata.width as u32, source.metadata.height as u32];
+        let extent = source.metadata.record.extent.stored;
         let regions = shield_noise::Regions::from_metadata(&source.metadata)?;
         let active = regions.active;
         let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;

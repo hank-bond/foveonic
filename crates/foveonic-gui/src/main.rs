@@ -1054,7 +1054,7 @@ impl App {
     fn camera_extent(&self, path: &std::path::Path) -> Option<[u32; 2]> {
         self.photo_layers(path)[0]
             .map(worker::RenderResult::camera_extent)
-            .or_else(|| foveonic::render::native_extent(&*self.multi_edit.metadata(path)?).ok())
+            .or_else(|| Some(self.multi_edit.metadata(path)?.record.extent.shown()))
     }
 
     /// The tool bar's Crop and Rotate menus act on the editing selection, as
@@ -1194,11 +1194,7 @@ impl App {
                 changed
             }
             Section::Metadata => {
-                let summary = self
-                    .selected
-                    .as_deref()
-                    .and_then(|path| self.browser.summary(path).read());
-                metadata::show(ui, self.selected_metadata().as_deref(), summary);
+                metadata::show(ui, self.selected_metadata().as_deref());
                 false
             }
         }
@@ -1404,19 +1400,13 @@ impl App {
                     format!("Input pending. Showing {name}.")
                 })
             } else if self.active_image().is_some_and(|frame| {
-                frame
-                    .artifact
-                    .metadata
-                    .processing_family()
-                    .is_ok_and(|family| {
-                        foveonic::inspection::comparison_input(
-                            &frame.artifact.settings,
-                            family,
-                            &frame.request.output,
-                            Some(&frame.artifact.metadata),
-                        )
-                        .is_some()
-                    })
+                foveonic::inspection::comparison_input(
+                    &frame.artifact.settings,
+                    frame.artifact.metadata.record.family,
+                    &frame.request.output,
+                    Some(&frame.artifact.metadata),
+                )
+                .is_some()
             }) {
                 Some(format!("Output · {name} · scopes: output"))
             } else {

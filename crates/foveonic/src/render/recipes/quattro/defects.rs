@@ -286,13 +286,7 @@ mod tests {
             values,
         };
         let mut metadata = Metadata {
-            width: 5888,
-            height: 3672,
-            rotation: 0,
-            recorded_extent: None,
             processing_version: Some([3, 1, 2, 0]),
-            properties: Default::default(),
-            lists: Default::default(),
             matrices: [
                 ("AutoWBGain".into(), matrix(vec![2., 1., 3.])),
                 (
@@ -302,6 +296,11 @@ mod tests {
                 ("CaptureISO".into(), matrix(vec![125.])),
             ]
             .into(),
+            ..Metadata::synthetic(
+                crate::source::ProcessingFamily::Quattro,
+                [5888, 3672],
+                Default::default(),
+            )
         };
         let actual = preprocessing_matrix(&metadata).unwrap();
         let original = metadata.fixed::<9>("AutoCCMatrix").unwrap();
@@ -395,7 +394,7 @@ mod tests {
         for bytes in actual[records.len() * 6..].as_chunks::<6>().0 {
             let row = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
             let column = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
-            assert!(row >= m.height / 2 || column >= m.width / 2);
+            assert!(row >= m.height() / 2 || column >= m.width() / 2);
         }
         let severity = severity(m).unwrap();
         assert_eq!(severity.image, 1);

@@ -275,7 +275,7 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
     base.photographic.base_response = crate::render::BaseResponse::Natural;
     crate::render::family_of(&source.metadata)
         .unwrap()
-        .apply_capture_defaults(&mut base, &source.metadata)
+        .apply_capture_defaults(&mut base, &source.metadata.record)
         .unwrap();
     let mut exposure = base.clone();
     exposure.exposure = 0.25;

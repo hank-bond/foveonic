@@ -165,7 +165,7 @@ impl Input<'_> {
     pub(super) fn extent(&self) -> [u32; 2] {
         match self {
             Input::Source(source) => source.storage_extent().map(|v| v as u32),
-            Input::Metadata(metadata) => [metadata.width as u32, metadata.height as u32],
+            Input::Metadata(metadata) => metadata.record.extent.stored,
             Input::Rendered(image) => image.description.extent,
         }
     }
@@ -343,8 +343,8 @@ pub(super) fn report_failure(
             component: Some("renderer".into()),
             phase: Some(phase.into()),
             settings: Some(
-                serde_json::json!({"camera":metadata.properties.get("CAMMODEL"),
-            "extent":[metadata.width,metadata.height],"operation":details}),
+                serde_json::json!({"camera":metadata.record.properties.get("CAMMODEL"),
+            "extent":[metadata.width(),metadata.height()],"operation":details}),
             ),
             ..Default::default()
         },
@@ -1817,7 +1817,7 @@ impl Traversal {
                 }
                 Operation::Calibrate(calibration) => {
                     let metadata = context.metadata();
-                    if inherited != [metadata.width as u32, metadata.height as u32] {
+                    if inherited != metadata.record.extent.stored {
                         return Err("calibration requires original sensor coordinates".into());
                     }
                     let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
@@ -2698,16 +2698,11 @@ mod support_failure_tests {
 
     #[test]
     fn scheduling_results_stay_typed_and_terminal_errors_keep_camera_context() {
-        let metadata = Metadata {
-            width: 3,
-            height: 2,
-            rotation: 0,
-            recorded_extent: None,
-            processing_version: None,
-            properties: [("CAMMODEL".into(), "test camera".into())].into(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        };
+        let metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [3, 2],
+            [("CAMMODEL".into(), "test camera".into())].into(),
+        );
         for (kind, error) in [
             Box::new(SourceRequired) as Box<dyn std::error::Error + Send + Sync>,
             Box::new(crate::interactive::Superseded),
@@ -2771,16 +2766,11 @@ mod observation_tests {
                 rotation: 0,
                 extent,
             },
-            metadata: Arc::new(Metadata {
-                recorded_extent: None,
-                processing_version: None,
-                width: 2,
-                height: 2,
-                rotation: 0,
-                properties: Default::default(),
-                matrices: Default::default(),
-                lists: Default::default(),
-            }),
+            metadata: Arc::new(Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [2, 2],
+                Default::default(),
+            )),
             settings: Settings::new("Sunlight", "Standard"),
             owner: engine.owner.clone(),
             regional: None,
@@ -3068,16 +3058,11 @@ mod observation_tests {
                 rotation: 0,
                 extent,
             },
-            metadata: Arc::new(Metadata {
-                recorded_extent: None,
-                processing_version: None,
-                width: 8,
-                height: 8,
-                rotation: 0,
-                properties: Default::default(),
-                matrices: Default::default(),
-                lists: Default::default(),
-            }),
+            metadata: Arc::new(Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [8, 8],
+                Default::default(),
+            )),
             settings: Settings::new("Sunlight", "Standard"),
             owner: engine.owner.clone(),
             regional: None,
@@ -3158,16 +3143,11 @@ mod observation_tests {
                 rotation: 0,
                 extent,
             },
-            metadata: Arc::new(Metadata {
-                recorded_extent: None,
-                processing_version: None,
-                width: 8,
-                height: 8,
-                rotation: 0,
-                properties: Default::default(),
-                matrices: Default::default(),
-                lists: Default::default(),
-            }),
+            metadata: Arc::new(Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [8, 8],
+                Default::default(),
+            )),
             settings: Settings::new("Sunlight", "Standard"),
             owner: engine.owner.clone(),
             regional: None,

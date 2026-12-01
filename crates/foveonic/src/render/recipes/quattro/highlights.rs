@@ -28,8 +28,8 @@ pub(super) fn prepare_blue(metadata: &Metadata) -> Result<blue_mismatch::Prepare
     };
     blue_mismatch::Prepared::new(
         [
-            u32::try_from(metadata.width)?,
-            u32::try_from(metadata.height)?,
+            u32::try_from(metadata.width())?,
+            u32::try_from(metadata.height())?,
         ],
         [r[0] * 2 + 1, r[1] * 2 + 1, r[2] * 2, r[3] * 2],
         threshold,
@@ -65,13 +65,7 @@ mod tests {
             values,
         };
         let mut metadata = Metadata {
-            width: 5888,
-            height: 3672,
-            rotation: 0,
-            recorded_extent: None,
             processing_version: Some([3, 1, 2, 0]),
-            properties: Default::default(),
-            lists: Default::default(),
             matrices: [
                 ("CAMERAID".into(), matrix(vec![81.])),
                 ("SensorISO".into(), matrix(vec![100.])),
@@ -88,6 +82,11 @@ mod tests {
                 ),
             ]
             .into(),
+            ..Metadata::synthetic(
+                crate::source::ProcessingFamily::Quattro,
+                [5888, 3672],
+                Default::default(),
+            )
         };
         let unit = prepare_restoration(&metadata).unwrap();
         assert!(prepare_blue(&metadata).is_ok());

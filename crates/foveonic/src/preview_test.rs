@@ -495,7 +495,7 @@ fn original_bitmap_channels_match_same_file_jpeg() {
             .unwrap()
             .into_rgb8();
         let (rgb, space) =
-            color::Encoding::camera(&crate::source::read_capture_properties(&path).unwrap())
+            color::Encoding::camera(&crate::render::read_summary(&path).unwrap().properties)
                 .jpeg(jpeg)
                 .decode(reference.as_raw())
                 .unwrap();

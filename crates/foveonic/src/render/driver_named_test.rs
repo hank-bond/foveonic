@@ -21,7 +21,10 @@ fn assert_outputs_match(
         assert_eq!(expected.name, name);
         assert_eq!(observed.settings, expected.settings);
         assert_eq!(observed.dehaze_estimate, expected.dehaze_estimate);
-        assert_eq!(observed.metadata.properties, expected.metadata.properties);
+        assert_eq!(
+            observed.metadata.record.properties,
+            expected.metadata.record.properties
+        );
         let (Content::Image(actual), Content::Image(expected)) =
             (&observed.content, &expected.content)
         else {

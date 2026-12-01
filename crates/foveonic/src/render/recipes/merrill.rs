@@ -33,20 +33,13 @@ use crate::{
 /// The original's fixed black-and-white sharpening base.
 const MONOCHROME_SHARPEN_BASE: f32 = 1.25;
 
-fn extent(metadata: &Metadata) -> Result<crate::source::Extent> {
-    crate::source::Extent::new(
-        metadata,
-        crate::nodes::sensor::merrill_areas::window(metadata)?,
-    )
-}
-
 /// Encoding parameters that show `merrill_areas::window` as the photograph.
 fn encode(
     metadata: &Metadata,
     space: crate::color_space::ColorSpace,
 ) -> Result<crate::nodes::sensor::calibration::EncodeParams> {
     Ok(crate::nodes::sensor::calibration::encode(
-        &extent(metadata)?,
+        &metadata.record.extent,
         space,
     ))
 }
@@ -54,8 +47,8 @@ fn encode(
 pub(super) struct Merrill;
 
 impl FamilyRecipe for Merrill {
-    fn extent(&self, metadata: &Metadata) -> Result<crate::source::Extent> {
-        extent(metadata)
+    fn window(&self, metadata: &Metadata) -> Result<[u32; 4]> {
+        crate::nodes::sensor::merrill_areas::window(metadata)
     }
 
     fn build(
@@ -125,7 +118,12 @@ const LOW_RESOLUTION_SHARPENING: f32 = 0.707_106_77; // 2^(-1/2)
 /// the size ratio, so a reduced preview resembles its full-size result.
 /// Export output size is not a working size and does not change it.
 fn applied_sharpen_amount(settings: &Settings, metadata: &Metadata) -> Result<f32> {
-    let resolution = match metadata.properties.get("RESOLUTION").map(String::as_str) {
+    let resolution = match metadata
+        .record
+        .properties
+        .get("RESOLUTION")
+        .map(String::as_str)
+    {
         Some("MED") => MEDIUM_RESOLUTION_SHARPENING,
         Some("LOW") => LOW_RESOLUTION_SHARPENING,
         _ => 1.,

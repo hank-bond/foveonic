@@ -21,18 +21,16 @@ fn graph() -> (Graph, usize, usize) {
         values,
     };
     let metadata = Metadata {
-        width: 512,
-        height: 384,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: Default::default(),
-        lists: Default::default(),
         matrices: [
             ("ActiveImageArea".into(), rect(vec![8., 8., 503., 375.])),
             ("KeepImageArea".into(), rect(vec![0., 0., 511., 383.])),
         ]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [512, 384],
+            Default::default(),
+        )
     };
     let mut graph = Graph::default();
     let source = graph

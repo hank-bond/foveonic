@@ -48,16 +48,11 @@ fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
             rotation: 0,
             extent: [32, 24],
         },
-        metadata: Arc::new(crate::source::Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 32,
-            height: 24,
-            rotation: 0,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        }),
+        metadata: Arc::new(crate::source::Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [32, 24],
+            Default::default(),
+        )),
         settings: Settings::new("Sunlight", "Standard"),
         dehaze_basis: None,
         owner: engine.owner.clone(),
@@ -165,16 +160,11 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
             rotation: 0,
             extent: [6, 4],
         },
-        metadata: Arc::new(crate::source::Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 8,
-            height: 6,
-            rotation: 0,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        }),
+        metadata: Arc::new(crate::source::Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [8, 6],
+            Default::default(),
+        )),
         settings: Settings::new("Sunlight", "Standard"),
         dehaze_basis: None,
         owner: engine.owner.clone(),
@@ -246,16 +236,11 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
         [0.1, 0.3, 0.7],
     ]
     .concat();
-    let metadata = Arc::new(crate::source::Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 10,
-        height: 1,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [10, 1],
+        Default::default(),
+    ));
     let encode = |value: f64, destination| {
         let value = value.clamp(0., 1.);
         let encoded = match destination {
@@ -413,16 +398,11 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
             rotation: 0,
             extent: [5, 5],
         },
-        metadata: Arc::new(crate::source::Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 5,
-            height: 5,
-            rotation: 0,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        }),
+        metadata: Arc::new(crate::source::Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [5, 5],
+            Default::default(),
+        )),
         settings: Settings::new("Sunlight", "Standard"),
         dehaze_basis: None,
         owner: engine.owner.clone(),
@@ -588,16 +568,11 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
     use crate::output::{EncodingOptions, Format};
     let engine = Engine::test_executor();
     let directory = Directory::new();
-    let metadata = Arc::new(crate::source::Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 64,
-        height: 64,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [64, 64],
+        Default::default(),
+    ));
     for (i, linear) in [1. / 4096., 1. / 1024., 1. / 512., 1. / 256., 0.18_f32]
         .into_iter()
         .enumerate()
@@ -676,16 +651,11 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
             (0..32).flat_map(move |x| [(x % 2) as f32, (y % 2) as f32, ((x + y) % 2) as f32])
         })
         .collect();
-    let metadata = Arc::new(crate::source::Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 32,
-        height: 24,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [32, 24],
+        Default::default(),
+    ));
     for camera_rotation in [0, 90, 180, 270] {
         let camera = if camera_rotation % 180 == 0 {
             [32, 24]

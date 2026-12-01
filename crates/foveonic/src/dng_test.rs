@@ -256,6 +256,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
         std::fs::create_dir_all(&dir).unwrap();
         let model = source
             .metadata
+            .record
             .properties
             .get("CAMMODEL")
             .unwrap()
@@ -440,7 +441,7 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
     if let Some(dir) = std::env::var_os("CLASSIC_DNG_DIR") {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let model = source.metadata.properties["CAMMODEL"].replace(' ', "-");
+        let model = source.metadata.record.properties["CAMMODEL"].replace(' ', "-");
         for (suffix, mut settings) in exports {
             let destination = dir.join(format!("{model}-{suffix}.dng"));
             write_source(

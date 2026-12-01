@@ -80,16 +80,10 @@ impl EncodedImage {
     }
 }
 
-/// Where the photograph lies on the stored samples and how it is shown.
-pub fn extent(metadata: &crate::source::Metadata) -> crate::source::Result<crate::source::Extent> {
-    recipes::extent(metadata)
-}
-
-/// A photograph's summary, with the extent its camera family states.
-pub(crate) fn summary(
-    metadata: &crate::source::Metadata,
-) -> crate::source::Result<crate::source::MetadataSummary> {
-    crate::source::MetadataSummary::new(metadata.properties.clone(), extent(metadata)?)
+/// The photograph on the stored samples, as its camera family reads it from
+/// the calibration.
+pub(crate) fn window(metadata: &crate::source::Metadata) -> crate::source::Result<[u32; 4]> {
+    recipes::window(metadata)
 }
 
 /// Read a photograph's summary without loading its sensor samples, so capture
@@ -111,14 +105,10 @@ pub fn read_summary(
         let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-metadata", path);
         let metadata = crate::x3f::capture::read_metadata(&mut file)?;
         file.complete();
-        summary(&metadata)
+        Ok(metadata.record)
     })
 }
 
-/// Camera-active oriented dimensions, independent of authored crop, preview quality or output size.
-pub fn native_extent(metadata: &crate::source::Metadata) -> crate::source::Result<[u32; 2]> {
-    recipes::native_extent(metadata)
-}
 pub use crate::nodes::finish::base_response::{
     BaseResponse, Limits as AdaptiveToneLimits, Tuning as AdaptiveToneTuning,
 };
@@ -320,6 +310,7 @@ impl Engine {
     ) -> Result<&crate::nodes::sensor::noise_model::Model> {
         if let Some(calibration) = &self.noise_calibration {
             let iso = metadata
+                .record
                 .properties
                 .get("ISO")
                 .and_then(|v| v.parse::<u32>().ok())

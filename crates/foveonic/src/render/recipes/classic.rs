@@ -27,8 +27,8 @@ use std::sync::Arc;
 pub(super) struct Classic;
 
 impl FamilyRecipe for Classic {
-    fn extent(&self, metadata: &crate::source::Metadata) -> Result<crate::source::Extent> {
-        prepare::extent(metadata)
+    fn window(&self, metadata: &crate::source::Metadata) -> Result<[u32; 4]> {
+        prepare::window(metadata)
     }
 
     fn build(

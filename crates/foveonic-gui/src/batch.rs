@@ -518,7 +518,7 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
                 selection
                     .settings
                     .map(Ok)
-                    .unwrap_or_else(|| scan.defaults.from_properties(&selection.properties))
+                    .unwrap_or_else(|| scan.defaults.for_record(&selection.record))
             } else {
                 let saved = foveonic::sidecar::load(&path)?;
                 if let foveonic::sidecar::Saved::Malformed(error) = &saved {
@@ -530,10 +530,10 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
                     );
                     result.errors.push(format!("{}: {error}", path.display()));
                 }
-                saved.settings().map(Ok).unwrap_or_else(|| {
-                    scan.defaults
-                        .from_properties(&cache.metadata_summary(&path)?.properties)
-                })
+                saved
+                    .settings()
+                    .map(Ok)
+                    .unwrap_or_else(|| scan.defaults.for_record(&cache.metadata_summary(&path)?))
             }
         })()
         .map_err(|error| {
@@ -1020,20 +1020,20 @@ fn source_loaded(
         "Batch source opened",
         serde_json::json!({
             "source":path.to_string_lossy(),
-            "camera":source.metadata.properties.get("CAMMODEL"),
+            "camera":source.metadata.record.properties.get("CAMMODEL"),
             "input":if cached {"decoded-cache"}else if copied.is_some(){"copied-original"}else{"original"},
             "read_from":if cached {None}else{Some(copied.unwrap_or(path).to_string_lossy())},
-            "extent":[source.metadata.width,source.metadata.height],
+            "extent":[source.metadata.width(),source.metadata.height()],
         }),
     );
     if crate::timing::enabled() {
         crate::timing::emit("source_load", || {
             serde_json::json!({
                 "frontend":"batch","source":path,"timings":source.load_timings(),
-                "camera":source.metadata.properties.get("CAMMODEL"),
+                "camera":source.metadata.record.properties.get("CAMMODEL"),
                 "input":if cached {"decoded-cache"}else if copied.is_some(){"copied-original"}else{"original"},
                 "read_from":if cached {None}else{Some(copied.unwrap_or(path))},
-                "extent":[source.metadata.width,source.metadata.height],
+                "extent":[source.metadata.width(),source.metadata.height()],
             })
         });
     }

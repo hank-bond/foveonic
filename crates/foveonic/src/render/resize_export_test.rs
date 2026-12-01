@@ -51,16 +51,11 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
     let pixels = floats(&fixture["input"]);
     let engine = Engine::test_executor();
     let directory = Directory::new();
-    let metadata = Arc::new(crate::source::Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 12,
-        height: 10,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [12, 10],
+        Default::default(),
+    ));
     for space in [ColorSpace::Srgb, ColorSpace::AdobeRgb] {
         let mut image = RenderedImage {
             buffer: engine

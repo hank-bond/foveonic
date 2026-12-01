@@ -8,10 +8,8 @@ use foveonic::{render::Settings, source::Metadata};
 pub fn can_export(settings: &Settings, metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|metadata| {
         settings.validate_for_camera(metadata).is_ok()
-            && metadata.processing_family().is_ok_and(|family| {
-                foveonic::inspection::output_names(settings, family, Some(metadata))
-                    .contains(&"final")
-            })
+            && foveonic::inspection::output_names(settings, metadata.record.family, Some(metadata))
+                .contains(&"final")
     })
 }
 
@@ -406,14 +404,12 @@ mod tests {
         use foveonic::source::{Matrix, MatrixEncoding, PropertyList};
         let settings = Settings::new("Sunlight", "Standard");
         let mut metadata = Metadata {
-            width: 5888,
-            height: 3776,
-            rotation: 0,
-            recorded_extent: None,
             processing_version: Some([3, 1, 2, 0]),
-            properties: [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
-            matrices: Default::default(),
-            lists: Default::default(),
+            ..Metadata::synthetic(
+                foveonic::source::ProcessingFamily::Quattro,
+                [5888, 3776],
+                [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
+            )
         };
         for (name, value) in [("CAMERAID", 40.), ("CaptureISO", 100.)] {
             metadata.matrices.insert(
@@ -429,7 +425,7 @@ mod tests {
         assert!(!can_export(&settings, None));
         assert!(can_export(&settings, Some(&metadata)));
         for (key, value) in [("WB_DESC", "Sunlight"), ("CM_DESC", "Standard")] {
-            metadata.properties.insert(key.into(), value.into());
+            metadata.record.properties.insert(key.into(), value.into());
         }
         for (key, name) in [
             ("WhiteBalanceGains", "Sunlight"),
@@ -448,11 +444,12 @@ mod tests {
         let mut mono = settings.clone();
         mono.rendering = foveonic::render::Rendering::Monochrome;
         assert!(can_export(&mono, Some(&metadata)));
-        metadata.width /= 2;
+        metadata.record.extent.stored[0] /= 2;
         assert!(!can_export(&settings, Some(&metadata)), "reduced input");
-        metadata.width *= 2;
+        metadata.record.extent.stored[0] *= 2;
         metadata.processing_version = Some([4, 0, 1, 0]);
         metadata
+            .record
             .properties
             .insert("CAMMODEL".into(), "SIGMA sd Quattro H".into());
         assert!(!can_export(&settings, Some(&metadata)), "Tiger inspection");

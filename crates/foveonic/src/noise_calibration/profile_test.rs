@@ -41,16 +41,11 @@ fn metadata(serial: Option<&str>) -> source::Metadata {
     if let Some(serial) = serial {
         properties.insert("CAMSERIAL".into(), serial.into());
     }
-    source::Metadata {
-        width: 100,
-        height: 80,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
+    source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [100, 80],
         properties,
-        matrices: Default::default(),
-        lists: Default::default(),
-    }
+    )
 }
 #[test]
 fn identity_and_grouping_keep_camera_bodies_separate() {
@@ -68,10 +63,10 @@ fn identity_and_grouping_keep_camera_bodies_separate() {
         assert!(p.matching_defects(&metadata(serial)).is_none());
     }
     let mut m = metadata(Some("camera-one"));
-    m.properties.insert("ISO".into(), "200".into());
+    m.record.properties.insert("ISO".into(), "200".into());
     assert!(p.matching_defects(&m).is_some());
-    m.properties.insert("ISO".into(), "100".into());
-    m.properties.insert("SHUTTER".into(), "0.1".into());
+    m.record.properties.insert("ISO".into(), "100".into());
+    m.record.properties.insert("SHUTTER".into(), "0.1".into());
     assert!(p.matching_defects(&m).is_some());
 }
 #[test]
@@ -132,18 +127,16 @@ fn merges_locations_across_conditions_without_crossing_camera_identity() {
     assert_eq!(merged[1].points[0].channels, 1);
     let p = profile();
     let mut m = metadata(Some("camera-one"));
-    m.properties.remove("ISO");
-    m.properties.remove("SHUTTER");
+    m.record.properties.remove("ISO");
+    m.record.properties.remove("SHUTTER");
     assert!(p.matching_defects(&m).is_some());
-    m.width += 1;
+    m.record.extent.stored[0] += 1;
     assert!(p.matching_defects(&m).is_none());
     for invalid in ["", "0", "0000", "unknown", "N/A"] {
-        assert!(
-            Condition::from_properties(&metadata(Some(invalid)).properties)
-                .unwrap()
-                .serial
-                .is_none()
-        );
+        assert!(Condition::from_record(&metadata(Some(invalid)).record)
+            .unwrap()
+            .serial
+            .is_none());
     }
 }
 
@@ -162,7 +155,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     let area = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
     let x = area[0] + 50;
     let y = area[1] + 50;
-    let width = source.metadata.width;
+    let width = source.metadata.width();
     let pixel = y as usize * width + x as usize;
     for dy in -2i32..=2 {
         for dx in -2i32..=2 {
@@ -172,9 +165,10 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     }
     source.samples_mut()[pixel * 3] = 4095.;
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("CAMSERIAL".into(), "fixture-body".into());
-    let identity = Condition::from_properties(&source.metadata.properties).unwrap();
+    let identity = Condition::from_record(&source.metadata.record).unwrap();
     let mut trained = profile();
     for cap in &mut trained.captures {
         cap.condition = identity.clone();
@@ -182,7 +176,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     trained.defects = vec![SensorDefects {
         camera_model: identity.camera_model.clone(),
         serial: identity.serial.clone().unwrap(),
-        extent: [source.metadata.width as u32, source.metadata.height as u32],
+        extent: source.metadata.record.extent.stored,
         points: vec![Defect {
             pixel: pixel as u32,
             channels: 1,
@@ -241,7 +235,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     .unwrap();
     other.pixels = source.samples().into_owned().into();
     for serial in [Some("different-body"), None] {
-        let properties = &mut Arc::make_mut(&mut other.metadata).properties;
+        let properties = &mut Arc::make_mut(&mut other.metadata).record.properties;
         if let Some(serial) = serial {
             properties.insert("CAMSERIAL".into(), serial.into());
         } else {

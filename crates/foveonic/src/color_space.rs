@@ -12,7 +12,12 @@ pub enum ColorSpace {
 
 impl ColorSpace {
     pub fn from_metadata(metadata: &Metadata) -> Result<Self> {
-        match metadata.properties.get("COLORSPACE").map(String::as_str) {
+        match metadata
+            .record
+            .properties
+            .get("COLORSPACE")
+            .map(String::as_str)
+        {
             Some("sRGB") => Ok(Self::Srgb),
             Some("AdobeRGB") => Ok(Self::AdobeRgb),
             _ => Err("unsupported camera color space".into()),

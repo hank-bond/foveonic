@@ -7,8 +7,8 @@ pub(crate) fn rectangle(metadata: &Metadata, name: &str) -> Result<[u32; 4]> {
     let [left, top, right, bottom] = recorded(metadata, name)?;
     if left > right
         || top > bottom
-        || right >= metadata.width as u32
-        || bottom >= metadata.height as u32
+        || right >= metadata.width() as u32
+        || bottom >= metadata.height() as u32
     {
         return Err(format!("invalid {name} bounds").into());
     }

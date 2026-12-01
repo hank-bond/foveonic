@@ -170,7 +170,7 @@ fn photographic_shadow_limit_sweep() {
         .settings()
         .unwrap_or_else(|| {
             family
-                .editing_defaults(&source.metadata, Rendering::Color)
+                .editing_defaults(&source.metadata.record, Rendering::Color)
                 .unwrap()
         });
     settings.parameters.processing_quality = ProcessingQuality::Speed;
@@ -335,7 +335,7 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.parameters.processing_quality = ProcessingQuality::Speed;
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
@@ -407,7 +407,7 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
         Arc::new(Source::open(std::env::var_os("FOVEONIC_TONAL_SOURCE").unwrap()).unwrap());
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&source.metadata).unwrap();

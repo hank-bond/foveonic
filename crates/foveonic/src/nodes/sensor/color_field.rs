@@ -235,7 +235,7 @@ pub(crate) fn prepare(
         return Err("invalid color-field luminance".into());
     }
     // Recover before the active-area crop, preserving the sensor grid and neighbors.
-    let crop = [0, 0, metadata.width as u32, metadata.height as u32];
+    let crop = [0, 0, metadata.width() as u32, metadata.height() as u32];
     let white = super::calibration::raw_white(metadata)?;
     let mut repairs = Vec::new();
     if repair {
@@ -247,8 +247,8 @@ pub(crate) fn prepare(
                 for record in m.values.as_chunks::<3>().0 {
                     let yy = record[0] as u32;
                     let xx = record[1] as u32;
-                    if xx < metadata.width as u32 && yy < metadata.height as u32 {
-                        repairs.push(yy * metadata.width as u32 + xx);
+                    if xx < metadata.width() as u32 && yy < metadata.height() as u32 {
+                        repairs.push(yy * metadata.width() as u32 + xx);
                     }
                 }
             }
@@ -262,9 +262,9 @@ pub(crate) fn prepare(
     Ok(Prepared {
         params: Params {
             size: [
-                metadata.width as u32,
-                metadata.height as u32,
-                (metadata.width * metadata.height) as u32,
+                metadata.width() as u32,
+                metadata.height() as u32,
+                (metadata.width() * metadata.height()) as u32,
                 repairs.len() as u32,
             ],
             grid: [cols, rows, cols * rows, step],

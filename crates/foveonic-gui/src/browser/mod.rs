@@ -49,9 +49,7 @@ pub fn minimum_panel_width(style: &egui::Style) -> f32 {
 }
 fn cache_color(state: EntryState) -> egui::Color32 {
     match state {
-        EntryState::Disabled | EntryState::Unsupported | EntryState::Unavailable => {
-            egui::Color32::from_gray(100)
-        }
+        EntryState::Disabled | EntryState::Unavailable => egui::Color32::from_gray(100),
         EntryState::Queued => egui::Color32::from_rgb(158, 136, 75),
         EntryState::Ready => egui::Color32::from_rgb(85, 137, 99),
         EntryState::Uncached => egui::Color32::from_rgb(155, 91, 88),

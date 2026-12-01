@@ -30,19 +30,14 @@ fn rationals(value: Value) -> Vec<(u32, u32)> {
 }
 
 fn encoded(properties: &[(&str, &str)]) -> Decoder<Cursor<Vec<u8>>> {
-    let metadata = Metadata {
-        width: 1,
-        height: 2,
-        rotation: 90,
-        recorded_extent: None,
-        processing_version: None,
-        properties: properties
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
-        matrices: BTreeMap::new(),
-        lists: BTreeMap::new(),
-    };
+    let properties = properties
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let family = crate::source::ProcessingFamily::from_properties(&properties)
+        .unwrap_or(crate::source::ProcessingFamily::Merrill);
+    let mut metadata = Metadata::synthetic(family, [1, 2], properties);
+    metadata.record.extent.orientation = 90;
     let capture = Capture::new(&metadata);
     let mut output = Cursor::new(Vec::new());
     {

@@ -291,19 +291,13 @@ fn decode_properties(metadata: &Metadata, color: char, name: &str) -> Result<Tab
 mod tests {
     use super::*;
     use crate::source::Matrix;
-    use std::collections::BTreeMap;
 
     fn metadata() -> Metadata {
-        Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 4928,
-            height: 3264,
-            rotation: 0,
-            properties: BTreeMap::new(),
-            matrices: BTreeMap::new(),
-            lists: BTreeMap::new(),
-        }
+        Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [4928, 3264],
+            Default::default(),
+        )
     }
 
     #[test]

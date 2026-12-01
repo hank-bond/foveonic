@@ -8,13 +8,6 @@ use crate::{
 
 fn metadata(width: usize, height: usize, records: &[Vec<f64>]) -> Metadata {
     Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width,
-        height,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
         matrices: [(
             "BadPixelsF20".into(),
             Matrix {
@@ -25,6 +18,11 @@ fn metadata(width: usize, height: usize, records: &[Vec<f64>]) -> Metadata {
             },
         )]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [width as u32, height as u32],
+            Default::default(),
+        )
     }
 }
 
@@ -169,7 +167,7 @@ fn leaf_camera_record_block_is_repaired_before_despeckle_with_independent_artifa
         })
         .collect();
     for (x, y) in [(2800, 1589), (2801, 1589), (2800, 1590), (2801, 1590)] {
-        let p = (y * source.metadata.width + x) * 3;
+        let p = (y * source.metadata.width() + x) * 3;
         assert!(
             samples[1][p] < samples[0][p] * 0.7,
             "({x},{y}): {} -> {}",

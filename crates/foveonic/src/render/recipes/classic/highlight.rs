@@ -19,12 +19,14 @@ pub(crate) fn prepare(metadata: &Metadata, final_gain: [f64; 3]) -> Result<Optio
         return Ok(None);
     }
     let model = metadata
+        .record
         .properties
         .get("CAMMODEL")
         .ok_or("missing camera model")?
         .trim()
         .to_ascii_uppercase();
     let requested_iso: f64 = metadata
+        .record
         .properties
         .get("ISO")
         .ok_or("missing ISO")?
@@ -48,9 +50,9 @@ pub(crate) fn prepare(metadata: &Metadata, final_gain: [f64; 3]) -> Result<Optio
     if shutter == 0. {
         // The native caller falls back to the recorded exposure. The shared
         // metadata property stores that exposure in seconds.
-        shutter = if let Some(value) = metadata.properties.get("SHUTTER") {
+        shutter = if let Some(value) = metadata.record.properties.get("SHUTTER") {
             value.parse()?
-        } else if let Some(value) = metadata.properties.get("EXPTIME") {
+        } else if let Some(value) = metadata.record.properties.get("EXPTIME") {
             // Early bodies may store only the exposure in microseconds.
             // Prefer this measured duration to parsing the display label.
             value.parse::<f64>()? / MICROSECONDS_PER_SECOND
@@ -98,7 +100,7 @@ pub(crate) fn prepare(metadata: &Metadata, final_gain: [f64; 3]) -> Result<Optio
     let pregain = (f64::from(sensor) / 100.).max(1.);
     let calibrated = std::array::from_fn(|c| (pregain * final_gain[c] * values.values[c]) as i32);
     let sat = adjusted_saturation(&model, calibrated, factor);
-    let extent = [metadata.width as u32, metadata.height as u32];
+    let extent = metadata.record.extent.stored;
     Ok(Some(Prepared::new(
         extent,
         [1.; 3],
@@ -150,19 +152,14 @@ fn legacy_thresholds_adjust_channels_before_scaling() {
 fn selected_sd15_metadata_reproduces_native_threshold_triples() {
     use crate::source::{Matrix, MatrixEncoding};
     use std::collections::BTreeMap;
-    let mut metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 2688,
-        height: 1792,
-        rotation: 0,
-        properties: BTreeMap::from([
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [2688, 1792],
+        BTreeMap::from([
             ("CAMMODEL".into(), "SIGMA SD15".into()),
             ("ISO".into(), "50".into()),
         ]),
-        matrices: BTreeMap::new(),
-        lists: BTreeMap::new(),
-    };
+    );
     for (name, values) in [
         ("CaptureISO", vec![50.]),
         ("SensorISO", vec![64.76654052734375]),
@@ -193,6 +190,7 @@ fn selected_sd15_metadata_reproduces_native_threshold_triples() {
     metadata.matrices.get_mut("CaptureISO").unwrap().values[0] = 0.;
     metadata.matrices.get_mut("CaptureShutter").unwrap().values[0] = 0.;
     metadata
+        .record
         .properties
         .insert("SHUTTER".into(), "0.00301".into());
     let fallback = prepare(
@@ -209,17 +207,6 @@ fn selected_sd15_metadata_reproduces_native_threshold_triples() {
 fn early_cameras_keep_capture_shutter_in_seconds() {
     use crate::source::{Matrix, MatrixEncoding};
     let metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 2304,
-        height: 1531,
-        rotation: 0,
-        properties: [
-            ("CAMMODEL".into(), "SIGMA SD10".into()),
-            ("ISO".into(), "100".into()),
-        ]
-        .into(),
-        lists: Default::default(),
         matrices: [
             ("CaptureShutter", vec![4.]),
             ("SaturationLevel", vec![6400., 3200., 9600.]),
@@ -237,6 +224,15 @@ fn early_cameras_keep_capture_shutter_in_seconds() {
             )
         })
         .collect(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [2304, 1531],
+            [
+                ("CAMMODEL".into(), "SIGMA SD10".into()),
+                ("ISO".into(), "100".into()),
+            ]
+            .into(),
+        )
     };
     let actual = prepare(&metadata, [1.; 3]).unwrap().unwrap();
     let expected = Prepared::new([2304, 1531], [1.; 3], [3545, 3780, 4015], 4., 1., false).unwrap();

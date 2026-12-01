@@ -259,7 +259,7 @@ impl Settings {
         effective.exposure = self
             .exposure_auto_compensation
             .inverse(crate::source::CaptureExposureCompensation::from_properties(
-                &metadata.properties,
+                &metadata.record.properties,
             ))
             .unwrap_or(0.);
         effective.exposure_auto = false;

@@ -1168,7 +1168,7 @@ pub(super) fn bake(
     settings.parameters.preview_region = None;
     settings.parameters.color_range_preview = None;
     settings.parameters.output_size = None;
-    let effective = settings.processing_settings(source.metadata().processing_family()?);
+    let effective = settings.processing_settings(source.metadata().record.family);
     let active = effective.active_tone_settings();
     if !baked_active(&active) {
         return Ok(());

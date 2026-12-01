@@ -30,7 +30,7 @@ use std::{
 
 // Bump when decoder semantics, the stored source representation or a family's
 // extent change.
-const FORMAT_VERSION: u32 = 5;
+const FORMAT_VERSION: u32 = 6;
 const NAMESPACE: &str = "foveonic-decoded-v1";
 pub const DEFAULT_BUDGET: u64 = 10_000_000_000;
 const DEFAULT_PREFETCH_BEHIND: usize = 3;
@@ -93,7 +93,6 @@ impl Settings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryState {
     Disabled,
-    Unsupported,
     Unavailable,
     Queued,
     Ready,
@@ -127,14 +126,9 @@ struct Header {
     version: u32,
     identity: Identity,
     little_endian: bool,
-    width: usize,
-    height: usize,
-    rotation: u32,
+    /// Kept whole, so a summary needs no calibration from the payload.
+    record: crate::source::MetadataSummary,
     processing_version: Option<[u16; 4]>,
-    recorded_extent: Option<[u32; 2]>,
-    /// Kept so a summary needs no calibration from the payload.
-    extent: crate::source::Extent,
-    properties: BTreeMap<String, String>,
     packed_phases: bool,
     sample_encoding: samples::Encoding,
     /// The decoder kept 16-bit integers in memory, so loading restores them unwidened.
@@ -305,8 +299,15 @@ impl Cache {
         }
         let order_changed = state.watched != paths;
         state.watched = paths;
-        let watched: HashSet<_> = state.watched.iter().cloned().collect();
-        state.summaries.retain(|path, _| watched.contains(path));
+        // A filter hides rows without closing their folder, and a hidden
+        // photo's summary is not read again. Summaries go with their folder.
+        let Control {
+            watched, summaries, ..
+        } = &mut *state;
+        let folders: HashSet<_> = watched.iter().filter_map(|path| path.parent()).collect();
+        if !folders.is_empty() {
+            summaries.retain(|path, _| path.parent().is_some_and(|f| folders.contains(f)));
+        }
         state.selected = selected;
         state.restart_prefetch();
         self.gate.interrupt_speculative();
@@ -414,14 +415,10 @@ impl Cache {
         };
         let cached = self
             .selection(path)
-            .map(|selection| selection.summary())
-            .or_else(|| {
-                header().map(|header| {
-                    crate::source::MetadataSummary::new(header.properties, header.extent)
-                })
-            });
+            .map(|selection| selection.record)
+            .or_else(|| header().map(|header| header.record));
         let summary = match (cached, identity.as_ref()) {
-            (Some(summary), _) => summary?,
+            (Some(summary), _) => summary,
             (None, Some(identity)) => self.refresh_summary(path, identity)?,
             (None, None) => crate::render::read_summary(path)?,
         };
@@ -429,10 +426,6 @@ impl Cache {
             self.remember_summary(path, identity, &summary);
         }
         Ok(summary)
-    }
-
-    pub(crate) fn capture_properties(&self, path: &Path) -> Result<BTreeMap<String, String>> {
-        Ok(self.metadata_summary(path)?.properties)
     }
 
     fn memoized_summary(
@@ -491,11 +484,7 @@ impl Cache {
         let source = Arc::new(source);
         if let Some(identity) = identity {
             let mut control = self.control.lock().unwrap();
-            if source
-                .metadata
-                .processing_family()
-                .is_ok_and(|f| control.settings.permits(f))
-            {
+            if control.settings.permits(source.metadata.record.family) {
                 control.stores.insert(path.to_owned());
                 if self
                     .writer
@@ -645,10 +634,7 @@ impl Cache {
                         control.identities.remove(path);
                         let mut status = self.status.lock().unwrap();
                         status.ready.remove(path);
-                        if !matches!(
-                            status.files.get(path),
-                            Some(EntryState::Disabled | EntryState::Unsupported)
-                        ) {
+                        if !matches!(status.files.get(path), Some(EntryState::Disabled)) {
                             Arc::make_mut(&mut status.files)
                                 .insert(path.to_owned(), EntryState::Uncached);
                         }
@@ -841,12 +827,8 @@ fn load(
     let source = Source {
         origin: SourceOrigin::File(identity.clone()),
         metadata: Arc::new(Metadata {
-            width: header.width,
-            height: header.height,
-            rotation: header.rotation,
+            record: header.record,
             processing_version: header.processing_version,
-            recorded_extent: header.recorded_extent,
-            properties: header.properties,
             matrices,
             lists,
         }),
@@ -882,7 +864,7 @@ fn read_header(file: &mut File, identity: &Identity, settings: &Settings) -> Res
         return Err(Box::new(PolicyMiss("decoded cache entry exceeds budget")));
     }
     let header = read_stored_header(file, identity)?;
-    if !settings.permits(ProcessingFamily::from_properties(&header.properties)?) {
+    if !settings.permits(header.record.family) {
         return Err(Box::new(PolicyMiss("source family cache disabled")));
     }
     Ok(header)
@@ -924,12 +906,12 @@ fn read_stored_header(file: &mut File, identity: &Identity) -> Result<Header> {
     if header.camf_bytes > MAX_CAMF || payload.checked_add(length + PREFIX_BYTES) != Some(total) {
         return Err("truncated decoded cache entry".into());
     }
-    let cells = header
-        .width
-        .checked_mul(header.height)
+    let [width, height] = header.record.extent.stored.map(|side| side as usize);
+    let cells = width
+        .checked_mul(height)
         .ok_or("cached source geometry overflow")?;
     let expected_samples = if header.packed_phases {
-        if !header.width.is_multiple_of(2) || !header.height.is_multiple_of(2) {
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err("invalid cached cell geometry".into());
         }
         // Each 2×2 sensor cell stores R, G, and four blue phases.
@@ -1049,13 +1031,8 @@ fn prepare_decoded(identity: Identity, source: &Source) -> Result<PreparedDecode
         version: FORMAT_VERSION,
         identity: identity.clone(),
         little_endian: cfg!(target_endian = "little"),
-        width: source.metadata.width,
-        height: source.metadata.height,
-        rotation: source.metadata.rotation,
+        record: source.metadata.record.clone(),
         processing_version: source.metadata.processing_version,
-        recorded_extent: source.metadata.recorded_extent,
-        extent: crate::render::extent(&source.metadata)?,
-        properties: source.metadata.properties.clone(),
         packed_phases: source.storage() == SourceStorage::PackedRgbBluePhases,
         sample_encoding,
         integer_samples: !matches!(source.pixels, SensorSamples::Float(_)),

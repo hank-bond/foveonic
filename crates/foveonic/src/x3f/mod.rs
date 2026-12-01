@@ -13,7 +13,7 @@ mod huffman;
 
 use crate::input_error::damaged;
 use crate::profile::Timing;
-use crate::source::{Metadata, Result, SensorSamples, Source, SourceStorage};
+use crate::source::{Metadata, MetadataParts, Result, SensorSamples, Source, SourceStorage};
 use crate::{diagnostics, diagnostics::Category};
 use bytes::{product, Bytes};
 use huffman::{Plane, Table};
@@ -189,16 +189,15 @@ fn decode(data: &[u8]) -> Result<Source> {
     let (camf, matrices, lists) = camf::read(camera, &mut timings)?;
     Ok(Source {
         origin: Default::default(),
-        metadata: std::sync::Arc::new(Metadata {
-            width,
-            height,
+        metadata: std::sync::Arc::new(Metadata::new(MetadataParts {
+            stored: [width, height],
             rotation: sections.rotation,
+            declared: sections.recorded_extent,
             processing_version: sections.processing_version,
-            recorded_extent: sections.recorded_extent,
             properties: sections.properties,
             matrices,
             lists,
-        }),
+        })?),
         pixels,
         storage,
         camf,

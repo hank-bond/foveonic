@@ -1,35 +1,35 @@
 //! Shares scoped recipes, user defaults and camera-derived numeric editing values.
 
 use super::Settings;
-use crate::source::{Metadata, ProcessingFamily};
+use crate::source::{Metadata, MetadataSummary, ProcessingFamily};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Camera-relative photographic defaults. Optional source choices remain authored as As Shot.
 pub fn camera_settings(
-    metadata: &crate::source::Metadata,
+    record: &MetadataSummary,
     rendering: Option<super::Rendering>,
 ) -> crate::source::Result<Settings> {
-    let family = super::family_of(metadata)?;
+    let family = super::family(record.family);
     let mut settings = Settings {
         rendering: match rendering {
             Some(rendering) => rendering,
-            None => family.default_rendering(metadata)?,
+            None => family.default_rendering(record)?,
         },
         ..Settings::default()
     };
-    family.apply_capture_defaults(&mut settings, metadata)?;
+    family.apply_capture_defaults(&mut settings, record)?;
     Ok(settings)
 }
 
 /// The camera's settings for a photograph with `edit` applied over them,
 /// fitted to its family and checked for valid values.
 pub fn fitted_settings(
-    metadata: &Metadata,
+    record: &MetadataSummary,
     edit: impl FnOnce(&mut Settings, ProcessingFamily),
 ) -> crate::source::Result<Settings> {
-    let family = super::family_of(metadata)?;
-    let mut settings = camera_settings(metadata, None)?;
+    let family = super::family(record.family);
+    let mut settings = camera_settings(record, None)?;
     edit(&mut settings, family.id());
     family.normalize(&mut settings);
     settings.validate_values()?;
@@ -45,7 +45,7 @@ pub fn numeric_settings(
     metadata: &Metadata,
 ) -> crate::source::Result<(Settings, Settings)> {
     let family = super::family_of(metadata)?;
-    let defaults = family.editing_defaults(metadata, settings.rendering)?;
+    let defaults = family.editing_defaults(&metadata.record, settings.rendering)?;
     let mut reset = defaults.clone();
     let noise = family.default_noise_controls_for_metadata(metadata)?;
     reset.reconstruction = Some(noise);
@@ -79,8 +79,9 @@ pub fn numeric_settings(
         numeric.monochrome_smoothness = Some(defaults.monochrome_smoothness.unwrap_or(0.5));
     }
     if settings.exposure_auto {
-        let capture =
-            crate::source::CaptureExposureCompensation::from_properties(&metadata.properties);
+        let capture = crate::source::CaptureExposureCompensation::from_properties(
+            &metadata.record.properties,
+        );
         numeric.exposure = settings
             .exposure_auto_compensation
             .inverse(capture)
@@ -275,29 +276,11 @@ impl Defaults {
             .values()
             .all(|defaults| defaults.all.is_none() && defaults.tools.is_empty())
     }
-    pub fn for_metadata(
-        &self,
-        metadata: &crate::source::Metadata,
-    ) -> crate::source::Result<Settings> {
-        fitted_settings(metadata, |settings, family| {
+    /// A photo's settings before any edit: the camera's recorded choices,
+    /// then this default recipe, fitted to the family.
+    pub fn for_record(&self, record: &MetadataSummary) -> crate::source::Result<Settings> {
+        fitted_settings(record, |settings, family| {
             *settings = self.apply(family, settings);
-        })
-    }
-    /// A photo's settings before any edit, from capture properties alone:
-    /// the camera's recorded choices, then this default recipe, fitted to the family.
-    pub fn from_properties(
-        &self,
-        properties: &BTreeMap<String, String>,
-    ) -> crate::source::Result<Settings> {
-        self.for_metadata(&crate::source::Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 0,
-            height: 0,
-            rotation: 0,
-            properties: properties.clone(),
-            matrices: Default::default(),
-            lists: Default::default(),
         })
     }
     pub fn apply(&self, family: ProcessingFamily, camera: &Settings) -> Settings {

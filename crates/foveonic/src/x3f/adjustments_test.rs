@@ -91,7 +91,7 @@ fn original_header_choices_match_full_and_capture_readers() {
     let decoded = source.metadata.capture_adjustments().unwrap();
     assert_eq!(
         properties["X3F_MARK_BITS"],
-        source.metadata.properties["X3F_MARK_BITS"]
+        source.metadata.record.properties["X3F_MARK_BITS"]
     );
     assert_eq!(capture.chroma_noise, Some(0.5));
     assert_eq!(capture.luminance_noise, Some(0.5));

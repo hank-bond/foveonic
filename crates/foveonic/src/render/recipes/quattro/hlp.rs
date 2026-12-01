@@ -57,6 +57,7 @@ pub(super) fn prepare(metadata: &Metadata) -> Result<Prepared> {
     }
     let special = special.map(|v| v as u32);
     let aperture = metadata
+        .record
         .properties
         .get("APERTURE")
         .ok_or("missing capture aperture")?
@@ -392,8 +393,8 @@ mod tests {
     fn low_calibration_matches_reference_rgb_blue_and_scratch() {
         let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
         let mut metadata = (*source.metadata).clone();
-        metadata.width /= 2;
-        metadata.height /= 2;
+        metadata.record.extent.stored[0] /= 2;
+        metadata.record.extent.stored[1] /= 2;
         let root = std::path::PathBuf::from(std::env::var_os("LOW_HLP_REFERENCE").unwrap());
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
@@ -613,7 +614,10 @@ mod tests {
             .unwrap();
         // This retained request explicitly uses f/4, independently of file f/2.8.
         let mut metadata = (*source.metadata).clone();
-        metadata.properties.insert("APERTURE".into(), "4".into());
+        metadata
+            .record
+            .properties
+            .insert("APERTURE".into(), "4".into());
         let prepared = prepare(&metadata).unwrap();
         let output = crate::nodes::sensor::hlp_calibration::apply(
             &gpu,

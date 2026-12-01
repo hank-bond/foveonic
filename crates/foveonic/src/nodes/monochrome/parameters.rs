@@ -37,8 +37,7 @@ impl Prepared {
     pub(crate) fn new(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Self> {
         controls.validate()?;
         let iso = noise::monochrome_iso(metadata, wb)?;
-        let width = metadata.width as u32;
-        let height = metadata.height as u32;
+        let [width, height] = metadata.record.extent.stored;
         if width < 41 || height < 41 || !height.is_multiple_of(8) {
             return Err("unsupported monochrome working geometry".into());
         }

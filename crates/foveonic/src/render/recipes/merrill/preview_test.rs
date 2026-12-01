@@ -269,12 +269,6 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
 fn native_regions_support_color_monochrome_and_camera_rotations() {
     use crate::source::{Matrix, MatrixEncoding, Metadata};
     let mut metadata = Metadata {
-        width: 4928,
-        height: 3264,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
         matrices: [(
             "ActiveImageArea".into(),
             Matrix {
@@ -285,11 +279,15 @@ fn native_regions_support_color_monochrome_and_camera_rotations() {
             },
         )]
         .into(),
-        lists: Default::default(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [4928, 3264],
+            [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+        )
     };
     let mut settings = crate::render::Settings::default();
     for rotation in [0, 90, 180, 270] {
-        metadata.rotation = rotation;
+        metadata.record.extent.orientation = rotation;
         assert!(settings.regional_preview_available(&metadata));
     }
     settings.rendering = crate::render::Rendering::Monochrome;
@@ -418,7 +416,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
     let Content::Image(inspection) = artifacts.remove(0).content else {
         panic!("layers")
     };
-    let native_extent = [source.metadata.width as u32, source.metadata.height as u32];
+    let native_extent = source.metadata.record.extent.stored;
     assert_eq!(inspection.description().extent, native_extent);
     settings.reconstruction.as_mut().unwrap().texture.coarse = 0.25;
     let mut profile = Profile::new(Mode::Wall);
@@ -661,7 +659,10 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
         (0, true),
     ] {
         let mut source = Source::open(root.join("blue-parking-sign.x3f")).unwrap();
-        std::sync::Arc::make_mut(&mut source.metadata).rotation = rotation;
+        std::sync::Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = rotation;
         if global_context {
             // Exercise the whole-image reduced branch on the same immutable sensor samples.
             let row = [100., 1., 0.5, 10., 0.025, 0.7, 0.5, 4., 1., 1., 0., 1.5, 1.];

@@ -193,7 +193,7 @@ pub(super) fn build_signals(
         };
         let blue = graph.add(
             Operation::CellGain(Arc::new(prepare_blue_gain(
-                [metadata.width as u32, metadata.height as u32],
+                metadata.record.extent.stored,
                 compensation_grid(metadata, selected, "B")?,
             )?)),
             &[blue],
@@ -257,7 +257,7 @@ pub(super) fn shade_preprocessing(
         };
         let blue = graph.add(
             Operation::CellGain(Arc::new(prepare_blue(
-                [metadata.width as u32, metadata.height as u32],
+                metadata.record.extent.stored,
                 compensation_grid(metadata, selected, "B")?,
             )?)),
             &[blue],

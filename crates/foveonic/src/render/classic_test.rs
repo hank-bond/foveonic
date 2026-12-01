@@ -212,7 +212,7 @@ fn classic_original_stage2_matches_reference() {
     let iso = source
         .metadata
         .scalar("CaptureISO")
-        .unwrap_or_else(|_| source.metadata.properties["ISO"].parse().unwrap());
+        .unwrap_or_else(|_| source.metadata.record.properties["ISO"].parse().unwrap());
     let recursive_chroma = iso < 400. && source.metadata.scalar("ChromaBlur").unwrap_or(0.) > 100.;
     let stage2_name = if recursive_chroma {
         "chroma.rgb-codes"
@@ -258,7 +258,7 @@ fn classic_original_stage2_matches_reference() {
                 for y in (active[1] - keep[1]) as usize..=(active[3] - keep[1]) as usize {
                     for x in (active[0] - keep[0]) as usize..=(active[2] - keep[0]) as usize {
                         for c in 0..3 {
-                            let at = (y * source.metadata.width + x) * 3 + c;
+                            let at = (y * source.metadata.width() + x) * 3 + c;
                             let delta = (pixels[at] - expected[at]).abs();
                             changed += usize::from(delta != 0.);
                             maximum = maximum.max(delta);
@@ -343,7 +343,10 @@ fn classic_monochrome_original_matches_reference_and_ignores_color_wb() {
     if std::env::var_os("CLASSIC_REFERENCE_DIR").is_some() {
         // The explicit native fixture request uses eRotate=1 (unrotated).
         // Match its presentation before comparing spatial pixels.
-        std::sync::Arc::make_mut(&mut source.metadata).rotation = 0;
+        std::sync::Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = 0;
     }
     let engine = Engine::test_executor();
     let mode = std::env::var("CLASSIC_COLOR_MODE").unwrap_or_else(|_| "Standard".into());
@@ -360,7 +363,7 @@ fn classic_monochrome_original_matches_reference_and_ignores_color_wb() {
     };
     let all_names = crate::inspection::output_names(
         &settings,
-        source.metadata.processing_family().unwrap(),
+        source.metadata.record.family,
         Some(&source.metadata),
     );
     assert!(!all_names.contains(&"red-detail.layers"));
@@ -417,7 +420,7 @@ fn classic_monochrome_original_matches_reference_and_ignores_color_wb() {
         for y in (active[1] - keep[1]) as usize..=(active[3] - keep[1]) as usize {
             for x in (active[0] - keep[0]) as usize..=(active[2] - keep[0]) as usize {
                 for c in 0..3 {
-                    let at = (y * source.metadata.width + x) * 3 + c;
+                    let at = (y * source.metadata.width() + x) * 3 + c;
                     let error = (actual[at] - native[at]).abs();
                     total += f64::from(error);
                     maximum = maximum.max(error);
@@ -479,7 +482,7 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
     let original = crate::source::Source::open(std::env::var_os("CLASSIC_X3F").unwrap()).unwrap();
     let engine = Engine::test_executor();
     let exports = tempfile::tempdir().unwrap();
-    let model = original.metadata.properties["CAMMODEL"].trim();
+    let model = original.metadata.record.properties["CAMMODEL"].trim();
     let early = matches!(model, "SIGMA SD9" | "SIGMA SD10");
     assert!(early || matches!(model, "SIGMA SD14" | "SIGMA SD15"));
     for (mode, divisor, photo) in [
@@ -487,8 +490,8 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
         ("LOW", 2, if early { [1134, 756] } else { [1296, 864] }),
     ] {
         let mut metadata = (*original.metadata).clone();
-        metadata.width = metadata.width.div_ceil(divisor);
-        metadata.height = metadata.height.div_ceil(2);
+        metadata.record.extent.stored[0] = metadata.width().div_ceil(divisor) as u32;
+        metadata.record.extent.stored[1] = metadata.height().div_ceil(2) as u32;
         for name in [
             "KeepImageArea",
             "ActiveImageArea",
@@ -512,12 +515,15 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
                 *value = (*value / divisor as f64).floor();
             }
         }
-        metadata.properties.insert("RESOLUTION".into(), mode.into());
-        metadata.recorded_extent = Some(photo);
-        let mut pixels = Vec::with_capacity(metadata.width * metadata.height * 3);
-        for y in (0..original.metadata.height).step_by(2) {
-            for x in (0..original.metadata.width).step_by(divisor) {
-                let i = (y * original.metadata.width + x) * 3;
+        metadata
+            .record
+            .properties
+            .insert("RESOLUTION".into(), mode.into());
+        let metadata = metadata.reread(Some(photo)).unwrap();
+        let mut pixels = Vec::with_capacity(metadata.width() * metadata.height() * 3);
+        for y in (0..original.metadata.height()).step_by(2) {
+            for x in (0..original.metadata.width()).step_by(divisor) {
+                let i = (y * original.metadata.width() + x) * 3;
                 pixels.extend_from_slice(&original.samples()[i..i + 3]);
             }
         }
@@ -540,10 +546,7 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
             let image = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
-            assert_eq!(
-                image.view().extent,
-                crate::render::native_extent(&source.metadata).unwrap()
-            );
+            assert_eq!(image.view().extent, source.metadata.record.extent.shown());
             let bytes = engine.readback_image(&image).unwrap();
             assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
                 .iter()

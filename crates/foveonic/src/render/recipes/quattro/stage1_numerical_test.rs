@@ -93,8 +93,14 @@ fn complete_native_stage1_return_from_calibrated_input() {
     let directory = std::path::PathBuf::from(std::env::var_os("QUATTRO_STAGE1_BOUNDARY").unwrap());
     let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
     let mut metadata = (*source.metadata).clone();
-    metadata.properties.insert("APERTURE".into(), "4".into());
-    metadata.properties.insert("SHUTTER".into(), "0.01".into());
+    metadata
+        .record
+        .properties
+        .insert("APERTURE".into(), "4".into());
+    metadata
+        .record
+        .properties
+        .insert("SHUTTER".into(), "0.01".into());
     let chroma_step = std::env::var("QUATTRO_CHROMA")
         .map(|value| value.parse().unwrap())
         .unwrap_or(0);

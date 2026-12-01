@@ -314,14 +314,6 @@ fn metadata() -> Metadata {
         row
     });
     Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 1,
-        height: 1,
-        rotation: 0,
-        properties: [("ISO", "200"), ("APERTURE", "8"), ("SHUTTER", "0.01")]
-            .map(|(k, v)| (k.into(), v.into()))
-            .into(),
         matrices: [
             ("WB", matrix(vec![3], vec![1.; 3])),
             ("ISONoiseSettings", matrix(vec![2, 13], rows.concat())),
@@ -352,13 +344,22 @@ fn metadata() -> Metadata {
             PropertyList::new(vec![("Sunlight".into(), "WB".into())]).unwrap(),
         )]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [1, 1],
+            [("ISO", "200"), ("APERTURE", "8"), ("SHUTTER", "0.01")]
+                .map(|(k, v)| (k.into(), v.into()))
+                .into(),
+        )
     }
 }
 
 #[test]
 fn classic_auto_sharpening_matches_recipe_default_without_merrill_descriptors() {
     let mut metadata = metadata();
+    metadata.record.family = crate::source::ProcessingFamily::Classic;
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA SD14".into());
     metadata.matrices.clear();
@@ -380,6 +381,7 @@ fn classic_auto_sharpening_matches_recipe_default_without_merrill_descriptors() 
 fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one() {
     let mut metadata = metadata();
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -439,18 +441,6 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
     settings.rendering = Rendering::Color;
     metadata.matrices.remove("Histogram");
     assert!(settings.effective_sharpen_amount(&metadata).is_err());
-}
-
-#[test]
-fn auto_sharpening_has_no_amount_for_an_unsupported_camera() {
-    let mut metadata = metadata();
-    metadata
-        .properties
-        .insert("CAMMODEL".into(), "Another camera".into());
-    let error = Settings::default()
-        .effective_sharpen_amount(&metadata)
-        .unwrap_err();
-    assert_eq!(error.to_string(), "unsupported camera family");
 }
 
 #[test]
@@ -524,16 +514,11 @@ fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recip
 
 #[test]
 fn camera_validation_accepts_recorded_as_shot_and_ignores_inactive_choices() {
-    let mut metadata = crate::source::Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 1,
-        height: 1,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA DP2".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let mut metadata = crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [1, 1],
+        [("CAMMODEL".into(), "SIGMA DP2".into())].into(),
+    );
     let mut settings = Settings::new("", "Standard");
     settings.rendering = Rendering::Monochrome;
     assert!(
@@ -545,7 +530,9 @@ fn camera_validation_accepts_recorded_as_shot_and_ignores_inactive_choices() {
         settings.validate_for_camera(&metadata).is_ok(),
         "Classic As Shot falls back to the camera's Standard mode"
     );
+    metadata.record.family = crate::source::ProcessingFamily::Merrill;
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
     assert!(
@@ -852,6 +839,7 @@ fn auto_exposure_defaults_resolve_each_photos_compensation_without_saving_the_re
         for (compensation, expected) in [("1.3", -1.3), ("-0.7", 0.7), ("0", 0.)] {
             let mut metadata = metadata();
             metadata
+                .record
                 .properties
                 .insert("EXPCOMP".into(), compensation.into());
             let effective = recipe.resolved_exposure(&metadata);
@@ -880,20 +868,21 @@ fn auto_exposure_uses_finite_capture_compensation_and_neutral_missing_metadata()
     settings.exposure_auto = true;
     settings.exposure = 2.;
     for value in ["", "bad", "NaN", "inf", "1000", "-1000"] {
-        m.properties.insert("EXPCOMP".into(), value.into());
+        m.record.properties.insert("EXPCOMP".into(), value.into());
         assert_eq!(
             crate::source::AutoExposureCompensation::Both.inverse(
-                crate::source::CaptureExposureCompensation::from_properties(&m.properties)
+                crate::source::CaptureExposureCompensation::from_properties(&m.record.properties)
             ),
             None
         );
         assert_eq!(settings.resolved_exposure(&m).exposure, 0.);
     }
-    m.properties
+    m.record
+        .properties
         .insert("EXIF_EXPOSURE_BIAS".into(), " 0.5 ".into());
     assert_eq!(settings.resolved_exposure(&m).exposure, -0.5);
-    m.properties.insert("EXPCOMP".into(), "0".into());
-    m.properties.insert("EXPNET".into(), "+1.00".into());
+    m.record.properties.insert("EXPCOMP".into(), "0".into());
+    m.record.properties.insert("EXPNET".into(), "+1.00".into());
     assert_eq!(
         settings.resolved_exposure(&m).exposure,
         -1.,
@@ -911,12 +900,12 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
     };
     use crate::source::{CaptureExposureCompensation, ProcessingFamily};
     let mut metadata = metadata();
-    metadata.properties.extend([
+    metadata.record.properties.extend([
         ("EXPCOMP".into(), "+0.50".into()),
         ("EXPNET".into(), "+1.50".into()),
         ("BRACKET".into(), "3 of 3".into()),
     ]);
-    let values = CaptureExposureCompensation::from_properties(&metadata.properties);
+    let values = CaptureExposureCompensation::from_properties(&metadata.record.properties);
     assert_eq!(
         values,
         CaptureExposureCompensation {
@@ -946,13 +935,13 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
         assert!(applied.exposure_auto);
         assert_eq!(applied.exposure, 1.75);
     }
-    metadata.properties.remove("EXPNET");
-    let unknown = CaptureExposureCompensation::from_properties(&metadata.properties);
+    metadata.record.properties.remove("EXPNET");
+    let unknown = CaptureExposureCompensation::from_properties(&metadata.record.properties);
     assert_eq!(Dial.inverse(unknown), Some(-0.5));
     assert_eq!(Bracket.inverse(unknown), None);
     assert_eq!(Both.inverse(unknown), None);
-    metadata.properties.remove("BRACKET");
-    let unbracketed = CaptureExposureCompensation::from_properties(&metadata.properties);
+    metadata.record.properties.remove("BRACKET");
+    let unbracketed = CaptureExposureCompensation::from_properties(&metadata.record.properties);
     assert_eq!(Bracket.inverse(unbracketed), Some(0.));
     assert_eq!(Both.inverse(unbracketed), Some(-0.5));
     assert_eq!(Settings::default().exposure_auto_compensation, Both);
@@ -1011,23 +1000,22 @@ fn corrections_bypass_is_saved_scoped_and_preserves_noise_and_authored_values() 
 fn quattro_as_shot_waits_for_recorded_white_balance_and_keeps_explicit_choices() {
     use crate::source::PropertyList;
     let mut metadata = Metadata {
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        properties: [
-            ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
-            ("WB_DESC".into(), "Auto".into()),
-            ("CM_DESC".into(), "Standard".into()),
-        ]
-        .into(),
-        matrices: Default::default(),
         lists: [(
             "ColorModeCompensations".into(),
             PropertyList::new(vec![("Standard".into(), "standard".into())]).unwrap(),
         )]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            [
+                ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+                ("WB_DESC".into(), "Auto".into()),
+                ("CM_DESC".into(), "Standard".into()),
+            ]
+            .into(),
+        )
     };
     let family = crate::render::family_of(&metadata).unwrap();
     let mut settings = Settings::new(crate::render::AS_SHOT, crate::render::AS_SHOT);

@@ -729,15 +729,14 @@ fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
             extent: [2, 2],
         },
         // Original source geometry differs deliberately: pointwise nodes must use resource extents.
-        metadata: Arc::new(Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 30,
-            height: 20,
-            rotation: 90,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
+        metadata: Arc::new({
+            let mut metadata = Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [30, 20],
+                Default::default(),
+            );
+            metadata.record.extent.orientation = 90;
+            metadata
         }),
         settings: Settings::new("Sunlight", "Standard"),
         dehaze_basis: None,

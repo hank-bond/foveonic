@@ -150,7 +150,7 @@ impl App {
         let Some(extent) = self
             .multi_edit
             .metadata(&gesture.path)
-            .and_then(|metadata| foveonic::render::native_extent(&metadata).ok())
+            .map(|metadata| metadata.record.extent.shown())
             .or_else(|| {
                 layers
                     .iter()

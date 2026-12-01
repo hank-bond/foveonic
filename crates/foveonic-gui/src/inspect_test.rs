@@ -20,12 +20,7 @@ fn undocumented_inspection_disclosures_remain_available() {
 fn quattro_layer_popup_opens_without_requiring_hover_help() {
     use foveonic::source::{Matrix, MatrixEncoding};
     let metadata = Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
         matrices: [(
             "CAMERAID".into(),
             Matrix {
@@ -36,7 +31,11 @@ fn quattro_layer_popup_opens_without_requiring_hover_help() {
             },
         )]
         .into(),
-        lists: Default::default(),
+        ..Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+        )
     };
     let context = egui::Context::default();
     let settings = Settings::default();
@@ -61,7 +60,7 @@ fn quattro_layer_popup_opens_without_requiring_hover_help() {
                         &mut output,
                         &mut channel,
                         Some(&metadata),
-                        metadata.processing_family().ok()
+                        Some(metadata.record.family)
                     ));
                 });
             },
@@ -593,16 +592,6 @@ fn component_selection_reuses_the_root_and_scalar_views_have_no_layers() {
 #[test]
 fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
     let mut metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 2688,
-        height: 1792,
-        rotation: 0,
-        properties: [
-            ("CAMMODEL".into(), "SIGMA SD15".into()),
-            ("ISO".into(), "100".into()),
-        ]
-        .into(),
         matrices: [(
             "ChromaBlur".into(),
             foveonic::source::Matrix {
@@ -613,7 +602,15 @@ fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
             },
         )]
         .into(),
-        lists: Default::default(),
+        ..Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Classic,
+            [2688, 1792],
+            [
+                ("CAMMODEL".into(), "SIGMA SD15".into()),
+                ("ISO".into(), "100".into()),
+            ]
+            .into(),
+        )
     };
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
@@ -624,7 +621,7 @@ fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
         &mut output,
         &mut channel,
         Some(&metadata),
-        metadata.processing_family().ok(),
+        Some(metadata.record.family),
     );
     assert_eq!((&*output, channel), ("final", -1));
     output = "chroma.layers".into();
@@ -633,16 +630,19 @@ fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
         &mut output,
         &mut channel,
         Some(&metadata),
-        metadata.processing_family().ok(),
+        Some(metadata.record.family),
     );
     assert_eq!((&*output, channel), ("chroma.layers", 0));
-    metadata.properties.insert("ISO".into(), "400".into());
+    metadata
+        .record
+        .properties
+        .insert("ISO".into(), "400".into());
     normalize(
         &settings,
         &mut output,
         &mut channel,
         Some(&metadata),
-        metadata.processing_family().ok(),
+        Some(metadata.record.family),
     );
     assert_eq!((&*output, channel), ("final", -1));
 }
@@ -650,21 +650,15 @@ fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
 #[test]
 fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_components() {
     let metadata = Metadata {
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
+        ..Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+        )
     };
     let settings = Settings::new("Sunlight", "Standard");
-    let outputs = inspection::image_outputs(
-        &settings,
-        metadata.processing_family().unwrap(),
-        Some(&metadata),
-    );
+    let outputs = inspection::image_outputs(&settings, metadata.record.family, Some(&metadata));
     assert!(!outputs.iter().any(|o| o.name == "final"));
     for image in &outputs {
         assert!(help::inspection(image.name).is_some(), "{}", image.name);
@@ -680,7 +674,7 @@ fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_compo
                 &mut output,
                 &mut channel,
                 Some(&metadata),
-                metadata.processing_family().ok()
+                Some(metadata.record.family)
             ));
         });
     });
@@ -693,7 +687,7 @@ fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_compo
         &mut output,
         &mut channel,
         Some(&metadata),
-        metadata.processing_family().ok(),
+        Some(metadata.record.family),
     );
     assert_eq!(channel, 0);
     output = "sensor.blue".into();
@@ -702,7 +696,7 @@ fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_compo
         &mut output,
         &mut channel,
         Some(&metadata),
-        metadata.processing_family().ok(),
+        Some(metadata.record.family),
     );
     assert_eq!(channel, -1);
 }
@@ -798,16 +792,11 @@ mod preview_tests {
 }
 
 fn merrill_metadata() -> Metadata {
-    Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 0,
-        height: 0,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    }
+    Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Merrill,
+        [0, 0],
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    )
 }
 
 #[test]

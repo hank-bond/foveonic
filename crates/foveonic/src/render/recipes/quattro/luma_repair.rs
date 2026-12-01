@@ -13,8 +13,8 @@ fn extent(metadata: &Metadata) -> Result<[u32; 2]> {
         return Err("luma repair requires the ordinary DP Auto-calibration route".into());
     }
     Ok([
-        u32::try_from(metadata.width)?,
-        u32::try_from(metadata.height)?,
+        u32::try_from(metadata.width())?,
+        u32::try_from(metadata.height())?,
     ])
 }
 
@@ -225,7 +225,7 @@ mod tests {
         for bytes in native[records.len() * 6..].as_chunks::<6>().0 {
             let row = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
             let column = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
-            assert!(row >= metadata.height || column >= metadata.width);
+            assert!(row >= metadata.height() || column >= metadata.width());
         }
         assert_eq!(records.len(), 187892);
         for stage in [

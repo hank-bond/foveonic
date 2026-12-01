@@ -4,28 +4,22 @@ use super::{lru, previews, Cache, Identity, Settings, TEMP_SEQUENCE};
 use crate::{
     preview::Preview,
     render, sidecar,
-    source::{Metadata, ProcessingFamily, Result},
+    source::{Metadata, Result},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::Path, sync::atomic::Ordering};
+use std::{fs, path::Path, sync::atomic::Ordering};
 
 const THUMBNAIL_SIDE: u32 = 256;
 const MAX_SELECTION_BYTES: u64 = 4 * 1024 * 1024;
 // Bump when the record or a family's extent changes.
-const FORMAT_VERSION: u32 = 5;
+const FORMAT_VERSION: u32 = 6;
 const CHECKSUM_BYTES: usize = size_of::<u32>();
 
 #[derive(Serialize, Deserialize)]
 pub struct Selection {
-    pub properties: BTreeMap<String, String>,
-    pub extent: crate::source::Extent,
+    pub record: crate::source::MetadataSummary,
     pub settings: Option<render::Settings>,
     pub thumbnail: Option<Preview>,
-}
-impl Selection {
-    pub fn summary(self) -> Result<crate::source::MetadataSummary> {
-        crate::source::MetadataSummary::new(self.properties, self.extent)
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -93,8 +87,9 @@ pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Res
         return Err("cached selection checksum mismatch".into());
     }
     let record: Record = serde_json::from_slice(json)?;
-    let family = ProcessingFamily::from_properties(&record.selection.properties)?;
-    if record.version != FORMAT_VERSION || &record.identity != identity || !settings.permits(family)
+    if record.version != FORMAT_VERSION
+        || &record.identity != identity
+        || !settings.permits(record.selection.record.family)
     {
         return Err("obsolete cached selection".into());
     }
@@ -174,7 +169,7 @@ fn prepare_assets_cpu(
             path,
             identity.clone(),
             recipe.as_ref(),
-            metadata.processing_family()?,
+            metadata.record.family,
             resize(large, previews::MAX_SIDE)?,
         )?)
     } else {
@@ -182,8 +177,7 @@ fn prepare_assets_cpu(
     };
     crate::priority::checkpoint_or_cancel()?;
     let selection = Selection {
-        properties: metadata.properties.clone(),
-        extent: render::extent(metadata)?,
+        record: metadata.record.clone(),
         settings: recipe.clone(),
         thumbnail,
     };

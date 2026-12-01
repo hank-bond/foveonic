@@ -732,8 +732,7 @@ impl Driver {
                 let target = paths.iter().find(|path| {
                     app.selected.as_ref() != Some(path)
                         && app.multi_edit.metadata(path).is_some_and(|metadata| {
-                            metadata.processing_family().ok()
-                                == Some(foveonic::source::ProcessingFamily::Merrill)
+                            metadata.record.family == foveonic::source::ProcessingFamily::Merrill
                         })
                 });
                 if let Some(target) = target {

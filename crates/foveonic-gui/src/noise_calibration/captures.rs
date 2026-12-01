@@ -150,9 +150,9 @@ pub(super) fn visit(
             {
                 return Ok(None);
             }
-            let properties = cache.metadata_summary(&canonical)?.properties;
-            let capture = Capture::from_properties(canonical, &properties)?;
-            Ok(Some((capture, properties)))
+            let record = cache.metadata_summary(&canonical)?;
+            let capture = Capture::from_record(canonical, &record)?;
+            Ok(Some((capture, record.properties)))
         })();
         let result = match result {
             Ok(None) => continue,

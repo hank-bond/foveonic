@@ -145,10 +145,10 @@ pub(crate) fn prepare_list(
         return Err("invalid BadPixelsF20 records".into());
     }
     let pixels = metadata
-        .width
-        .checked_mul(metadata.height)
+        .width()
+        .checked_mul(metadata.height())
         .ok_or("repair dimensions overflow")?;
-    if metadata.width < 3 || metadata.height < 3 || pixels > u32::MAX as usize / 3 {
+    if metadata.width() < 3 || metadata.height() < 3 || pixels > u32::MAX as usize / 3 {
         return Err("unsupported repair geometry".into());
     }
     let mut records = Vec::new();
@@ -160,16 +160,16 @@ pub(crate) fn prepare_list(
             return Err("invalid bad-pixel record".into());
         }
         let [y, x, bits] = record.map(|v| v as u32);
-        if x >= metadata.width as u32 || y >= metadata.height as u32 {
+        if x >= metadata.width() as u32 || y >= metadata.height() as u32 {
             return Err("bad-pixel record outside sensor".into());
         }
         if ((bits >> 8) & 15) >= minimum_badness {
-            records.push([y * metadata.width as u32 + x, bits]);
+            records.push([y * metadata.width() as u32 + x, bits]);
         }
     }
     let count = u32::try_from(records.len()).map_err(|_| "too many repair records")?;
     Ok(Prepared {
-        params: [metadata.width as u32, metadata.height as u32, count, 0],
+        params: [metadata.width() as u32, metadata.height() as u32, count, 0],
         records,
     })
 }
@@ -180,16 +180,11 @@ mod tests {
     use crate::source::{Matrix, MatrixEncoding};
     #[test]
     fn camera_cutoff_tracks_source_and_manual_selection_bypasses_camera_tables() {
-        let mut metadata = Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 3,
-            height: 3,
-            rotation: 0,
-            properties: Default::default(),
-            lists: Default::default(),
-            matrices: Default::default(),
-        };
+        let mut metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [3, 3],
+            Default::default(),
+        );
         assert_eq!(Threshold::Manual(3).resolve(&metadata).unwrap(), 3);
         assert!(Threshold::Camera.resolve(&metadata).is_err());
         let matrix = |dimensions, values| Matrix {
@@ -264,7 +259,7 @@ mod tests {
             for point in fixture["points"].as_array().unwrap() {
                 let x = point["sensor"][0].as_u64().unwrap() as usize;
                 let y = point["sensor"][1].as_u64().unwrap() as usize;
-                let pixel = y * source.metadata.width + x;
+                let pixel = y * source.metadata.width() + x;
                 assert!(!selected.records.iter().any(|r| r[0] == pixel as u32));
                 for c in 0..3 {
                     assert_eq!(
@@ -279,13 +274,6 @@ mod tests {
     #[test]
     fn selection_keeps_layer_flags_and_camera_neighbors() {
         let metadata = Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 3,
-            height: 3,
-            rotation: 0,
-            properties: Default::default(),
-            lists: Default::default(),
             matrices: [(
                 "BadPixelsF20".into(),
                 Matrix {
@@ -296,6 +284,11 @@ mod tests {
                 },
             )]
             .into(),
+            ..Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [3, 3],
+                Default::default(),
+            )
         };
         let prepared = prepare(&metadata, 3).unwrap();
         assert_eq!(prepared.records, [[4, 0x43ff]]);

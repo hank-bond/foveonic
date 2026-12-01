@@ -33,7 +33,7 @@ impl Regions {
             .iter()
             .any(|v| !v.is_finite() || *v < 0. || v.fract() != 0.)
             || ranges[2] > ranges[3]
-            || ranges[3] >= metadata.width as f64
+            || ranges[3] >= metadata.width() as f64
         {
             return Err("invalid right dark-shield bounds".into());
         }

@@ -60,8 +60,8 @@ impl Defects {
         Ok(Self {
             params: Params {
                 source: [
-                    metadata.width as u32,
-                    metadata.height as u32,
+                    metadata.width() as u32,
+                    metadata.height() as u32,
                     records.len() as u32,
                     0,
                 ],

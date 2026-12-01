@@ -119,17 +119,20 @@ impl Fixture {
     fn image(&self) -> Source {
         Source {
             origin: Default::default(),
-            metadata: Arc::new(Metadata {
-                width: 8,
-                height: 6,
-                rotation: 90,
-                recorded_extent: None,
-                processing_version: Some([3, 1, 2, 0]),
-                properties: [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
-                matrices: crate::x3f::cached_camera_metadata(&active_area_camf())
-                    .unwrap()
-                    .0,
-                lists: Default::default(),
+            metadata: Arc::new({
+                let mut metadata = Metadata {
+                    processing_version: Some([3, 1, 2, 0]),
+                    matrices: crate::x3f::cached_camera_metadata(&active_area_camf())
+                        .unwrap()
+                        .0,
+                    ..Metadata::synthetic(
+                        crate::source::ProcessingFamily::Quattro,
+                        [8, 6],
+                        [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
+                    )
+                };
+                metadata.record.extent.orientation = 90;
+                metadata
             }),
             pixels: (0..72).map(|i| i as f32 - 2048.).collect::<Vec<_>>().into(),
             storage: SourceStorage::PackedRgbBluePhases,
@@ -381,8 +384,8 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
     )
     .unwrap();
     assert_eq!(
-        cache.capture_properties(&fixture.source).unwrap(),
-        selection.properties
+        cache.metadata_summary(&fixture.source).unwrap(),
+        selection.record
     );
     assert_eq!(
         cache.selection(&fixture.source).unwrap().settings,
@@ -390,7 +393,7 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
     );
     assert_eq!(cache.preview(&fixture.source).unwrap().rgb, preview.rgb);
     let source = cache.open(&fixture.source, |_| {}).unwrap();
-    assert_eq!(source.metadata.properties, selection.properties);
+    assert_eq!(source.metadata.record, selection.record);
     assert_eq!(cache.status().hits, 1);
     let mut changed = crate::render::Settings::new("Shade", "Vivid");
     changed.exposure = 0.5;
@@ -419,8 +422,8 @@ fn compact_payload_preserves_signed_and_unsigned_codes_across_chunks() {
     let identity = Identity::read(&fixture.source).unwrap();
     for signed in [false, true] {
         let mut source = fixture.image();
-        Arc::make_mut(&mut source.metadata).width = 1024;
-        Arc::make_mut(&mut source.metadata).height = 344;
+        Arc::make_mut(&mut source.metadata).record.extent.stored[0] = 1024;
+        Arc::make_mut(&mut source.metadata).record.extent.stored[1] = 344;
         *source.samples_mut() = (0..1024 * 172 * 3)
             .map(|i| {
                 let code = i as u16;
@@ -463,12 +466,15 @@ fn merrill_unsigned_cache_stays_compact_and_preserves_codes() {
     let identity = Identity::read(&fixture.source).unwrap();
     let mut source = fixture.image();
     let metadata = Arc::make_mut(&mut source.metadata);
-    metadata.width = 2464;
-    metadata.height = 1632;
+    metadata.record.extent.stored[0] = 2464;
+    metadata.record.extent.stored[1] = 1632;
+    metadata.record.family = crate::source::ProcessingFamily::Merrill;
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
     metadata
+        .record
         .properties
         .insert("RESOLUTION".into(), "LOW".into());
     source.storage = SourceStorage::InterleavedRgb;
@@ -1072,6 +1078,8 @@ fn original_folder_prefetch_waits_for_foreground_and_skips_disabled_families() {
     assert_eq!(cache.status().entries, 0);
     assert!(!cache.root.exists());
     drop(foreground);
+    // The scan learns an uncached file's family from the summary browsing reads.
+    cache.metadata_summary(&classic).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while {
         let status = cache.status();
@@ -1130,7 +1138,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
     let identity = Identity::read(&fixture.source).unwrap();
     let mut families = FamilyCatalog::from([(
         fixture.source.clone(),
-        (identity.clone(), Some(ProcessingFamily::Quattro)),
+        (identity.clone(), ProcessingFamily::Quattro),
     )]);
     let policy = Settings::default();
     assert_eq!(
@@ -1140,6 +1148,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &policy,
             true,
             &mut families,
+            &HashMap::new(),
             &HashSet::new()
         ),
         EntryState::Queued
@@ -1151,6 +1160,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &policy,
             false,
             &mut families,
+            &HashMap::new(),
             &HashSet::new()
         ),
         EntryState::Uncached
@@ -1181,6 +1191,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &policy,
             true,
             &mut families,
+            &HashMap::new(),
             &HashSet::new()
         ),
         EntryState::Ready
@@ -1196,6 +1207,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &policy,
             false,
             &mut families,
+            &HashMap::new(),
             &HashSet::new()
         ),
         EntryState::Ready,
@@ -1214,6 +1226,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &policy,
             false,
             &mut families,
+            &HashMap::new(),
             &HashSet::new()
         ),
         EntryState::Uncached
@@ -1230,6 +1243,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &disabled,
             false,
             &mut families,
+            &HashMap::new(),
             &HashSet::new()
         ),
         EntryState::Disabled
@@ -1257,6 +1271,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &policy,
             false,
             &mut families,
+            &HashMap::new(),
             &HashSet::new()
         ),
         EntryState::Uncached
@@ -1269,6 +1284,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             &policy,
             false,
             &mut families,
+            &HashMap::new(),
             &HashSet::new()
         ),
         EntryState::Unavailable
@@ -1591,20 +1607,15 @@ fn compare_active_and_speculative_decode_wall_time() {
 }
 
 pub(crate) fn small_x3f_with_exif() -> Vec<u8> {
-    let metadata = Metadata {
-        width: 8,
-        height: 6,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: [
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [8, 6],
+        [
             ("CAMMODEL".into(), "SIGMA dp0 Quattro".into()),
             ("ISO".into(), "400".into()),
         ]
         .into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    );
     let exif = crate::capture_metadata::Capture::new(&metadata)
         .payload(
             [8, 6],
@@ -1680,12 +1691,15 @@ fn float_samples_reload_as_floats_whatever_the_camera() {
     let identity = Identity::read(&fixture.source).unwrap();
     let mut source = fixture.image();
     let metadata = Arc::make_mut(&mut source.metadata);
-    metadata.width = 2464;
-    metadata.height = 1632;
+    metadata.record.extent.stored[0] = 2464;
+    metadata.record.extent.stored[1] = 1632;
+    metadata.record.family = crate::source::ProcessingFamily::Merrill;
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
     metadata
+        .record
         .properties
         .insert("RESOLUTION".into(), "LOW".into());
     source.storage = SourceStorage::InterleavedRgb;
@@ -1732,4 +1746,28 @@ fn a_summary_takes_its_extent_from_the_cached_decode_while_offline() {
     assert_eq!(extent.orientation, 90);
     assert_eq!(extent.window, [0, 0, 8, 6]);
     assert_eq!(extent.shown(), [6, 8]);
+}
+
+#[test]
+fn a_summary_outlives_its_photo_leaving_the_watched_rows() {
+    let fixture = Fixture::new();
+    let cache = Cache::at(fixture.root.join("cache"));
+    let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
+    let hidden = fixture.source.clone();
+    let shown = fixture.root.join("other.x3f");
+    let record = fixture.image().metadata.record.clone();
+    cache.remember_summary(&hidden, Identity::read(&hidden).unwrap(), &record);
+    cache.prefetch_window(vec![hidden.clone(), shown.clone()], None);
+    // A filter hides the photo, then every row.
+    cache.prefetch_window(vec![shown], None);
+    cache.prefetch_window(Vec::new(), None);
+    assert!(cache
+        .control
+        .lock()
+        .unwrap()
+        .summaries
+        .contains_key(&hidden));
+    // Another folder replaces this one.
+    cache.prefetch_window(vec![PathBuf::from("elsewhere/a.x3f")], None);
+    assert!(cache.control.lock().unwrap().summaries.is_empty());
 }

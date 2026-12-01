@@ -15,13 +15,7 @@ pub(crate) fn prepare_root(
     crop: [u32; 4],
     rotation: u32,
 ) -> Result<root_detail::Prepared> {
-    prepare_root_on_grid(
-        metadata,
-        crop,
-        rotation,
-        [metadata.width as u32, metadata.height as u32],
-        1.,
-    )
+    prepare_root_on_grid(metadata, crop, rotation, metadata.record.extent.stored, 1.)
 }
 
 pub(crate) fn prepare_root_on_grid(

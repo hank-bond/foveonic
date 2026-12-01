@@ -72,7 +72,7 @@ fn previews_follow_the_applications_size_and_recipe_choices() {
     let metadata = Source::open(&path).unwrap().metadata;
     let muted = Settings {
         saturation: 0.,
-        ..camera_settings(&metadata, None).unwrap()
+        ..camera_settings(&metadata.record, None).unwrap()
     };
     shared
         .editor

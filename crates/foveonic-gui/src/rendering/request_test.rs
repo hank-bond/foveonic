@@ -7,12 +7,7 @@ use foveonic::render::ProcessingQuality;
 fn metadata() -> Metadata {
     use foveonic::source::{Matrix, MatrixEncoding};
     Metadata {
-        width: 5888,
-        height: 3776,
-        rotation: 0,
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        properties: [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
         matrices: [("CAMERAID", 40.), ("CaptureISO", 100.)]
             .into_iter()
             .map(|(k, v)| {
@@ -27,7 +22,11 @@ fn metadata() -> Metadata {
                 )
             })
             .collect(),
-        lists: Default::default(),
+        ..Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Quattro,
+            [5888, 3776],
+            [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
+        )
     }
 }
 
@@ -133,7 +132,9 @@ fn both_policies_accept_completed_finer_sampling() {
 fn camera_specific_smallest_preview_scale_remains_numeric() {
     let mut metadata = metadata();
     metadata.processing_version = None;
+    metadata.record.family = foveonic::source::ProcessingFamily::Classic;
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA SD14".into());
     assert_eq!(

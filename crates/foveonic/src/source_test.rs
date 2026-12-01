@@ -8,20 +8,15 @@ fn planar_samples_preserve_rgb_order_and_account_for_capacity() {
     first.extend([1, 4]);
     let mut source = Source {
         origin: Default::default(),
-        metadata: std::sync::Arc::new(Metadata {
-            width: 2464,
-            height: 1632,
-            rotation: 0,
-            recorded_extent: None,
-            processing_version: None,
-            properties: [
+        metadata: std::sync::Arc::new(Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [2464, 1632],
+            [
                 ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
                 ("RESOLUTION".into(), "LOW".into()),
             ]
             .into(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        }),
+        )),
         pixels: SensorSamples::UnsignedPlanes([first, vec![2, 5], vec![3, 6]]),
         storage: SourceStorage::InterleavedRgb,
         camf: vec![],
@@ -61,45 +56,43 @@ fn accepts_merrill_models() {
 
 #[test]
 fn classic_reduced_modes_require_slr_identity_and_declared_photograph_geometry() {
-    let mut metadata = Metadata {
-        width: 1344,
-        height: 896,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let mut metadata =
+        Metadata::synthetic(ProcessingFamily::Classic, [1344, 896], Default::default());
     for model in ["SIGMA SD9", "SIGMA SD10", "SIGMA SD14", "SIGMA SD15"] {
-        metadata.properties.insert("CAMMODEL".into(), model.into());
+        metadata
+            .record
+            .properties
+            .insert("CAMMODEL".into(), model.into());
         let early = matches!(model, "SIGMA SD9" | "SIGMA SD10");
-        metadata.width = if early { 1152 } else { 1344 };
-        metadata.height = if early { 766 } else { 896 };
+        metadata.record.extent.stored[0] = if early { 1152 } else { 1344 };
+        metadata.record.extent.stored[1] = if early { 766 } else { 896 };
         for (resolution, photo) in [
             ("LOW", if early { [1134, 756] } else { [1296, 864] }),
             ("MED", if early { [1512, 1008] } else { [1776, 1184] }),
         ] {
             metadata
+                .record
                 .properties
                 .insert("RESOLUTION".into(), resolution.into());
-            metadata.recorded_extent = Some(photo);
+            metadata.record.extent.size = photo;
             assert!(classic_extent_supported(&metadata));
-            metadata.recorded_extent = Some([1, photo[1]]);
+            metadata.record.extent.size = [1, photo[1]];
             assert!(!classic_extent_supported(&metadata));
         }
     }
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP1".into());
     assert!(!classic_extent_supported(&metadata));
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA SD14".into());
-    metadata.recorded_extent = Some([1776, 1184]);
-    metadata.width = 3000;
+    metadata.record.extent.size = [1776, 1184];
+    metadata.record.extent.stored[0] = 3000;
     assert!(!classic_extent_supported(&metadata));
-    metadata.width = 0;
+    metadata.record.extent.stored[0] = 0;
     assert!(!classic_extent_supported(&metadata));
 }
 
@@ -127,17 +120,6 @@ fn metadata_preserves_matrix_encoding_and_property_order() {
 #[test]
 fn recorded_camera_choices_resolve_aliases_and_reject_unknown_presets() {
     let mut metadata = Metadata {
-        width: 1,
-        height: 1,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: [
-            ("WB_DESC".into(), " Daylight ".into()),
-            ("CM_DESC".into(), "vivid".into()),
-        ]
-        .into(),
-        matrices: BTreeMap::new(),
         lists: [
             (
                 "WhiteBalanceGains".into(),
@@ -158,30 +140,37 @@ fn recorded_camera_choices_resolve_aliases_and_reject_unknown_presets() {
             ),
         ]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [1, 1],
+            [
+                ("WB_DESC".into(), " Daylight ".into()),
+                ("CM_DESC".into(), "vivid".into()),
+            ]
+            .into(),
+        )
     };
     assert_eq!(metadata.recorded_white_balance().unwrap(), "Sunlight");
     assert_eq!(metadata.recorded_color_mode().unwrap(), "Vivid");
     for name in ["Auto", "Custom"] {
-        metadata.properties.insert("WB_DESC".into(), name.into());
+        metadata
+            .record
+            .properties
+            .insert("WB_DESC".into(), name.into());
         assert_eq!(metadata.recorded_white_balance().unwrap(), name);
     }
     metadata
+        .record
         .properties
         .insert("WB_DESC".into(), "Unknown".into());
     assert!(metadata.recorded_white_balance().is_err());
-    metadata.properties.remove("CM_DESC");
+    metadata.record.properties.remove("CM_DESC");
     assert!(metadata.recorded_color_mode().is_err());
 }
 
 #[test]
 fn matrix_lookup_preserves_names_and_ignores_ascii_case() {
     let metadata = Metadata {
-        width: 0,
-        height: 0,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: BTreeMap::new(),
         matrices: [(
             "SensorISO".into(),
             Matrix {
@@ -192,7 +181,11 @@ fn matrix_lookup_preserves_names_and_ignores_ascii_case() {
             },
         )]
         .into(),
-        lists: BTreeMap::new(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [0, 0],
+            Default::default(),
+        )
     };
     assert_eq!(metadata.scalar("sensoriso").unwrap(), 100.);
     assert!(metadata.matrices.contains_key("SensorISO"));
@@ -218,8 +211,8 @@ fn decode_original_merrill_files() {
         let source = Source::open(&path).unwrap();
         let opened_ms = started.elapsed().as_secs_f64() * 1000.;
         assert_eq!(
-            read_capture_properties(&path).unwrap(),
-            source.metadata.properties
+            crate::render::read_summary(&path).unwrap(),
+            source.metadata.record
         );
         let timings = source.load_timings();
         assert_eq!(timings[0].stage, "file read");
@@ -282,18 +275,14 @@ fn classic_selection_stays_at_input_boundary() {
         family(Some("SIGMA dp2 Quattro")),
         Some(ProcessingFamily::Quattro)
     );
-    let mut metadata = Metadata {
-        width: 2688,
-        height: 1792,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: [("CAMMODEL".into(), "SIGMA DP1S".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [2688, 1792],
+        [("CAMMODEL".into(), "SIGMA DP1S".into())].into(),
+    );
     assert_eq!(metadata.recorded_color_mode().unwrap(), "Standard");
     metadata
+        .record
         .properties
         .insert("WB_DESC".into(), "Daylight".into());
     metadata.lists.insert(
@@ -302,6 +291,7 @@ fn classic_selection_stays_at_input_boundary() {
     );
     assert_eq!(metadata.recorded_white_balance().unwrap(), "Sunlight");
     metadata
+        .record
         .properties
         .insert("CM_DESC".into(), "Vivid ".into());
     metadata.lists.insert(
@@ -314,22 +304,20 @@ fn classic_selection_stays_at_input_boundary() {
 #[test]
 fn legacy_white_balance_catalogue_resolves_recorded_preset() {
     let metadata = Metadata {
-        width: 2304,
-        height: 1531,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: [
-            ("CAMMODEL".into(), "SIGMA SD9".into()),
-            ("WB_DESC".into(), "Daylight".into()),
-        ]
-        .into(),
-        matrices: Default::default(),
         lists: [(
             "WhiteBalanceCorrections".into(),
             PropertyList::new(vec![("Sunlight".into(), "CorrectionDaylight".into())]).unwrap(),
         )]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [2304, 1531],
+            [
+                ("CAMMODEL".into(), "SIGMA SD9".into()),
+                ("WB_DESC".into(), "Daylight".into()),
+            ]
+            .into(),
+        )
     };
     assert_eq!(metadata.white_balance_presets(), ["Sunlight"]);
     assert_eq!(metadata.recorded_white_balance().unwrap(), "Sunlight");
@@ -338,13 +326,6 @@ fn legacy_white_balance_catalogue_resolves_recorded_preset() {
 #[test]
 fn classic_white_balance_choices_exclude_monochrome_rendering() {
     let mut metadata = Metadata {
-        width: 1,
-        height: 1,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: [("CAMMODEL".into(), "SIGMA DP2".into())].into(),
-        matrices: Default::default(),
         lists: [(
             "WhiteBalanceGains".into(),
             PropertyList::new(vec![
@@ -355,9 +336,16 @@ fn classic_white_balance_choices_exclude_monochrome_rendering() {
             .unwrap(),
         )]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [1, 1],
+            [("CAMMODEL".into(), "SIGMA DP2".into())].into(),
+        )
     };
     assert_eq!(metadata.white_balance_presets(), ["Sunlight", "Shade"]);
+    metadata.record.family = ProcessingFamily::Merrill;
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
     assert_eq!(
@@ -402,18 +390,15 @@ fn decode_quattro_files_preserves_storage_and_capture_contracts() {
             continue;
         }
         let source = Source::open(&path).unwrap();
-        assert_eq!(
-            source.metadata.processing_family().unwrap(),
-            ProcessingFamily::Quattro
-        );
+        assert_eq!(source.metadata.record.family, ProcessingFamily::Quattro);
         assert_eq!(source.storage(), SourceStorage::PackedRgbBluePhases);
         assert_eq!(
             source.storage_extent(),
-            [source.metadata.width / 2, source.metadata.height / 2]
+            [source.metadata.width() / 2, source.metadata.height() / 2]
         );
         assert_eq!(
             source.samples().len(),
-            source.metadata.width * source.metadata.height / 4 * 6
+            source.metadata.width() * source.metadata.height() / 4 * 6
         );
         assert!(source
             .samples()
@@ -421,11 +406,11 @@ fn decode_quattro_files_preserves_storage_and_capture_contracts() {
             .all(|v| v.is_finite() && (0.0..=16383.0).contains(v)));
         assert!(source.metadata.processing_version.is_some());
         assert_eq!(
-            read_capture_properties(&path).unwrap(),
-            source.metadata.properties
+            crate::render::read_summary(&path).unwrap(),
+            source.metadata.record
         );
-        assert!(!source.metadata.properties["WB_DESC"].is_empty());
-        assert!(!source.metadata.properties["CM_DESC"].is_empty());
+        assert!(!source.metadata.record.properties["WB_DESC"].is_empty());
+        assert!(!source.metadata.record.properties["CM_DESC"].is_empty());
         assert!(!source.metadata.matrices.is_empty());
         let preview = crate::preview::read(&path).unwrap();
         assert_eq!(
@@ -437,7 +422,7 @@ fn decode_quattro_files_preserves_storage_and_capture_contracts() {
             path.display(),
             source.storage_extent(),
             source.metadata.processing_version,
-            source.metadata.properties
+            source.metadata.record.properties
         );
         checked += 1;
     }
@@ -476,13 +461,13 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
         ),
     ] {
         let source = std::sync::Arc::new(Source::open(root.join(file)).unwrap());
-        assert_eq!(source.metadata.properties["CAMMODEL"], model);
-        assert_eq!(source.metadata.properties["RESOLUTION"], resolution);
+        assert_eq!(source.metadata.record.properties["CAMMODEL"], model);
+        assert_eq!(source.metadata.record.properties["RESOLUTION"], resolution);
         assert_eq!(source.storage_extent(), extent);
         assert_eq!(source.samples().len(), extent[0] * extent[1] * 3);
         assert!(source.samples().iter().all(|v| (0. ..=4095.).contains(v)));
         assert!(!source.camf.is_empty());
-        let presentation = crate::render::native_extent(&source.metadata).unwrap();
+        let presentation = source.metadata.record.extent.shown();
         let mut session = crate::render::NativePhoto::new(source.clone());
         for (rendering, method) in [
             (
@@ -591,23 +576,30 @@ fn memory_source_origins_are_unique_but_clones_keep_the_same_input_lifetime() {
 
 #[test]
 fn an_extent_takes_the_declared_size_or_the_windows_and_rejects_odd_orientations() {
-    let mut metadata = Metadata {
-        width: 10,
-        height: 8,
-        rotation: 450,
-        recorded_extent: None,
+    let parts = |rotation, declared| MetadataParts {
+        stored: [10, 8],
+        rotation,
+        declared,
         processing_version: None,
-        properties: Default::default(),
-        matrices: Default::default(),
+        properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+        matrices: [(
+            "ActiveImageArea".into(),
+            Matrix {
+                encoding: MatrixEncoding::Uint32,
+                representation: "native",
+                dimensions: vec![4],
+                values: vec![1., 2., 8., 6.],
+            },
+        )]
+        .into(),
         lists: Default::default(),
     };
-    let extent = Extent::new(&metadata, [1, 2, 9, 7]).unwrap();
+    let extent = Metadata::new(parts(450, None)).unwrap().record.extent;
     assert_eq!((extent.orientation, extent.size), (90, [8, 5]));
-    assert_eq!(extent.stored, [10, 8]);
-    metadata.recorded_extent = Some([4, 3]);
-    assert_eq!(Extent::new(&metadata, [1, 2, 9, 7]).unwrap().size, [4, 3]);
-    metadata.rotation = 45;
-    assert!(Extent::new(&metadata, [1, 2, 9, 7]).is_err());
+    assert_eq!((extent.stored, extent.window), ([10, 8], [1, 2, 9, 7]));
+    let declared = Metadata::new(parts(450, Some([4, 3]))).unwrap();
+    assert_eq!(declared.record.extent.size, [4, 3]);
+    assert!(Metadata::new(parts(45, None)).is_err());
 }
 
 #[test]
@@ -639,22 +631,9 @@ fn the_summary_read_describes_every_fixture_as_full_decoding_does() {
         {
             continue;
         }
-        let properties = read_capture_properties(&path).unwrap();
         let source = Source::open(path.clone()).unwrap();
-        assert_eq!(properties, source.metadata.properties, "{}", path.display());
         let summary = crate::render::read_summary(&path).unwrap();
-        assert_eq!(
-            summary,
-            crate::render::summary(&source.metadata).unwrap(),
-            "{}",
-            path.display()
-        );
-        assert_eq!(
-            summary.extent.shown(),
-            crate::render::native_extent(&source.metadata).unwrap(),
-            "{}",
-            path.display()
-        );
+        assert_eq!(summary, source.metadata.record, "{}", path.display());
         checked += 1;
     }
     assert!(checked > 0, "no fixtures found");

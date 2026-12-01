@@ -1,7 +1,7 @@
 //! Renders X3F space-bar previews for the macOS Quick Look extension through a C interface.
 
 use foveonic::profile::Profile;
-use foveonic::render::{camera_settings, native_extent, EncodedImage, Engine, Scale, Settings};
+use foveonic::render::{camera_settings, EncodedImage, Engine, Scale, Settings};
 use foveonic::shared_settings::{self, PreviewResolution, SharedSettings};
 use foveonic::source::{Result, Source};
 use std::ffi::{c_char, CStr};
@@ -89,7 +89,7 @@ fn preview_settings(
 ) -> Result<Settings> {
     let mut settings = shared
         .preview_recipe(metadata)
-        .or_else(|_| camera_settings(metadata, None))?;
+        .or_else(|_| camera_settings(&metadata.record, None))?;
     settings.parameters.processing_quality = shared.finder_preview.quality;
     settings.parameters.working_scale = preview_scale(shared.finder_preview.resolution, native)?;
     Ok(settings)
@@ -99,7 +99,11 @@ fn preview_settings(
 pub fn render_preview_with(path: &Path, shared: &SharedSettings) -> Result<EncodedImage> {
     let engine = Engine::new()?;
     let source = Source::open(path)?;
-    let settings = preview_settings(&source.metadata, shared, native_extent(&source.metadata)?)?;
+    let settings = preview_settings(
+        &source.metadata,
+        shared,
+        source.metadata.record.extent.shown(),
+    )?;
     let mut profile = Profile::default();
     let image = engine.render(&source, &settings, &mut profile)?;
     // Release decoded sensor samples before reading pixels back.
@@ -376,16 +380,11 @@ mod tests {
     const MERRILL_HIGH: [u32; 2] = [4704, 3136];
 
     fn merrill() -> foveonic::source::Metadata {
-        foveonic::source::Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 0,
-            height: 0,
-            rotation: 0,
-            properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        }
+        foveonic::source::Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Merrill,
+            [0, 0],
+            [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+        )
     }
 
     #[test]
@@ -405,7 +404,7 @@ mod tests {
             // Named, since this bare photograph records no As Shot choices.
             white_balance: "Sunlight".into(),
             color_mode: "Standard".into(),
-            ..camera_settings(&metadata, None).unwrap()
+            ..camera_settings(&metadata.record, None).unwrap()
         };
         shared.editor.defaults.set(Merrill, EditScope::All, &saved);
         let recipes = &mut shared.finder_preview.recipes;

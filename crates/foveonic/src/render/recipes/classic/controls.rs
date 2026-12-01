@@ -6,7 +6,7 @@ use crate::{
         ColorFieldControls, Family, HighlightMode, MonochromeControls, Rendering, RepairThreshold,
         Scale, Settings,
     },
-    source::{Metadata, ProcessingFamily, Result},
+    source::{Metadata, MetadataSummary, ProcessingFamily, Result},
 };
 
 impl Family for Classic {
@@ -47,7 +47,7 @@ impl Family for Classic {
         true
     }
 
-    fn default_rendering(&self, _metadata: &Metadata) -> Result<Rendering> {
+    fn default_rendering(&self, _record: &MetadataSummary) -> Result<Rendering> {
         Ok(Rendering::Color)
     }
 
@@ -59,7 +59,11 @@ impl Family for Classic {
         metadata.recorded_color_mode()
     }
 
-    fn apply_capture_defaults(&self, settings: &mut Settings, _metadata: &Metadata) -> Result<()> {
+    fn apply_capture_defaults(
+        &self,
+        settings: &mut Settings,
+        _record: &MetadataSummary,
+    ) -> Result<()> {
         settings.reconstruction = Some(self.default_noise_controls());
         Ok(())
     }

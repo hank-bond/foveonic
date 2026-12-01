@@ -562,7 +562,7 @@ impl WorkerHost {
             Some(
                 foveonic::inspection::comparison_input(
                     &settings,
-                    metadata.processing_family()?,
+                    metadata.record.family,
                     &root,
                     Some(&metadata),
                 )
@@ -641,7 +641,7 @@ impl WorkerHost {
             );
         };
         let native_extent = if root == "final" {
-            foveonic::render::native_extent(&artifact.metadata)?
+            artifact.metadata.record.extent.shown()
         } else {
             image.uncropped_view().extent
         };

@@ -20,13 +20,6 @@ fn metadata(
     words: Vec<f64>,
 ) -> Metadata {
     Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: w,
-        height: h,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
         matrices: [
             (
                 "BadPixelsF20".into(),
@@ -46,6 +39,11 @@ fn metadata(
             ),
         ]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [w as u32, h as u32],
+            Default::default(),
+        )
     }
 }
 fn numbers(v: &serde_json::Value) -> Vec<f64> {
@@ -546,7 +544,7 @@ fn flower_dark_defect_is_restored_by_complete_camera_repair() {
             bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
         })
         .collect();
-    let p = (2016 * source.metadata.width + 868) * 3;
+    let p = (2016 * source.metadata.width() + 868) * 3;
     // The JPEG-list fixture isolates that repair. The full sensor route must
     // also apply the overlapping cluster afterward to match the native result.
     for (c, expected) in [392.66168, 406.26483, 328.91763].into_iter().enumerate() {

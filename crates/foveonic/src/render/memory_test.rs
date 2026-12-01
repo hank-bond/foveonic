@@ -11,16 +11,11 @@ use std::sync::Arc;
 
 #[test]
 fn merging_shared_snapshots_preserves_unique_metadata_and_excludes_exclusive_pools() {
-    let metadata = Arc::new(crate::source::Metadata {
-        width: 1,
-        height: 1,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [1, 1],
+        Default::default(),
+    ));
     let mut first = MemoryReservation::default();
     first.add_metadata(&metadata);
     first.exclusive_bytes = 123;
@@ -36,16 +31,11 @@ fn merging_shared_snapshots_preserves_unique_metadata_and_excludes_exclusive_poo
 
 #[test]
 fn decoded_source_reservations_deduplicate_by_allocation_not_origin() {
-    let metadata = Arc::new(crate::source::Metadata {
-        width: 1,
-        height: 1,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [1, 1],
+        Default::default(),
+    ));
     let make = || {
         Arc::new(Source {
             origin: Default::default(),

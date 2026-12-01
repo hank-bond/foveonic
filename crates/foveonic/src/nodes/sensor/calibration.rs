@@ -82,7 +82,12 @@ pub fn black(metadata: &Metadata) -> Result<CalibrationParams> {
         return Err("unsupported dark-shield count".into());
     }
     Ok(CalibrationParams {
-        source: [metadata.width as u32, metadata.height as u32, dark_count, 0],
+        source: [
+            metadata.width() as u32,
+            metadata.height() as u32,
+            dark_count,
+            0,
+        ],
         dark,
         gains: [0.; 4],
         shading: [0.; 4],
@@ -93,6 +98,7 @@ pub fn black(metadata: &Metadata) -> Result<CalibrationParams> {
 
 pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
     let aperture: f32 = metadata
+        .record
         .properties
         .get("APERTURE")
         .ok_or("missing aperture")?
@@ -183,7 +189,7 @@ pub fn color(
         return Err("invalid camera color matrix".into());
     }
     Ok(ColorParams {
-        source: [metadata.width as u32, metadata.height as u32, 0, 0],
+        source: [metadata.width() as u32, metadata.height() as u32, 0, 0],
         matrix: std::array::from_fn(|row| {
             [
                 matrix[row * 3] as f32,

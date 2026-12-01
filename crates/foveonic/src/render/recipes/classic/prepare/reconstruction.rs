@@ -14,7 +14,7 @@ pub(crate) fn prepare_chroma(
     monochrome: bool,
     scale: Scale,
 ) -> Result<Vec<chroma::Prepared>> {
-    let extent = [metadata.width as u32, metadata.height as u32];
+    let extent = metadata.record.extent.stored;
     let iso = capture_iso(metadata)?;
     let mut stages = Vec::new();
     let blur = scalar(metadata, "ChromaBlur", 0.)?;
@@ -90,7 +90,7 @@ pub(crate) fn prepare_recursive_chroma(
     let regularizer =
         (scalar(metadata, "SpatialDQ", 0.)? as u32).wrapping_mul((ratio * 10.) as u32) >> 1;
     Ok(Some(chroma::Prepared::new(
-        [metadata.width as u32, metadata.height as u32],
+        metadata.record.extent.stored,
         amplitudes,
         [0.8; 3],
         regularizer,
@@ -109,7 +109,7 @@ pub(crate) fn prepare_reconstruction_gain(
         return Ok(None);
     }
     Ok(Some(crate::nodes::color::code_gain::Prepared::new(
-        [metadata.width as u32, metadata.height as u32],
+        metadata.record.extent.stored,
         log_reconstruction::output_gain(matrix_green_sum, digital_gain),
     )?))
 }
@@ -119,7 +119,7 @@ pub(crate) fn prepare_reconstruction(
     matrix_green_sum: f32,
     digital_gain: f32,
 ) -> Result<Option<log_reconstruction::Prepared>> {
-    let extent = [metadata.width as u32, metadata.height as u32];
+    let extent = metadata.record.extent.stored;
     if scalar(metadata, "FIR_DisableStep", 0.)? == 0. {
         // Recovered FIR descriptor defaults. A stored zero also selects the
         // default, matching the reference caller's parameter resolution.

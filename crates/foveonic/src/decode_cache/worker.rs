@@ -111,12 +111,7 @@ pub(super) fn start(
                             fields.str("source", &path.to_string_lossy());
                             fields.u64("generation", generation);
                         });
-                    if !clear
-                        && source
-                            .metadata
-                            .processing_family()
-                            .is_ok_and(|f| settings.permits(f))
-                    {
+                    if !clear && settings.permits(source.metadata.record.family) {
                         status.lock().unwrap().writing = true;
                         let stored = store_checked(
                             &root,
@@ -129,10 +124,7 @@ pub(super) fn start(
                                 let state = control.lock().unwrap();
                                 !state.clear
                                     && state.generation == generation
-                                    && source
-                                        .metadata
-                                        .processing_family()
-                                        .is_ok_and(|f| state.settings.permits(f))
+                                    && state.settings.permits(source.metadata.record.family)
                                     && state.settings.max_bytes == settings.max_bytes
                             },
                         );
@@ -540,11 +532,11 @@ fn complete_identity(root: &Path, identity: &Identity, settings: &Settings) -> b
 /// The family an existing cache entry records, whether or not the settings admit it.
 fn stored_family(root: &Path, identity: &Identity) -> Option<ProcessingFamily> {
     let mut file = File::open(root.join(identity.name())).ok()?;
-    let header = read_stored_header(&mut file, identity).ok()?;
-    ProcessingFamily::from_properties(&header.properties).ok()
+    Some(read_stored_header(&mut file, identity).ok()?.record.family)
 }
 
-pub(super) type FamilyCatalog = HashMap<PathBuf, (Identity, Option<ProcessingFamily>)>;
+/// Files' families by path, each for the identity it was learned from.
+pub(super) type FamilyCatalog = HashMap<PathBuf, (Identity, ProcessingFamily)>;
 
 pub(super) fn entry_state(
     root: &Path,
@@ -552,6 +544,7 @@ pub(super) fn entry_state(
     settings: &Settings,
     queued: bool,
     families: &mut FamilyCatalog,
+    summaries: &FamilyCatalog,
     rejected: &HashSet<Identity>,
 ) -> EntryState {
     if !settings.enabled || settings.max_bytes == 0 {
@@ -567,17 +560,24 @@ pub(super) fn entry_state(
     let family = if let Some((_, family)) = families.get(path).filter(|(old, _)| old == &identity) {
         *family
     } else {
-        // A stored entry already names the family. Otherwise read capture
-        // properties once per source identity, away from the UI.
+        // A stored entry names the family, and so does a summary browsing has
+        // read. The scan opens no original to learn it.
         let family = stored_family(root, &identity).or_else(|| {
-            let properties = crate::source::read_capture_properties(path).ok()?;
-            ProcessingFamily::from_properties(&properties).ok()
+            let (read, family) = summaries.get(path)?;
+            (read == &identity).then_some(*family)
         });
+        let Some(family) = family else {
+            // Nothing states the family yet, so the file waits like any
+            // other until its summary is read.
+            families.remove(path);
+            return if queued {
+                EntryState::Queued
+            } else {
+                EntryState::Uncached
+            };
+        };
         families.insert(path.to_owned(), (identity.clone(), family));
         family
-    };
-    let Some(family) = family else {
-        return EntryState::Unsupported;
     };
     if !settings.permits(family) {
         return EntryState::Disabled;
@@ -597,7 +597,7 @@ pub(super) fn refresh(
     families: &mut FamilyCatalog,
 ) -> Result<()> {
     priority::checkpoint_or_cancel()?;
-    let (settings, watched, generation, queued, nearby, known, rejected) = {
+    let (settings, watched, generation, queued, nearby, known, summaries, rejected) = {
         let state = control.lock().unwrap();
         // Newly queued neighbors take precedence over a directory-wide scan.
         // This also handles a replacement arriving just after the prior pass exits.
@@ -616,6 +616,15 @@ pub(super) fn refresh(
                 .collect::<HashSet<_>>(),
             state.nearby.clone(),
             state.identities.clone(),
+            state
+                .summaries
+                .iter()
+                // A family the scan already knows is not looked up again.
+                .filter(|(path, _)| !families.contains_key(*path))
+                .map(|(path, (identity, summary))| {
+                    (path.clone(), (identity.clone(), summary.family))
+                })
+                .collect::<FamilyCatalog>(),
             state.rejected.clone(),
         )
     };
@@ -629,8 +638,9 @@ pub(super) fn refresh(
     for (path, identity) in known {
         priority::checkpoint_or_cancel()?;
         if watching.contains(&path) && !families.contains_key(&path) {
-            let family = stored_family(root, &identity);
-            families.insert(path, (identity, family));
+            if let Some(family) = stored_family(root, &identity) {
+                families.insert(path, (identity, family));
+            }
         }
     }
     let files: HashMap<_, _> = watched
@@ -643,6 +653,7 @@ pub(super) fn refresh(
                 &settings,
                 queued.contains(&path),
                 families,
+                &summaries,
                 &rejected,
             );
             priority::checkpoint_or_cancel()?;

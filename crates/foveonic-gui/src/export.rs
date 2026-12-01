@@ -88,8 +88,8 @@ pub fn write(
             serde_json::json!({"requested":requested,"effective":support::settings_snapshot(&settings),
             "format":export.format.extension(),"encoding":export.encoding,"conflict":export.conflict,
             "sections":export.sections,"tiff_color_space":export.tiff_color_space,
-            "camera":session.metadata().properties.get("CAMMODEL"),
-            "extent":[session.metadata().width,session.metadata().height]}),
+            "camera":session.metadata().record.properties.get("CAMMODEL"),
+            "extent":[session.metadata().width(),session.metadata().height()]}),
         ),
         ..Default::default()
     };

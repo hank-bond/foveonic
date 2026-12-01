@@ -1817,7 +1817,7 @@ impl TransitionJourney {
                         .settings(path)
                         .ok_or("missing saved authored settings")?;
                     let mut camera =
-                        foveonic::render::camera_settings(&frame.artifact.metadata, None)
+                        foveonic::render::camera_settings(&frame.artifact.metadata.record, None)
                             .map_err(|e| e.to_string())?;
                     let mut defaults = app
                         .preferences
@@ -1825,7 +1825,7 @@ impl TransitionJourney {
                         .shared
                         .editor
                         .defaults
-                        .for_metadata(&frame.artifact.metadata)
+                        .for_record(&frame.artifact.metadata.record)
                         .map_err(|e| e.to_string())?;
                     for baseline in [&mut camera, &mut defaults] {
                         baseline.parameters.working_scale = current.parameters.working_scale;
@@ -2339,13 +2339,12 @@ impl TransitionJourney {
                 let metadata = app.selected_metadata();
                 let output = metadata
                     .as_deref()
-                    .and_then(|metadata| {
-                        let family = metadata.processing_family().ok()?;
-                        Some(foveonic::inspection::image_outputs(
+                    .map(|metadata| {
+                        foveonic::inspection::image_outputs(
                             app.smoke_recipe(),
-                            family,
+                            metadata.record.family,
                             Some(metadata),
-                        ))
+                        )
                     })
                     .unwrap_or_default()
                     .into_iter()

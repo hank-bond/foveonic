@@ -35,13 +35,7 @@ fn ordinary_dp_models_share_the_operation_but_keep_their_metadata_sectors() {
         values,
     };
     let mut metadata = Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        properties: Default::default(),
-        lists: Default::default(),
         matrices: [
             ("CAMERAID".into(), matrix(vec![1], vec![80.])),
             (
@@ -53,6 +47,11 @@ fn ordinary_dp_models_share_the_operation_but_keep_their_metadata_sectors() {
             ),
         ]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            Default::default(),
+        )
     };
     let original = prepare(&metadata, "Standard").unwrap();
     for camera in 80..=83 {
@@ -71,16 +70,11 @@ fn ordinary_dp_models_share_the_operation_but_keep_their_metadata_sectors() {
 
 #[test]
 fn stored_version_selects_sector_correction_independently_of_table_presence() {
-    let mut metadata = crate::source::Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        recorded_extent: None,
-        processing_version: None,
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
-    };
+    let mut metadata = crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        Default::default(),
+    );
     for (version, expected) in [
         ([3, 0, 2, 0], false),
         ([3, 0, 3, 65535], false),

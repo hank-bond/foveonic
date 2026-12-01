@@ -45,7 +45,7 @@ fn gpu_tone_method_ignores_inactive_edits_in_the_rendered_result() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -98,7 +98,7 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -167,7 +167,7 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         if settings.white_balance.is_empty() {
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
@@ -263,7 +263,7 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
         }
         // Neutral spatial edits preserve the established technical DNG base.
         let ordinary = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.tone = ordinary.tone;
         settings.saturation = ordinary.saturation;
@@ -330,7 +330,7 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                 crate::render::BaseResponse::Natural,
             ] {
                 let mut settings = family
-                    .editing_defaults(&source.metadata, rendering)
+                    .editing_defaults(&source.metadata.record, rendering)
                     .unwrap();
                 settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
                 settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -440,7 +440,7 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
         crate::render::ProcessingQuality::Speed,
     ] {
         let mut settings = caps
-            .editing_defaults(&source.metadata, Rendering::Color)
+            .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
@@ -499,7 +499,7 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
@@ -595,7 +595,7 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
             );
         }
     }
-    if source.metadata.processing_family().unwrap() == ProcessingFamily::Merrill {
+    if source.metadata.record.family == ProcessingFamily::Merrill {
         settings.parameters.preview_region = None;
         settings.tonal_ranges = Default::default();
         settings.photographic.local_contrast = 0.;
@@ -633,7 +633,7 @@ fn gpu_monochrome_color_editor_regions_match_whole_pixels() {
     let engine = Engine::test_executor();
     let capabilities = crate::render::family_of(&source.metadata).unwrap();
     let mut basic = capabilities
-        .editing_defaults(&source.metadata, Rendering::Monochrome)
+        .editing_defaults(&source.metadata.record, Rendering::Monochrome)
         .unwrap();
     basic.parameters.processing_quality = crate::render::ProcessingQuality::Quality;
     basic.color_editor_enabled = true;
@@ -686,7 +686,7 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
     let mut canonical_guide = None;
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -822,7 +822,7 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();

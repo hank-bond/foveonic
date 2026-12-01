@@ -25,16 +25,11 @@ fn metadata_tables_match_native_rounding_and_reject_invalid_values() {
     assert!(parameters(64, 64, [4, 8, 56, 56]).is_err());
 }
 fn metadata() -> Metadata {
-    let mut metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 64,
-        height: 64,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [64, 64],
+        Default::default(),
+    );
     for (name, values) in [
         ("ActiveImageArea", vec![8., 8., 55., 55.]),
         ("KeepImageArea", vec![0., 0., 63., 63.]),
@@ -323,7 +318,7 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
         "despeckle graph input/parameter handoff differs from direct application"
     );
     for (x, y) in [(220, 705), (3624, 2264)] {
-        let i = (y * source.metadata.width + x) * 3;
+        let i = (y * source.metadata.width() + x) * 3;
         assert!(
             after[i] < before[i] * 0.4,
             "({x},{y}): {} -> {}",
@@ -984,11 +979,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::new().unwrap();
     let native = super::super::calibration::encode(
-        &crate::source::Extent::new(
-            &source.metadata,
-            super::super::merrill_areas::window(&source.metadata).unwrap(),
-        )
-        .unwrap(),
+        &source.metadata.record.extent,
         ColorSpace::from_metadata(&source.metadata).unwrap(),
     );
     for method in [
@@ -997,7 +988,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
     ] {
         for divisor in [2, 4, 8] {
             let mut settings = family
-                .editing_defaults(&source.metadata, Rendering::Color)
+                .editing_defaults(&source.metadata.record, Rendering::Color)
                 .unwrap();
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
             settings.color_mode = family.default_color_mode(&source.metadata).unwrap();

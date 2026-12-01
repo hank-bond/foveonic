@@ -22,7 +22,7 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
     ] {
         for rendering in [Rendering::Color, Rendering::Monochrome] {
             let mut settings = family
-                .editing_defaults(&source.metadata, rendering)
+                .editing_defaults(&source.metadata.record, rendering)
                 .unwrap();
             settings.parameters.processing_quality = policy;
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
@@ -98,7 +98,7 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -233,7 +233,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -391,7 +391,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -501,7 +501,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut s = saved.clone().unwrap_or_else(|| {
             family
-                .editing_defaults(&source.metadata, rendering)
+                .editing_defaults(&source.metadata.record, rendering)
                 .unwrap()
         });
         s.rendering = rendering;
@@ -666,7 +666,7 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -743,7 +743,7 @@ fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() 
     let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     let mut s = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     s.white_balance = family.default_white_balance(&source.metadata).unwrap();
     s.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -826,16 +826,11 @@ fn scope_normalization_follows_declared_linear_white() {
                 rotation: 0,
                 extent: [4, 1],
             },
-            metadata: Arc::new(crate::source::Metadata {
-                width: 4,
-                height: 1,
-                rotation: 0,
-                recorded_extent: None,
-                processing_version: None,
-                properties: Default::default(),
-                lists: Default::default(),
-                matrices: Default::default(),
-            }),
+            metadata: Arc::new(crate::source::Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [4, 1],
+                Default::default(),
+            )),
             settings: Settings::default(),
             dehaze_basis: None,
             owner: engine.owner.clone(),
@@ -860,7 +855,7 @@ fn original_reference_sharpening_bypass_matches_neutral_universal() {
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -905,7 +900,7 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
@@ -1014,7 +1009,7 @@ fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
@@ -1075,7 +1070,7 @@ fn check_white_balance_dng(custom: bool) {
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -1171,7 +1166,7 @@ fn original_advanced_color_builds_full_fast_and_regional_previews() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -1219,8 +1214,9 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
-    let compensation =
-        crate::source::CaptureExposureCompensation::from_properties(&source.metadata.properties);
+    let compensation = crate::source::CaptureExposureCompensation::from_properties(
+        &source.metadata.record.properties,
+    );
     for (rendering, method, choice) in [
         (Rendering::Color, PhotographicMethod::Reference, Both),
         (Rendering::Color, PhotographicMethod::Universal, Bracket),
@@ -1228,7 +1224,7 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
         (Rendering::Monochrome, PhotographicMethod::Universal, Both),
     ] {
         let mut manual = family
-            .editing_defaults(&source.metadata, rendering)
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         manual.white_balance = family.default_white_balance(&source.metadata).unwrap();
         manual.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -1360,7 +1356,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
     ] {
         for rendering in [Rendering::Color, Rendering::Monochrome] {
             let mut settings = family
-                .editing_defaults(&source.metadata, rendering)
+                .editing_defaults(&source.metadata.record, rendering)
                 .unwrap();
             settings.parameters.processing_quality = policy;
             settings.photographic.tone_method = PhotographicMethod::Universal;
@@ -1580,7 +1576,7 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
         let source = Arc::new(Source::open(root.join(name)).unwrap());
         let family = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = family
-            .editing_defaults(&source.metadata, Rendering::Color)
+            .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
@@ -1699,7 +1695,7 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
         .into_settings()
     } else {
         family
-            .editing_defaults(&source.metadata, Rendering::Color)
+            .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap()
     };
     if settings.white_balance.is_empty() {
@@ -1714,7 +1710,7 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
     settings.parameters.working_scale = Scale::NATIVE;
     settings.parameters.output_size = None;
     assert!(settings.regional_preview_available(&source.metadata));
-    let extent = crate::render::native_extent(&source.metadata).unwrap();
+    let extent = source.metadata.record.extent.shown();
     assert!(extent[0] >= 1024 && extent[1] >= 512);
     let origin = [(extent[0] - 1024) / 2, (extent[1] - 512) / 2];
     let engine = Engine::test_executor();
@@ -1787,14 +1783,14 @@ fn classic_dng_bakes_a_spatial_edit_into_the_photograph_alone() {
         let family = crate::render::family_of(&source.metadata).unwrap();
         assert_eq!(family.id(), crate::source::ProcessingFamily::Classic);
         let mut plain = family
-            .editing_defaults(&source.metadata, Rendering::Color)
+            .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         plain.white_balance = family.default_white_balance(&source.metadata).unwrap();
         plain.color_mode = family.default_color_mode(&source.metadata).unwrap();
         plain.photographic.tone_method = PhotographicMethod::Universal;
         let mut edited = plain.clone();
         edited.tonal_ranges.shadows = 0.5;
-        let photograph = super::super::native_extent(&source.metadata).unwrap();
+        let photograph = source.metadata.record.extent.shown();
         let [plain, edited] = [&plain, &edited].map(|settings| {
             let base = engine
                 .render_dng_base(&source, settings, &mut Profile::default())

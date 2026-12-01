@@ -383,11 +383,13 @@ fn active_inputs_match_fresh_outputs_and_keep_retained_images_immutable() {
         settings.tone.highlights = -0.2;
         settings.saturation = 1.2;
         settings.sharpen_amount = Some(0.75);
-        settings.parameters.output_size = Some(if session.metadata().rotation % 180 == 90 {
-            [800, 1200]
-        } else {
-            [1200, 800]
-        });
+        settings.parameters.output_size = Some(
+            if session.metadata().record.extent.orientation % 180 == 90 {
+                [800, 1200]
+            } else {
+                [1200, 800]
+            },
+        );
         let retained = session_image(&engine, &mut session, &settings);
         let before = engine.gpu.readback(&retained.buffer).unwrap();
         let fresh = engine

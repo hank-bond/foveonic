@@ -996,13 +996,19 @@ pub(super) fn sharpening(
     settings: &Settings,
     metadata: Option<&Metadata>,
 ) -> bool {
-    sharpening_with_range(ui, settings, metadata, 0. ..=2.)
+    let calculated = metadata.and_then(|metadata| {
+        let mut automatic = settings.clone();
+        automatic.sharpen_amount = None;
+        automatic.sharpening_enabled = true;
+        automatic.effective_sharpen_amount(metadata).ok()
+    });
+    sharpening_with_range(ui, settings, calculated, 0. ..=2.)
 }
 
 pub(super) fn sharpening_with_range(
     ui: &mut egui::Ui,
     settings: &Settings,
-    metadata: Option<&Metadata>,
+    calculated: Option<f32>,
     reference_range: RangeInclusive<f32>,
 ) -> bool {
     let mut changed = section_switch(
@@ -1012,12 +1018,6 @@ pub(super) fn sharpening_with_range(
         crate::multi_edit_controls::field::SHARPENING_ENABLED,
         settings.sharpening_enabled,
     );
-    let calculated = metadata.and_then(|metadata| {
-        let mut automatic = settings.clone();
-        automatic.sharpen_amount = None;
-        automatic.sharpening_enabled = true;
-        automatic.effective_sharpen_amount(metadata).ok()
-    });
     ui.add_enabled_ui(settings.sharpening_enabled, |ui| {
         changed |= method_choice(
             ui,

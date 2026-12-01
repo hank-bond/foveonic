@@ -8,6 +8,7 @@ fn reference_source() -> crate::source::Source {
     let mut source = crate::source::Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
     if let Ok(exposure) = std::env::var("CLASSIC_REFERENCE_EXPOSURE") {
         std::sync::Arc::make_mut(&mut source.metadata)
+            .record
             .properties
             .insert("EXPTIME".into(), exposure);
     }
@@ -25,7 +26,7 @@ fn complete_original_correction_matches_reference() {
         );
     }
     assert_eq!(
-        source.metadata.processing_family().unwrap(),
+        source.metadata.record.family,
         crate::source::ProcessingFamily::Classic
     );
     let p = prepare(
@@ -186,8 +187,8 @@ fn original_decoded_samples_and_presets_match_reference() {
         );
     }
     assert_eq!(
-        crate::source::read_capture_properties(path).unwrap(),
-        source.metadata.properties
+        crate::render::read_summary(path).unwrap(),
+        source.metadata.record
     );
     let wb = source.metadata.recorded_white_balance().unwrap();
     let mode = source.metadata.recorded_color_mode().unwrap();
@@ -252,13 +253,6 @@ fn camera_calibration_matches_reference_matrix() {
 fn kept_sensor_origin_and_rotation_define_visible_extent() {
     use crate::source::{Matrix, MatrixEncoding, Metadata};
     let mut metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 2304,
-        height: 1531,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
         matrices: [
             ("KeepImageArea", [0., 4., 2303., 1534.]),
             ("ActiveImageArea", [18., 12., 2285., 1523.]),
@@ -276,18 +270,25 @@ fn kept_sensor_origin_and_rotation_define_visible_extent() {
             )
         })
         .collect(),
-    };
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [2304, 1531],
+            Default::default(),
+        )
+    }
+    .reread(None)
+    .unwrap();
     let output = geometry(&metadata).unwrap();
     assert_eq!(output.crop, [18, 8, 2286, 1520]);
     assert_eq!(&output.output[..2], &[2268, 1512]);
-    metadata.rotation = 90;
+    metadata.record.extent.orientation = 90;
     assert_eq!(&geometry(&metadata).unwrap().output[..2], &[1512, 2268]);
-    metadata.recorded_extent = Some([1512, 1008]);
+    metadata = metadata.reread(Some([1512, 1008])).unwrap();
     let output = geometry(&metadata).unwrap();
     assert_eq!(output.crop, [18, 8, 2286, 1520]);
     assert_eq!(&output.output[..2], &[1008, 1512]);
     metadata.matrices.get_mut("ActiveImageArea").unwrap().values[3] = 1540.;
-    assert!(geometry(&metadata).is_err());
+    assert!(metadata.reread(None).is_err());
 }
 
 #[test]
@@ -300,14 +301,12 @@ fn sd10_matched_green_filter_is_reduced_before_quadratic_fallback() {
         values,
     };
     let mut metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 2304,
-        height: 1531,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA SD10".into())].into(),
         matrices: [("ColumnFilter".into(), matrix(vec![0.8]))].into(),
-        lists: Default::default(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [2304, 1531],
+            [("CAMMODEL".into(), "SIGMA SD10".into())].into(),
+        )
     };
     let expected = [0.8, 0.8 * 0.94, 0.8];
     assert_eq!(
@@ -332,6 +331,7 @@ fn sd10_matched_green_filter_is_reduced_before_quadratic_fallback() {
         (expected, [0.1; 3])
     );
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA SD9".into());
     assert_eq!(
@@ -350,12 +350,6 @@ fn despeckle_compares_recorded_exposure_in_microseconds() {
     ] {
         for (seconds, old) in [(0.15, false), (0.2, true)] {
             let mut metadata = Metadata {
-                recorded_extent: None,
-                processing_version: None,
-                width: 16,
-                height: 16,
-                rotation: 0,
-                properties: [("CAMMODEL".into(), model.into())].into(),
                 matrices: [(
                     "CaptureShutter".into(),
                     Matrix {
@@ -366,7 +360,11 @@ fn despeckle_compares_recorded_exposure_in_microseconds() {
                     },
                 )]
                 .into(),
-                lists: Default::default(),
+                ..Metadata::synthetic(
+                    crate::source::ProcessingFamily::from_camera_model(model).unwrap(),
+                    [16, 16],
+                    [("CAMMODEL".into(), model.into())].into(),
+                )
             };
             let expected = signed_repair::Despeckle::new([16, 16], old);
             assert!(
@@ -375,6 +373,7 @@ fn despeckle_compares_recorded_exposure_in_microseconds() {
             );
             // Stage2's recorded request exposure takes precedence over capture metadata.
             metadata
+                .record
                 .properties
                 .insert("EXPTIME".into(), "250000".into());
             assert!(
@@ -416,16 +415,11 @@ fn disabled_fir_keeps_native_coefficients_and_marks_direct_output() {
         nodes::sensor::fixed_point::CodeScale,
         source::{Matrix, MatrixEncoding},
     };
-    let mut metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 32,
-        height: 32,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
-    };
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [32, 32],
+        Default::default(),
+    );
     let input = ColorInput {
         monochrome: false,
         camera: [0.7, 0.1, 0.2, 0.2, 0.8, 0.1, 0.1, 0.2, 0.9],
@@ -467,13 +461,6 @@ fn monochrome_fallback_builds_rank_one_flash_mixture() {
     use crate::source::{Matrix, MatrixEncoding};
     let flash = [0.7, 0.1, 0.2, 0.2, 0.8, 0.1, 0.1, 0.2, 0.9];
     let metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 32,
-        height: 32,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
         matrices: [(
             "CamToXYZ_Flash".into(),
             Matrix {
@@ -484,6 +471,11 @@ fn monochrome_fallback_builds_rank_one_flash_mixture() {
             },
         )]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [32, 32],
+            Default::default(),
+        )
     };
     let camera = monochrome_camera(&metadata).unwrap();
     assert_eq!(&camera[..3], &camera[3..6]);
@@ -519,13 +511,6 @@ fn monochrome_color_mode_changes_sensor_mixture_like_reference() {
 fn monochrome_chroma_keeps_only_doubled_small_support() {
     use crate::source::{Matrix, MatrixEncoding};
     let metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 32,
-        height: 32,
-        rotation: 0,
-        properties: [("ISO".into(), "100".into())].into(),
-        lists: Default::default(),
         matrices: [
             ("CCMatrix_Flag", vec![1.]),
             ("ChromaBlur", vec![1.]),
@@ -544,6 +529,11 @@ fn monochrome_chroma_keeps_only_doubled_small_support() {
             )
         })
         .collect(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [32, 32],
+            [("ISO".into(), "100".into())].into(),
+        )
     };
     let color = prepare_chroma(&metadata, [1.; 3], false, crate::render::Scale::NATIVE).unwrap();
     let mono = prepare_chroma(&metadata, [1.; 3], true, crate::render::Scale::NATIVE).unwrap();
@@ -600,12 +590,6 @@ fn monochrome_chroma_keeps_only_doubled_small_support() {
 fn selected_mode_contrast_uses_shared_photographic_response() {
     use crate::source::{Matrix, MatrixEncoding, PropertyList};
     let metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 32,
-        height: 32,
-        rotation: 0,
-        properties: [("ISO".into(), "100".into())].into(),
         matrices: [(
             "VividContrast".into(),
             Matrix {
@@ -621,6 +605,11 @@ fn selected_mode_contrast_uses_shared_photographic_response() {
             PropertyList::new(vec![("Vivid".into(), "VividContrast".into())]).unwrap(),
         )]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [32, 32],
+            [("ISO".into(), "100".into())].into(),
+        )
     };
     for rendering in [
         crate::render::Rendering::Color,

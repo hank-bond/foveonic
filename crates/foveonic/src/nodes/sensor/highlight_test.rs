@@ -11,16 +11,11 @@ fn values(v: &serde_json::Value) -> Vec<f64> {
         .collect()
 }
 fn threshold_metadata() -> Metadata {
-    let mut metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 64,
-        height: 128,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
-    };
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [64, 128],
+        Default::default(),
+    );
     for (name, values) in [
         ("ActiveImageArea", vec![8., 34., 48., 64.]),
         ("DarkShieldColRange", vec![0., 2., 56., 63.]),
@@ -410,16 +405,11 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
 
 #[test]
 fn camera_saturation_maps_preserve_original_positions_and_validate_coverage() {
-    let mut m = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 8,
-        height: 8,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
-    };
+    let mut m = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [8, 8],
+        Default::default(),
+    );
     let matrix = |values: Vec<f64>| Matrix {
         encoding: MatrixEncoding::Uint32,
         representation: "u32",
@@ -668,9 +658,9 @@ fn preview_original_clipping_survives_averaging() {
 fn original_clipping_projects_runs_points_partial_cells_and_halos() {
     use crate::render::{Scale, WorkingGrid};
     let mut m = threshold_metadata();
-    m.width = 63;
-    m.height = 127;
-    let count = m.width * m.height;
+    m.record.extent.stored[0] = 63;
+    m.record.extent.stored[1] = 127;
+    let count = m.width() * m.height();
     for c in ["R", "G", "B"] {
         m.matrices.get_mut(&format!("SatMap{c}")).unwrap().values = vec![count as f64];
     }
@@ -702,7 +692,7 @@ fn original_clipping_projects_runs_points_partial_cells_and_halos() {
             .unwrap();
         let actual = clipping(&m, Some(grid)).unwrap();
         let mut expected = vec![0u32; actual.len()];
-        for (y, row) in native.chunks(m.width).enumerate() {
+        for (y, row) in native.chunks(m.width()).enumerate() {
             for (x, &flag) in row.iter().enumerate() {
                 let xx = x as u32 / divisor + grid.origin[0];
                 let yy = y as u32 / divisor + grid.origin[1];

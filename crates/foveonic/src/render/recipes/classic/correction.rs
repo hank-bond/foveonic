@@ -31,8 +31,7 @@ pub(crate) fn prepare_metadata(metadata: &Metadata, correction: &mut Correction)
         }
     };
     let pair = |value: f64| [value as f32, (value - f64::from(value as f32)) as f32];
-    let width = metadata.width as u32;
-    let height = metadata.height as u32;
+    let [width, height] = metadata.record.extent.stored;
     let origin = vector("KeepImageArea", 4)?;
     let estimate =
         scalar("UsePreComputedDrift", 0.)? == 0. || scalar("EnableMovieDriftCorrection", 0.)? != 0.;

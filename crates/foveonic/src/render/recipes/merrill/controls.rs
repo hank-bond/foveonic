@@ -3,11 +3,11 @@
 use super::Merrill;
 use crate::{
     render::{Family, MerrillNoiseMethod, Rendering, Scale, Settings},
-    source::{Metadata, ProcessingFamily, Result},
+    source::{Metadata, MetadataSummary, ProcessingFamily, Result},
 };
 
-fn recorded_monochrome(metadata: &Metadata) -> bool {
-    metadata
+fn recorded_monochrome(record: &MetadataSummary) -> bool {
+    record
         .properties
         .get("CM_DESC")
         .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("Monochrome"))
@@ -50,8 +50,8 @@ impl Family for Merrill {
         true
     }
 
-    fn default_rendering(&self, metadata: &Metadata) -> Result<Rendering> {
-        Ok(if recorded_monochrome(metadata) {
+    fn default_rendering(&self, record: &MetadataSummary) -> Result<Rendering> {
+        Ok(if recorded_monochrome(record) {
             Rendering::Monochrome
         } else {
             Rendering::Color
@@ -63,14 +63,18 @@ impl Family for Merrill {
     }
 
     fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
-        if recorded_monochrome(metadata) {
+        if recorded_monochrome(&metadata.record) {
             Ok("Standard".into())
         } else {
             metadata.recorded_color_mode()
         }
     }
 
-    fn apply_capture_defaults(&self, settings: &mut Settings, _metadata: &Metadata) -> Result<()> {
+    fn apply_capture_defaults(
+        &self,
+        settings: &mut Settings,
+        _record: &MetadataSummary,
+    ) -> Result<()> {
         settings.reconstruction = Some(self.default_noise_controls());
         Ok(())
     }

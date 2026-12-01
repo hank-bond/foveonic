@@ -99,13 +99,6 @@ mod tests {
 
     fn metadata(entries: &[(&str, &[f64])]) -> Metadata {
         Metadata {
-            recorded_extent: None,
-            processing_version: None,
-            width: 1,
-            height: 1,
-            rotation: 0,
-            properties: [("ISO".into(), "100".into())].into(),
-            lists: Default::default(),
             matrices: entries
                 .iter()
                 .map(|(name, values)| {
@@ -120,6 +113,11 @@ mod tests {
                     )
                 })
                 .collect(),
+            ..Metadata::synthetic(
+                crate::source::ProcessingFamily::Classic,
+                [1, 1],
+                [("ISO".into(), "100".into())].into(),
+            )
         }
     }
 

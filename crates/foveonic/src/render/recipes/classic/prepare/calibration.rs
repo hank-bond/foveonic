@@ -27,7 +27,7 @@ pub(crate) fn prepare_red_detail(
         left = 2048; // One eighth in signed Q14.
     }
     Ok(Some(crate::nodes::sensor::red_detail::Params {
-        shape: [metadata.width as u32, metadata.height as u32, amount, 0],
+        shape: [metadata.width() as u32, metadata.height() as u32, amount, 0],
         weights: [left, right, 0, 0],
     }))
 }
@@ -35,10 +35,11 @@ pub(crate) fn prepare_red_detail(
 pub(crate) fn prepare_despeckle(metadata: &Metadata) -> Result<signed_repair::Despeckle> {
     // The threshold is in microseconds even on bodies storing shutter seconds.
     let model = metadata
+        .record
         .properties
         .get("CAMMODEL")
         .map_or("", String::as_str);
-    let shutter_microseconds = if let Some(exposure) = metadata.properties.get("EXPTIME") {
+    let shutter_microseconds = if let Some(exposure) = metadata.record.properties.get("EXPTIME") {
         // The reference Stage2 caller uses the integer request exposure.
         exposure.parse::<i64>()? as f64
     } else {
@@ -47,14 +48,14 @@ pub(crate) fn prepare_despeckle(metadata: &Metadata) -> Result<signed_repair::De
     };
     let old_despeckle = shutter_microseconds > scalar(metadata, "DespeckleExpTimeThresh", 150000.)?;
     Ok(signed_repair::Despeckle::new(
-        [metadata.width as u32, metadata.height as u32],
+        metadata.record.extent.stored,
         old_despeckle,
     ))
 }
 
 /// The photograph on the stored samples, which start at the kept area's
 /// origin while rectangles are recorded from the sensor's.
-fn window(metadata: &Metadata) -> Result<[u32; 4]> {
+pub(crate) fn window(metadata: &Metadata) -> Result<[u32; 4]> {
     let active = metadata.fixed::<4>("ActiveImageArea")?;
     let keep = vector(metadata, "KeepImageArea", [0.; 4])?;
     let window = [
@@ -68,23 +69,19 @@ fn window(metadata: &Metadata) -> Result<[u32; 4]> {
     };
     if left >= right
         || top >= bottom
-        || right > metadata.width as u32
-        || bottom > metadata.height as u32
+        || right > metadata.width() as u32
+        || bottom > metadata.height() as u32
     {
         return Err("Classic active rectangle outside kept sensor".into());
     }
     Ok([left, top, right, bottom])
 }
 
-pub(crate) fn extent(metadata: &Metadata) -> Result<crate::source::Extent> {
-    crate::source::Extent::new(metadata, window(metadata)?)
-}
-
 pub(crate) fn geometry(
     metadata: &Metadata,
 ) -> Result<crate::nodes::sensor::calibration::EncodeParams> {
     Ok(crate::nodes::sensor::calibration::encode(
-        &extent(metadata)?,
+        &metadata.record.extent,
         crate::color_space::ColorSpace::ProPhotoRgb,
     ))
 }
@@ -122,6 +119,7 @@ fn dark_color_gain(metadata: &Metadata) -> Result<[f64; 3]> {
     let normal = vector(metadata, "DarkNormalOffset", [0.; 3])?;
     // Classic PROP stores the request exposure as integer microseconds.
     let exposure = metadata
+        .record
         .properties
         .get("EXPTIME")
         .map_or(Ok(0_i64), |v| v.parse::<i64>())? as f64;
@@ -348,9 +346,9 @@ pub(crate) fn prepare_with_white_balance(
     if rows < 2 || columns < 2 || channels != 3 || grid.values.len() != rows * columns * 3 {
         return Err("invalid spatial gain geometry".into());
     }
-    let mut knots = Vec::with_capacity(metadata.height * columns * 3);
-    for y in 0..metadata.height {
-        let q = y as f64 / (metadata.height - 1) as f64 * (rows - 1) as f64;
+    let mut knots = Vec::with_capacity(metadata.height() * columns * 3);
+    for y in 0..metadata.height() {
+        let q = y as f64 / (metadata.height() - 1) as f64 * (rows - 1) as f64;
         let lo = q.floor() as usize;
         let hi = (lo + 1).min(rows - 1);
         let t = (q - lo as f64) as f32;
@@ -374,8 +372,8 @@ pub(crate) fn prepare_with_white_balance(
     let mut correction = Correction {
         params: CorrectionParams {
             source: [
-                metadata.width as u32,
-                metadata.height as u32,
+                metadata.width() as u32,
+                metadata.height() as u32,
                 columns as u32,
                 q14,
             ],
@@ -423,7 +421,7 @@ pub(crate) fn prepare_with_white_balance(
             relative_gain: std::array::from_fn(|c| maximum / white[c]),
             ratio,
             digital_gain,
-            extent: [metadata.width, metadata.height],
+            extent: [metadata.width(), metadata.height()],
             statistics_factor: if cached { 1.3 } else { 1. },
             alternate_matrix,
         },

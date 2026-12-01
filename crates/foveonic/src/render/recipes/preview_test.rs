@@ -172,10 +172,10 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
         ("dp2-quattro.x3f", ProcessingFamily::Quattro),
     ] {
         let source = Arc::new(Source::open(directory.join(name)).unwrap());
-        assert_eq!(source.metadata.processing_family().unwrap(), family);
+        assert_eq!(source.metadata.record.family, family);
         let cap = crate::render::family_of(&source.metadata).unwrap();
         let mut base = cap
-            .editing_defaults(&source.metadata, Rendering::Color)
+            .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         base.white_balance = cap.default_white_balance(&source.metadata).unwrap();
         base.color_mode = cap.default_color_mode(&source.metadata).unwrap();
@@ -298,9 +298,9 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
 pub(super) fn reduced_extent(metadata: &crate::source::Metadata, scale: Scale) -> [u32; 2] {
     use crate::source::ProcessingFamily;
     let d = scale.divisor();
-    let window = match metadata.processing_family().unwrap() {
+    let window = match metadata.record.family {
         ProcessingFamily::Classic => {
-            return super::native_extent(metadata).unwrap().map(|side| side / d);
+            return metadata.record.extent.shown().map(|side| side / d);
         }
         ProcessingFamily::Merrill => crate::nodes::sensor::merrill_areas::window(metadata).unwrap(),
         ProcessingFamily::Quattro => {
@@ -309,7 +309,7 @@ pub(super) fn reduced_extent(metadata: &crate::source::Metadata, scale: Scale) -
     };
     let [left, top, right, bottom] = scale.snap(window);
     let cells = [(right - left) / d, (bottom - top) / d];
-    if matches!(metadata.rotation % 360, 90 | 270) {
+    if matches!(metadata.record.extent.orientation % 360, 90 | 270) {
         [cells[1], cells[0]]
     } else {
         cells

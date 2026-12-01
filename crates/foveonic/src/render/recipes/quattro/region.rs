@@ -32,10 +32,10 @@ impl Prepared {
     ) -> Result<Self> {
         let crop = super::calibration::recorded_window(metadata)?;
         let crop = code_crop::Prepared::new(
-            [metadata.width as u32, metadata.height as u32],
+            metadata.record.extent.stored,
             crop,
             native_extent,
-            metadata.rotation,
+            metadata.record.extent.orientation,
             true,
         )?;
         let (crop, physical) = crop.region(output, camera_support, GRID_ALIGNMENT)?;
@@ -54,7 +54,7 @@ impl Prepared {
         signals: &Signals,
         mask: usize,
     ) -> Result<(Signals, usize)> {
-        let high = [metadata.width as u32, metadata.height as u32];
+        let high = metadata.record.extent.stored;
         let low = high.map(|v| v / 2);
         let rect = self.physical.map(|v| v / 2);
         let mut extract = |input: usize,

@@ -43,15 +43,18 @@ pub struct Condition {
     pub shutter_micros: u64,
 }
 impl Condition {
-    pub fn from_properties(properties: &BTreeMap<String, String>) -> Result<Self> {
+    /// The condition a photograph was captured under, when its family uses
+    /// a cap calibration.
+    pub fn from_record(record: &source::MetadataSummary) -> Result<Self> {
+        if !crate::render::family(record.family).uses_cap_calibration() {
+            return Err("Cap calibration supports Merrill X3Fs".into());
+        }
+        let properties = &record.properties;
         let camera_model = properties
             .get("CAMMODEL")
             .ok_or("missing camera model")?
             .trim()
             .to_owned();
-        if !applies_to(&camera_model) {
-            return Err("Cap calibration supports Merrill X3Fs".into());
-        }
         let iso = properties
             .get("ISO")
             .ok_or("missing camera ISO")?
@@ -101,15 +104,12 @@ pub struct Capture {
 }
 impl Capture {
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
-        let properties = source::read_capture_properties(&path)?;
-        Self::from_properties(path, &properties)
+        let record = crate::render::read_summary(&path)?;
+        Self::from_record(path, &record)
     }
-    pub fn from_properties(
-        path: impl AsRef<Path>,
-        properties: &BTreeMap<String, String>,
-    ) -> Result<Self> {
+    pub fn from_record(path: impl AsRef<Path>, record: &source::MetadataSummary) -> Result<Self> {
         let path = path.as_ref().canonicalize()?;
-        let condition = Condition::from_properties(properties)?;
+        let condition = Condition::from_record(record)?;
         Ok(Self { path, condition })
     }
 }
@@ -264,15 +264,15 @@ impl Calibration {
         Ok(())
     }
     pub(crate) fn matching_defects(&self, metadata: &source::Metadata) -> Option<&SensorDefects> {
-        let camera_model = metadata.properties.get("CAMMODEL")?;
-        let serial = metadata.properties.get("CAMSERIAL")?.trim();
+        let camera_model = metadata.record.properties.get("CAMMODEL")?;
+        let serial = metadata.record.properties.get("CAMSERIAL")?.trim();
         if !valid_serial(serial) {
             return None;
         }
         self.defects.iter().find(|map| {
             map.camera_model == *camera_model
                 && map.serial == serial
-                && map.extent == [metadata.width as u32, metadata.height as u32]
+                && map.extent == metadata.record.extent.stored
         })
     }
 }

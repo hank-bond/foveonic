@@ -17,7 +17,7 @@ fn session_scale_switch_diagnostic() {
         let adaptive = look == "natural-auto-haze";
         let mut settings = Settings::new("Auto", "Standard");
         family
-            .apply_capture_defaults(&mut settings, &source.metadata)
+            .apply_capture_defaults(&mut settings, &source.metadata.record)
             .unwrap();
         if look != "camera" {
             settings.dehaze.shadow = None;

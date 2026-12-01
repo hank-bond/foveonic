@@ -737,7 +737,7 @@ fn record_source_load(revision: u64, path: &std::path::Path, loaded: &foveonic::
     if crate::timing::enabled() {
         crate::timing::emit(
             "source_load",
-            || serde_json::json!({"revision":revision,"source":path,"timings":loaded.load_timings(),"read_cache_state":"uncontrolled","input":if loaded.load_timings().iter().any(|t|t.stage=="decoded cache read"){"decoded-cache"}else{"original"},"extent":[loaded.metadata.width,loaded.metadata.height]}),
+            || serde_json::json!({"revision":revision,"source":path,"timings":loaded.load_timings(),"read_cache_state":"uncontrolled","input":if loaded.load_timings().iter().any(|t|t.stage=="decoded cache read"){"decoded-cache"}else{"original"},"extent":[loaded.metadata.width(),loaded.metadata.height()]}),
         );
     }
 }
@@ -1034,7 +1034,12 @@ pub(crate) mod tests {
                 frame.artifact.settings.white_balance,
                 foveonic::render::AS_SHOT
             );
-            assert!(reply.metadata.unwrap().properties.contains_key("CAMMODEL"));
+            assert!(reply
+                .metadata
+                .unwrap()
+                .record
+                .properties
+                .contains_key("CAMMODEL"));
         }
         worker.submit(super::RenderRequest {
             detail: false,
@@ -1089,6 +1094,7 @@ pub(crate) mod tests {
             .metadata
             .as_ref()
             .unwrap()
+            .record
             .properties
             .contains_key("CAMMODEL"));
         assert!(reply
@@ -2400,7 +2406,7 @@ mod color_pick_tests {
         let source = foveonic::source::Source::open(&path).unwrap();
         let family = foveonic::render::family_of(&source.metadata).unwrap();
         let mut settings = family
-            .editing_defaults(&source.metadata, foveonic::render::Rendering::Color)
+            .editing_defaults(&source.metadata.record, foveonic::render::Rendering::Color)
             .unwrap();
         let worker = TestWorker::new(Engine::new().unwrap(), egui::Context::default());
         worker.submit(RenderRequest {

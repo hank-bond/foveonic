@@ -166,7 +166,7 @@ fn matrices(side: u32, coefficients: u32) -> Result<(u32, Vec<f32>, Vec<f32>)> {
 pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Result<Description> {
     let area = super::merrill_areas::window(metadata)?;
     if super::areas::rectangle(metadata, "KeepImageArea")?
-        != [0, 0, metadata.width as u32, metadata.height as u32]
+        != [0, 0, metadata.width() as u32, metadata.height() as u32]
     {
         return Err("row correction requires full-sensor keep geometry".into());
     }
@@ -182,7 +182,7 @@ pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Resu
         return Err("invalid row-correction gains".into());
     }
     let params = Params {
-        source: [metadata.width as u32, metadata.height as u32, 0, 0],
+        source: [metadata.width() as u32, metadata.height() as u32, 0, 0],
         area,
         values: [
             0.,
@@ -194,7 +194,7 @@ pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Resu
             0.,
             0.,
         ],
-        output: [0, 0, metadata.width as u32, metadata.height as u32],
+        output: [0, 0, metadata.width() as u32, metadata.height() as u32],
         gains: [
             calibration_gains[0],
             calibration_gains[1],
@@ -204,7 +204,7 @@ pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Resu
     };
     Ok(Description {
         params,
-        native_height: metadata.height as u32,
+        native_height: metadata.height() as u32,
         scale: crate::render::Scale::NATIVE,
         origin: [0; 2],
     })

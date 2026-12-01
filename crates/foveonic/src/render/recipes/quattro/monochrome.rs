@@ -121,11 +121,8 @@ pub(super) fn prepare_stage2b(
             super::output_grid(metadata, controls.grid)?.extent,
             iso,
             sharp
-                * super::pool_noise_energy(
-                    [metadata.width as u32, metadata.height as u32],
-                    controls.grid,
-                )
-                .sqrt() as f32,
+                * super::pool_noise_energy(metadata.record.extent.stored, controls.grid).sqrt()
+                    as f32,
             0,
             adaptive,
             1.,

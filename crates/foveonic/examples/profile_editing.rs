@@ -479,7 +479,7 @@ fn main() -> Result<()> {
                     format!("--sidecars requires a saved recipe for {}", path.display())
                 })?
             } else {
-                foveonic::render::camera_settings(&source.metadata, None)?
+                foveonic::render::camera_settings(&source.metadata.record, None)?
             };
             let (mut base, paths, control_mode) = options::parse_settings(
                 &run.controls,

@@ -2,7 +2,7 @@
 
 use crate::{
     render::{
-        camera_settings, family_of, fitted_settings, EditScope, EditSection, ProcessingQuality,
+        camera_settings, fitted_settings, EditScope, EditSection, ProcessingQuality,
         RecipeDefaults, Settings,
     },
     source::{Metadata, ProcessingFamily, Result},
@@ -171,13 +171,14 @@ impl SharedSettings {
     /// The settings a Finder preview renders this photograph with, before
     /// preview size and quality. A chosen recipe this camera cannot use is an error.
     pub fn preview_recipe(&self, metadata: &Metadata) -> Result<Settings> {
-        let family = family_of(metadata)?.id();
+        let record = &metadata.record;
+        let family = record.family;
         let settings = match self.preview_choice(family) {
-            PreviewRecipe::CameraDefaults => return camera_settings(metadata, None),
-            PreviewRecipe::FamilyDefault => self.editor.defaults.for_metadata(metadata)?,
+            PreviewRecipe::CameraDefaults => return camera_settings(record, None),
+            PreviewRecipe::FamilyDefault => self.editor.defaults.for_record(record)?,
             PreviewRecipe::Preset(_) => {
                 let preset = self.preview_preset(family).ok_or("preset not found")?;
-                fitted_settings(metadata, |settings, family| {
+                fitted_settings(record, |settings, family| {
                     EditScope::All.apply(&preset.settings, settings, family);
                 })?
             }

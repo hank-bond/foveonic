@@ -35,24 +35,19 @@ fn merrill_monochrome_capture_starts_mono_with_a_normal_inactive_color_look() {
         ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
         ("CM_DESC".into(), " Monochrome ".into()),
     ];
-    let metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 1,
-        height: 1,
-        rotation: 0,
-        properties: properties.into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [1, 1],
+        properties.into(),
+    );
     let family = crate::render::family_of(&metadata).unwrap();
     assert_eq!(
-        family.default_rendering(&metadata).unwrap(),
+        family.default_rendering(&metadata.record).unwrap(),
         Rendering::Monochrome
     );
     // As Shot names Standard, the normal look, for a Monochrome capture.
     assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
-    let mut settings = crate::render::camera_settings(&metadata, None).unwrap();
+    let mut settings = crate::render::camera_settings(&metadata.record, None).unwrap();
     assert!(settings.is_monochrome());
     assert_eq!(settings.color_mode, crate::render::AS_SHOT);
     assert_eq!(settings.saturation, 1.);
@@ -68,13 +63,14 @@ fn merrill_monochrome_capture_starts_mono_with_a_normal_inactive_color_look() {
     assert!(!family.normalize(&mut settings));
     assert_eq!(settings.color_mode, "Vivid");
     assert_eq!(settings.saturation, 1.4);
-    let explicit = crate::render::camera_settings(&metadata, Some(Rendering::Color)).unwrap();
+    let explicit =
+        crate::render::camera_settings(&metadata.record, Some(Rendering::Color)).unwrap();
     assert_eq!(explicit.rendering, Rendering::Color);
     assert_eq!(explicit.color_mode, crate::render::AS_SHOT);
     assert_eq!(explicit.saturation, 1.);
     let mut authored = Settings::new("Sunlight", "Vivid");
     family
-        .apply_capture_defaults(&mut authored, &metadata)
+        .apply_capture_defaults(&mut authored, &metadata.record)
         .unwrap();
     assert_eq!(authored.color_mode, "Vivid");
 }
@@ -88,16 +84,11 @@ fn merrill_settings() -> Settings {
 }
 
 fn camera(model: &str) -> &'static dyn Family {
-    crate::render::family_of(&Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 1,
-        height: 1,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), model.into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    })
+    crate::render::family_of(&Metadata::synthetic(
+        crate::source::ProcessingFamily::from_camera_model(model).unwrap(),
+        [1, 1],
+        [("CAMMODEL".into(), model.into())].into(),
+    ))
     .unwrap()
 }
 
@@ -143,16 +134,11 @@ fn merrill_texture_defaults_keep_manual_sharpening_independent() {
     let mut s = Settings::new("Sunlight", "Standard");
     s.reconstruction = Some(Default::default());
     assert!(camera("SIGMA DP2 Merrill").validate(&s).is_ok());
-    let metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 4928,
-        height: 3264,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [4928, 3264],
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    );
     s.sharpen_amount = Some(0.75);
     assert_eq!(s.effective_sharpen_amount(&metadata).unwrap(), 0.75);
 }
@@ -207,19 +193,14 @@ fn classic_resets_noise_adjustments_without_disabling_reconstruction() {
 
 #[test]
 fn classic_camera_defaults_reconstruct_in_color_and_monochrome() {
-    let metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 2640,
-        height: 1760,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA SD14".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [2640, 1760],
+        [("CAMMODEL".into(), "SIGMA SD14".into())].into(),
+    );
     let family = family_of(&metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let fresh = crate::render::camera_settings(&metadata, Some(rendering)).unwrap();
+        let fresh = crate::render::camera_settings(&metadata.record, Some(rendering)).unwrap();
         assert_eq!(
             fresh.reconstruction,
             Some(Default::default()),
@@ -231,25 +212,20 @@ fn classic_camera_defaults_reconstruct_in_color_and_monochrome() {
 
 #[test]
 fn merrill_recipes_without_noise_controls_get_the_camera_default_and_keep_an_explicit_off() {
-    let metadata = Metadata {
-        recorded_extent: None,
-        processing_version: None,
-        width: 4928,
-        height: 3264,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [4928, 3264],
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    );
     let family = crate::render::family_of(&metadata).unwrap();
     let mut fresh = Settings::default();
     family
-        .apply_capture_defaults(&mut fresh, &metadata)
+        .apply_capture_defaults(&mut fresh, &metadata.record)
         .unwrap();
     assert_eq!(fresh.reconstruction, Some(Default::default()));
     assert_eq!(
         family
-            .editing_defaults(&metadata, Rendering::Color)
+            .editing_defaults(&metadata.record, Rendering::Color)
             .unwrap(),
         fresh
     );
@@ -385,13 +361,7 @@ fn quattro_preserves_photographic_edits_and_resets_unsupported_controls() {
 fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
     use crate::source::{Metadata, PropertyList};
     let metadata = Metadata {
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-        matrices: Default::default(),
         lists: [(
             "ColorModeCompensations".into(),
             PropertyList::new(vec![
@@ -403,6 +373,11 @@ fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
             .unwrap(),
         )]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+        )
     };
     let family = super::family_of(&metadata).unwrap();
     assert_eq!(
@@ -422,18 +397,7 @@ fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
 fn quattro_capture_metadata(saved: &[(&str, &str)]) -> Metadata {
     use crate::source::PropertyList;
     let mut metadata = Metadata {
-        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        properties: [
-            ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
-            ("WB_DESC".into(), "Daylight".into()),
-            ("CM_DESC".into(), "Standard".into()),
-        ]
-        .into(),
-        matrices: Default::default(),
         lists: [
             (
                 "WhiteBalanceGains".into(),
@@ -454,9 +418,20 @@ fn quattro_capture_metadata(saved: &[(&str, &str)]) -> Metadata {
             ),
         ]
         .into(),
+        ..Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            [
+                ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+                ("WB_DESC".into(), "Daylight".into()),
+                ("CM_DESC".into(), "Standard".into()),
+            ]
+            .into(),
+        )
     };
     for &(key, value) in saved {
         metadata
+            .record
             .properties
             .insert(format!("X3F_ADJUSTMENT_{key}"), value.into());
     }
@@ -470,18 +445,22 @@ fn quattro_saved_presets_override_capture_labels_with_checked_fallbacks() {
     assert_eq!(family.default_white_balance(&metadata).unwrap(), "Sunlight");
     assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
     metadata
+        .record
         .properties
         .insert("X3F_ADJUSTMENT_WHITE_BALANCE".into(), "1".into());
     metadata
+        .record
         .properties
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "4".into());
     assert_eq!(family.default_white_balance(&metadata).unwrap(), "Auto");
     assert_eq!(family.default_color_mode(&metadata).unwrap(), "Vivid");
     metadata
+        .record
         .properties
         .insert("X3F_ADJUSTMENT_WHITE_BALANCE".into(), "7".into());
     assert!(family.default_white_balance(&metadata).is_err());
     metadata
+        .record
         .properties
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "13".into());
     assert!(family.default_color_mode(&metadata).is_err());
@@ -555,7 +534,7 @@ fn quattro_capture_initializer_maps_signed_photographic_controls() {
     let family = crate::render::family_of(&metadata).unwrap();
     let mut settings = Settings::new("Auto", "Vivid");
     family
-        .apply_capture_defaults(&mut settings, &metadata)
+        .apply_capture_defaults(&mut settings, &metadata.record)
         .unwrap();
     assert_eq!(settings.white_balance, "Auto");
     assert_eq!(settings.color_mode, "Vivid");
@@ -644,20 +623,21 @@ fn quattro_saved_rendering_initializes_matching_tonal_values() {
     ]);
     let family = crate::render::family_of(&metadata).unwrap();
     assert_eq!(
-        family.default_rendering(&metadata).unwrap(),
+        family.default_rendering(&metadata.record).unwrap(),
         Rendering::Color
     );
     metadata
+        .record
         .properties
         .insert("X3F_MARK_BITS".into(), "3".into());
     assert_eq!(
-        family.default_rendering(&metadata).unwrap(),
+        family.default_rendering(&metadata.record).unwrap(),
         Rendering::Monochrome
     );
     let mut settings = Settings::new("Auto", "Standard");
-    settings.rendering = family.default_rendering(&metadata).unwrap();
+    settings.rendering = family.default_rendering(&metadata.record).unwrap();
     family
-        .apply_capture_defaults(&mut settings, &metadata)
+        .apply_capture_defaults(&mut settings, &metadata.record)
         .unwrap();
     assert_eq!(settings.exposure, -0.5);
     assert_eq!(
@@ -670,15 +650,16 @@ fn quattro_saved_rendering_initializes_matching_tonal_values() {
     );
     settings.rendering = Rendering::Color;
     family
-        .apply_capture_defaults(&mut settings, &metadata)
+        .apply_capture_defaults(&mut settings, &metadata.record)
         .unwrap();
     assert_eq!(settings.rendering, Rendering::Color);
     assert_eq!(settings.exposure, 0.5);
     assert_eq!(settings.tone.contrast, 0.25);
     metadata
+        .record
         .properties
         .insert("X3F_MARK_BITS".into(), "invalid".into());
-    assert!(family.default_rendering(&metadata).is_err());
+    assert!(family.default_rendering(&metadata.record).is_err());
 }
 
 #[test]
@@ -691,7 +672,7 @@ fn quattro_saved_monochrome_mix_initializes_before_explicit_edits() {
     let family = crate::render::family_of(&metadata).unwrap();
     let mut settings = Settings::default();
     family
-        .apply_capture_defaults(&mut settings, &metadata)
+        .apply_capture_defaults(&mut settings, &metadata.record)
         .unwrap();
     assert_eq!(
         settings.monochrome.mix,
@@ -717,10 +698,10 @@ fn quattro_editing_defaults_resolve_saved_controls_for_each_rendering() {
     ]);
     let family = crate::render::family_of(&metadata).unwrap();
     let color = family
-        .editing_defaults(&metadata, Rendering::Color)
+        .editing_defaults(&metadata.record, Rendering::Color)
         .unwrap();
     let mono = family
-        .editing_defaults(&metadata, Rendering::Monochrome)
+        .editing_defaults(&metadata.record, Rendering::Monochrome)
         .unwrap();
     let noise = color.reconstruction.unwrap();
     assert_eq!(
@@ -735,7 +716,7 @@ fn quattro_editing_defaults_resolve_saved_controls_for_each_rendering() {
     // Resolving UI values does not change initialization's source-following choices.
     let mut fresh = Settings::default();
     family
-        .apply_capture_defaults(&mut fresh, &metadata)
+        .apply_capture_defaults(&mut fresh, &metadata.record)
         .unwrap();
     assert_eq!(fresh.reconstruction, None);
     assert_eq!(fresh.sharpen_amount, None);
@@ -750,9 +731,12 @@ fn quattro_editing_waits_for_nothing_but_full_metadata_must_meet_its_geometry() 
         "SD QUATTRO H",
     ] {
         let mut metadata = quattro_capture_metadata(&[]);
-        metadata.width = 0;
-        metadata.height = 0;
-        metadata.properties.insert("CAMMODEL".into(), model.into());
+        metadata.record.extent.stored[0] = 0;
+        metadata.record.extent.stored[1] = 0;
+        metadata
+            .record
+            .properties
+            .insert("CAMMODEL".into(), model.into());
         let family = crate::render::family_of(&metadata).unwrap();
         assert!(family.editing_available(None), "{model}");
         // Full metadata must meet the recipe's geometry and processing-version

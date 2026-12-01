@@ -1,7 +1,7 @@
 //! Declares what the editor, shared rendering and the decode cache ask of a camera family.
 
 use super::{Rendering, Settings, AS_SHOT};
-use crate::source::{Metadata, ProcessingFamily, Result};
+use crate::source::{Metadata, MetadataSummary, ProcessingFamily, Result};
 
 /// What a camera family offers the editor, how it fits a recipe and how its
 /// files are cached. Each family answers beside its own recipe, so shared code
@@ -40,7 +40,7 @@ pub trait Family {
     }
 
     /// The rendering the capture selects, independently of color looks.
-    fn default_rendering(&self, metadata: &Metadata) -> Result<Rendering>;
+    fn default_rendering(&self, record: &MetadataSummary) -> Result<Rendering>;
 
     /// The white balance As Shot resolves to.
     fn default_white_balance(&self, metadata: &Metadata) -> Result<String>;
@@ -50,16 +50,20 @@ pub trait Family {
 
     /// Initialize a new photo before applying saved edits or explicit overrides.
     /// Existing editing settings must not be passed to this initializer.
-    fn apply_capture_defaults(&self, settings: &mut Settings, metadata: &Metadata) -> Result<()>;
+    fn apply_capture_defaults(
+        &self,
+        settings: &mut Settings,
+        record: &MetadataSummary,
+    ) -> Result<()>;
 
     /// Resolve display and reset values without changing an existing editing recipe.
     /// Source-following options become concrete values in this snapshot only.
-    fn editing_defaults(&self, metadata: &Metadata, rendering: Rendering) -> Result<Settings> {
+    fn editing_defaults(&self, record: &MetadataSummary, rendering: Rendering) -> Result<Settings> {
         let mut defaults = Settings {
             rendering,
             ..Settings::default()
         };
-        self.apply_capture_defaults(&mut defaults, metadata)?;
+        self.apply_capture_defaults(&mut defaults, record)?;
         Ok(defaults)
     }
 
@@ -141,7 +145,7 @@ pub fn family(id: ProcessingFamily) -> &'static dyn Family {
 
 /// The family of the camera that recorded this metadata.
 pub fn family_of(metadata: &Metadata) -> Result<&'static dyn Family> {
-    Ok(family(metadata.processing_family()?))
+    Ok(family(metadata.record.family))
 }
 
 /// White-balance options in camera order, with As Shot first.

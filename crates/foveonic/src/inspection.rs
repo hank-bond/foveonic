@@ -379,31 +379,22 @@ mod tests {
 
     #[test]
     fn merrill_catalogue_omits_bypassed_local_contrast() {
-        let metadata = crate::source::Metadata {
-            width: 4928,
-            height: 3264,
-            rotation: 0,
-            recorded_extent: None,
-            processing_version: None,
-            properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        };
+        let metadata = crate::source::Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [4928, 3264],
+            [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+        );
         let mut settings = crate::render::Settings::new("Sunlight", "Standard");
         settings.photographic.local_contrast = 0.4;
-        assert!(!super::output_names(
-            &settings,
-            metadata.processing_family().unwrap(),
-            Some(&metadata)
-        )
-        .contains(&"linear.local-contrast"));
+        assert!(
+            !super::output_names(&settings, metadata.record.family, Some(&metadata))
+                .contains(&"linear.local-contrast")
+        );
         settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
-        assert!(super::output_names(
-            &settings,
-            metadata.processing_family().unwrap(),
-            Some(&metadata)
-        )
-        .contains(&"linear.local-contrast"));
+        assert!(
+            super::output_names(&settings, metadata.record.family, Some(&metadata))
+                .contains(&"linear.local-contrast")
+        );
     }
     #[test]
     fn monochrome_outputs_ignore_retained_color_controls() {
@@ -751,12 +742,7 @@ mod quattro_tests {
             ["sensor.rgb", "sensor.blue"]
         );
         let mut metadata = Metadata {
-            width: 5888,
-            height: 3672,
-            rotation: 0,
-            recorded_extent: None,
             processing_version: Some([3, 1, 2, 0]),
-            properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
             matrices: [(
                 "CAMERAID".into(),
                 crate::source::Matrix {
@@ -767,7 +753,11 @@ mod quattro_tests {
                 },
             )]
             .into(),
-            lists: Default::default(),
+            ..Metadata::synthetic(
+                crate::source::ProcessingFamily::Quattro,
+                [5888, 3672],
+                [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+            )
         };
         let full = image_outputs(&settings, ProcessingFamily::Quattro, Some(&metadata));
         for image in full {
@@ -778,7 +768,9 @@ mod quattro_tests {
             };
             assert_eq!(image.channels, expected, "{}", image.name);
         }
+        metadata.record.family = ProcessingFamily::Merrill;
         metadata
+            .record
             .properties
             .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
         let full = image_outputs(&settings, ProcessingFamily::Merrill, Some(&metadata));
