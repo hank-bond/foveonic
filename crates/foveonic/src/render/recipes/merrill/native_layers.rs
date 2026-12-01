@@ -9,7 +9,7 @@ use crate::{
         banding, calibration, color_field, despeckle, highlight, multiscale, row_guard,
     },
     profile::Profile,
-    render::Settings,
+    render::{Keep, Settings},
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -299,8 +299,12 @@ pub(super) fn build(
     finish!();
     let unrepaired = calibrated;
     if let Some(threshold) = settings.repair {
-        let prepared = profile.measure("prepare repair records", || {
-            execution.prepare_repair(metadata, threshold)
+        execution.check()?;
+        let key = crate::nodes::sensor::camera_repair::key(threshold);
+        let prepared = engine.prepared(metadata, key, Keep::Recent, || {
+            profile.measure("prepare repair records", || {
+                crate::nodes::sensor::camera_repair::prepare(metadata, threshold)
+            })
         })?;
         calibrated = graph.add(Operation::Repair(prepared), &[calibrated, input])?;
         finish!();

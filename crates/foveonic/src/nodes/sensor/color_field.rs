@@ -363,7 +363,7 @@ pub(crate) fn apply(
         return Err("color-field inputs and repair evidence must share one working grid".into());
     }
     if clipping.is_some() != p.grid.is_some()
-        || clipping.is_some_and(|flags| flags.len() != n as usize)
+        || clipping.is_some_and(|flags| flags.len() != super::highlight::clipping_words(n as usize))
     {
         return Err("color-field clipping evidence does not match its working grid".into());
     }

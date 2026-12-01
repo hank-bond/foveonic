@@ -13,6 +13,10 @@ Use these patterns when reviewing a node or writing a shader. Keep each entry ti
 
 Look for a full-image allocation inside a loop over blur levels or axes. Identify the last read of each intermediate. Once that read has been submitted on the same queue, the next pass can overwrite the buffer if no graph output or inspector retains it. A pass that reads neighboring pixels needs a stable source for its entire dispatch. Measure held footprint separately from allocation traffic. To attribute a process peak to a node, compare the OS high-water mark at node entry and after GPU completion. [Clarity measurements](../plans/graph-node-performance.md#reusing-clarity-scratch-across-six-blur-levels)
 
+### Pack flags to the bits they use
+
+Look for a per-pixel integer map that holds a few bits in a whole word and is uploaded on every render. Merrill's camera clipping flags held three bits in 32, 64 MB at full size. Four bits per pixel, eight pixels per word, made the map 8 MB, cut its upload from 18 to about 4 ms on an RTX 3050 and from 10 to about 2 ms on an M1 Pro, and the shaders read it no slower. Fresh full-size Merrill renders became about 18 ms faster with identical output. Expanding the camera's recorded runs on the GPU would avoid even that upload, but needs a graph node feeding every reader. Check every shader and size check that reads the map, and give tests that write flags by hand one packing helper.
+
 ### Reuse an input after its last graph read
 
 Look for conversions that read and write one pixel at a time. A final graph consumer can take the input if the buffer has no other owner. Check both the remaining graph reads and retained cache or inspection handles. Packed Lab can then write back into the input. Keep a path for shared inputs and compare the original and updated views together. Measure allocation requests, lifetime peak and settled footprint separately. [Packed Lab measurements](../plans/graph-node-performance.md#reuse-the-two-rgb-buffers-along-that-path)

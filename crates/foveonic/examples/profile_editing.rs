@@ -192,7 +192,8 @@ impl Session {
     }
     fn cached_preparation_bytes(&self) -> usize {
         match self {
-            Self::Native(s) => s.cached_preparation_bytes(),
+            // Native preparation belongs to the engine's store.
+            Self::Native(_) => 0,
             Self::Reduced { id, working, .. } => working
                 .lock()
                 .unwrap()
