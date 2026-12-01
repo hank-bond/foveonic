@@ -62,14 +62,21 @@ impl Gpu {
         }
     }
 }
+/// The color field's two shader modules, as compiled.
+pub(super) fn modules() -> [String; 2] {
+    [
+        format!(
+            "{}\n{}",
+            include_str!("../nodes/sensor/color_field_math.wgsl"),
+            include_str!("../nodes/sensor/color_field.wgsl")
+        ),
+        include_str!("../nodes/sensor/color_field_solver.wgsl").to_owned(),
+    ]
+}
+
 fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
     let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.field.compile");
-    let field = format!(
-        "{}\n{}",
-        include_str!("../nodes/sensor/color_field_math.wgsl"),
-        include_str!("../nodes/sensor/color_field.wgsl")
-    );
-    let solver = include_str!("../nodes/sensor/color_field_solver.wgsl");
+    let [field, solver] = modules();
     let groups = [
         (
             field.as_str(),
@@ -94,7 +101,7 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
             ][..],
         ),
         (
-            solver,
+            solver.as_str(),
             &[
                 "initialize",
                 "initialize_state",

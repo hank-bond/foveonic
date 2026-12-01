@@ -69,7 +69,9 @@ fn load_horizontal_c(index: u32) -> vec3<f32> {
 fn reflect(coordinate: i32, extent: u32) -> u32 {
     if extent <= 1u { return 0u; }
     let period = 2 * (i32(extent) - 1);
-    let folded = ((coordinate % period) + period) % period;
+    // Mirroring is symmetric, so fold the sign away first. Signed % of a
+    // negative value is undefined on Vulkan and gave wrong edge reads there.
+    let folded = i32(u32(abs(coordinate)) % u32(period));
     return u32(min(folded, period - folded));
 }
 fn load_source(index: u32) -> vec3<f32> {

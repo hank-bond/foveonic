@@ -35,7 +35,9 @@ fn rectangle(axis: u32) -> vec4<u32> { return select(p.right, p.bottom, axis == 
 fn length(axis: u32) -> u32 { return select(p.area.w - p.area.y, p.area.z - p.area.x, axis == 1u); }
 fn reflect(coordinate: i32, extent: u32) -> u32 {
     let period = 2 * (i32(extent) - 1);
-    let folded = ((coordinate % period) + period) % period;
+    // Mirroring is symmetric, so fold the sign away first. Signed % of a
+    // negative value is undefined on Vulkan and gave wrong edge reads there.
+    let folded = i32(u32(abs(coordinate)) % u32(period));
     return u32(min(folded, period - folded));
 }
 fn profile(axis: u32, position: u32) -> vec3<f32> {
