@@ -467,7 +467,7 @@ fn downsample_texture(
     let color_space = foveonic::color_space::TiffColorSpace::ProPhotoRgb;
     let matrix = color_space.transform(foveonic::image::ColorSpace::Srgb);
     let rgb = {
-        let bytes = buffer.slice(..).get_mapped_range();
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
         let mut rgb = Vec::with_capacity(size[0] as usize * size[1] as usize * RGB_CHANNELS);
         for row in bytes.chunks_exact(row as usize) {
             for pixel in row[..size[0] as usize * RGBA_BYTES as usize]

@@ -235,7 +235,7 @@ impl State {
     pub fn dialog(&mut self, ctx: &egui::Context, library: &mut Library) {
         let Some(save) = &mut self.save else { return };
         let mut close = false;
-        egui::Modal::new(egui::Id::new("save recipe preset")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("save recipe preset")).show(ctx, |ui| {
             ui.heading("Save preset");
             let name = ui.text_edit_singleline(&mut save.name);
             if !save.focused {
@@ -281,6 +281,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn clipping_policy_is_checked_in_the_parent_menu_for_every_family() {
         for family in ProcessingFamily::ALL {
@@ -289,38 +290,40 @@ mod tests {
             let library = Library::default();
             let mut point = egui::Pos2::ZERO;
             for (time, pressed) in [(0., None), (1., Some(true)), (1.1, Some(false))] {
-                let output = ctx.run(
-                    egui::RawInput {
-                        time: Some(time),
-                        events: pressed
-                            .map(|pressed| {
-                                vec![
-                                    egui::Event::PointerMoved(point),
-                                    egui::Event::PointerButton {
-                                        pos: point,
-                                        button: egui::PointerButton::Primary,
-                                        pressed,
-                                        modifiers: Default::default(),
-                                    },
-                                ]
-                            })
-                            .unwrap_or_default(),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            Menus {
-                                prevent_color_clipping: true,
-                                exposure_auto_compensation: Default::default(),
-                                family: Some(family),
-                                several_photos: false,
-                                library: &library,
-                                state: &mut state,
-                            }
-                            .menu(ui, Scope::All);
-                        });
-                    },
-                );
+                let output = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            time: Some(time),
+                            events: pressed
+                                .map(|pressed| {
+                                    vec![
+                                        egui::Event::PointerMoved(point),
+                                        egui::Event::PointerButton {
+                                            pos: point,
+                                            button: egui::PointerButton::Primary,
+                                            pressed,
+                                            modifiers: Default::default(),
+                                        },
+                                    ]
+                                })
+                                .unwrap_or_default(),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                Menus {
+                                    prevent_color_clipping: true,
+                                    exposure_auto_compensation: Default::default(),
+                                    family: Some(family),
+                                    several_photos: false,
+                                    library: &library,
+                                    state: &mut state,
+                                }
+                                .menu(ui, Scope::All);
+                            });
+                        },
+                    )
+                    .discard_textures();
                 point = output
                     .shapes
                     .iter()
@@ -348,38 +351,40 @@ mod tests {
         let library = Library::default();
         let mut point = egui::Pos2::ZERO;
         for (time, pressed) in [(0., None), (1., Some(true)), (1.1, Some(false))] {
-            let output = ctx.run(
-                egui::RawInput {
-                    time: Some(time),
-                    events: pressed
-                        .map(|pressed| {
-                            vec![
-                                egui::Event::PointerMoved(point),
-                                egui::Event::PointerButton {
-                                    pos: point,
-                                    button: egui::PointerButton::Primary,
-                                    pressed,
-                                    modifiers: Default::default(),
-                                },
-                            ]
-                        })
-                        .unwrap_or_default(),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        Menus {
-                            prevent_color_clipping: true,
-                            exposure_auto_compensation: Default::default(),
-                            family: Some(ProcessingFamily::Merrill),
-                            several_photos,
-                            library: &library,
-                            state: &mut state,
-                        }
-                        .menu(ui, Scope::All);
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        events: pressed
+                            .map(|pressed| {
+                                vec![
+                                    egui::Event::PointerMoved(point),
+                                    egui::Event::PointerButton {
+                                        pos: point,
+                                        button: egui::PointerButton::Primary,
+                                        pressed,
+                                        modifiers: Default::default(),
+                                    },
+                                ]
+                            })
+                            .unwrap_or_default(),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            Menus {
+                                prevent_color_clipping: true,
+                                exposure_auto_compensation: Default::default(),
+                                family: Some(ProcessingFamily::Merrill),
+                                several_photos,
+                                library: &library,
+                                state: &mut state,
+                            }
+                            .menu(ui, Scope::All);
+                        });
+                    },
+                )
+                .discard_textures();
             point = output
                 .shapes
                 .iter()
@@ -415,49 +420,50 @@ mod tests {
                     ..Default::default()
                 };
                 let p = egui::pos2(50., 20.);
-                let _ = ctx.run(
-                    egui::RawInput {
-                        modifiers,
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(200., 100.),
-                        )),
-                        events: pressed
-                            .map(|pressed| {
-                                vec![
-                                    egui::Event::PointerMoved(p),
-                                    egui::Event::PointerButton {
-                                        pos: p,
-                                        button: egui::PointerButton::Primary,
-                                        pressed,
-                                        modifiers,
-                                    },
-                                ]
-                            })
-                            .unwrap_or_default(),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            Menus {
-                                prevent_color_clipping: true,
-                                exposure_auto_compensation: Default::default(),
-                                family: Some(ProcessingFamily::Merrill),
-                                several_photos: false,
-                                library: &Library::default(),
-                                state: &mut state,
-                            }
-                            .header(
-                                ui,
-                                Scope::All,
-                                egui::Rect::from_min_size(
-                                    egui::pos2(0., 10.),
-                                    egui::vec2(110., 20.),
-                                ),
-                            );
-                        });
-                    },
-                );
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(200., 100.),
+                            )),
+                            events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                                .chain(pressed.into_iter().flat_map(|pressed| {
+                                    [
+                                        egui::Event::PointerMoved(p),
+                                        egui::Event::PointerButton {
+                                            pos: p,
+                                            button: egui::PointerButton::Primary,
+                                            pressed,
+                                            modifiers,
+                                        },
+                                    ]
+                                }))
+                                .collect(),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                Menus {
+                                    prevent_color_clipping: true,
+                                    exposure_auto_compensation: Default::default(),
+                                    family: Some(ProcessingFamily::Merrill),
+                                    several_photos: false,
+                                    library: &Library::default(),
+                                    state: &mut state,
+                                }
+                                .header(
+                                    ui,
+                                    Scope::All,
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(0., 10.),
+                                        egui::vec2(110., 20.),
+                                    ),
+                                );
+                            });
+                        },
+                    )
+                    .discard_textures();
             }
             assert!(
                 matches!(state.actions.as_slice(), [Action::Reset(Scope::All, camera)] if *camera == alt)

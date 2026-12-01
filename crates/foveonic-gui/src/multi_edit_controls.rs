@@ -203,7 +203,7 @@ struct State {
     choice_clicked: bool,
 }
 fn id() -> egui::Id {
-    egui::Id::new("viewport editing controls")
+    egui::Id::unique("viewport editing controls")
 }
 pub fn begin_with_numeric(ctx: &egui::Context, authored: Vec<Settings>, numeric: Vec<Settings>) {
     let encode = |settings: Vec<Settings>| -> Arc<[Value]> {
@@ -770,6 +770,7 @@ fn selection_slider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn paths_of_optional_groups_and_any_list_entry_name_recipe_fields() {
@@ -860,18 +861,20 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> (egui::Rect, Option<NumberChange>) {
         let mut out = (egui::Rect::NOTHING, None);
-        let _ = ctx.run(
-            egui::RawInput {
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let (response, change) = selection_slider(ui, values, [0., 1.], step, 0.5);
-                    out = (response.rect, change);
-                });
-            },
-        );
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let (response, change) = selection_slider(ui, values, [0., 1.], step, 0.5);
+                        out = (response.rect, change);
+                    });
+                },
+            )
+            .discard_textures();
         out
     }
     fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
@@ -1038,27 +1041,33 @@ mod tests {
         let draw = |time: f64, events: Vec<egui::Event>, a: &Settings, b: &Settings| {
             let mut edits = Vec::new();
             let mut value = a.exposure;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(420., 90.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    begin_with_numeric(ctx, vec![a.clone(), b.clone()], vec![a.clone(), b.clone()]);
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.spacing_mut().slider_width = 300.;
-                        field(ui, "/exposure", |ui| {
-                            slider(ui, &mut value, -4. ..=4., 0., None);
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(420., 90.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        begin_with_numeric(
+                            &ctx,
+                            vec![a.clone(), b.clone()],
+                            vec![a.clone(), b.clone()],
+                        );
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.spacing_mut().slider_width = 300.;
+                            field(ui, "/exposure", |ui| {
+                                slider(ui, &mut value, -4. ..=4., 0., None);
+                            });
                         });
-                    });
-                    edits = finish(ctx);
-                },
-            );
+                        edits = finish(&ctx);
+                    },
+                )
+                .discard_textures();
             edits
         };
         assert!(draw(0., vec![], &a, &b).is_empty());
@@ -1129,27 +1138,29 @@ mod tests {
         let frame = |time: f64, events: Vec<egui::Event>, photos: &mut [Settings; 2]| {
             let mut edits = Vec::new();
             let mut value = photos[0].exposure;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(420., 90.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    begin_with_numeric(ctx, photos.to_vec(), photos.to_vec());
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.spacing_mut().slider_width = 300.;
-                        field(ui, "/exposure", |ui| {
-                            slider(ui, &mut value, -4. ..=4., 0., Some(1.));
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(420., 90.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        begin_with_numeric(&ctx, photos.to_vec(), photos.to_vec());
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.spacing_mut().slider_width = 300.;
+                            field(ui, "/exposure", |ui| {
+                                slider(ui, &mut value, -4. ..=4., 0., Some(1.));
+                            });
                         });
-                    });
-                    edits = finish(ctx);
-                },
-            );
+                        edits = finish(&ctx);
+                    },
+                )
+                .discard_textures();
             for photo in photos {
                 apply(photo, &edits);
             }

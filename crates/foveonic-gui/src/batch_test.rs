@@ -370,7 +370,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         .unwrap();
     engine
         .device()
-        .poll(eframe::wgpu::PollType::Wait)
+        .poll(eframe::wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     drop(changed);
     assert_eq!(worker.progress().completed, 0);

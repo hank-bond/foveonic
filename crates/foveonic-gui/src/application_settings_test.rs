@@ -1,6 +1,7 @@
 //! Checks that the Finder preview group shows each camera family's recipe choice in effect and stores a newly chosen one.
 
 use super::*;
+use crate::DiscardTextures as _;
 use foveonic::render::Settings;
 use foveonic::shared_settings::{PreviewRecipe, SharedSettings};
 use foveonic::source::ProcessingFamily::{Classic, Merrill, Quattro};
@@ -11,19 +12,21 @@ fn frame(
     shared: &mut SharedSettings,
     events: Vec<egui::Event>,
 ) -> Vec<(String, egui::Pos2)> {
-    let output = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(600., 600.),
-            )),
-            events,
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| finder_previews(ui, shared));
-        },
-    );
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| finder_previews(ui, shared));
+            },
+        )
+        .discard_textures();
     output
         .shapes
         .iter()

@@ -278,6 +278,7 @@ pub fn show(ui: &mut egui::Ui, state: State<'_>) -> Actions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn background_group_stays_on_the_first_row_at_the_right_edge_and_both_buttons_work() {
@@ -288,54 +289,56 @@ mod tests {
             let mut frame = |time, events| {
                 let mut first = egui::Rect::NOTHING;
                 let mut group = egui::Rect::NOTHING;
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(width, 200.),
-                        )),
-                        time: Some(time),
-                        events,
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            let right = ui.available_rect_before_wrap().right();
-                            row_with_trailing(
-                                ui,
-                                50.,
-                                |ui| {
-                                    widgets::button_group(ui, |ui| {
-                                        widgets::centered_control_row(ui, |ui| {
-                                            first = widgets::button(
-                                                ui,
-                                                "Preview",
-                                                false,
-                                                egui::Vec2::ZERO,
-                                            )
-                                            .rect;
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 200.),
+                            )),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                let right = ui.available_rect_before_wrap().right();
+                                row_with_trailing(
+                                    ui,
+                                    50.,
+                                    |ui| {
+                                        widgets::button_group(ui, |ui| {
+                                            widgets::centered_control_row(ui, |ui| {
+                                                first = widgets::button(
+                                                    ui,
+                                                    "Preview",
+                                                    false,
+                                                    egui::Vec2::ZERO,
+                                                )
+                                                .rect;
+                                            });
                                         });
-                                    });
-                                    widgets::button_group(ui, |ui| {
-                                        widgets::centered_control_row(ui, |ui| {
-                                            widgets::button(
-                                                ui,
-                                                "Inspect Input Output Difference",
-                                                false,
-                                                egui::Vec2::ZERO,
-                                            );
+                                        widgets::button_group(ui, |ui| {
+                                            widgets::centered_control_row(ui, |ui| {
+                                                widgets::button(
+                                                    ui,
+                                                    "Inspect Input Output Difference",
+                                                    false,
+                                                    egui::Vec2::ZERO,
+                                                );
+                                            });
                                         });
-                                    });
-                                },
-                                |ui| {
-                                    group = crate::inspect::background(ui, &mut white).rect;
-                                },
-                            );
-                            assert!((group.right() - right).abs() < 1.);
-                            assert!((group.center().y - first.center().y).abs() < 1.);
-                        });
-                    },
-                );
+                                    },
+                                    |ui| {
+                                        group = crate::inspect::background(ui, &mut white).rect;
+                                    },
+                                );
+                                assert!((group.right() - right).abs() < 1.);
+                                assert!((group.center().y - first.center().y).abs() < 1.);
+                            });
+                        },
+                    )
+                    .discard_textures();
                 (group, white)
             };
             let (group, _) = frame(0., vec![]);
@@ -361,35 +364,37 @@ mod tests {
             let mut processing = egui::Rect::NOTHING;
             let mut tools = egui::Rect::NOTHING;
             let mut available = egui::Rect::NOTHING;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 200.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        available = ui.available_rect_before_wrap();
-                        split(ui, 300., |ui, area| {
-                            let rect = ui
-                                .allocate_exact_size(
-                                    egui::vec2(
-                                        if area == Area::Processing { 500. } else { 300. },
-                                        28.,
-                                    ),
-                                    egui::Sense::hover(),
-                                )
-                                .0;
-                            match area {
-                                Area::Processing => processing = rect,
-                                Area::Tools => tools = rect,
-                            }
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 200.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            available = ui.available_rect_before_wrap();
+                            split(ui, 300., |ui, area| {
+                                let rect = ui
+                                    .allocate_exact_size(
+                                        egui::vec2(
+                                            if area == Area::Processing { 500. } else { 300. },
+                                            28.,
+                                        ),
+                                        egui::Sense::hover(),
+                                    )
+                                    .0;
+                                match area {
+                                    Area::Processing => processing = rect,
+                                    Area::Tools => tools = rect,
+                                }
+                            });
                         });
-                    });
-                },
-            );
+                    },
+                )
+                .discard_textures();
             assert!(
                 (tools.right() - available.right()).abs() < 0.01,
                 "{width}: {tools:?}"
@@ -463,19 +468,21 @@ mod tests {
         let mut outer = egui::Rect::NOTHING;
         let mut inner = egui::Rect::NOTHING;
         let mut button = egui::Rect::NOTHING;
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                outer = container(ui, |ui| {
-                    inner = widgets::button_group(ui, |ui| {
-                        button = widgets::button(ui, "Padding", false, egui::Vec2::ZERO).rect;
+        let output = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    outer = container(ui, |ui| {
+                        inner = widgets::button_group(ui, |ui| {
+                            button = widgets::button(ui, "Padding", false, egui::Vec2::ZERO).rect;
+                        })
+                        .response
+                        .rect;
                     })
                     .response
                     .rect;
-                })
-                .response
-                .rect;
-            });
-        });
+                });
+            })
+            .discard_textures();
         for (parent, child) in [(outer, inner), (inner, button)] {
             for gap in [
                 child.left() - parent.left(),
@@ -508,7 +515,7 @@ mod tests {
                 let mut settings = egui::Rect::NOTHING;
                 let mut status = egui::Rect::NOTHING;
                 let mut toolbar = egui::Rect::NOTHING;
-                let output = ctx.run(
+                let output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -516,8 +523,8 @@ mod tests {
                         )),
                         ..Default::default()
                     },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
                             toolbar = row(ui, |ui| {
                                 settings =
                                     widgets::button(ui, "Settings", false, egui::Vec2::ZERO).rect;
@@ -527,7 +534,7 @@ mod tests {
                             .rect;
                         });
                     },
-                );
+                ).discard_textures();
                 assert!(status.left() >= settings.right());
                 assert!(status.right() <= toolbar.right() + 0.01);
                 if let Some(height) = baseline_height {
@@ -565,33 +572,35 @@ mod tests {
         importing: bool,
     ) -> (Actions, egui::FullOutput) {
         let mut actions = Actions::default();
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200., 300.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    container(ui, |ui| {
-                        row(ui, |ui| {
-                            actions = show(
-                                ui,
-                                State {
-                                    process_blocker: (!ready).then_some("Not ready"),
-                                    importing,
-                                    destination: None,
-                                    destination_unavailable: false,
-                                },
-                            );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 300.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        container(ui, |ui| {
+                            row(ui, |ui| {
+                                actions = show(
+                                    ui,
+                                    State {
+                                        process_blocker: (!ready).then_some("Not ready"),
+                                        importing,
+                                        destination: None,
+                                        destination_unavailable: false,
+                                    },
+                                );
+                            });
                         });
                     });
-                });
-            },
-        );
+                },
+            )
+            .discard_textures();
         (actions, output)
     }
 

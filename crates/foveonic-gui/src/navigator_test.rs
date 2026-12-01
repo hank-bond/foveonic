@@ -16,11 +16,21 @@ pub(crate) fn state_for(format: wgpu::TextureFormat) -> egui_wgpu::RenderState {
         required_limits: adapter.limits(),
         memory_hints: Default::default(),
         trace: wgpu::Trace::Off,
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
     }))
     .unwrap();
-    let renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
+    let renderer = egui_wgpu::Renderer::new(
+        &device,
+        format,
+        egui_wgpu::RendererOptions {
+            msaa_samples: 1,
+            dithering: false,
+            ..Default::default()
+        },
+    );
     let rs = egui_wgpu::RenderState {
         available_adapters: vec![adapter.clone()],
+        instance,
         adapter,
         device,
         queue,
@@ -147,10 +157,10 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
                 tx.send(result).unwrap();
             });
         rs.device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         rx.recv().unwrap().unwrap();
-        let bytes = buffer.slice(..).get_mapped_range();
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
         for c in 0..3 {
             let linear = half::f16::from_le_bytes([bytes[c * 2], bytes[c * 2 + 1]]).to_f32();
             let encoded = (foveonic::preview::encode_sample(
@@ -183,7 +193,7 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
         None,
     );
     rs.device
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     let start = Instant::now();
     for _ in 0..25 {
@@ -197,7 +207,7 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
             None,
         );
         rs.device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
     }
     eprintln!(

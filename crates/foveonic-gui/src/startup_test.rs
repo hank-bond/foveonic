@@ -1,6 +1,7 @@
 //! Checks first-presentation admission, background preparation, progress and failure settlement.
 
 use super::*;
+use crate::DiscardTextures as _;
 use eframe::Storage as _;
 
 #[test]
@@ -32,11 +33,13 @@ fn preparation_waits_for_presentation_and_recorder_without_blocking_updates() {
     let progress = *preparation.progress.lock().unwrap();
     assert_eq!((progress.completed, progress.total), (2, 4));
     for _ in 0..3 {
-        let output = context.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.label("Responsive while preparing");
-            });
-        });
+        let output = context
+            .run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.label("Responsive while preparing");
+                });
+            })
+            .discard_textures();
         assert!(!output.shapes.is_empty());
         preparation.start_if_ready(true, true, &context).unwrap();
     }
@@ -249,6 +252,9 @@ impl eframe::Storage for Storage {
     fn set_string(&mut self, key: &str, value: String) {
         self.0.insert(key.into(), value);
     }
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
     fn flush(&mut self) {}
 }
 
@@ -321,15 +327,17 @@ fn compact_panel_uses_the_effective_appearance_and_fits_both_progress_and_errors
             ),
             (Progress::default(), Some(long_error.as_str())),
         ] {
-            let output = context.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE)),
-                    ..Default::default()
-                },
-                |context| {
-                    loading_panel(context, &icons, progress, error);
-                },
-            );
+            let output = context
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        loading_panel(ui, &icons, progress, error);
+                    },
+                )
+                .discard_textures();
             let chosen = icons[usize::from(theme == egui::Theme::Dark)].id();
             let primitives = context.tessellate(output.shapes.clone(), output.pixels_per_point);
             assert!(primitives
@@ -378,11 +386,13 @@ fn loading_centers_once_and_restores_the_actual_remembered_outer_position() {
         .with_inner_size([1240., 820.])
         .with_position([130., 104.]);
     let mut window = Window::new(workspace, None);
-    let output = context.run(placement_input(egui::pos2(130., 72.)), |context| {
-        window.place(context);
-        window.place(context);
-        window.restore(context);
-    });
+    let output = context
+        .run_pass(placement_input(egui::pos2(130., 72.)), |context| {
+            window.place(context);
+            window.place(context);
+            window.restore(context);
+        })
+        .discard_textures();
     let positions: Vec<_> = output.viewport_output[&egui::ViewportId::ROOT]
         .commands
         .iter()
@@ -404,17 +414,23 @@ fn first_launch_workspace_expands_around_the_center_and_unavailable_geometry_is_
         egui::ViewportBuilder::default().with_inner_size([1440., 1000.]),
         None,
     );
-    let _ = context.run(placement_input(egui::pos2(130., 72.)), |context| {
-        window.place(context)
-    });
-    let output = context.run(placement_input(egui::pos2(744., 460.)), |context| {
-        window.restore(context)
-    });
+    let _ = context
+        .run_pass(placement_input(egui::pos2(130., 72.)), |context| {
+            window.place(context)
+        })
+        .discard_textures();
+    let output = context
+        .run_pass(placement_input(egui::pos2(744., 460.)), |context| {
+            window.restore(context)
+        })
+        .discard_textures();
     assert!(output.viewport_output[&egui::ViewportId::ROOT]
         .commands
         .contains(&egui::ViewportCommand::OuterPosition(egui::pos2(304., 60.))));
     let mut unavailable = Window::new(egui::ViewportBuilder::default(), None);
-    let _ = egui::Context::default().run(Default::default(), |context| unavailable.place(context));
+    let _ = egui::Context::default()
+        .run_pass(Default::default(), |context| unavailable.place(context))
+        .discard_textures();
     assert!(unavailable.positioned);
     assert!(unavailable.workspace_position.is_none());
 }
@@ -430,9 +446,11 @@ fn fitted(
         None,
     );
     window.workspace_position = Some(position);
-    let _ = context.run(placement_input(egui::Pos2::ZERO), |context| {
-        window.fit(context, |_| Some(area))
-    });
+    let _ = context
+        .run_pass(placement_input(egui::Pos2::ZERO), |context| {
+            window.fit(context, |_| Some(area))
+        })
+        .discard_textures();
     (
         window.workspace_position.unwrap(),
         window.workspace.inner_size.unwrap(),
@@ -512,9 +530,11 @@ fn a_free_area_smaller_than_the_minimum_window_lowers_the_minimum() {
         None,
     );
     window.workspace_position = Some(egui::pos2(-80., -100.));
-    let _ = context.run(placement_input(egui::Pos2::ZERO), |context| {
-        window.fit(context, |_| Some(area))
-    });
+    let _ = context
+        .run_pass(placement_input(egui::Pos2::ZERO), |context| {
+            window.fit(context, |_| Some(area))
+        })
+        .discard_textures();
     // The fixture's title bar adds 32 points to the outer height.
     assert_eq!(window.workspace.inner_size, Some(egui::vec2(1092.8, 544.)));
     assert_eq!(
@@ -529,9 +549,11 @@ fn a_free_area_smaller_than_the_minimum_window_lowers_the_minimum() {
         None,
     );
     window.workspace_position = Some(egui::pos2(0., 0.));
-    let _ = context.run(placement_input(egui::Pos2::ZERO), |context| {
-        window.fit(context, |_| Some(roomy))
-    });
+    let _ = context
+        .run_pass(placement_input(egui::Pos2::ZERO), |context| {
+            window.fit(context, |_| Some(roomy))
+        })
+        .discard_textures();
     assert_eq!(
         window.workspace.min_inner_size,
         Some(egui::vec2(1000., 600.))
@@ -549,8 +571,10 @@ fn workspace_inside_the_free_area_and_unknown_areas_are_unchanged() {
     let context = egui::Context::default();
     let mut window = Window::new(egui::ViewportBuilder::default().with_inner_size(size), None);
     window.workspace_position = Some(egui::pos2(130., -40.));
-    let _ = context.run(placement_input(egui::Pos2::ZERO), |context| {
-        window.fit(context, |_| None)
-    });
+    let _ = context
+        .run_pass(placement_input(egui::Pos2::ZERO), |context| {
+            window.fit(context, |_| None)
+        })
+        .discard_textures();
     assert_eq!(window.workspace_position, Some(egui::pos2(130., -40.)));
 }

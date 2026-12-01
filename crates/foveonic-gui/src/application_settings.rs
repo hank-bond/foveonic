@@ -12,8 +12,9 @@ const WINDOW_WIDTH: f32 = 360.;
 const DISPLAY_GAMUT_WIDTH: f32 = 180.;
 const WINDOW_CENTER_OFFSET: egui::Vec2 = egui::vec2(190., 240.);
 
+/// Centers the window on the part of `ui` that panels have not taken.
 pub fn show(
-    ctx: &egui::Context,
+    ui: &egui::Ui,
     open: &mut bool,
     preferences: &mut preferences::Preferences,
     cache: &Cache,
@@ -21,6 +22,8 @@ pub fn show(
     memory: crate::rendering::worker::MemoryStatus,
     diagnostics: &mut crate::diagnostics::Controller,
 ) -> Option<crate::diagnostics::Action> {
+    let ctx = ui.ctx();
+    let available = ui.available_rect_before_wrap();
     let mut capture_action = None;
     let settings = &mut preferences.decode_cache;
     let gamut = &mut preferences.display_gamut;
@@ -28,9 +31,9 @@ pub fn show(
         .open(open)
         .resizable(false)
         .default_width(WINDOW_WIDTH)
-        .default_pos(ctx.available_rect().center() - WINDOW_CENTER_OFFSET)
+        .default_pos(available.center() - WINDOW_CENTER_OFFSET)
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical().max_height((ctx.available_rect().height()-100.).max(200.)).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height((available.height()-100.).max(200.)).show(ui, |ui| {
             ui.heading("Display");
             ui.horizontal(|ui| {
                 ui.label("Gamut");
@@ -229,7 +232,7 @@ fn finder_previews(ui: &mut egui::Ui, shared: &mut foveonic::shared_settings::Sh
 }
 
 fn adaptive_id() -> egui::Id {
-    egui::Id::new("Adaptive limits")
+    egui::Id::unique("Adaptive limits")
 }
 
 pub fn open_adaptive(ctx: &egui::Context) {

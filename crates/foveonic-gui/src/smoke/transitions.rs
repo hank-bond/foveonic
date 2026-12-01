@@ -2015,6 +2015,8 @@ impl TransitionJourney {
                                 egui::Event::MouseWheel {
                                     unit: egui::MouseWheelUnit::Point,
                                     delta: egui::vec2(0., 80.),
+                                    phase: egui::TouchPhase::Move,
+                                    source: egui::MouseWheelSource::Unknown,
                                     modifiers: egui::Modifiers::SHIFT,
                                 },
                             ],

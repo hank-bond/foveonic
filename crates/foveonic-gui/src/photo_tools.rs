@@ -53,7 +53,7 @@ impl Tool {
     }
 }
 pub fn selected(ctx: &egui::Context) -> Tool {
-    ctx.data_mut(|data| data.get_temp(egui::Id::new("photograph tool")))
+    ctx.data_mut(|data| data.get_temp(egui::Id::unique("photograph tool")))
         .unwrap_or_default()
 }
 /// Explicit selection cancels both gestures and delayed picker replies, including disarmed pickers.
@@ -61,13 +61,13 @@ pub fn select(ctx: &egui::Context, tool: Tool) {
     for previous in Tool::ALL {
         previous.cancel(ctx);
     }
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("photograph tool"), tool));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("photograph tool"), tool));
     ctx.request_repaint();
 }
 /// A one-shot picker returns to Pointer while its validated asynchronous result is still pending.
 pub fn release(ctx: &egui::Context, tool: Tool) {
     if selected(ctx) == tool {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::new("photograph tool"), Tool::Pointer));
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("photograph tool"), Tool::Pointer));
         ctx.request_repaint();
     }
 }
@@ -193,7 +193,7 @@ pub fn framing(ctx: &egui::Context) -> bool {
 pub fn take_view_change(ctx: &egui::Context) -> bool {
     let current = framing(ctx);
     ctx.data_mut(|data| {
-        let id = egui::Id::new("framing plane");
+        let id = egui::Id::unique("framing plane");
         let previous = data.get_temp::<bool>(id).unwrap_or(false);
         data.insert_temp(id, current);
         previous != current
@@ -247,13 +247,13 @@ pub fn selection_gesture(
     })
 }
 pub fn set_viewport_rect(ctx: &egui::Context, rect: egui::Rect) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("photograph viewport"), rect));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("photograph viewport"), rect));
 }
 pub fn viewport_contains(ctx: &egui::Context, pos: egui::Pos2) -> bool {
     viewport_rect(ctx).is_some_and(|rect| rect.contains(pos))
 }
 pub fn viewport_rect(ctx: &egui::Context) -> Option<egui::Rect> {
-    ctx.data_mut(|data| data.get_temp::<egui::Rect>(egui::Id::new("photograph viewport")))
+    ctx.data_mut(|data| data.get_temp::<egui::Rect>(egui::Id::unique("photograph viewport")))
 }
 pub fn menu_open(ctx: &egui::Context) -> bool {
     crop_tool::menu_open(ctx)
@@ -353,6 +353,7 @@ mod pick_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn switching_to_pointer_during_a_held_tool_gesture_does_not_select_on_release() {
         let ctx = egui::Context::default();
@@ -365,27 +366,29 @@ mod tests {
         };
         let run = |time, events| {
             let mut gesture = None;
-            let _ = ctx.run(
-                egui::RawInput {
-                    time: Some(time),
-                    events,
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(200., 200.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let response = ui.interact(
-                            ui.max_rect(),
-                            egui::Id::new("photo"),
-                            egui::Sense::click_and_drag(),
-                        );
-                        gesture = selection_gesture(&response, selects_photos(ctx));
-                    });
-                },
-            );
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(200., 200.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let response = ui.interact(
+                                ui.max_rect(),
+                                egui::Id::unique("photo"),
+                                egui::Sense::click_and_drag(),
+                            );
+                            gesture = selection_gesture(&response, selects_photos(&ctx));
+                        });
+                    },
+                )
+                .discard_textures();
             gesture
         };
         select(&ctx, Tool::Loupe);
@@ -474,47 +477,49 @@ mod tests {
             let pos = egui::pos2(100., 100.);
             let mut draw = |time: f64, pressed: Option<bool>| {
                 let mut gesture = None;
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(400., 300.),
-                        )),
-                        time: Some(time),
-                        events: pressed.map_or_else(Vec::new, |pressed| {
-                            vec![
-                                egui::Event::PointerMoved(pos),
-                                egui::Event::PointerButton {
-                                    pos,
-                                    button: egui::PointerButton::Primary,
-                                    pressed,
-                                    modifiers: egui::Modifiers::NONE,
-                                },
-                            ]
-                        }),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            let eligible_before_tools = selects_photos(ctx);
-                            let (_, response) = ui.allocate_exact_size(
-                                ui.available_size(),
-                                egui::Sense::click_and_drag(),
-                            );
-                            let (_, request) = pick(
-                                ui,
-                                &response,
-                                Some([0.5, 0.5]),
-                                std::path::Path::new("photo.x3f"),
-                                &settings,
-                                true,
-                                true,
-                            );
-                            requests += usize::from(request.is_some());
-                            gesture = selection_gesture(&response, eligible_before_tools);
-                        });
-                    },
-                );
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(400., 300.),
+                            )),
+                            time: Some(time),
+                            events: pressed.map_or_else(Vec::new, |pressed| {
+                                vec![
+                                    egui::Event::PointerMoved(pos),
+                                    egui::Event::PointerButton {
+                                        pos,
+                                        button: egui::PointerButton::Primary,
+                                        pressed,
+                                        modifiers: egui::Modifiers::NONE,
+                                    },
+                                ]
+                            }),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                let eligible_before_tools = selects_photos(&ctx);
+                                let (_, response) = ui.allocate_exact_size(
+                                    ui.available_size(),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                let (_, request) = pick(
+                                    ui,
+                                    &response,
+                                    Some([0.5, 0.5]),
+                                    std::path::Path::new("photo.x3f"),
+                                    &settings,
+                                    true,
+                                    true,
+                                );
+                                requests += usize::from(request.is_some());
+                                gesture = selection_gesture(&response, eligible_before_tools);
+                            });
+                        },
+                    )
+                    .discard_textures();
                 gesture
             };
             assert_eq!(draw(0., None), None);
@@ -559,35 +564,37 @@ mod tests {
                         },
                     ]
                 };
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(400., 300.),
-                        )),
-                        time: Some(frame as f64 * 0.1),
-                        events,
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            let (_, response) = ui.allocate_exact_size(
-                                ui.available_size(),
-                                egui::Sense::click_and_drag(),
-                            );
-                            let clicked = response.clicked();
-                            let down = response.is_pointer_button_down_on();
-                            let edges = ctx.input(|input| {
-                                (
-                                    input.pointer.primary_pressed(),
-                                    input.pointer.primary_released(),
-                                )
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(400., 300.),
+                            )),
+                            time: Some(frame as f64 * 0.1),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                let (_, response) = ui.allocate_exact_size(
+                                    ui.available_size(),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                let clicked = response.clicked();
+                                let down = response.is_pointer_button_down_on();
+                                let edges = ctx.input(|input| {
+                                    (
+                                        input.pointer.primary_pressed(),
+                                        input.pointer.primary_released(),
+                                    )
+                                });
+                                let gesture = selection_gesture(&response, selects_photos(&ctx));
+                                observed.push((clicked, down, edges, gesture));
                             });
-                            let gesture = selection_gesture(&response, selects_photos(ctx));
-                            observed.push((clicked, down, edges, gesture));
-                        });
-                    },
-                );
+                        },
+                    )
+                    .discard_textures();
             }
             let _ = tx.send(observed);
         });

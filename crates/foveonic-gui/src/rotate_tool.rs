@@ -113,11 +113,11 @@ struct State {
     menu: bool,
 }
 fn state(ctx: &egui::Context) -> State {
-    ctx.data_mut(|d| d.get_temp(egui::Id::new("Rotate tool")))
+    ctx.data_mut(|d| d.get_temp(egui::Id::unique("Rotate tool")))
         .unwrap_or_default()
 }
 fn store(ctx: &egui::Context, s: State) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("Rotate tool"), s));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("Rotate tool"), s));
 }
 pub fn active(ctx: &egui::Context) -> bool {
     photo_tools::selected(ctx) == Tool::Rotate
@@ -251,7 +251,7 @@ pub fn cursor(ui: &egui::Ui, response: &egui::Response) {
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Tooltip,
-        egui::Id::new("rotation cursor"),
+        egui::Id::unique("rotation cursor"),
     ));
     let rect = egui::Rect::from_min_size(pointer - egui::vec2(6.5, 7.5), egui::Vec2::splat(14.));
     state(ui.ctx())

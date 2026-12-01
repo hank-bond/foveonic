@@ -23,11 +23,11 @@ struct State {
     pending: Option<Pending>,
 }
 fn state(ctx: &egui::Context) -> State {
-    ctx.data_mut(|d| d.get_temp(egui::Id::new("White balance picker")))
+    ctx.data_mut(|d| d.get_temp(egui::Id::unique("White balance picker")))
         .unwrap_or_default()
 }
 fn store(ctx: &egui::Context, s: State) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("White balance picker"), s));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("White balance picker"), s));
 }
 pub fn active(ctx: &egui::Context) -> bool {
     photo_tools::selected(ctx) == Tool::WhiteBalance
@@ -180,6 +180,7 @@ pub fn photo(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn selecting_another_tool_cancels_a_disarmed_picker_and_its_late_reply() {
         let ctx = egui::Context::default();
@@ -219,38 +220,40 @@ mod tests {
             let mut frame = |settings: &mut Settings, events: Vec<egui::Event>| {
                 tick += 0.1;
                 let mut result = (false, None);
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(400., 300.),
-                        )),
-                        events,
-                        time: Some(tick),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            let (_, response) = ui.allocate_exact_size(
-                                ui.available_size(),
-                                egui::Sense::click_and_drag(),
-                            );
-                            let (picked, request) = photo(
-                                ui,
-                                &response,
-                                Some([0.5, 0.5]),
-                                Path::new("photo.x3f"),
-                                settings,
-                                true,
-                            );
-                            // Apply the picked bias, as the store does.
-                            if let Some(bias) = picked {
-                                settings.white_balance_bias = bias;
-                            }
-                            result = (picked.is_some(), request);
-                        });
-                    },
-                );
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(400., 300.),
+                            )),
+                            events,
+                            time: Some(tick),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                let (_, response) = ui.allocate_exact_size(
+                                    ui.available_size(),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                let (picked, request) = photo(
+                                    ui,
+                                    &response,
+                                    Some([0.5, 0.5]),
+                                    Path::new("photo.x3f"),
+                                    settings,
+                                    true,
+                                );
+                                // Apply the picked bias, as the store does.
+                                if let Some(bias) = picked {
+                                    settings.white_balance_bias = bias;
+                                }
+                                result = (picked.is_some(), request);
+                            });
+                        },
+                    )
+                    .discard_textures();
                 result
             };
             let pos = egui::pos2(100., 100.);

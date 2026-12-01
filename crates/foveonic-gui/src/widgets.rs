@@ -356,9 +356,19 @@ pub fn install_style(ctx: &egui::Context) {
             widget.corner_radius = egui::CornerRadius::same(RADIUS);
             widget.expansion = 0.;
         }
+        // The workspace was laid out on egui 0.32's defaults, which later egui changed.
+        if dark {
+            visuals.widgets.inactive.fg_stroke.color = egui::Color32::from_gray(180);
+            visuals.widgets.hovered.fg_stroke.color = egui::Color32::from_gray(240);
+        }
+        visuals.handle_shape = egui::style::HandleShape::Circle;
         visuals.collapsing_header_frame = true;
         visuals.indent_has_left_vline = true;
         style.visuals = visuals;
+        style.spacing.button_padding = egui::vec2(4., 1.);
+        style.spacing.interact_size.y = 18.;
+        style.animation_time = 1. / 12.;
+        style.interaction.resize_grab_radius_side = 5.;
         style.spacing.item_spacing = egui::vec2(7., 6.);
         style
             .text_styles
@@ -369,6 +379,10 @@ pub fn install_style(ctx: &egui::Context) {
         style.number_formatter = egui::style::NumberFormatter::new(|value, decimals| {
             format_numeric_value(value, *decimals.end() == 0)
         });
+    });
+    // Pressing elsewhere ends text entry. egui otherwise waits for the release.
+    ctx.options_mut(|options| {
+        options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses;
     });
 }
 
@@ -587,11 +601,20 @@ pub fn button(ui: &mut egui::Ui, label: &str, on: bool, minimum: egui::Vec2) -> 
     let response = ui
         .scope(|ui| {
             ui.spacing_mut().button_padding = button_padding(ui);
+            // egui insets the label by its border width, but this border is painted below.
+            let widgets = &mut ui.visuals_mut().widgets;
+            for visual in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+                &mut widgets.noninteractive,
+            ] {
+                visual.bg_stroke = egui::Stroke::NONE;
+            }
             ui.add(
                 egui::Button::new(label)
                     .frame(true)
                     .fill(egui::Color32::TRANSPARENT)
-                    .stroke(egui::Stroke::NONE)
                     .min_size(minimum),
             )
         })
@@ -618,9 +641,8 @@ pub fn button_sized(ui: &mut egui::Ui, label: &str, on: bool, size: ControlSize)
         text,
         visuals(ui, &response, on).text_color(),
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, label)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label));
     crate::automation::button(label, &response);
     response
 }
@@ -639,9 +661,8 @@ pub fn icon_button_with_height(
 ) -> egui::Response {
     let (_, response) = ui.allocate_exact_size(egui::vec2(height, height), egui::Sense::click());
     paint(ui, &response, on);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, label)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label));
     crate::automation::button(label, &response);
     response
 }
@@ -681,43 +702,24 @@ fn menu_response<R>(
     let anchor = response.rect;
     menu_response_at(ui, response, anchor, contents)
 }
-#[allow(deprecated)] // Keep the existing custom menu state until the egui popup migration.
 fn menu_response_at<R>(
     ui: &mut egui::Ui,
     response: egui::Response,
     anchor: egui::Rect,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
-    let id = response.id.with("workspace menu");
-    if response.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(id));
-    }
-    if !ui.memory(|m| m.is_popup_open(id)) {
-        ui.data_mut(|d| d.remove::<egui::menu::MenuRoot>(id));
-        return egui::InnerResponse::new(None, response);
-    }
-    ui.memory_mut(|memory| memory.keep_popup_open(id));
-    let root = ui
-        .data_mut(|d| d.get_temp::<egui::menu::MenuRoot>(id))
-        .unwrap_or_else(|| egui::menu::MenuRoot::new(anchor.left_bottom(), response.id));
-    // egui 0.31 returns contents only when closing. Retain them while open too.
-    let mut inner = None;
-    let (close, _) = root.show(&response, |ui| {
-        menu_style(ui);
-        inner = Some(contents(ui));
-    });
-    let outside = ui.input(|i| {
-        i.pointer.any_pressed()
-            && i.pointer.interact_pos().is_some_and(|p| {
-                !response.rect.contains(p) && !root.menu_state.read().area_contains(p)
-            })
-    });
-    if close.is_close() || outside {
-        ui.memory_mut(|m| m.close_popup(id));
-        ui.data_mut(|d| d.remove::<egui::menu::MenuRoot>(id));
-    } else {
-        ui.data_mut(|d| d.insert_temp(id, root));
-    }
+    // Clicks inside the menu keep it open; its rows close it explicitly.
+    let inner = egui::Popup::menu(&response)
+        .id(response.id.with("workspace menu"))
+        .anchor(anchor)
+        .frame(egui::Frame::menu(ui.style()))
+        .width(ui.spacing().menu_width)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            menu_style(ui);
+            contents(ui)
+        })
+        .map(|shown| shown.inner);
     egui::InnerResponse::new(inner, response)
 }
 
@@ -762,9 +764,9 @@ pub fn icon_menu_button<R>(
         background,
         frame(ui, &result.response, on, result.response.rect),
     );
-    result.response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, label)
-    });
+    result
+        .response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label));
     result
 }
 
@@ -807,12 +809,11 @@ pub fn split_icon_button<R>(
         ],
         egui::Stroke::new(1.2_f32, visuals(ui, &combined, on).text_color()),
     ));
-    action.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, label)
-    });
+    action
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label));
     menu.response.widget_info(|| {
         egui::WidgetInfo::selected(
-            egui::WidgetType::Button,
+            egui::Role::Button,
             ui.is_enabled(),
             menu.inner.is_some(),
             format!("{label} options"),
@@ -997,12 +998,7 @@ pub fn selectable_row(
         visuals(ui, &response, selected).text_color(),
     );
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            selected,
-            label,
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
     response
 }
@@ -1079,12 +1075,7 @@ fn menu_row_content(
         color,
     );
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            selected,
-            label,
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
     let icon_rect = egui::Rect::from_center_size(
         egui::pos2(rect.left() + padding.x + icon_side * 0.5, rect.center().y),
@@ -1114,6 +1105,7 @@ pub fn menu_value<T: PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn split_button_menu_anchors_to_the_whole_button_and_keeps_arrow_clicks_separate() {
@@ -1121,42 +1113,44 @@ mod tests {
         install_style(&ctx);
         let draw = |time, events| {
             let mut geometry = None;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 400.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.add_space(40.);
-                        ui.horizontal(|ui| {
-                            ui.add_space(60.);
-                            let mut content_left = None;
-                            let (action, menu) = split_icon_button(
-                                ui,
-                                "Test tool",
-                                false,
-                                ControlSize::Large,
-                                |ui| {
-                                    content_left = Some(ui.min_rect().left());
-                                    ui.label("Menu option");
-                                },
-                            );
-                            geometry = Some((
-                                action.rect.union(menu.response.rect),
-                                menu.response.rect,
-                                content_left,
-                                action.clicked(),
-                            ));
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 400.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.add_space(40.);
+                            ui.horizontal(|ui| {
+                                ui.add_space(60.);
+                                let mut content_left = None;
+                                let (action, menu) = split_icon_button(
+                                    ui,
+                                    "Test tool",
+                                    false,
+                                    ControlSize::Large,
+                                    |ui| {
+                                        content_left = Some(ui.min_rect().left());
+                                        ui.label("Menu option");
+                                    },
+                                );
+                                geometry = Some((
+                                    action.rect.union(menu.response.rect),
+                                    menu.response.rect,
+                                    content_left,
+                                    action.clicked(),
+                                ));
+                            });
                         });
-                    });
-                },
-            );
+                    },
+                )
+                .discard_textures();
             geometry.unwrap()
         };
         let (button, arrow, _, _) = draw(0., vec![]);
@@ -1185,32 +1179,38 @@ mod tests {
         let mut baseline = None;
         for theme in [egui::Theme::Light, egui::Theme::Dark, egui::Theme::Light] {
             ctx.set_theme(theme);
-            let style = ctx.style();
+            let style = ctx.global_style();
             assert_eq!(style.spacing.item_spacing, egui::vec2(7., 6.));
             assert_eq!(egui::TextStyle::Body.resolve(&style).size, 13.);
             let mut rects = Vec::new();
-            let output = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    rects.push(
-                        crate::sections::header(ui, crate::preferences::Section::Navigator, false)
-                            .rect,
-                    );
-                    button_group(ui, |ui| {
-                        rects.push(button(ui, "Ordinary", false, egui::Vec2::ZERO).rect);
-                        rects.push(button(ui, "Selected", true, egui::Vec2::ZERO).rect);
-                    });
-                    for selected in [false, true] {
+            let output = ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
                         rects.push(
-                            menu_row(
+                            crate::sections::header(
                                 ui,
-                                if selected { "Chosen option" } else { "Option" },
-                                selected,
+                                crate::preferences::Section::Navigator,
+                                false,
                             )
                             .rect,
                         );
-                    }
-                });
-            });
+                        button_group(ui, |ui| {
+                            rects.push(button(ui, "Ordinary", false, egui::Vec2::ZERO).rect);
+                            rects.push(button(ui, "Selected", true, egui::Vec2::ZERO).rect);
+                        });
+                        for selected in [false, true] {
+                            rects.push(
+                                menu_row(
+                                    ui,
+                                    if selected { "Chosen option" } else { "Option" },
+                                    selected,
+                                )
+                                .rect,
+                            );
+                        }
+                    });
+                })
+                .discard_textures();
             let geometry: Vec<_> = rects.iter().map(|r| r.size()).collect();
             if let Some(baseline) = &baseline {
                 assert_eq!(&geometry, baseline, "{theme:?} changed control geometry");
@@ -1262,49 +1262,52 @@ mod tests {
             for x in [10., 530.] {
                 let ctx = egui::Context::default();
                 install_style(&ctx);
-                ctx.style_mut(|s| {
+                ctx.global_style_mut(|s| {
                     s.text_styles
                         .insert(egui::TextStyle::Button, egui::FontId::proportional(em));
                 });
                 let mut selected = 2;
                 let mut draw = |time, events| {
                     let mut open = None;
-                    let output = ctx.run(
-                        egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(600., 400.),
-                            )),
-                            time: Some(time),
-                            events,
-                            ..Default::default()
-                        },
-                        |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| {
-                                let mut anchor = ui.new_child(
-                                    egui::UiBuilder::new().id_salt("menu fixture").max_rect(
-                                        egui::Rect::from_min_size(
-                                            egui::pos2(x, 20.),
-                                            egui::vec2(55., 25.),
+                    let output = ctx
+                        .run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(600., 400.),
+                                )),
+                                time: Some(time),
+                                events,
+                                ..Default::default()
+                            },
+                            |ui| {
+                                egui::CentralPanel::default().show(ui, |ui| {
+                                    let mut anchor = ui.new_child(
+                                        egui::UiBuilder::new().id_salt("menu fixture").max_rect(
+                                            egui::Rect::from_min_size(
+                                                egui::pos2(x, 20.),
+                                                egui::vec2(55., 25.),
+                                            ),
                                         ),
-                                    ),
-                                );
-                                open = menu_button(&mut anchor, egui::Button::new("Menu"), |ui| {
-                                    menu_choices(
-                                        ui,
-                                        "Auto exposure source",
-                                        &mut selected,
-                                        &[(0, "Bracket"), (1, "Dial"), (2, "Both")],
                                     );
-                                    ui.separator();
-                                    let _ = ui.button("Save preset…");
-                                    let _ = ui.button("Set as default for Quattro");
-                                    ui.min_rect()
-                                })
-                                .inner;
-                            });
-                        },
-                    );
+                                    open =
+                                        menu_button(&mut anchor, egui::Button::new("Menu"), |ui| {
+                                            menu_choices(
+                                                ui,
+                                                "Auto exposure source",
+                                                &mut selected,
+                                                &[(0, "Bracket"), (1, "Dial"), (2, "Both")],
+                                            );
+                                            ui.separator();
+                                            let _ = ui.button("Save preset…");
+                                            let _ = ui.button("Set as default for Quattro");
+                                            ui.min_rect()
+                                        })
+                                        .inner;
+                                });
+                            },
+                        )
+                        .discard_textures();
                     eprintln!(
                         "frame {time} open {} marker {}",
                         open.is_some(),
@@ -1356,7 +1359,8 @@ mod tests {
                 );
                 for option in [bracket, dial, both] {
                     assert!(
-                        (option.left() - heading.left() - ctx.style().spacing.indent).abs() < 1.
+                        (option.left() - heading.left() - ctx.global_style().spacing.indent).abs()
+                            < 1.
                     );
                 }
                 assert!(
@@ -1430,20 +1434,22 @@ mod tests {
         let mut parent_left = 0.;
         let mut child_left = 0.;
         let mut em = 0.;
-        let output = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                em = egui::TextStyle::Body.resolve(ui.style()).size;
-                parent_left = ui.available_rect_before_wrap().left();
-                disclosure(
-                    ui,
-                    egui::CollapsingHeader::new("Options").default_open(true),
-                    |ui| {
-                        child_left = ui.available_rect_before_wrap().left();
-                        ui.label("Child");
-                    },
-                );
-            });
-        });
+        let output = ctx
+            .run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    em = egui::TextStyle::Body.resolve(ui.style()).size;
+                    parent_left = ui.available_rect_before_wrap().left();
+                    disclosure(
+                        ui,
+                        egui::CollapsingHeader::new("Options").default_open(true),
+                        |ui| {
+                            child_left = ui.available_rect_before_wrap().left();
+                            ui.label("Child");
+                        },
+                    );
+                });
+            })
+            .discard_textures();
         assert_eq!(child_left - parent_left, em);
         assert!(output.shapes.iter().any(|shape| match &shape.shape {
             egui::Shape::LineSegment { points, .. } => {
@@ -1461,26 +1467,28 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> (egui::Response, egui::style::WidgetVisuals, egui::Color32) {
         let mut result = None;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(400., 100.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.add_enabled_ui(enabled, |ui| {
-                        let response = auto_button(ui, on);
-                        let visual = visuals(ui, &response, on);
-                        result = Some((response, visual));
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 100.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.add_enabled_ui(enabled, |ui| {
+                            let response = auto_button(ui, on);
+                            let visual = visuals(ui, &response, on);
+                            result = Some((response, visual));
+                        });
                     });
-                });
-            },
-        );
+                },
+            )
+            .discard_textures();
         let (response, visual) = result.unwrap();
         let fill = output
             .shapes
@@ -1509,21 +1517,24 @@ mod tests {
             ] {
                 let ctx = egui::Context::default();
                 install_style(&ctx);
-                ctx.style_mut(|style| {
+                ctx.global_style_mut(|style| {
                     style.override_font_id = Some(egui::FontId::proportional(em))
                 });
                 let mut label_rect = egui::Rect::NOTHING;
                 let mut button_rects = Vec::new();
-                let output = ctx.run(egui::RawInput::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        control_row(ui, |ui| {
-                            label_rect = ui.label(label).rect;
-                            for name in buttons {
-                                button_rects.push(button(ui, name, false, egui::Vec2::ZERO).rect);
-                            }
+                let output = ctx
+                    .run_ui(egui::RawInput::default(), |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            control_row(ui, |ui| {
+                                label_rect = ui.label(label).rect;
+                                for name in buttons {
+                                    button_rects
+                                        .push(button(ui, name, false, egui::Vec2::ZERO).rect);
+                                }
+                            });
                         });
-                    });
-                });
+                    })
+                    .discard_textures();
                 for rect in button_rects {
                     assert!((rect.center().y - label_rect.center().y).abs() < 0.1);
                 }
@@ -1553,26 +1564,28 @@ mod tests {
                 let ctx = egui::Context::default();
                 install_style(&ctx);
                 ctx.set_pixels_per_point(pixels_per_point);
-                ctx.style_mut(|style| {
+                ctx.global_style_mut(|style| {
                     style.override_font_id = Some(egui::FontId::proportional(em))
                 });
-                let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        for label in ["16 files", "Zoom 50%"] {
-                            let before = ui.next_widget_position().y;
-                            let gap = ui.spacing().item_spacing.y;
-                            let row = control_row(ui, |ui| {
-                                ui.label(label);
-                                button(ui, "Mode", false, egui::Vec2::ZERO);
-                            })
-                            .response
-                            .rect;
-                            let after = ui.next_widget_position().y;
-                            assert!((row.top() - before - gap).abs() < 0.01);
-                            assert!((after - row.bottom() - gap).abs() < 0.01);
-                        }
-                    });
-                });
+                let _ = ctx
+                    .run_ui(egui::RawInput::default(), |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            for label in ["16 files", "Zoom 50%"] {
+                                let before = ui.next_widget_position().y;
+                                let gap = ui.spacing().item_spacing.y;
+                                let row = control_row(ui, |ui| {
+                                    ui.label(label);
+                                    button(ui, "Mode", false, egui::Vec2::ZERO);
+                                })
+                                .response
+                                .rect;
+                                let after = ui.next_widget_position().y;
+                                assert!((row.top() - before - gap).abs() < 0.01);
+                                assert!((after - row.bottom() - gap).abs() < 0.01);
+                            }
+                        });
+                    })
+                    .discard_textures();
             }
         }
     }
@@ -1582,22 +1595,24 @@ mod tests {
         for em in [14., 20.] {
             let ctx = egui::Context::default();
             install_style(&ctx);
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.style_mut().override_font_id = Some(egui::FontId::proportional(em));
-                    let width = button(ui, "Advanced", false, egui::Vec2::ZERO).rect.width();
-                    for (available, expected) in [
-                        (width + 1., "Advanced"),
-                        (width - 1., "Adv."),
-                        (width + 1., "Advanced"),
-                    ] {
-                        assert_eq!(
-                            fitting_button_label(ui, "Advanced", "Adv.", available),
-                            expected
-                        );
-                    }
-                });
-            });
+            let _ = ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.style_mut().override_font_id = Some(egui::FontId::proportional(em));
+                        let width = button(ui, "Advanced", false, egui::Vec2::ZERO).rect.width();
+                        for (available, expected) in [
+                            (width + 1., "Advanced"),
+                            (width - 1., "Adv."),
+                            (width + 1., "Advanced"),
+                        ] {
+                            assert_eq!(
+                                fitting_button_label(ui, "Advanced", "Adv.", available),
+                                expected
+                            );
+                        }
+                    });
+                })
+                .discard_textures();
         }
     }
 
@@ -1607,19 +1622,23 @@ mod tests {
             let ctx = egui::Context::default();
             install_style(&ctx);
             let mut rect = egui::Rect::NOTHING;
-            let output = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.style_mut().override_font_id = Some(egui::FontId::proportional(em));
-                    ui.horizontal(|ui| {
-                        let spacing = ui.spacing().clone();
-                        rect = button(ui, "Padding", false, egui::Vec2::ZERO).rect;
-                        let next = button(ui, "Next", true, egui::Vec2::ZERO).rect;
-                        assert!((next.left() - rect.right() - spacing.item_spacing.x).abs() < 0.01);
-                        assert_eq!(ui.spacing().button_padding, spacing.button_padding);
-                        assert_eq!(ui.spacing().item_spacing, spacing.item_spacing);
+            let output = ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.style_mut().override_font_id = Some(egui::FontId::proportional(em));
+                        ui.horizontal(|ui| {
+                            let spacing = ui.spacing().clone();
+                            rect = button(ui, "Padding", false, egui::Vec2::ZERO).rect;
+                            let next = button(ui, "Next", true, egui::Vec2::ZERO).rect;
+                            assert!(
+                                (next.left() - rect.right() - spacing.item_spacing.x).abs() < 0.01
+                            );
+                            assert_eq!(ui.spacing().button_padding, spacing.button_padding);
+                            assert_eq!(ui.spacing().item_spacing, spacing.item_spacing);
+                        });
                     });
-                });
-            });
+                })
+                .discard_textures();
             let text = output
                 .shapes
                 .iter()
@@ -1648,42 +1667,45 @@ mod tests {
                 let ctx = egui::Context::default();
                 install_style(&ctx);
                 let mut rect = egui::Rect::NOTHING;
-                let output = ctx.run(egui::RawInput::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.style_mut().override_font_id = Some(egui::FontId::proportional(em));
-                        ui.add_enabled_ui(enabled, |ui| {
-                            centered_control_row(ui, |ui| {
-                                let spacing = ui.spacing().clone();
-                                let before = button(ui, "Before", false, egui::Vec2::ZERO).rect;
-                                let id = ui.make_persistent_id(egui::Id::new("padded dropdown"));
-                                let response = dropdown(
-                                    ui,
-                                    egui::ComboBox::from_id_salt("padded dropdown")
-                                        .selected_text("Padding"),
-                                    |_| {},
-                                )
-                                .response;
-                                assert_eq!(response.id, id);
-                                assert_eq!(response.enabled(), enabled);
-                                rect = response.rect;
-                                let next = button(ui, "Next", false, egui::Vec2::ZERO).rect;
-                                assert!((next.height() - rect.height()).abs() < 1.);
-                                assert!(
-                                    (before.center().y - rect.center().y).abs() < 0.5,
-                                    "before={before:?} dropdown={rect:?} next={next:?}"
-                                );
-                                assert!((next.center().y - rect.center().y).abs() < 0.5);
-                                assert!(
-                                    (next.left() - rect.right() - spacing.item_spacing.x).abs()
-                                        < 0.01
-                                );
-                                assert_eq!(ui.spacing().button_padding, spacing.button_padding);
-                                assert_eq!(ui.spacing().item_spacing, spacing.item_spacing);
-                                assert_eq!(ui.spacing().interact_size, spacing.interact_size);
+                let output = ctx
+                    .run_ui(egui::RawInput::default(), |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.style_mut().override_font_id = Some(egui::FontId::proportional(em));
+                            ui.add_enabled_ui(enabled, |ui| {
+                                centered_control_row(ui, |ui| {
+                                    let spacing = ui.spacing().clone();
+                                    let before = button(ui, "Before", false, egui::Vec2::ZERO).rect;
+                                    let id =
+                                        ui.make_persistent_id(egui::IdSalt::new("padded dropdown"));
+                                    let response = dropdown(
+                                        ui,
+                                        egui::ComboBox::from_id_salt("padded dropdown")
+                                            .selected_text("Padding"),
+                                        |_| {},
+                                    )
+                                    .response;
+                                    assert_eq!(response.id, id);
+                                    assert_eq!(response.enabled(), enabled);
+                                    rect = response.rect;
+                                    let next = button(ui, "Next", false, egui::Vec2::ZERO).rect;
+                                    assert!((next.height() - rect.height()).abs() < 1.);
+                                    assert!(
+                                        (before.center().y - rect.center().y).abs() < 0.5,
+                                        "before={before:?} dropdown={rect:?} next={next:?}"
+                                    );
+                                    assert!((next.center().y - rect.center().y).abs() < 0.5);
+                                    assert!(
+                                        (next.left() - rect.right() - spacing.item_spacing.x).abs()
+                                            < 0.01
+                                    );
+                                    assert_eq!(ui.spacing().button_padding, spacing.button_padding);
+                                    assert_eq!(ui.spacing().item_spacing, spacing.item_spacing);
+                                    assert_eq!(ui.spacing().interact_size, spacing.interact_size);
+                                });
                             });
                         });
-                    });
-                });
+                    })
+                    .discard_textures();
                 let text = output
                     .shapes
                     .iter()
@@ -1707,41 +1729,43 @@ mod tests {
             let ctx = egui::Context::default();
             install_style(&ctx);
             // Popup areas use the context's font style rather than local overrides.
-            ctx.style_mut(|style| {
+            ctx.global_style_mut(|style| {
                 style
                     .text_styles
                     .insert(egui::TextStyle::Button, egui::FontId::proportional(em));
             });
             let draw = |time| {
                 let mut response = None;
-                let output = ctx.run(
-                    egui::RawInput {
-                        time: Some(time),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            let spacing = ui.spacing().clone();
-                            response = Some(dropdown(
-                                ui,
-                                egui::ComboBox::from_id_salt("padded options")
-                                    .selected_text("Closed"),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.;
-                                    let first = menu_row(ui, "Option", false).rect;
-                                    let next = menu_row(ui, "Next", true).rect;
-                                    if !ui.is_sizing_pass() {
-                                        assert_eq!(first.width(), next.width());
-                                    }
-                                    assert_eq!(first.bottom(), next.top());
-                                    first
-                                },
-                            ));
-                            assert_eq!(ui.spacing().button_padding, spacing.button_padding);
-                            assert_eq!(ui.spacing().item_spacing, spacing.item_spacing);
-                        });
-                    },
-                );
+                let output = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            time: Some(time),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                let spacing = ui.spacing().clone();
+                                response = Some(dropdown(
+                                    ui,
+                                    egui::ComboBox::from_id_salt("padded options")
+                                        .selected_text("Closed"),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.;
+                                        let first = menu_row(ui, "Option", false).rect;
+                                        let next = menu_row(ui, "Next", true).rect;
+                                        if !ui.is_sizing_pass() {
+                                            assert_eq!(first.width(), next.width());
+                                        }
+                                        assert_eq!(first.bottom(), next.top());
+                                        first
+                                    },
+                                ));
+                                assert_eq!(ui.spacing().button_padding, spacing.button_padding);
+                                assert_eq!(ui.spacing().item_spacing, spacing.item_spacing);
+                            });
+                        },
+                    )
+                    .discard_textures();
                 (response.unwrap(), output.shapes)
             };
             let (closed, _) = draw(0.);
@@ -1776,28 +1800,30 @@ mod tests {
             install_style(&ctx);
             let render = |time, events| {
                 let mut rect = egui::Rect::NOTHING;
-                let output = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(400., 200.),
-                        )),
-                        time: Some(time),
-                        events,
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.;
-                            let width = ui.available_width();
-                            rect = menu_row(ui, "Option", selected).rect;
-                            assert_eq!(rect.width(), width);
-                            let next = menu_row(ui, "Next", false).rect;
-                            assert_eq!(next.top(), rect.bottom());
-                            assert_eq!(next.width(), rect.width());
-                        });
-                    },
-                );
+                let output = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(400., 200.),
+                            )),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.;
+                                let width = ui.available_width();
+                                rect = menu_row(ui, "Option", selected).rect;
+                                assert_eq!(rect.width(), width);
+                                let next = menu_row(ui, "Next", false).rect;
+                                assert_eq!(next.top(), rect.bottom());
+                                assert_eq!(next.width(), rect.width());
+                            });
+                        },
+                    )
+                    .discard_textures();
                 let background = output
                     .shapes
                     .iter()
@@ -1854,23 +1880,25 @@ mod tests {
         let mut value = 0;
         let mut render = |time, events| {
             let mut result = None;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(400., 200.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.set_width(260.);
-                        result = Some(menu_value(ui, &mut value, 1, "Choice"));
-                    });
-                },
-            );
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 200.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.set_width(260.);
+                            result = Some(menu_value(ui, &mut value, 1, "Choice"));
+                        });
+                    },
+                )
+                .discard_textures();
             (result.unwrap(), value)
         };
         let (response, _) = render(0., vec![]);
@@ -1969,23 +1997,25 @@ mod tests {
         let mut checked = false;
         let mut render = |time, events| {
             let mut result = None;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(400., 100.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let response = checkbox(ui, &mut checked, "Enabled");
-                        result = Some((response, checked));
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 100.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let response = checkbox(ui, &mut checked, "Enabled");
+                            result = Some((response, checked));
+                        });
+                    },
+                )
+                .discard_textures();
             let (response, checked) = result.unwrap();
             let checkmark = output.shapes.iter().any(|shape| {
                 matches!(&shape.shape,
@@ -2052,6 +2082,7 @@ mod numeric_tests;
 #[cfg(test)]
 mod icon_tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn icon_controls_keep_fixed_squares_centered_with_text_buttons_across_styles() {
@@ -2060,46 +2091,53 @@ mod icon_tests {
                 let ctx = egui::Context::default();
                 install_style(&ctx);
                 ctx.set_theme(theme);
-                ctx.style_mut(|s| s.override_font_id = Some(egui::FontId::proportional(em)));
-                let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let before = ui.spacing().clone();
-                        centered_control_row(ui, |ui| {
-                            let browse = button(ui, "Browse…", false, egui::Vec2::ZERO);
-                            let auto = auto_button(ui, false);
-                            let picker = icon_button(ui, "Picker", false, ControlSize::Large);
-                            let menu = icon_menu_button(ui, "Settings", ControlSize::Large, |ui| {
-                                ui.label("Options");
+                ctx.global_style_mut(|s| s.override_font_id = Some(egui::FontId::proportional(em)));
+                let _ = ctx
+                    .run_ui(egui::RawInput::default(), |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let before = ui.spacing().clone();
+                            centered_control_row(ui, |ui| {
+                                let browse = button(ui, "Browse…", false, egui::Vec2::ZERO);
+                                let auto = auto_button(ui, false);
+                                let picker = icon_button(ui, "Picker", false, ControlSize::Large);
+                                let menu =
+                                    icon_menu_button(ui, "Settings", ControlSize::Large, |ui| {
+                                        ui.label("Options");
+                                    });
+                                let menu = menu.response;
+                                for response in [&auto, &picker, &menu] {
+                                    assert!(
+                                        (response.rect.height() - ControlSize::Large.side()).abs()
+                                            < 0.01,
+                                        "{theme:?}, {em}"
+                                    );
+                                    assert!(
+                                        (response.rect.center().y - browse.rect.center().y).abs()
+                                            < 0.01
+                                    );
+                                }
+                                for response in [&auto, &picker, &menu] {
+                                    assert!(
+                                        (response.rect.width() - response.rect.height()).abs()
+                                            < 0.01
+                                    );
+                                    let glyph = icon_rect(ui, response);
+                                    assert_eq!(glyph.center(), response.rect.center());
+                                    let padding = button_padding(ui).y;
+                                    assert!(
+                                        (glyph.left() - response.rect.left() - padding).abs()
+                                            < 0.01
+                                    );
+                                    assert!(
+                                        (glyph.top() - response.rect.top() - padding).abs() < 0.01
+                                    );
+                                }
                             });
-                            let menu = menu.response;
-                            for response in [&auto, &picker, &menu] {
-                                assert!(
-                                    (response.rect.height() - ControlSize::Large.side()).abs()
-                                        < 0.01,
-                                    "{theme:?}, {em}"
-                                );
-                                assert!(
-                                    (response.rect.center().y - browse.rect.center().y).abs()
-                                        < 0.01
-                                );
-                            }
-                            for response in [&auto, &picker, &menu] {
-                                assert!(
-                                    (response.rect.width() - response.rect.height()).abs() < 0.01
-                                );
-                                let glyph = icon_rect(ui, response);
-                                assert_eq!(glyph.center(), response.rect.center());
-                                let padding = button_padding(ui).y;
-                                assert!(
-                                    (glyph.left() - response.rect.left() - padding).abs() < 0.01
-                                );
-                                assert!((glyph.top() - response.rect.top() - padding).abs() < 0.01);
-                            }
+                            assert_eq!(before.button_padding, ui.spacing().button_padding);
+                            assert_eq!(before.interact_size, ui.spacing().interact_size);
                         });
-                        assert_eq!(before.button_padding, ui.spacing().button_padding);
-                        assert_eq!(before.interact_size, ui.spacing().interact_size);
-                    });
-                });
+                    })
+                    .discard_textures();
             }
         }
     }
@@ -2163,55 +2201,59 @@ pub fn eye_button(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
 #[cfg(test)]
 mod dropdown_width_tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn ordinary_options_stay_within_the_closed_control_width() {
         for em in [14., 20.] {
             for x in [10., 450.] {
                 let ctx = egui::Context::default();
                 install_style(&ctx);
-                ctx.style_mut(|s| {
+                ctx.global_style_mut(|s| {
                     s.text_styles
                         .insert(egui::TextStyle::Button, egui::FontId::proportional(em));
                 });
                 let draw = |time, events| {
                     let mut result = None;
-                    let _ = ctx.run(
-                        egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(720., 400.),
-                            )),
-                            time: Some(time),
-                            events,
-                            ..Default::default()
-                        },
-                        |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| {
-                                let mut anchor = ui.new_child(
-                                    egui::UiBuilder::new().id_salt("width fixture").max_rect(
-                                        egui::Rect::from_min_size(
-                                            egui::pos2(x, 20.),
-                                            egui::vec2(220., 300.),
+                    let _ = ctx
+                        .run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(720., 400.),
+                                )),
+                                time: Some(time),
+                                events,
+                                ..Default::default()
+                            },
+                            |ui| {
+                                egui::CentralPanel::default().show(ui, |ui| {
+                                    let mut anchor = ui.new_child(
+                                        egui::UiBuilder::new().id_salt("width fixture").max_rect(
+                                            egui::Rect::from_min_size(
+                                                egui::pos2(x, 20.),
+                                                egui::vec2(220., 300.),
+                                            ),
                                         ),
-                                    ),
-                                );
-                                let response = dropdown(
-                                    &mut anchor,
-                                    egui::ComboBox::from_id_salt("method")
-                                        .width(220.)
-                                        .selected_text("Universal"),
-                                    |ui| {
-                                        let mut value = 0;
-                                        menu_value(ui, &mut value, 0, "Reference");
-                                        menu_value(ui, &mut value, 1, "Universal");
-                                        let margin = egui::Frame::popup(ui.style()).total_margin();
-                                        (ui.min_rect(), margin)
-                                    },
-                                );
-                                result = Some(response);
-                            });
-                        },
-                    );
+                                    );
+                                    let response = dropdown(
+                                        &mut anchor,
+                                        egui::ComboBox::from_id_salt("method")
+                                            .width(220.)
+                                            .selected_text("Universal"),
+                                        |ui| {
+                                            let mut value = 0;
+                                            menu_value(ui, &mut value, 0, "Reference");
+                                            menu_value(ui, &mut value, 1, "Universal");
+                                            let margin =
+                                                egui::Frame::popup(ui.style()).total_margin();
+                                            (ui.min_rect(), margin)
+                                        },
+                                    );
+                                    result = Some(response);
+                                });
+                            },
+                        )
+                        .discard_textures();
                     result.unwrap()
                 };
                 let response = draw(0., vec![]).response;

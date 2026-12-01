@@ -56,7 +56,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, mode: FolderMode, settings: &m
     if !*open {
         return;
     }
-    let response = egui::Modal::new(egui::Id::new("processing-settings")).show(ctx, |ui| {
+    let response = egui::Modal::new(egui::Id::unique("processing-settings")).show(ctx, |ui| {
         ui.heading(match mode {
             FolderMode::Browse => "Browse processing settings",
             FolderMode::Import => "Import processing settings",
@@ -253,6 +253,7 @@ fn encoding_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     fn text_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
         output
@@ -278,7 +279,7 @@ mod tests {
         let mut settings = Settings::default();
         let mut open = true;
         let mut run = |events| {
-            ctx.run(
+            ctx.run_pass(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -289,6 +290,7 @@ mod tests {
                 },
                 |ctx| show(ctx, &mut open, FolderMode::Import, &mut settings),
             )
+            .discard_textures()
         };
         run(vec![]);
         let output = run(vec![]);
@@ -382,6 +384,7 @@ mod section_tests {
 #[cfg(test)]
 mod encoding_tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn every_format_has_independent_sections_and_encoder_choices_survive_preferences() {
         let mut settings = Settings::default();
@@ -404,9 +407,11 @@ mod encoding_tests {
         widgets::install_style(&ctx);
         for format in ExportFormat::ALL {
             restored.format = format;
-            let output = ctx.run(Default::default(), |ctx| {
-                show(ctx, &mut true, FolderMode::Browse, &mut restored)
-            });
+            let output = ctx
+                .run_pass(Default::default(), |ctx| {
+                    show(ctx, &mut true, FolderMode::Browse, &mut restored)
+                })
+                .discard_textures();
             let has = |label| super::tests::has_label(&output, label);
             assert_eq!(has("Compression"), format == ExportFormat::Tiff);
             assert_eq!(has("Bit depth"), format == ExportFormat::Png);

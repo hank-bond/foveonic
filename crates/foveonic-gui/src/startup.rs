@@ -552,7 +552,8 @@ impl eframe::App for Startup {
             self.window.preserve(storage);
         }
     }
-    fn update(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let context = &ui.ctx().clone();
         self.window.place(context);
         let display_error = self
             .display
@@ -578,7 +579,7 @@ impl eframe::App for Startup {
             }
             app.activity
                 .observe_reported(crate::activity::Origin::Display, display_error);
-            app.update(context, frame);
+            app.ui(ui, frame);
             return;
         }
         self.capture.controller().poll(context);
@@ -611,29 +612,30 @@ impl eframe::App for Startup {
                 }
             }
         }
-        self.show_loading(context);
+        self.show_loading(ui);
     }
 }
 
 impl Startup {
-    fn show_loading(&self, context: &egui::Context) {
+    fn show_loading(&self, ui: &mut egui::Ui) {
         let progress = *self.preparation.progress.lock().unwrap();
-        loading_panel(context, &self.icons, progress, self.error.as_deref());
+        loading_panel(ui, &self.icons, progress, self.error.as_deref());
         if self.error.is_none() {
-            context.request_repaint_after(Duration::from_millis(16));
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
     }
 }
 
 fn loading_panel(
-    context: &egui::Context,
+    ui: &mut egui::Ui,
     icons: &[egui::TextureHandle; 2],
     progress: Progress,
     error: Option<&str>,
 ) {
+    let context = &ui.ctx().clone();
     egui::CentralPanel::default()
-        .frame(egui::Frame::central_panel(&context.style()).inner_margin(24))
-        .show(context, |ui| {
+        .frame(egui::Frame::central_panel(&context.global_style()).inner_margin(24))
+        .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 24.;
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let icon = &icons[usize::from(context.theme() == egui::Theme::Dark)];

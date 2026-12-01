@@ -212,7 +212,7 @@ impl Browser {
                     widgets::control_height(ui),
                 ),
                 egui::TextEdit::singleline(&mut self.filter.text)
-                    .id(egui::Id::new("browser search"))
+                    .id(egui::Id::unique("browser search"))
                     .hint_text("Search")
                     .desired_width(f32::INFINITY),
             )
@@ -392,6 +392,7 @@ fn icon_menu<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn hover_previews_outlines_without_changing_the_saved_rating() {
@@ -404,26 +405,31 @@ mod tests {
         let mut time = 0.;
         let mut frame = |events| {
             time += 0.01;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(200., 100.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        browser.stars(
-                            ui,
-                            &path,
-                            egui::Rect::from_min_size(egui::pos2(40., 40.), egui::vec2(70., 14.)),
-                        );
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(200., 100.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            browser.stars(
+                                ui,
+                                &path,
+                                egui::Rect::from_min_size(
+                                    egui::pos2(40., 40.),
+                                    egui::vec2(70., 14.),
+                                ),
+                            );
+                        });
+                    },
+                )
+                .discard_textures();
             let outlines = output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Path(path) if path.closed && path.points.len() == 10)).count();
             let filled = output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "★")).count();
             (outlines, filled, browser.rating(&path).stars())

@@ -162,34 +162,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn pending_group_density_respects_resized_output_sampling() {
         for pixels_per_point in [1., 2.] {
             let ctx = eframe::egui::Context::default();
             let mut view = crate::viewport::Viewport::default();
-            let _ = ctx.run(
-                eframe::egui::RawInput {
-                    screen_rect: Some(eframe::egui::Rect::from_min_size(
-                        eframe::egui::Pos2::ZERO,
-                        eframe::egui::vec2(400., 300.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                        view.show_preview(
-                            ui,
-                            (
-                                eframe::egui::TextureId::User(1),
-                                eframe::egui::vec2(1000., 667.),
-                            ),
-                            [1000, 667],
-                            Default::default(),
-                        );
-                    });
-                },
-            );
+            let _ = ctx
+                .run_ui(
+                    eframe::egui::RawInput {
+                        screen_rect: Some(eframe::egui::Rect::from_min_size(
+                            eframe::egui::Pos2::ZERO,
+                            eframe::egui::vec2(400., 300.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        eframe::egui::CentralPanel::default().show(ui, |ui| {
+                            view.show_preview(
+                                ui,
+                                (
+                                    eframe::egui::TextureId::User(1),
+                                    eframe::egui::vec2(1000., 667.),
+                                ),
+                                [1000, 667],
+                                Default::default(),
+                            );
+                        });
+                    },
+                )
+                .discard_textures();
             view.apply_view_change(
                 crate::viewport::ViewChange::Snap {
                     scale: 1. / pixels_per_point,
@@ -240,20 +243,22 @@ mod tests {
     fn tiled(size: [f32; 2]) -> crate::viewport::Viewport {
         let ctx = eframe::egui::Context::default();
         let mut view = crate::viewport::Viewport::default();
-        let _ = ctx.run(
-            eframe::egui::RawInput {
-                screen_rect: Some(eframe::egui::Rect::from_min_size(
-                    eframe::egui::Pos2::ZERO,
-                    eframe::egui::vec2(size[0], size[1]),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                eframe::egui::CentralPanel::default()
-                    .frame(eframe::egui::Frame::NONE)
-                    .show(ctx, |ui| view.show_empty(ui));
-            },
-        );
+        let _ = ctx
+            .run_ui(
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        eframe::egui::Pos2::ZERO,
+                        eframe::egui::vec2(size[0], size[1]),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    eframe::egui::CentralPanel::default()
+                        .frame(eframe::egui::Frame::NONE)
+                        .show(ui, |ui| view.show_empty(ui));
+                },
+            )
+            .discard_textures();
         view
     }
 
@@ -323,30 +328,32 @@ mod tests {
         // The uncropped image is still drawn after a crop to a wide strip.
         let ctx = eframe::egui::Context::default();
         let mut view = crate::viewport::Viewport::default();
-        let _ = ctx.run(
-            eframe::egui::RawInput {
-                screen_rect: Some(eframe::egui::Rect::from_min_size(
-                    eframe::egui::Pos2::ZERO,
-                    eframe::egui::vec2(600., 300.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                eframe::egui::CentralPanel::default()
-                    .frame(eframe::egui::Frame::NONE)
-                    .show(ctx, |ui| {
-                        view.show_preview(
-                            ui,
-                            (
-                                eframe::egui::TextureId::User(1),
-                                eframe::egui::vec2(4704., 3136.),
-                            ),
-                            [4704, 3136],
-                            Default::default(),
-                        )
-                    });
-            },
-        );
+        let _ = ctx
+            .run_ui(
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        eframe::egui::Pos2::ZERO,
+                        eframe::egui::vec2(600., 300.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    eframe::egui::CentralPanel::default()
+                        .frame(eframe::egui::Frame::NONE)
+                        .show(ui, |ui| {
+                            view.show_preview(
+                                ui,
+                                (
+                                    eframe::egui::TextureId::User(1),
+                                    eframe::egui::vec2(4704., 3136.),
+                                ),
+                                [4704, 3136],
+                                Default::default(),
+                            )
+                        });
+                },
+            )
+            .discard_textures();
         let mut settings = Settings::default();
         settings.crop.bounds = [0., 0., 1., 0.375];
         let scale = photo_scale(

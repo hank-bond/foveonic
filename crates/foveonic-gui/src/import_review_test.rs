@@ -1,5 +1,6 @@
 //! Checks frozen Browse selection processing and destination-scoped import completion receipts.
 
+use crate::DiscardTextures as _;
 use foveonic::priority::Priority;
 #[test]
 fn unpicking_disables_process_unless_a_hidden_decision_has_changed() {
@@ -267,11 +268,13 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         }
     }
     browser.set_actions(browser_actions);
-    let _ = context.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            browser.organizer(ui, Some(&paths[0]), Organizer::Icons);
-        });
-    });
+    let _ = context
+        .run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                browser.organizer(ui, Some(&paths[0]), Organizer::Icons);
+            });
+        })
+        .discard_textures();
     assert_eq!(browser.processing_selection(Some(&paths[0])), paths);
     review.rescan(&mut browser, Some(&destination));
     review.prepare_browse(&browser, Some(&paths[0]));

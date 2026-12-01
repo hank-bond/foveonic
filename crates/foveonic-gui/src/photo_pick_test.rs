@@ -1,6 +1,7 @@
 //! Checks that a pick on one editing photo samples that photo and edits every editing photo.
 
 use super::*;
+use crate::DiscardTextures as _;
 use crate::{
     multi_edit_runtime::{Change, Runtime},
     rendering::worker::ColorPickReply,
@@ -123,46 +124,48 @@ impl Tiles {
         self.time += 0.1;
         let paths = self.paths();
         let ctx = self.ctx.clone();
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(paths.len() as f32 * TILE, TILE),
-                )),
-                time: Some(self.time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let pointer = ctx.input(|i| i.pointer.interact_pos());
-                    let tiles: Vec<_> = paths
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, path)| !self.hidden.contains(path))
-                        .map(|(index, path)| {
-                            let rect = Self::rect(index);
-                            let uv = pointer.filter(|pos| rect.contains(*pos)).map(|pos| {
-                                let uv = (pos - rect.min) / TILE;
-                                [uv.x, uv.y]
-                            });
-                            PickTile {
-                                path: path.clone(),
-                                response: ui.interact(
-                                    rect,
-                                    egui::Id::new(path),
-                                    egui::Sense::click_and_drag(),
-                                ),
-                                uv: uv.filter(|_| !self.stale.contains(path)),
-                                allowed: true,
-                            }
-                        })
-                        .collect();
-                    let (_, request) = pick_on_photo(ui, &tiles, &mut self.photos);
-                    self.requests.extend(request);
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(paths.len() as f32 * TILE, TILE),
+                    )),
+                    time: Some(self.time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let pointer = ctx.input(|i| i.pointer.interact_pos());
+                        let tiles: Vec<_> = paths
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, path)| !self.hidden.contains(path))
+                            .map(|(index, path)| {
+                                let rect = Self::rect(index);
+                                let uv = pointer.filter(|pos| rect.contains(*pos)).map(|pos| {
+                                    let uv = (pos - rect.min) / TILE;
+                                    [uv.x, uv.y]
+                                });
+                                PickTile {
+                                    path: path.clone(),
+                                    response: ui.interact(
+                                        rect,
+                                        egui::Id::unique(path),
+                                        egui::Sense::click_and_drag(),
+                                    ),
+                                    uv: uv.filter(|_| !self.stale.contains(path)),
+                                    allowed: true,
+                                }
+                            })
+                            .collect();
+                        let (_, request) = pick_on_photo(ui, &tiles, &mut self.photos);
+                        self.requests.extend(request);
+                    });
+                },
+            )
+            .discard_textures();
         self.cursor = output.platform_output.cursor_icon;
     }
 

@@ -74,6 +74,11 @@ const CACHE_IDLE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 const TOOLS_MIN_WIDTH: f32 = 300.;
 const TOOLS_DEFAULT_WIDTH: f32 = 330.;
 
+/// The state id of a workspace panel, which egui keys under the root `Ui`.
+fn panel_id(ctx: &egui::Context, name: &str) -> egui::Id {
+    ctx.viewport_id().root_ui_id().with(name)
+}
+
 /// Opening starts at selection, including recipe reads before worker submission.
 struct Opening {
     _priority: foveonic::priority::Demand,
@@ -918,10 +923,10 @@ impl App {
             .prepare_browse(&self.browser, self.selected.as_deref());
         toolbar::container(ui, |ui| {
             let pane_left =
-                egui::containers::panel::PanelState::load(ui.ctx(), egui::Id::new("settings"))
+                egui::containers::panel::PanelState::load(ui.ctx(), panel_id(ui.ctx(), "settings"))
                     .map_or(
-                        ui.ctx().screen_rect().right() - TOOLS_DEFAULT_WIDTH,
-                        |state| state.rect.left(),
+                        ui.ctx().viewport_rect().right() - TOOLS_DEFAULT_WIDTH,
+                        |state| state.outer_rect.left(),
                     );
             let tools_width = ui.available_rect_before_wrap().right() - pane_left;
             toolbar::split(ui, tools_width, |ui, area| {
@@ -1698,7 +1703,8 @@ impl eframe::App for App {
         self.capture_actions(ctx, input);
     }
 
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         display_image::free_retired(&self.render_state);
         self.pixels_per_point = ctx.pixels_per_point();
         self.diagnostics.poll(ctx);
@@ -1772,11 +1778,11 @@ impl eframe::App for App {
         self.smoke_tick(ctx, frame.info().cpu_usage);
         automation::begin_frame(ctx);
         editor::advanced_color::sync_photo(ctx, self.selected.as_deref());
-        let toolbar_changed = egui::TopBottomPanel::top("toolbar")
-            .show(ctx, |ui| self.toolbar(ui))
+        let toolbar_changed = egui::Panel::top("toolbar")
+            .show(ui, |ui| self.toolbar(ui))
             .inner;
         let capture_action = application_settings::show(
-            ctx,
+            ui,
             &mut self.settings_open,
             &mut self.preferences.value,
             &self.worker.cache,
@@ -1812,24 +1818,25 @@ impl eframe::App for App {
         application_settings::adaptive(ctx, &mut self.preferences.value);
         let mut select = None;
         let screenshot = smoke::screenshot_active().then(smoke::screenshot_recipe);
-        let organizer_minimum = browser::minimum_panel_width(&ctx.style());
-        let organizer_limit = (ctx.available_rect().width() - 540.).clamp(organizer_minimum, 650.);
-        let mut organizer_frame = egui::Frame::side_top_panel(&ctx.style());
+        let organizer_minimum = browser::minimum_panel_width(&ctx.global_style());
+        let organizer_limit =
+            (ui.available_rect_before_wrap().width() - 540.).clamp(organizer_minimum, 650.);
+        let mut organizer_frame = egui::Frame::side_top_panel(&ctx.global_style());
         organizer_frame.inner_margin.bottom = 0;
-        egui::SidePanel::left("organizer")
+        egui::Panel::left("organizer")
             .frame(organizer_frame)
-            .default_width(
+            .default_size(
                 screenshot
                     .as_ref()
                     .map_or(230., |recipe| recipe.organizer_width),
             )
-            .width_range(organizer_minimum..=organizer_limit)
+            .size_range(organizer_minimum..=organizer_limit)
             .resizable(true)
-            .show(ctx, |ui| {
-                egui::TopBottomPanel::bottom("browser progress")
+            .show(ui, |ui| {
+                egui::Panel::bottom("browser progress")
                     .frame(egui::Frame::NONE)
-                    .exact_height(information::HEIGHT)
-                    .show_inside(ui, |ui| {
+                    .exact_size(information::HEIGHT)
+                    .show(ui, |ui| {
                         progress::show(
                             ui,
                             self.worker.progress.snapshot(),
@@ -1885,16 +1892,17 @@ impl eframe::App for App {
         self.sync_multi_edit();
         self.note_selection_ready();
         self.multi_edit.begin_panel(ctx);
-        let tools_limit = (ctx.available_rect().width() - 240.).clamp(TOOLS_MIN_WIDTH, 600.);
-        let settings_panel = egui::SidePanel::right("settings")
-            .default_width(
+        let tools_limit =
+            (ui.available_rect_before_wrap().width() - 240.).clamp(TOOLS_MIN_WIDTH, 600.);
+        let settings_panel = egui::Panel::right("settings")
+            .default_size(
                 screenshot
                     .as_ref()
                     .map_or(TOOLS_DEFAULT_WIDTH, |recipe| recipe.tools_width),
             )
-            .width_range(TOOLS_MIN_WIDTH..=tools_limit)
+            .size_range(TOOLS_MIN_WIDTH..=tools_limit)
             .resizable(true)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 changed |= self.tools(ui);
             });
         automation::panel(settings_panel.response.rect);
@@ -1906,12 +1914,12 @@ impl eframe::App for App {
         if self.multi_edit.editable_ready() {
             changed |= self.edit_editing(&multi_edit_runtime::Change::Fields(edits));
         }
-        let mut viewport_frame = egui::Frame::central_panel(&ctx.style());
+        let mut viewport_frame = egui::Frame::central_panel(&ctx.global_style());
         // The information row owns its vertical spacing down to the window edge.
         viewport_frame.inner_margin.bottom = 0;
         egui::CentralPanel::default()
             .frame(viewport_frame)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 changed |= self.central(ui);
             });
         self.browser.finish_previews();
@@ -2095,7 +2103,7 @@ fn run() -> eframe::Result {
             memory_hints: foveonic::gpu_memory_hints(&adapter.get_info()),
             ..Default::default()
         }),
-        ..Default::default()
+        ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
     };
     let background = std::env::var_os("FOVEONIC_GUI_SCENARIO_BACKGROUND").is_some();
     let mut viewport = egui::ViewportBuilder::default()
@@ -2188,6 +2196,18 @@ fn run() -> eframe::Result {
             )?))
         }),
     )
+}
+/// Headless test frames have no renderer to upload egui's texture changes to.
+#[cfg(test)]
+trait DiscardTextures {
+    fn discard_textures(self) -> Self;
+}
+#[cfg(test)]
+impl DiscardTextures for egui::FullOutput {
+    fn discard_textures(mut self) -> Self {
+        self.textures_delta.clear();
+        self
+    }
 }
 #[cfg(test)]
 mod tests {

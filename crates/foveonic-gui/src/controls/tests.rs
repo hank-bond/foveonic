@@ -5,6 +5,7 @@ use super::merrill::{highlight_assignments, highlight_choice, HIGHLIGHT_METHODS}
 use super::*;
 use crate::help;
 use crate::multi_edit_runtime::Runtime;
+use crate::DiscardTextures as _;
 use foveonic::render::{
     HighlightMode, MerrillBandingMethod, MerrillNoiseMethod, Rendering, RepairThreshold,
 };
@@ -188,38 +189,40 @@ fn directional_band_groups_follow_capture_orientation_and_preserve_saved_values(
             .into(),
         )
         .unwrap();
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(650., 2400.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(!unedited(ui, &settings, None, |ui, settings| {
-                        super::processing(
-                            ui,
-                            settings,
-                            &mut None,
-                            None,
-                            Some(Summary::Read(&capture)),
-                            &mut EditingSection::ALL.to_vec(),
-                            &mut crate::editor::Menus {
-                                prevent_color_clipping: true,
-                                exposure_auto_compensation: Default::default(),
-                                family: None,
-                                several_photos: false,
-                                library: &Default::default(),
-                                state: &mut Default::default(),
-                            },
-                        )
-                    }));
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(650., 2400.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert!(!unedited(ui, &settings, None, |ui, settings| {
+                            super::processing(
+                                ui,
+                                settings,
+                                &mut None,
+                                None,
+                                Some(Summary::Read(&capture)),
+                                &mut EditingSection::ALL.to_vec(),
+                                &mut crate::editor::Menus {
+                                    prevent_color_clipping: true,
+                                    exposure_auto_compensation: Default::default(),
+                                    family: None,
+                                    several_photos: false,
+                                    library: &Default::default(),
+                                    state: &mut Default::default(),
+                                },
+                            )
+                        }));
+                    });
+                },
+            )
+            .discard_textures();
         assert_eq!(settings, before);
         let horizontal = panel_text_centers(&output, "Horizontal bands")[0].y;
         let vertical = panel_text_centers(&output, "Vertical bands")[0].y;
@@ -265,20 +268,22 @@ fn banding_methods_are_independent_and_preserve_off_and_monochrome_edits() {
                 settings.merrill_banding.method = method;
                 settings.merrill_banding.columns.bands[1].strength = 0.7;
                 let before = settings.clone();
-                let output = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(650., 2400.),
-                        )),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            assert!(!processing_expanded(ui, &mut settings, None));
-                        });
-                    },
-                );
+                let output = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(650., 2400.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                assert!(!processing_expanded(ui, &mut settings, None));
+                            });
+                        },
+                    )
+                    .discard_textures();
                 assert_eq!(settings, before);
                 assert!(!panel_text_centers(&output, "Banding").is_empty());
                 assert_eq!(
@@ -309,33 +314,35 @@ fn band_sizes_use_odd_steps_and_shared_double_click_reset() {
     let mut frame = |time, events| {
         let before = size;
         let mut changed = false;
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(400., 80.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = super::common::adjustment_row(
-                        ui,
-                        "Band size",
-                        &mut size,
-                        3..=119,
-                        27,
-                        super::common::RowControls {
-                            step: Some(2.),
-                            step_origin: 1.,
-                            ..Default::default()
-                        },
-                    );
-                });
-            },
-        );
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 80.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = super::common::adjustment_row(
+                            ui,
+                            "Band size",
+                            &mut size,
+                            3..=119,
+                            27,
+                            super::common::RowControls {
+                                step: Some(2.),
+                                step_origin: 1.,
+                                ..Default::default()
+                            },
+                        );
+                    });
+                },
+            )
+            .discard_textures();
         assert_eq!(size % 2, 1);
         assert!((3..=119).contains(&size));
         assert_eq!(changed, size != before);
@@ -391,20 +398,22 @@ fn merrill_noise_methods_remain_saved_when_noise_is_disabled_or_rendering_change
                 settings.rendering = rendering;
                 let before = settings.clone();
                 let ctx = egui::Context::default();
-                let output = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(600., 2000.),
-                        )),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            assert!(!processing_expanded(ui, &mut settings, None));
-                        });
-                    },
-                );
+                let output = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(600., 2000.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                assert!(!processing_expanded(ui, &mut settings, None));
+                            });
+                        },
+                    )
+                    .discard_textures();
                 assert_eq!(settings, before);
                 assert!(!panel_text_centers(&output, label).is_empty());
             }
@@ -419,20 +428,22 @@ fn editing_hides_export_controls_and_preserves_the_selected_tiff_space() {
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.parameters.tiff_color_space = Some(foveonic::render::TiffColorSpace::ProPhotoRgb);
     let before = settings.clone();
-    let output = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(400., 1600.),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!processing(ui, &mut settings, None));
-            });
-        },
-    );
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 1600.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!processing(ui, &mut settings, None));
+                });
+            },
+        )
+        .discard_textures();
     assert_eq!(settings, before);
     for label in ["Export", "TIFF space", "ProPhoto RGB"] {
         assert!(text_centers(&output, label).is_empty());
@@ -453,22 +464,24 @@ fn rendering_toggle_keeps_both_modes_and_hides_irrelevant_controls() {
     let saved = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 2000.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = processing(ui, &mut settings, None);
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 2000.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = processing(ui, &mut settings, None);
+                    });
+                },
+            )
+            .discard_textures();
         (changed, output, settings.clone())
     };
     frame(0., vec![]);
@@ -546,20 +559,22 @@ fn expanded_editing_shows_only_the_active_modes_controls_without_resetting_value
         settings.monochrome.noise = 4;
         settings.monochrome.banding = 1;
         let before = settings.clone();
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 2500.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(!processing_expanded(ui, &mut settings, None));
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 2500.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert!(!processing_expanded(ui, &mut settings, None));
+                    });
+                },
+            )
+            .discard_textures();
         assert_eq!(settings, before);
         for label in ["Color mode", "Chroma", "Luma", "ColorDQ gain"] {
             assert_eq!(
@@ -617,22 +632,24 @@ fn advanced_disclosures_are_independent_and_preserve_corrections() {
     let defaults = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 3000.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = processing(ui, &mut settings, None);
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 3000.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = processing(ui, &mut settings, None);
+                    });
+                },
+            )
+            .discard_textures();
         (changed, output, settings.clone())
     };
     frame(0., vec![]);
@@ -747,11 +764,13 @@ fn advanced_disclosures_are_independent_and_preserve_corrections() {
     let mut saved =
         foveonic::sidecar::decode(&foveonic::sidecar::encode(&edited).unwrap()).unwrap();
     let other = egui::Context::default();
-    let _ = other.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            assert!(!processing(ui, &mut saved, None));
-        });
-    });
+    let _ = other
+        .run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                assert!(!processing(ui, &mut saved, None));
+            });
+        })
+        .discard_textures();
     assert_eq!(saved, edited, "collapsed controls reset a saved choice");
 }
 
@@ -780,11 +799,13 @@ fn classic_choices_use_profile_catalogues_and_fixed_standard_mode() {
     let ctx = egui::Context::default();
     let mut settings = Settings::new("Sunlight", "Standard");
     let before = settings.clone();
-    let output = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            assert!(!processing(ui, &mut settings, Some(&metadata)));
-        });
-    });
+    let output = ctx
+        .run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                assert!(!processing(ui, &mut settings, Some(&metadata)));
+            });
+        })
+        .discard_textures();
     assert_eq!(settings, before);
     assert_eq!(text_centers(&output, "Sunlight").len(), 1);
     assert_eq!(text_centers(&output, "Standard").len(), 1);
@@ -889,22 +910,24 @@ fn camera_choices_keep_loading_layout_and_saved_values_until_metadata_arrives() 
         let mut frame = |metadata: Option<&Metadata>, events| {
             time += 0.05;
             let mut changed = false;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 1500.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        changed = processing(ui, &mut settings, metadata);
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 1500.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            changed = processing(ui, &mut settings, metadata);
+                        });
+                    },
+                )
+                .discard_textures();
             (changed, output, settings.clone())
         };
         let mut anchors = None;
@@ -990,20 +1013,22 @@ fn all_visible_editing_controls_have_explanations() {
         lists: Default::default(),
         matrices: Default::default(),
     };
-    let output = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(600., 2000.),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                processing_expanded(ui, &mut settings, Some(&metadata));
-            });
-        },
-    );
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 2000.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    processing_expanded(ui, &mut settings, Some(&metadata));
+                });
+            },
+        )
+        .discard_textures();
     assert!(panel_text_centers(&output, "Sensor").is_empty());
     assert!(panel_text_centers(&output, "Sensor gain").is_empty());
     for key in [
@@ -1101,20 +1126,22 @@ fn color_field_controls_preserve_edits_and_remain_distinct_from_stock_threshold(
             settings.highlight_threshold_ev = Some(1.25);
             settings.color_field.selectivity = 0.54321;
             let before = settings.clone();
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 2000.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        assert!(!processing(ui, &mut settings, None));
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 2000.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            assert!(!processing(ui, &mut settings, None));
+                        });
+                    },
+                )
+                .discard_textures();
             assert_eq!(settings, before);
             let shown = |label: &str| {
                 output.shapes.iter().any(|shape| matches!(&shape.shape,egui::Shape::Text(text) if text.galley.job.text==label))
@@ -1172,22 +1199,24 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
         let reset = 0.;
         let frame = |time: f64, events: Vec<egui::Event>, settings: &mut Settings| {
             let mut changed = false;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 2000.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        changed |= processing(ui, settings, None);
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 2000.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            changed |= processing(ui, settings, None);
+                        });
+                    },
+                )
+                .discard_textures();
             (output, changed)
         };
         let (output, changed) = frame(0., Vec::new(), &mut settings);
@@ -1339,20 +1368,22 @@ fn colordq_stays_inside_collapsed_noise_advanced_and_repair_has_no_parameter_row
             settings.reconstruction = reconstruction.then(Default::default);
             settings.color_dq_gain = manual_gain;
             let before = settings.clone();
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 2000.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        assert!(!processing(ui, &mut settings, None));
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 2000.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            assert!(!processing(ui, &mut settings, None));
+                        });
+                    },
+                )
+                .discard_textures();
             assert_eq!(settings, before);
             let position = |label: &str| {
                 output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -1421,20 +1452,22 @@ fn automatic_buttons_replace_checkboxes_and_noise_explanation_is_not_inline() {
             settings.color_dq_gain = Some(1.);
         }
         let before = settings.clone();
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 2000.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(!processing_expanded(ui, &mut settings, None));
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 2000.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert!(!processing_expanded(ui, &mut settings, None));
+                    });
+                },
+            )
+            .discard_textures();
         assert_eq!(settings, before);
         let texts: Vec<_> = output
             .shapes
@@ -1467,30 +1500,32 @@ fn automatic_rows_stay_editable_and_auto_returns_to_the_calculated_value() {
         let mut manual = None;
         let mut render = |time, events| {
             let mut changed = false;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(400., 100.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        changed = automatic_adjustment(
-                            ui,
-                            label,
-                            &mut manual,
-                            0. ..=2.,
-                            1.,
-                            calculated,
-                            super::common::RowControls::default(),
-                        );
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 100.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            changed = automatic_adjustment(
+                                ui,
+                                label,
+                                &mut manual,
+                                0. ..=2.,
+                                1.,
+                                calculated,
+                                super::common::RowControls::default(),
+                            );
+                        });
+                    },
+                )
+                .discard_textures();
             (changed, output, manual)
         };
         render(0., vec![]);
@@ -1562,20 +1597,22 @@ fn correction_groups_align_checkboxes_and_keep_highlights_inline() {
         let ctx = egui::Context::default();
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.highlight_threshold_ev = Some(1.25);
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width, 2400.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(!processing_expanded(ui, &mut settings, None));
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 2400.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert!(!processing_expanded(ui, &mut settings, None));
+                    });
+                },
+            )
+            .discard_textures();
         let bounds = |label: &str| {
             output
                 .shapes
@@ -1635,22 +1672,24 @@ fn tone_and_correction_highlights_have_independent_controls() {
     settings.photographic.tone_method = foveonic::render::PhotographicMethod::Universal;
     let mut frame = |time, events| {
         let mut changed = false;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(400., 1600.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = processing(ui, &mut settings, None);
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 1600.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = processing(ui, &mut settings, None);
+                    });
+                },
+            )
+            .discard_textures();
         (changed, output, settings.clone())
     };
     frame(0., vec![]);
@@ -1752,25 +1791,27 @@ fn tone_methods_show_only_their_active_controls_and_preserve_edits() {
     ] {
         settings.photographic.tone_method = method;
         let before = settings.clone();
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(400., 900.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(!unedited(ui, &settings, None, |ui, s| common::tone(
-                        ui,
-                        s,
-                        foveonic::render::family(ProcessingFamily::Merrill),
-                        None
-                    )));
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert!(!unedited(ui, &settings, None, |ui, s| common::tone(
+                            ui,
+                            s,
+                            foveonic::render::family(ProcessingFamily::Merrill),
+                            None
+                        )));
+                    });
+                },
+            )
+            .discard_textures();
         for label in ["Exposure", "Contrast", "Shadows", "Highlights"] {
             assert_eq!(text_centers(&output, label).len(), 1, "{method:?}: {label}");
         }
@@ -1797,32 +1838,34 @@ fn tone_and_saturation_have_separate_rows_and_visible_tonal_group() {
     settings.photographic.perceptual.contrast = 0.123456;
     let before = settings.clone();
     let draw = |settings: &mut Settings, saturation: bool| {
-        egui::Context::default().run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(400., 1500.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let changed = unedited(ui, settings, None, |ui, settings| {
-                        if saturation {
-                            super::saturation::show(ui, settings)
-                        } else {
-                            common::tone(
-                                ui,
-                                settings,
-                                foveonic::render::family(ProcessingFamily::Merrill),
-                                None,
-                            )
-                        }
+        egui::Context::default()
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 1500.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let changed = unedited(ui, settings, None, |ui, settings| {
+                            if saturation {
+                                super::saturation::show(ui, settings)
+                            } else {
+                                common::tone(
+                                    ui,
+                                    settings,
+                                    foveonic::render::family(ProcessingFamily::Merrill),
+                                    None,
+                                )
+                            }
+                        });
+                        assert!(!changed);
                     });
-                    assert!(!changed);
-                });
-            },
-        )
+                },
+            )
+            .discard_textures()
     };
     let tone = draw(&mut settings, false);
     for label in [
@@ -1900,33 +1943,35 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
         let mut enabled = true;
         let mut frame = |time, events| {
             let mut changed = false;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(400., 100.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        changed = automatic_adjustment(
-                            ui,
-                            "Highlight correction",
-                            &mut manual,
-                            -2. ..=2.,
-                            0.,
-                            Some(0.),
-                            super::common::RowControls {
-                                enabled: Some(&mut enabled),
-                                ..Default::default()
-                            },
-                        );
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 100.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            changed = automatic_adjustment(
+                                ui,
+                                "Highlight correction",
+                                &mut manual,
+                                -2. ..=2.,
+                                0.,
+                                Some(0.),
+                                super::common::RowControls {
+                                    enabled: Some(&mut enabled),
+                                    ..Default::default()
+                                },
+                            );
+                        });
+                    },
+                )
+                .discard_textures();
             (changed, output, enabled, manual)
         };
         frame(0., vec![]);
@@ -2043,22 +2088,24 @@ fn bad_pixel_repair_checkbox_disables_and_restores_camera_selection() {
     let mut render = |events| {
         time += 0.25;
         let mut changed = false;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 2000.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = processing(ui, &mut settings, None);
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 2000.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = processing(ui, &mut settings, None);
+                    });
+                },
+            )
+            .discard_textures();
         (changed, output, settings.repair, settings.color_dq_gain)
     };
     render(vec![]);
@@ -2111,27 +2158,30 @@ fn exposure_help_opens_on_label_slider_and_value_without_changing_settings() {
         let mut value = 0_f32;
         let mut output = None;
         for time in [0., 1., 2.] {
-            output = Some(ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 400.),
-                    )),
-                    time: Some(time),
-                    events: if time == 0. {
-                        vec![egui::Event::PointerMoved(point)]
-                    } else {
-                        vec![]
+            output = Some(
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 400.),
+                        )),
+                        time: Some(time),
+                        events: if time == 0. {
+                            vec![egui::Event::PointerMoved(point)]
+                        } else {
+                            vec![]
+                        },
+                        ..Default::default()
                     },
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.set_width(384.);
-                        assert!(!adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.));
-                    });
-                },
-            ));
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.set_width(384.);
+                            assert!(!adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.));
+                        });
+                    },
+                )
+                .discard_textures(),
+            );
         }
         assert_eq!(value, 0.);
         assert!(output.unwrap().shapes.iter().any(|shape| matches!(
@@ -2155,7 +2205,7 @@ fn highlight_popover_opens_on_all_row_parts_and_switches_without_editing() {
                 let mut time = 0.;
                 let mut frame = |events| {
                     time += 0.5;
-                    ctx.run(
+                    ctx.run_ui(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
@@ -2165,8 +2215,8 @@ fn highlight_popover_opens_on_all_row_parts_and_switches_without_editing() {
                             events,
                             ..Default::default()
                         },
-                        |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| {
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
                                 ui.allocate_ui(egui::vec2(384., 20.), |ui| {
                                     assert!(!automatic_adjustment(
                                         ui,
@@ -2186,6 +2236,7 @@ fn highlight_popover_opens_on_all_row_parts_and_switches_without_editing() {
                             assert_eq!(enabled, initially_enabled);
                         },
                     )
+                    .discard_textures()
                 };
                 frame(vec![]);
                 let mut output = frame(vec![egui::Event::PointerMoved(point)]);
@@ -2245,7 +2296,7 @@ fn correction_comparisons_open_and_switch_without_editing_even_on_disabled_contr
                     // egui needs closely spaced samples to recognize movement
                     // after the disclosure click before allowing hover help.
                     time += 0.025;
-                    ctx.run(
+                    ctx.run_ui(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
@@ -2255,8 +2306,8 @@ fn correction_comparisons_open_and_switch_without_editing_even_on_disabled_contr
                             events,
                             ..Default::default()
                         },
-                        |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| {
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
                                 ui.set_width(384.);
                                 ui.add_enabled_ui(interactive, |ui| {
                                     assert!(!processing(ui, &mut settings, None));
@@ -2265,6 +2316,7 @@ fn correction_comparisons_open_and_switch_without_editing_even_on_disabled_contr
                             assert_eq!(settings, initial);
                         },
                     )
+                    .discard_textures()
                 };
                 frame(vec![], true);
                 let output = frame(vec![], true);
@@ -2325,22 +2377,24 @@ fn correction_checkboxes_start_enabled_and_toggle_independently() {
         let mut render = |events| {
             time += 0.25;
             let mut changed = false;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 2000.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        changed = processing(ui, &mut settings, None);
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 2000.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            changed = processing(ui, &mut settings, None);
+                        });
+                    },
+                )
+                .discard_textures();
             (
                 changed,
                 output,
@@ -2410,22 +2464,24 @@ fn noise_checkbox_enables_only_noise_and_preserves_inactive_settings() {
     let initial = settings.reconstruction;
     let mut frame = |time, events| {
         let mut changed = false;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 1000.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = processing(ui, &mut settings, None);
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 1000.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = processing(ui, &mut settings, None);
+                    });
+                },
+            )
+            .discard_textures();
         (changed, output, settings.reconstruction)
     };
     let (changed, output, reconstruction) = frame(0., vec![]);
@@ -2473,20 +2529,22 @@ fn row_frame<T>(
     row: impl Fn(&mut egui::Ui, &mut T) -> bool,
 ) -> bool {
     let mut changed = false;
-    let _ = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(400., 100.),
-            )),
-            time: Some(time),
-            events,
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| changed = row(ui, value));
-        },
-    );
+    let _ = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 100.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| changed = row(ui, value));
+            },
+        )
+        .discard_textures();
     changed
 }
 /// Clicks the row's value box so it has keyboard focus.
@@ -2736,11 +2794,13 @@ fn banding_slider_snaps_to_five_choices_and_double_click_resets() {
         event.time = Some(time);
         event.events = events;
         let mut changed = false;
-        let _ = ctx.run(event, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                changed = adjustment(ui, "Banding noise", &mut value, 0..=4, 2);
-            });
-        });
+        let _ = ctx
+            .run_ui(event, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    changed = adjustment(ui, "Banding noise", &mut value, 0..=4, 2);
+                });
+            })
+            .discard_textures();
         assert!(value <= 4);
         assert_eq!(changed, value != before);
         value
@@ -2799,11 +2859,13 @@ fn slider_drag_reports_value_changes_for_rerender() {
         ..Default::default()
     };
     let mut value = 0_f32;
-    let _ = ctx.run(input.clone(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
-        });
-    });
+    let _ = ctx
+        .run_ui(input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
+            });
+        })
+        .discard_textures();
     for (time, events) in [
         (
             1.,
@@ -2824,11 +2886,13 @@ fn slider_drag_reports_value_changes_for_rerender() {
         input.time = Some(time);
         input.events = events;
         let mut changed = false;
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                changed |= adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
-            });
-        });
+        let _ = ctx
+            .run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    changed |= adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
+                });
+            })
+            .discard_textures();
         assert_ne!(value, before, "pointer input must actually move the slider");
         assert!(changed, "a changed value must request a rerender");
     }
@@ -2846,11 +2910,13 @@ fn double_click_resets_the_slider_and_value_remains_editable() {
         )),
         ..Default::default()
     };
-    let _ = ctx.run(input.clone(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
-        });
-    });
+    let _ = ctx
+        .run_ui(input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
+            });
+        })
+        .discard_textures();
     // Click inside the slider, between the font-sized label and the value field.
     slider.min = egui::pos2(108., 8.);
     slider.max = egui::pos2(320., 28.);
@@ -2867,11 +2933,13 @@ fn double_click_resets_the_slider_and_value_remains_editable() {
                 modifiers: Default::default(),
             },
         ];
-        let _ = ctx.run(event, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
-            });
-        });
+        let _ = ctx
+            .run_ui(event, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
+                });
+            })
+            .discard_textures();
     }
     assert_eq!(value, 0.);
     // Click the separate value field, then type a numeric value and accept it.
@@ -2913,11 +2981,13 @@ fn double_click_resets_the_slider_and_value_remains_editable() {
         let mut event = input.clone();
         event.time = Some(time);
         event.events = events;
-        let _ = ctx.run(event, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
-            });
-        });
+        let _ = ctx
+            .run_ui(event, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    adjustment(ui, "Exposure", &mut value, -4. ..=4., 0.);
+                });
+            })
+            .discard_textures();
     }
     assert_eq!(value, 1.25);
 }
@@ -2948,20 +3018,22 @@ fn family_panels_show_supported_controls_without_mutating_edits() {
         settings.exposure = 0.7;
         let before = settings.clone();
         let context = egui::Context::default();
-        let output = context.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 2400.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(!processing_expanded(ui, &mut settings, Some(&metadata)));
-                });
-            },
-        );
+        let output = context
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 2400.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert!(!processing_expanded(ui, &mut settings, Some(&metadata)));
+                    });
+                },
+            )
+            .discard_textures();
         assert_eq!(settings, before);
         let classic = metadata.processing_family().unwrap() == ProcessingFamily::Classic;
         for label in [
@@ -3014,22 +3086,24 @@ fn classic_reconstruction_toggle_preserves_other_edits() {
     let initial = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
-        let output = context.run(
-            egui::RawInput {
-                time: Some(time),
-                events,
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 1600.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = processing(ui, &mut settings, Some(&metadata));
-                });
-            },
-        );
+        let output = context
+            .run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 1600.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = processing(ui, &mut settings, Some(&metadata));
+                    });
+                },
+            )
+            .discard_textures();
         (changed, output, settings.clone())
     };
     let (_, output, _) = frame(0., vec![]);
@@ -3102,28 +3176,30 @@ fn a_read_summary_selects_the_family_panel_and_anything_else_gives_a_notice() {
     ] {
         let read = matches!(capture, Some(Summary::Read(_)));
         let ctx = egui::Context::default();
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!unedited(ui, &settings, None, |ui, settings| {
-                    super::processing(
-                        ui,
-                        settings,
-                        &mut None,
-                        None,
-                        capture,
-                        &mut EditingSection::ALL.to_vec(),
-                        &mut crate::editor::Menus {
-                            prevent_color_clipping: true,
-                            exposure_auto_compensation: Default::default(),
-                            family: None,
-                            several_photos: false,
-                            library: &Default::default(),
-                            state: &mut Default::default(),
-                        },
-                    )
-                }));
-            });
-        });
+        let output = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!unedited(ui, &settings, None, |ui, settings| {
+                        super::processing(
+                            ui,
+                            settings,
+                            &mut None,
+                            None,
+                            capture,
+                            &mut EditingSection::ALL.to_vec(),
+                            &mut crate::editor::Menus {
+                                prevent_color_clipping: true,
+                                exposure_auto_compensation: Default::default(),
+                                family: None,
+                                several_photos: false,
+                                library: &Default::default(),
+                                state: &mut Default::default(),
+                            },
+                        )
+                    }));
+                });
+            })
+            .discard_textures();
         assert_eq!(text_centers(&output, "Rendering").len(), usize::from(read));
         assert_eq!(text_centers(&output, "Monochrome").len(), usize::from(read));
         assert_eq!(
@@ -3168,21 +3244,23 @@ fn classic_monochrome_keeps_color_modes_and_preserves_disabled_preferences() {
     let initial = settings.clone();
     let mut frame = |events| {
         let mut changed = false;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 2000.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = processing(ui, &mut settings, Some(&metadata));
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 2000.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = processing(ui, &mut settings, Some(&metadata));
+                    });
+                },
+            )
+            .discard_textures();
         (changed, output, settings.clone())
     };
     let (_, output, _) = frame(vec![]);
@@ -3240,31 +3318,33 @@ fn unsupported_tiger_geometry_keeps_inspection_without_photographic_controls() {
         matrices: Default::default(),
         lists: Default::default(),
     };
-    let output = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            assert!(!unedited(ui, &settings, Some(&metadata), |ui, settings| {
-                super::processing(
-                    ui,
-                    settings,
-                    &mut None,
-                    Some(&metadata),
-                    Some(Summary::Read(
-                        &foveonic::source::MetadataSummary::from_properties(capture.clone())
-                            .unwrap(),
-                    )),
-                    &mut EditingSection::ALL.to_vec(),
-                    &mut crate::editor::Menus {
-                        prevent_color_clipping: true,
-                        exposure_auto_compensation: Default::default(),
-                        family: None,
-                        several_photos: false,
-                        library: &Default::default(),
-                        state: &mut Default::default(),
-                    },
-                )
-            }));
-        });
-    });
+    let output = ctx
+        .run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                assert!(!unedited(ui, &settings, Some(&metadata), |ui, settings| {
+                    super::processing(
+                        ui,
+                        settings,
+                        &mut None,
+                        Some(&metadata),
+                        Some(Summary::Read(
+                            &foveonic::source::MetadataSummary::from_properties(capture.clone())
+                                .unwrap(),
+                        )),
+                        &mut EditingSection::ALL.to_vec(),
+                        &mut crate::editor::Menus {
+                            prevent_color_clipping: true,
+                            exposure_auto_compensation: Default::default(),
+                            family: None,
+                            several_photos: false,
+                            library: &Default::default(),
+                            state: &mut Default::default(),
+                        },
+                    )
+                }));
+            });
+        })
+        .discard_textures();
     assert_eq!(settings, expected);
     assert_eq!(
         text_centers(&output, "Rendering for this camera is not available yet.").len(),
@@ -3300,37 +3380,39 @@ fn ordinary_quattro_controls_arrive_with_capture_before_processing_metadata() {
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.rendering = rendering;
             let before = settings.clone();
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(400., 1800.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        assert!(!unedited(ui, &settings, None, |ui, settings| {
-                            super::processing(
-                                ui,
-                                settings,
-                                &mut None,
-                                None,
-                                Some(Summary::Read(&capture)),
-                                &mut EditingSection::ALL.to_vec(),
-                                &mut crate::editor::Menus {
-                                    prevent_color_clipping: true,
-                                    exposure_auto_compensation: Default::default(),
-                                    family: None,
-                                    several_photos: false,
-                                    library: &Default::default(),
-                                    state: &mut Default::default(),
-                                },
-                            )
-                        }));
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 1800.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            assert!(!unedited(ui, &settings, None, |ui, settings| {
+                                super::processing(
+                                    ui,
+                                    settings,
+                                    &mut None,
+                                    None,
+                                    Some(Summary::Read(&capture)),
+                                    &mut EditingSection::ALL.to_vec(),
+                                    &mut crate::editor::Menus {
+                                        prevent_color_clipping: true,
+                                        exposure_auto_compensation: Default::default(),
+                                        family: None,
+                                        several_photos: false,
+                                        library: &Default::default(),
+                                        state: &mut Default::default(),
+                                    },
+                                )
+                            }));
+                        });
+                    },
+                )
+                .discard_textures();
             assert_eq!(settings, before);
             assert_eq!(text_centers(&output, "Amount").len(), 2);
             for label in [
@@ -3388,42 +3470,44 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
     settings.exposure = 0.7;
     settings.tone.shadows = -0.4;
     let before = settings.clone();
-    let output = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(400., 1600.),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!unedited(ui, &settings, Some(&metadata), |ui, settings| {
-                    super::processing(
-                        ui,
-                        settings,
-                        &mut None,
-                        Some(&metadata),
-                        Some(Summary::Read(
-                            &foveonic::source::MetadataSummary::from_properties(
-                                metadata.properties.clone(),
-                            )
-                            .unwrap(),
-                        )),
-                        &mut EditingSection::ALL.to_vec(),
-                        &mut crate::editor::Menus {
-                            prevent_color_clipping: true,
-                            exposure_auto_compensation: Default::default(),
-                            family: None,
-                            several_photos: false,
-                            library: &Default::default(),
-                            state: &mut Default::default(),
-                        },
-                    )
-                }));
-            });
-        },
-    );
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 1600.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!unedited(ui, &settings, Some(&metadata), |ui, settings| {
+                        super::processing(
+                            ui,
+                            settings,
+                            &mut None,
+                            Some(&metadata),
+                            Some(Summary::Read(
+                                &foveonic::source::MetadataSummary::from_properties(
+                                    metadata.properties.clone(),
+                                )
+                                .unwrap(),
+                            )),
+                            &mut EditingSection::ALL.to_vec(),
+                            &mut crate::editor::Menus {
+                                prevent_color_clipping: true,
+                                exposure_auto_compensation: Default::default(),
+                                family: None,
+                                several_photos: false,
+                                library: &Default::default(),
+                                state: &mut Default::default(),
+                            },
+                        )
+                    }));
+                });
+            },
+        )
+        .discard_textures();
     assert_eq!(settings, before);
     assert_eq!(text_centers(&output, "Amount").len(), 2);
     for label in [
@@ -3453,42 +3537,44 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
         ..Default::default()
     });
     let before = settings.clone();
-    let output = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(400., 1600.),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!unedited(ui, &settings, Some(&metadata), |ui, settings| {
-                    super::processing(
-                        ui,
-                        settings,
-                        &mut None,
-                        Some(&metadata),
-                        Some(Summary::Read(
-                            &foveonic::source::MetadataSummary::from_properties(
-                                metadata.properties.clone(),
-                            )
-                            .unwrap(),
-                        )),
-                        &mut EditingSection::ALL.to_vec(),
-                        &mut crate::editor::Menus {
-                            prevent_color_clipping: true,
-                            exposure_auto_compensation: Default::default(),
-                            family: None,
-                            several_photos: false,
-                            library: &Default::default(),
-                            state: &mut Default::default(),
-                        },
-                    )
-                }));
-            });
-        },
-    );
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 1600.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!unedited(ui, &settings, Some(&metadata), |ui, settings| {
+                        super::processing(
+                            ui,
+                            settings,
+                            &mut None,
+                            Some(&metadata),
+                            Some(Summary::Read(
+                                &foveonic::source::MetadataSummary::from_properties(
+                                    metadata.properties.clone(),
+                                )
+                                .unwrap(),
+                            )),
+                            &mut EditingSection::ALL.to_vec(),
+                            &mut crate::editor::Menus {
+                                prevent_color_clipping: true,
+                                exposure_auto_compensation: Default::default(),
+                                family: None,
+                                several_photos: false,
+                                library: &Default::default(),
+                                state: &mut Default::default(),
+                            },
+                        )
+                    }));
+                });
+            },
+        )
+        .discard_textures();
     assert_eq!(settings, before);
     assert_eq!(text_centers(&output, "Amount").len(), 2);
     for label in ["Color Mix", "Mono noise", "Smooth / Crisp"] {
@@ -3539,42 +3625,44 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
         let mut values = Vec::new();
         for full in [None, Some(&metadata)] {
             let ctx = egui::Context::default();
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(400., 1800.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        assert!(!unedited(ui, &settings, full, |ui, settings| {
-                            super::processing(
-                                ui,
-                                settings,
-                                &mut None,
-                                full,
-                                Some(Summary::Read(
-                                    &foveonic::source::MetadataSummary::from_properties(
-                                        capture.clone(),
-                                    )
-                                    .unwrap(),
-                                )),
-                                &mut EditingSection::ALL.to_vec(),
-                                &mut crate::editor::Menus {
-                                    prevent_color_clipping: true,
-                                    exposure_auto_compensation: Default::default(),
-                                    family: None,
-                                    several_photos: false,
-                                    library: &Default::default(),
-                                    state: &mut Default::default(),
-                                },
-                            )
-                        }));
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 1800.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            assert!(!unedited(ui, &settings, full, |ui, settings| {
+                                super::processing(
+                                    ui,
+                                    settings,
+                                    &mut None,
+                                    full,
+                                    Some(Summary::Read(
+                                        &foveonic::source::MetadataSummary::from_properties(
+                                            capture.clone(),
+                                        )
+                                        .unwrap(),
+                                    )),
+                                    &mut EditingSection::ALL.to_vec(),
+                                    &mut crate::editor::Menus {
+                                        prevent_color_clipping: true,
+                                        exposure_auto_compensation: Default::default(),
+                                        family: None,
+                                        several_photos: false,
+                                        library: &Default::default(),
+                                        state: &mut Default::default(),
+                                    },
+                                )
+                            }));
+                        });
+                    },
+                )
+                .discard_textures();
             values.push(
                 output
                     .shapes
@@ -3611,20 +3699,22 @@ fn merrill_texture_controls_are_always_visible_and_keep_their_values() {
         ..Default::default()
     });
     let before = settings.clone();
-    let output = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(440., 1400.),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!processing(ui, &mut settings, None));
-            });
-        },
-    );
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(440., 1400.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!processing(ui, &mut settings, None));
+                });
+            },
+        )
+        .discard_textures();
     assert_eq!(settings, before);
     for label in ["Fine", "Size", "Coarse"] {
         assert!(!text_centers(&output, label).is_empty(), "{label}");
@@ -3645,45 +3735,49 @@ fn label_alignment_preserves_controls_across_fonts_and_scales() {
             let ctx = egui::Context::default();
             crate::widgets::install_style(&ctx);
             ctx.set_pixels_per_point(density);
-            ctx.style_mut(|style| {
+            ctx.global_style_mut(|style| {
                 style
                     .text_styles
                     .insert(egui::TextStyle::Body, egui::FontId::proportional(font_size));
             });
             let mut output = None;
             for time in [0., 0.1] {
-                output = Some(ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(600., 300.),
-                        )),
-                        time: Some(time),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            for row in 0..3 {
-                                ui.push_id(row, |ui| {
-                                    let mut value = 1_f32;
-                                    let changed = super::common::LabelColumn::new(ui).adjustment(
-                                        ui,
-                                        if row == 2 {
-                                            ("ggg", "ggg")
-                                        } else {
-                                            ("xxx", "xxx")
-                                        },
-                                        &mut value,
-                                        0. ..=2.,
-                                        1.,
-                                    );
-                                    assert!(!changed);
-                                    assert_eq!(value, 1.);
-                                });
-                            }
-                        });
-                    },
-                ));
+                output = Some(
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(600., 300.),
+                            )),
+                            time: Some(time),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                for row in 0..3 {
+                                    ui.push_id(row, |ui| {
+                                        let mut value = 1_f32;
+                                        let changed = super::common::LabelColumn::new(ui)
+                                            .adjustment(
+                                                ui,
+                                                if row == 2 {
+                                                    ("ggg", "ggg")
+                                                } else {
+                                                    ("xxx", "xxx")
+                                                },
+                                                &mut value,
+                                                0. ..=2.,
+                                                1.,
+                                            );
+                                        assert!(!changed);
+                                        assert_eq!(value, 1.);
+                                    });
+                                }
+                            });
+                        },
+                    )
+                    .discard_textures(),
+                );
             }
             let output = output.unwrap();
             let labels: Vec<_> = output
@@ -3781,22 +3875,24 @@ fn independent_noise_and_detail_toggles_preserve_all_inactive_values() {
     let original = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(400., 1800.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = processing(ui, &mut settings, None);
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 1800.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = processing(ui, &mut settings, None);
+                    });
+                },
+            )
+            .discard_textures();
         (changed, output, settings.clone())
     };
     let (_, mut output, _) = frame(0., vec![]);
@@ -3840,22 +3936,24 @@ fn section_bypasses_keep_controls_visible_fixed_and_disabled_without_losing_edit
     let original = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(400., 2000.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    changed = processing(ui, &mut settings, None);
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 2000.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = processing(ui, &mut settings, None);
+                    });
+                },
+            )
+            .discard_textures();
         (changed, output, settings.clone())
     };
     let (_, mut output, _) = frame(0., vec![]);
@@ -3951,26 +4049,34 @@ fn parameter_groups_extend_backgrounds_without_moving_controls() {
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
     let mut group = egui::Rect::NOTHING;
-    let output = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(400., 180.),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let column = super::common::LabelColumn::new(ui);
-                group = crate::widgets::parameter_group(ui, |ui| {
-                    column.adjustment(ui, ("Coarse detail", "Coarse"), &mut 1_f32, 0. ..=2., 1.);
-                    column.adjustment(ui, ("Coarse size", "Size"), &mut 1_f32, 0.5..=2., 1.);
-                })
-                .response
-                .rect;
-            });
-        },
-    );
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 180.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let column = super::common::LabelColumn::new(ui);
+                    group = crate::widgets::parameter_group(ui, |ui| {
+                        column.adjustment(
+                            ui,
+                            ("Coarse detail", "Coarse"),
+                            &mut 1_f32,
+                            0. ..=2.,
+                            1.,
+                        );
+                        column.adjustment(ui, ("Coarse size", "Size"), &mut 1_f32, 0.5..=2., 1.);
+                    })
+                    .response
+                    .rect;
+                });
+            },
+        )
+        .discard_textures();
     let text = |label: &str| {
         output
             .shapes
@@ -3988,7 +4094,7 @@ fn parameter_groups_extend_backgrounds_without_moving_controls() {
         .iter()
         .find_map(|shape| match &shape.shape {
             egui::Shape::Rect(rect)
-                if rect.fill == ctx.style().visuals.widgets.inactive.bg_fill =>
+                if rect.fill == ctx.global_style().visuals.widgets.inactive.bg_fill =>
             {
                 Some(rect.rect)
             }
@@ -4025,39 +4131,41 @@ fn hdr_edits_and_pointer_hover_keep_the_editor_panel_width_stable() {
     let mut frame = |time, amount, pointer| {
         settings.tonal_ranges.highlights = amount;
         let mut width = 0.;
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1400., 800.),
-                )),
-                time: Some(time),
-                events: vec![egui::Event::PointerMoved(pointer)],
-                ..Default::default()
-            },
-            |ctx| {
-                egui::SidePanel::left("organizer")
-                    .default_width(300.)
-                    .show(ctx, |ui| {
-                        ui.label("Photos");
-                    });
-                width = egui::SidePanel::right("settings")
-                    .default_width(330.)
-                    .width_range(300. ..=600.)
-                    .resizable(true)
-                    .show(ctx, |ui| {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            processing(ui, &mut settings, None);
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 800.),
+                    )),
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(pointer)],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Panel::left("organizer")
+                        .default_size(300.)
+                        .show(ui, |ui| {
+                            ui.label("Photos");
                         });
-                    })
-                    .response
-                    .rect
-                    .width();
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.label("Image");
-                });
-            },
-        );
+                    width = egui::Panel::right("settings")
+                        .default_size(330.)
+                        .size_range(300. ..=600.)
+                        .resizable(true)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                processing(ui, &mut settings, None);
+                            });
+                        })
+                        .response
+                        .rect
+                        .width();
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.label("Image");
+                    });
+                },
+            )
+            .discard_textures();
         width
     };
     for i in 0..5 {
@@ -4090,34 +4198,36 @@ fn universal_sharpening_values_fit_the_reserved_field_and_keep_panel_width_stabl
         settings.photographic.sharpening.threshold = threshold;
         settings.photographic.sharpening.radius = 0.3123456;
         let mut width = 0.;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1400., 800.),
-                )),
-                time: Some(i as f64 * 0.1),
-                events: vec![egui::Event::PointerMoved(egui::pos2(
-                    1100. + i as f32 * 20.,
-                    110.,
-                ))],
-                ..Default::default()
-            },
-            |ctx| {
-                width = egui::SidePanel::right("settings")
-                    .default_width(330.)
-                    .width_range(300. ..=600.)
-                    .show(ctx, |ui| {
-                        unedited(ui, &settings, None, |ui, s| common::sharpening(ui, s, None));
-                    })
-                    .response
-                    .rect
-                    .width();
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.label("Image");
-                });
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 800.),
+                    )),
+                    time: Some(i as f64 * 0.1),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(
+                        1100. + i as f32 * 20.,
+                        110.,
+                    ))],
+                    ..Default::default()
+                },
+                |ui| {
+                    width = egui::Panel::right("settings")
+                        .default_size(330.)
+                        .size_range(300. ..=600.)
+                        .show(ui, |ui| {
+                            unedited(ui, &settings, None, |ui, s| common::sharpening(ui, s, None));
+                        })
+                        .response
+                        .rect
+                        .width();
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.label("Image");
+                    });
+                },
+            )
+            .discard_textures();
         assert!(
             (width - 330.).abs() < 1.,
             "threshold {threshold}: panel grew to {width}"
@@ -4175,40 +4285,42 @@ fn scrubbing_through_tiny_values_keeps_the_editor_width_stable() {
         let mut value = 0.12_f32;
         let mut frame = |time, events| {
             let mut width = 0.;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1400., 800.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    width = egui::SidePanel::right("settings")
-                        .default_width(330.)
-                        .width_range(300. ..=600.)
-                        .show(ctx, |ui| {
-                            let mut settings = Settings::new("Sunlight", "Standard");
-                            settings.exposure = value;
-                            let photos = vec![settings.clone(), settings];
-                            crate::multi_edit_controls::begin_with_numeric(
-                                ctx,
-                                photos.clone(),
-                                photos,
-                            );
-                            crate::multi_edit_controls::field(ui, "/exposure", |ui| {
-                                adjustment(ui, "Exposure", &mut value, -1. ..=1., 0.);
-                            });
-                            crate::multi_edit_controls::finish(ctx);
-                        })
-                        .response
-                        .rect
-                        .width();
-                    egui::CentralPanel::default().show(ctx, |_| {});
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1400., 800.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        width = egui::Panel::right("settings")
+                            .default_size(330.)
+                            .size_range(300. ..=600.)
+                            .show(ui, |ui| {
+                                let mut settings = Settings::new("Sunlight", "Standard");
+                                settings.exposure = value;
+                                let photos = vec![settings.clone(), settings];
+                                crate::multi_edit_controls::begin_with_numeric(
+                                    &ctx,
+                                    photos.clone(),
+                                    photos,
+                                );
+                                crate::multi_edit_controls::field(ui, "/exposure", |ui| {
+                                    adjustment(ui, "Exposure", &mut value, -1. ..=1., 0.);
+                                });
+                                crate::multi_edit_controls::finish(&ctx);
+                            })
+                            .response
+                            .rect
+                            .width();
+                        egui::CentralPanel::default().show(ui, |_| {});
+                    },
+                )
+                .discard_textures();
             (output, width, value)
         };
         frame(0., vec![]);
@@ -4276,20 +4388,22 @@ fn merrill_color_sensitivity_is_shared_without_changing_values_on_mode_switch() 
     for rendering in [Rendering::Color, Rendering::Monochrome, Rendering::Color] {
         settings.rendering = rendering;
         let before = settings.clone();
-        let output = context.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(450., 2400.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    processing_expanded(ui, &mut settings, None);
-                });
-            },
-        );
+        let output = context
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(450., 2400.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        processing_expanded(ui, &mut settings, None);
+                    });
+                },
+            )
+            .discard_textures();
         assert_eq!(panel_text_centers(&output, "Color Range").len(), 1);
         assert_eq!(settings.photographic, before.photographic);
     }
@@ -4305,28 +4419,30 @@ fn sensitivity_readouts_and_slider_tooltips_share_three_significant_digits() {
     settings.photographic.color_editor.bands[0].saturation = -0.234567;
     settings.photographic.color_editor.bands[0].lightness = 0.345678;
     let saved = settings.clone();
-    let output = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(350., 800.),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                unedited(ui, &settings, None, |ui, s| {
-                    super::color_editor::show(ui, s, &mut None)
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(350., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    unedited(ui, &settings, None, |ui, s| {
+                        super::color_editor::show(ui, s, &mut None)
+                    });
                 });
-            });
-        },
-    );
+            },
+        )
+        .discard_textures();
     let band = saved.photographic.color_editor.bands[0];
     for value in [band.hue, band.saturation, band.lightness] {
         let text = crate::widgets::format_parameter_value(f64::from(value));
         assert_eq!(text_centers(&output, &text).len(), 1, "{value}: {text}");
         assert_eq!(
-            ctx.style()
+            ctx.global_style()
                 .number_formatter
                 .format(f64::from(value), 0..=15),
             text
@@ -4344,7 +4460,7 @@ fn color_swatch_selection_changes_visible_values_without_editing_or_rendering() 
     settings.photographic.color_editor.bands[5].lightness = 0.22;
     let saved = settings.clone();
     let frame = |events| {
-        ctx.run(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -4353,14 +4469,15 @@ fn color_swatch_selection_changes_visible_values_without_editing_or_rendering() 
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     assert!(!unedited(ui, &settings, None, |ui, s| {
                         super::color_editor::show(ui, s, &mut None)
                     }));
                 });
             },
         )
+        .discard_textures()
     };
     frame(vec![]);
     let first = frame(vec![]);
@@ -4404,20 +4521,22 @@ fn shadow_neutralization_is_in_color_noise_and_retained_in_monochrome() {
     let controls = settings.neutralize_shadows;
     for rendering in [Rendering::Color, Rendering::Monochrome, Rendering::Color] {
         settings.rendering = rendering;
-        let output = context.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(500., 3200.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(!processing_expanded(ui, &mut settings, None));
-                });
-            },
-        );
+        let output = context
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 3200.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert!(!processing_expanded(ui, &mut settings, None));
+                    });
+                },
+            )
+            .discard_textures();
         assert_eq!(
             text_centers(&output, "Neutralize").len(),
             usize::from(rendering == Rendering::Color)
@@ -4446,13 +4565,15 @@ fn saturation_panel_leaves_shared_clipping_policy_to_the_editing_menu() {
         let mut settings = Settings::default();
         settings.photographic.saturation_method = method;
         let before = settings.clone();
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!unedited(ui, &settings, None, |ui, s| {
-                    super::saturation::show(ui, s)
-                }));
-            });
-        });
+        let output = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!unedited(ui, &settings, None, |ui, s| {
+                        super::saturation::show(ui, s)
+                    }));
+                });
+            })
+            .discard_textures();
         assert!(text_centers(&output, "Prevent color clipping").is_empty());
         assert!(text_centers(&output, "Prevent saturation clipping").is_empty());
         assert_eq!(settings, before);
@@ -4471,43 +4592,48 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
         settings.exposure = 0.6;
         let mut frame = |time, events, calculated: Option<f32>| {
             let mut changed = false;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(440., 1000.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    // The capture's compensation, which the store's calculation reads.
-                    let capture = calculated.map(|v| {
-                        crate::metadata::processing_metadata(
-                            [
-                                ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
-                                ("EXPCOMP".into(), (-v).to_string()),
-                            ]
-                            .into(),
-                        )
-                    });
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        changed = edited(ui, &mut settings, capture.as_ref(), |ui, settings| {
-                            common::tone(
-                                ui,
-                                settings,
-                                foveonic::render::family(ProcessingFamily::Merrill),
-                                calculated.map(|v| foveonic::source::CaptureExposureCompensation {
-                                    dial: Some(-f64::from(v)),
-                                    bracket: Some(0.),
-                                    net: Some(-f64::from(v)),
-                                }),
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(440., 1000.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        // The capture's compensation, which the store's calculation reads.
+                        let capture = calculated.map(|v| {
+                            crate::metadata::processing_metadata(
+                                [
+                                    ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+                                    ("EXPCOMP".into(), (-v).to_string()),
+                                ]
+                                .into(),
                             )
                         });
-                    });
-                },
-            );
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            changed =
+                                edited(ui, &mut settings, capture.as_ref(), |ui, settings| {
+                                    common::tone(
+                                        ui,
+                                        settings,
+                                        foveonic::render::family(ProcessingFamily::Merrill),
+                                        calculated.map(|v| {
+                                            foveonic::source::CaptureExposureCompensation {
+                                                dial: Some(-f64::from(v)),
+                                                bracket: Some(0.),
+                                                net: Some(-f64::from(v)),
+                                            }
+                                        }),
+                                    )
+                                });
+                        });
+                    },
+                )
+                .discard_textures();
             (changed, output, settings.clone())
         };
         let (_, output, _) = frame(0., vec![], Some(-1.));
@@ -4579,7 +4705,7 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Rect(r)
-                    if r.fill == crate::widgets::slider_track_fill(&ctx.style().visuals)
+                    if r.fill == crate::widgets::slider_track_fill(&ctx.global_style().visuals)
                         && r.rect.height() < 12.
                         && r.rect.width() > 35.
                         && (r.rect.center().y - row_y).abs() < 3. =>
@@ -4646,48 +4772,50 @@ fn tone_menu_selects_auto_exposure_source_without_an_a_context_menu() {
             let frame = |time, events, settings: &mut Settings| {
                 let mut state = crate::editor::State::default();
                 let mut menu_position = egui::Pos2::ZERO;
-                let output = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(600., 1000.),
-                        )),
-                        time: Some(time),
-                        events,
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            let response = ui.scope(|ui| {
-                                assert!(!unedited(ui, settings, None, |ui, s| {
-                                    common::tone(
-                                        ui,
-                                        s,
-                                        foveonic::render::family(ProcessingFamily::Merrill),
-                                        Some(compensation),
-                                    )
-                                }));
+                let output = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(600., 1000.),
+                            )),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                let response = ui.scope(|ui| {
+                                    assert!(!unedited(ui, settings, None, |ui, s| {
+                                        common::tone(
+                                            ui,
+                                            s,
+                                            foveonic::render::family(ProcessingFamily::Merrill),
+                                            Some(compensation),
+                                        )
+                                    }));
+                                });
+                                menu_position = egui::pos2(
+                                    response.response.rect.right() - 38.,
+                                    response.response.rect.top() + 10.,
+                                );
+                                crate::editor::Menus {
+                                    prevent_color_clipping: settings.prevent_color_clipping,
+                                    exposure_auto_compensation: settings.exposure_auto_compensation,
+                                    family: Some(family),
+                                    several_photos: false,
+                                    library: &Default::default(),
+                                    state: &mut state,
+                                }
+                                .header(
+                                    ui,
+                                    crate::editor::Scope::Tool(EditingSection::Tone),
+                                    response.response.rect,
+                                );
                             });
-                            menu_position = egui::pos2(
-                                response.response.rect.right() - 38.,
-                                response.response.rect.top() + 10.,
-                            );
-                            crate::editor::Menus {
-                                prevent_color_clipping: settings.prevent_color_clipping,
-                                exposure_auto_compensation: settings.exposure_auto_compensation,
-                                family: Some(family),
-                                several_photos: false,
-                                library: &Default::default(),
-                                state: &mut state,
-                            }
-                            .header(
-                                ui,
-                                crate::editor::Scope::Tool(EditingSection::Tone),
-                                response.response.rect,
-                            );
-                        });
-                    },
-                );
+                        },
+                    )
+                    .discard_textures();
                 (output, state.actions, menu_position)
             };
             let (output, _, menu) = frame(0., vec![], &mut settings);
@@ -4773,27 +4901,29 @@ fn perceptual_saturation_panels_show_balanced_values_without_rewriting_saved_loo
         }
         let before = settings.clone();
         let saved = foveonic::sidecar::encode(&settings).unwrap();
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(500., 1400.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let changed = unedited(ui, &settings, None, |ui, settings| {
-                        if panel == 0 {
-                            super::saturation::show(ui, settings)
-                        } else {
-                            super::color_editor::show(ui, settings, &mut None)
-                        }
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 1400.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let changed = unedited(ui, &settings, None, |ui, settings| {
+                            if panel == 0 {
+                                super::saturation::show(ui, settings)
+                            } else {
+                                super::color_editor::show(ui, settings, &mut None)
+                            }
+                        });
+                        assert!(!changed);
                     });
-                    assert!(!changed);
-                });
-            },
-        );
+                },
+            )
+            .discard_textures();
         assert!(
             !text_centers(&output, "0.50").is_empty(),
             "panel {panel} did not map stored +1 to control +0.5"
@@ -4812,22 +4942,24 @@ fn empty_advanced_panel_keeps_wheel_and_right_aligned_actions_without_authoring_
     crate::editor::advanced_color::store(&ctx, state);
     let mut settings = Settings::default();
     let before = settings.clone();
-    let output = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(380., 850.),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!unedited(ui, &settings, None, |ui, s| color_editor::show(
-                    ui, s, &mut None
-                )));
-            });
-        },
-    );
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(380., 850.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!unedited(ui, &settings, None, |ui, s| color_editor::show(
+                        ui, s, &mut None
+                    )));
+                });
+            },
+        )
+        .discard_textures();
     assert_eq!(settings, before);
     assert!(
         output
@@ -4883,23 +5015,25 @@ fn empty_advanced_panel_keeps_wheel_and_right_aligned_actions_without_authoring_
         .advanced
         .push(Default::default());
     let selected = settings.clone();
-    let populated = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(380., 850.),
-            )),
-            time: Some(1.),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!unedited(ui, &settings, None, |ui, s| color_editor::show(
-                    ui, s, &mut None
-                )));
-            });
-        },
-    );
+    let populated = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(380., 850.),
+                )),
+                time: Some(1.),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!unedited(ui, &settings, None, |ui, s| color_editor::show(
+                        ui, s, &mut None
+                    )));
+                });
+            },
+        )
+        .discard_textures();
     for (label, original) in labels.into_iter().zip(positions) {
         let current = text_centers(&populated, label)[0];
         assert!(
@@ -4921,7 +5055,7 @@ fn form_rows_use_a_responsive_column_and_keep_dropdowns_inside_the_pane() {
             } else {
                 egui::Visuals::light()
             });
-            ctx.style_mut(|s| {
+            ctx.global_style_mut(|s| {
                 s.text_styles
                     .insert(egui::TextStyle::Body, egui::FontId::proportional(em));
             });
@@ -4929,40 +5063,43 @@ fn form_rows_use_a_responsive_column_and_keep_dropdowns_inside_the_pane() {
             let method = foveonic::render::PhotographicMethod::Universal;
             let mut right = 0.;
             let mut widths = Vec::new();
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(480., 800.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        right = ui.max_rect().right();
-                        for (label, value) in
-                            ["Hue", "Lightness", "Local contrast", "Saturation method"]
-                                .into_iter()
-                                .zip(&mut values)
-                        {
-                            let width = crate::widgets::form_label_width(ui, &[label], None);
-                            let font = egui::TextStyle::Body.resolve(ui.style());
-                            let text = ui
-                                .painter()
-                                .layout_no_wrap(label.into(), font, egui::Color32::PLACEHOLDER)
-                                .size()
-                                .x;
-                            assert!(
-                                (width - (ui.available_width() / 4.).max(text).ceil()).abs() < 1.
-                            );
-                            widths.push(width);
-                            common::adjustment(ui, label, value, -1. ..=1., 0.);
-                            common::method_choice(ui, label, label, method);
-                        }
-                        assert!(ui.min_rect().right() <= right + 1., "form widened the pane");
-                    });
-                },
-            );
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(480., 800.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            right = ui.max_rect().right();
+                            for (label, value) in
+                                ["Hue", "Lightness", "Local contrast", "Saturation method"]
+                                    .into_iter()
+                                    .zip(&mut values)
+                            {
+                                let width = crate::widgets::form_label_width(ui, &[label], None);
+                                let font = egui::TextStyle::Body.resolve(ui.style());
+                                let text = ui
+                                    .painter()
+                                    .layout_no_wrap(label.into(), font, egui::Color32::PLACEHOLDER)
+                                    .size()
+                                    .x;
+                                assert!(
+                                    (width - (ui.available_width() / 4.).max(text).ceil()).abs()
+                                        < 1.
+                                );
+                                widths.push(width);
+                                common::adjustment(ui, label, value, -1. ..=1., 0.);
+                                common::method_choice(ui, label, label, method);
+                            }
+                            assert!(ui.min_rect().right() <= right + 1., "form widened the pane");
+                        });
+                    },
+                )
+                .discard_textures();
             assert!(widths.windows(2).all(|pair| pair[0] <= pair[1]));
             assert_eq!(values, [0.; 4]);
             assert_eq!(method, foveonic::render::PhotographicMethod::Universal);
@@ -4975,42 +5112,45 @@ fn resizing_only_shortens_rows_that_need_more_label_space_and_restores_them() {
     for em in [13., 18.] {
         let ctx = egui::Context::default();
         crate::widgets::install_style(&ctx);
-        ctx.style_mut(|s| {
+        ctx.global_style_mut(|s| {
             s.text_styles
                 .insert(egui::TextStyle::Body, egui::FontId::proportional(em));
         });
         let mut values = [0_f32; 3];
         let mut frames = Vec::new();
         for (index, width) in [600., 300., 600.].into_iter().enumerate() {
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 800.),
-                    )),
-                    time: Some(index as f64),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let column = common::LabelColumn::new(ui);
-                        let right = ui.max_rect().right();
-                        for (label, value) in ["Hue", "Tint", "Column strength"]
-                            .into_iter()
-                            .zip(&mut values)
-                        {
-                            column.adjustment(ui, (label, label), value, -1. ..=1., 0.);
-                        }
-                        assert!(ui.min_rect().right() <= right + 1.);
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 800.),
+                        )),
+                        time: Some(index as f64),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let column = common::LabelColumn::new(ui);
+                            let right = ui.max_rect().right();
+                            for (label, value) in ["Hue", "Tint", "Column strength"]
+                                .into_iter()
+                                .zip(&mut values)
+                            {
+                                column.adjustment(ui, (label, label), value, -1. ..=1., 0.);
+                            }
+                            assert!(ui.min_rect().right() <= right + 1.);
+                        });
+                    },
+                )
+                .discard_textures();
             let tracks: Vec<_> = output
                 .shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
                     egui::Shape::Rect(r)
-                        if r.fill == crate::widgets::slider_track_fill(&ctx.style().visuals)
+                        if r.fill
+                            == crate::widgets::slider_track_fill(&ctx.global_style().visuals)
                             && r.rect.width() > 35.
                             && r.rect.height() < 12. =>
                     {
@@ -5046,18 +5186,20 @@ fn every_family_tone_panel_offers_adaptive_only_for_universal() {
             settings.photographic.tone_method = method;
             settings.photographic.base_response = foveonic::render::BaseResponse::Natural;
             let before = settings.clone();
-            let output = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let range = if family == foveonic::source::ProcessingFamily::Quattro {
-                        -2. ..=2.
-                    } else {
-                        -4. ..=4.
-                    };
-                    assert!(!unedited(ui, &settings, None, |ui, settings| {
-                        common::tone_with_exposure_range(ui, settings, range, None)
-                    }));
-                });
-            });
+            let output = ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let range = if family == foveonic::source::ProcessingFamily::Quattro {
+                            -2. ..=2.
+                        } else {
+                            -4. ..=4.
+                        };
+                        assert!(!unedited(ui, &settings, None, |ui, settings| {
+                            common::tone_with_exposure_range(ui, settings, range, None)
+                        }));
+                    });
+                })
+                .discard_textures();
             assert_eq!(
                 text_centers(&output, "Adaptive").len(),
                 usize::from(method == foveonic::render::PhotographicMethod::Universal)

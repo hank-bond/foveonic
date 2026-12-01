@@ -395,6 +395,7 @@ fn shelves(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     struct Workspace {
         ctx: egui::Context,
@@ -427,94 +428,102 @@ mod tests {
         fn frame(&mut self, events: Vec<egui::Event>) -> Frame {
             let mut result = None;
             let paths = [PathBuf::from("a.x3f"), PathBuf::from("b.x3f")];
-            let _ = self.ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1400., self.height),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    let left = egui::SidePanel::left("organizer")
-                        .default_width(230.)
-                        .width_range(100.0..=400.0)
-                        .resizable(true)
-                        .show(ctx, |ui| ui.allocate_space(ui.available_size()))
-                        .response
-                        .rect;
-                    let right = egui::SidePanel::right("settings")
-                        .default_width(230.)
-                        .width_range(100.0..=400.0)
-                        .resizable(true)
-                        .show(ctx, |ui| ui.allocate_space(ui.available_size()))
-                        .response
-                        .rect;
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show(ctx, |ui| {
-                            let frozen = pointer_gesture(
-                                ctx,
-                                (0usize..2).flat_map(|index| {
-                                    [
-                                        if self.empty_photos {
-                                            crate::viewport::Viewport::for_photo(&paths[index]).id()
-                                        } else {
-                                            egui::Id::new(index)
-                                        },
-                                        egui::Id::new(("caption", index)),
-                                    ]
-                                }),
-                            );
-                            let canvas = ui.available_rect_before_wrap();
-                            let plan = self.state.get(
-                                &paths,
-                                &self.aspects,
-                                2,
-                                canvas.size(),
-                                false,
-                                frozen,
-                            );
-                            let tiles: Vec<_> = plan.tiles.iter().map(|tile| tile.rect).collect();
-                            for tile in &plan.tiles {
-                                let image = egui::Rect::from_min_max(
-                                    tile.rect.min + canvas.min.to_vec2() + egui::vec2(3., 3.),
-                                    tile.rect.max + canvas.min.to_vec2() - egui::vec2(3., CAPTION),
+            let _ = self
+                .ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1400., self.height),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let left = egui::Panel::left("organizer")
+                            .default_size(230.)
+                            .size_range(100.0..=400.0)
+                            .resizable(true)
+                            .show(ui, |ui| ui.allocate_space(ui.available_size()))
+                            .response
+                            .rect;
+                        let right = egui::Panel::right("settings")
+                            .default_size(230.)
+                            .size_range(100.0..=400.0)
+                            .resizable(true)
+                            .show(ui, |ui| ui.allocate_space(ui.available_size()))
+                            .response
+                            .rect;
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ui, |ui| {
+                                let frozen = pointer_gesture(
+                                    ui.ctx(),
+                                    (0usize..2).flat_map(|index| {
+                                        [
+                                            if self.empty_photos {
+                                                crate::viewport::Viewport::for_photo(&paths[index])
+                                                    .id()
+                                            } else {
+                                                egui::Id::unique(index)
+                                            },
+                                            egui::Id::unique(("caption", index)),
+                                        ]
+                                    }),
                                 );
-                                if self.empty_photos {
-                                    let mut child =
-                                        ui.new_child(egui::UiBuilder::new().max_rect(image));
-                                    crate::viewport::Viewport::for_photo(&paths[tile.index])
-                                        .show_empty(&mut child);
-                                } else {
+                                let canvas = ui.available_rect_before_wrap();
+                                let plan = self.state.get(
+                                    &paths,
+                                    &self.aspects,
+                                    2,
+                                    canvas.size(),
+                                    false,
+                                    frozen,
+                                );
+                                let tiles: Vec<_> =
+                                    plan.tiles.iter().map(|tile| tile.rect).collect();
+                                for tile in &plan.tiles {
+                                    let image = egui::Rect::from_min_max(
+                                        tile.rect.min + canvas.min.to_vec2() + egui::vec2(3., 3.),
+                                        tile.rect.max + canvas.min.to_vec2()
+                                            - egui::vec2(3., CAPTION),
+                                    );
+                                    if self.empty_photos {
+                                        let mut child =
+                                            ui.new_child(egui::UiBuilder::new().max_rect(image));
+                                        crate::viewport::Viewport::for_photo(&paths[tile.index])
+                                            .show_empty(&mut child);
+                                    } else {
+                                        ui.interact(
+                                            image,
+                                            egui::Id::unique(tile.index),
+                                            egui::Sense::click_and_drag(),
+                                        );
+                                    }
                                     ui.interact(
-                                        image,
-                                        egui::Id::new(tile.index),
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(
+                                                tile.rect.left(),
+                                                tile.rect.bottom() - CAPTION,
+                                            ) + canvas.min.to_vec2(),
+                                            tile.rect.max + canvas.min.to_vec2(),
+                                        ),
+                                        egui::Id::unique(("caption", tile.index)),
                                         egui::Sense::click_and_drag(),
                                     );
                                 }
-                                ui.interact(
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(tile.rect.left(), tile.rect.bottom() - CAPTION)
-                                            + canvas.min.to_vec2(),
-                                        tile.rect.max + canvas.min.to_vec2(),
-                                    ),
-                                    egui::Id::new(("caption", tile.index)),
-                                    egui::Sense::click_and_drag(),
-                                );
-                            }
-                            result = Some(Frame {
-                                left,
-                                right,
-                                canvas,
-                                tiles,
-                                frozen,
-                                pointer_down: ctx.input(|input| input.pointer.any_down()),
+                                result = Some(Frame {
+                                    left,
+                                    right,
+                                    canvas,
+                                    tiles,
+                                    frozen,
+                                    pointer_down: ui.input(|input| input.pointer.any_down()),
+                                });
                             });
-                        });
-                },
-            );
+                    },
+                )
+                .discard_textures();
             result.unwrap()
         }
     }
@@ -614,7 +623,7 @@ mod tests {
         let released = workspace.frame(vec![button(outside, false)]);
         let caption = workspace
             .ctx
-            .read_response(egui::Id::new(("caption", 0usize)))
+            .read_response(egui::Id::unique(("caption", 0usize)))
             .unwrap();
         assert!(!caption.clicked());
         assert!(caption.drag_stopped());

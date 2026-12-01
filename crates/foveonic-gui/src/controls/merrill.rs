@@ -301,6 +301,7 @@ fn corrections(ui: &mut egui::Ui, settings: &Settings) -> bool {
 #[cfg(test)]
 mod mixed_tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn highlight_method_mixed_label_ignores_inactive_color_field_preference() {
         for color_field in [false, true] {
@@ -318,20 +319,22 @@ mod mixed_tests {
                 vec![a.clone(), b.clone()],
                 vec![a, b],
             );
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 1400.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        corrections(ui, &active);
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 1400.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            corrections(ui, &active);
+                        });
+                    },
+                )
+                .discard_textures();
             let labels: Vec<_> = output
                 .shapes
                 .iter()

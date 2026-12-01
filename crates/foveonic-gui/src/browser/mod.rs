@@ -1144,7 +1144,7 @@ impl Browser {
             }
         });
         let current_scroll = (
-            output.state.offset,
+            output.state.unclamped_offset(),
             output.content_size,
             output.inner_rect.size(),
         );
@@ -1205,6 +1205,7 @@ mod interaction_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::DiscardTextures as _;
     #[test]
     fn file_tooltips_show_only_filename_and_available_capture_values() {
         let mut browser = super::Browser::new(eframe::egui::Context::default());
@@ -1499,21 +1500,23 @@ mod tests {
         let mut browser = super::Browser::new(context.clone());
         browser.open(folder.path()).unwrap();
         let draw = |browser: &mut super::Browser| {
-            context.run(
-                eframe::egui::RawInput {
-                    screen_rect: Some(eframe::egui::Rect::from_min_size(
-                        eframe::egui::Pos2::ZERO,
-                        eframe::egui::vec2(350., 400.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                        browser.organizer(ui, None, crate::preferences::Organizer::Icons);
-                    });
-                    browser.finish_previews();
-                },
-            )
+            context
+                .run_ui(
+                    eframe::egui::RawInput {
+                        screen_rect: Some(eframe::egui::Rect::from_min_size(
+                            eframe::egui::Pos2::ZERO,
+                            eframe::egui::vec2(350., 400.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        eframe::egui::CentralPanel::default().show(ui, |ui| {
+                            browser.organizer(ui, None, crate::preferences::Organizer::Icons);
+                        });
+                        browser.finish_previews();
+                    },
+                )
+                .discard_textures()
         };
         let _ = draw(&mut browser);
         assert!(!browser.visible.is_empty());
@@ -1569,6 +1572,7 @@ mod tests {
 #[cfg(test)]
 mod selection_generation_tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn ordered_selection_generation_changes_for_inputs_and_stays_idle_between_them() {
         let ctx = egui::Context::default();
@@ -1594,10 +1598,13 @@ mod selection_generation_tests {
             .collect();
         browser.open_discovered("photos".into(), files.clone());
         let mut time = 0.0_f64;
-        let mut run_frame =
-            |browser: &mut Browser, selected: Option<&Path>, events: Vec<egui::Event>, dt: f64| {
-                time += dt;
-                let _ = ctx.run(
+        let mut run_frame = |browser: &mut Browser,
+                             selected: Option<&Path>,
+                             events: Vec<egui::Event>,
+                             dt: f64| {
+            time += dt;
+            let _ = ctx
+                .run_ui(
                     egui::RawInput {
                         time: Some(time),
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -1607,13 +1614,14 @@ mod selection_generation_tests {
                         events,
                         ..Default::default()
                     },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
                             browser.organizer(ui, selected, crate::preferences::Organizer::Icons);
                         });
                     },
-                );
-            };
+                )
+                .discard_textures();
+        };
         run_frame(&mut browser, None, Vec::new(), 0.016);
         assert!(
             !browser.take_scrolled(),
@@ -1628,6 +1636,8 @@ mod selection_generation_tests {
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0., -120.),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                     modifiers: egui::Modifiers::NONE,
                 },
             ],

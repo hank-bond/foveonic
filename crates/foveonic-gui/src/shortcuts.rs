@@ -205,6 +205,8 @@ pub fn capture(
     if typing || modal || egui::Popup::is_any_open(ctx) {
         return actions;
     }
+    // Clipboard events carry no modifiers; egui tracks them through change events.
+    let mut held = ctx.input(|input| input.modifiers);
     input.events.retain(|event| {
         // egui-winit emits clipboard events instead of C/V key presses, even
         // with Shift held. Retain their payload and leave plain text copy/paste alone.
@@ -215,8 +217,12 @@ pub fn capture(
                 modifiers,
                 ..
             } => (*key, *modifiers, None, false),
-            egui::Event::Copy => (Key::C, input.modifiers, None, true),
-            egui::Event::Paste(text) => (Key::V, input.modifiers, Some(text), true),
+            egui::Event::Copy => (Key::C, held, None, true),
+            egui::Event::Paste(text) => (Key::V, held, Some(text), true),
+            egui::Event::ModifiersChanged(modifiers) => {
+                held = *modifiers;
+                return true;
+            }
             _ => return true,
         };
         if let Some(binding) = BINDINGS.iter().find(|b| {

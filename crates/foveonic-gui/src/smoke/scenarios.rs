@@ -1323,20 +1323,10 @@ impl Scenario {
                 {
                     if self.failure_screenshot.is_none() {
                         self.failure_screenshot = Some(Instant::now());
-                        ctx.send_viewport_cmd(
-                            egui::ViewportCommand::Screenshot(Default::default()),
-                        );
+                        smoke.request_screenshot(ctx, "slider-failure");
                         return;
                     }
-                    let screenshot = ctx.input(|input| {
-                        input.events.iter().find_map(|event| {
-                            if let egui::Event::Screenshot { image, .. } = event {
-                                Some(image.clone())
-                            } else {
-                                None
-                            }
-                        })
-                    });
+                    let screenshot = smoke.screenshot();
                     if let Some(image) = screenshot {
                         std::fs::create_dir_all(&smoke.directory).unwrap();
                         let bytes: Vec<_> = image
@@ -1505,7 +1495,7 @@ impl Scenario {
         let Some(started) = self.ui_started else {
             return;
         };
-        let window = ctx.screen_rect().size();
+        let window = ctx.viewport_rect().size();
         let viewport = crate::photo_tools::viewport_rect(ctx)
             .map(|rect| rect.size())
             .unwrap_or_default();
@@ -2373,6 +2363,7 @@ pub(super) fn apply_edits(app: &mut App, edits: &[Edit]) {
 #[cfg(test)]
 mod automation_tests {
     use super::{enable_automation_for, Case};
+    use crate::DiscardTextures as _;
 
     fn session_case(root: &std::path::Path, id: &str) -> serde_json::Value {
         let base = root.join(id);
@@ -2492,21 +2483,23 @@ mod automation_tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.interact(
-                        egui::Rect::from_min_max(egui::pos2(40., 40.), egui::pos2(160., 60.)),
-                        egui::Id::new("previous-control"),
-                        egui::Sense::click_and_drag(),
-                    );
-                    let response = ui.interact(
-                        egui::Rect::from_min_max(egui::pos2(40., 100.), egui::pos2(160., 120.)),
-                        egui::Id::new("new-control"),
-                        egui::Sense::click_and_drag(),
-                    );
-                    result = (response.hovered(), response.dragged());
-                });
-            });
+            let _ = ctx
+                .run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.interact(
+                            egui::Rect::from_min_max(egui::pos2(40., 40.), egui::pos2(160., 60.)),
+                            egui::Id::unique("previous-control"),
+                            egui::Sense::click_and_drag(),
+                        );
+                        let response = ui.interact(
+                            egui::Rect::from_min_max(egui::pos2(40., 100.), egui::pos2(160., 120.)),
+                            egui::Id::unique("new-control"),
+                            egui::Sense::click_and_drag(),
+                        );
+                        result = (response.hovered(), response.dragged());
+                    });
+                })
+                .discard_textures();
             result
         }
         let ctx = egui::Context::default();

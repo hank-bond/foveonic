@@ -96,7 +96,7 @@ struct State {
     drag: Option<Drag>,
 }
 fn id() -> egui::Id {
-    egui::Id::new("direct color tool")
+    egui::Id::unique("direct color tool")
 }
 fn state(ctx: &egui::Context) -> State {
     ctx.data_mut(|d| d.get_temp(id())).unwrap_or_default()

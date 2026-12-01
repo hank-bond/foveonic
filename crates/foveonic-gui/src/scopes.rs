@@ -366,6 +366,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     use image::GenericImageView;
 
     #[test]
@@ -478,12 +479,14 @@ mod tests {
         });
         let ctx = egui::Context::default();
         let mut height = 0.;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                show(ui, Scope::Histogram, data.as_ref(), None, WAITING);
-                height = ui.min_rect().height();
-            });
-        });
+        let _ = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(ui, Scope::Histogram, data.as_ref(), None, WAITING);
+                    height = ui.min_rect().height();
+                });
+            })
+            .discard_textures();
         height
     }
 

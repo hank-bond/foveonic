@@ -1,6 +1,7 @@
 //! Checks rotation gestures, two-click alignment, cancellation and relative tool selection.
 
 use super::*;
+use crate::DiscardTextures as _;
 const PHOTO: &str = "photo.x3f";
 fn pointer_frame(
     ctx: &egui::Context,
@@ -19,24 +20,26 @@ fn pointer_frame_with_crop(
 ) -> bool {
     *time += 0.05;
     let mut changed = false;
-    let _ = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(400., 400.),
-            )),
-            time: Some(*time),
-            events,
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let (image, response) =
-                    ui.allocate_exact_size(egui::vec2(300., 300.), egui::Sense::click_and_drag());
-                changed |= photo(ui, &response, Path::new(PHOTO), image, rotation, crop);
-            });
-        },
-    );
+    let _ = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 400.),
+                )),
+                time: Some(*time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let (image, response) = ui
+                        .allocate_exact_size(egui::vec2(300., 300.), egui::Sense::click_and_drag());
+                    changed |= photo(ui, &response, Path::new(PHOTO), image, rotation, crop);
+                });
+            },
+        )
+        .discard_textures();
     changed
 }
 fn pointer_button(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
@@ -326,37 +329,39 @@ fn two_photo_frame(
 ) -> [bool; 2] {
     *time += 0.05;
     let mut changed = [false; 2];
-    let _ = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(700., 400.),
-            )),
-            time: Some(*time),
-            events,
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    for (index, name) in ["a.x3f", "b.x3f"].into_iter().enumerate() {
-                        let (image, response) = ui.allocate_exact_size(
-                            egui::vec2(300., 300.),
-                            egui::Sense::click_and_drag(),
-                        );
-                        changed[index] = photo(
-                            ui,
-                            &response,
-                            Path::new(name),
-                            image,
-                            &mut rotations[index],
-                            &mut Crop::default(),
-                        );
-                    }
+    let _ = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 400.),
+                )),
+                time: Some(*time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (index, name) in ["a.x3f", "b.x3f"].into_iter().enumerate() {
+                            let (image, response) = ui.allocate_exact_size(
+                                egui::vec2(300., 300.),
+                                egui::Sense::click_and_drag(),
+                            );
+                            changed[index] = photo(
+                                ui,
+                                &response,
+                                Path::new(name),
+                                image,
+                                &mut rotations[index],
+                                &mut Crop::default(),
+                            );
+                        }
+                    });
                 });
-            });
-        },
-    );
+            },
+        )
+        .discard_textures();
     changed
 }
 

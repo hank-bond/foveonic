@@ -492,7 +492,14 @@ pub struct Smoke {
     multi_pick: Option<multi_edit::Pick>,
     /// Where the Exposure row sat at the first compared step.
     multi_exposure_top: Option<f32>,
+    /// Screenshots land by callback, each under the name it was requested with.
+    delivered_screenshots: std::sync::Arc<std::sync::Mutex<Vec<Screenshot>>>,
+    /// The screenshots that landed before this frame, readable for its whole pass.
+    screenshots: Vec<Screenshot>,
+    /// Whether the previous frame's injected events set the held modifiers.
+    injected_modifiers: bool,
 }
+type Screenshot = (&'static str, std::sync::Arc<egui::ColorImage>);
 impl Smoke {
     pub(crate) fn observe_admitted(
         &mut self,
@@ -523,9 +530,11 @@ impl Smoke {
             // Inject focused input without moving the owner's system pointer or focus.
             input.focused = true;
         }
+        self.screenshots = std::mem::take(&mut *self.delivered_screenshots.lock().unwrap());
         if let Some(events) = self.direct_events.pop_front() {
+            input.events.push(egui::Event::WindowFocused(true));
             if self.targets == multi_edit::TARGETS || self.scenario.is_some() {
-                input.modifiers = events
+                let modifiers = events
                     .iter()
                     .find_map(|event| match event {
                         egui::Event::PointerButton { modifiers, .. }
@@ -533,14 +542,32 @@ impl Smoke {
                         _ => None,
                     })
                     .unwrap_or_default();
+                input.events.push(egui::Event::ModifiersChanged(modifiers));
+                self.injected_modifiers = true;
             }
-            input.events.push(egui::Event::WindowFocused(true));
             input.events.extend(events);
             ctx.request_repaint();
+        } else if std::mem::take(&mut self.injected_modifiers) {
+            // Injected modifiers hold for their own frame only.
+            input
+                .events
+                .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         }
         if let Some(motion) = &mut self.pointer_motion {
             motion.inject(input, ctx);
         }
+    }
+    fn request_screenshot(&self, ctx: &egui::Context, name: &'static str) {
+        let delivered = self.delivered_screenshots.clone();
+        let repaint = ctx.clone();
+        ctx.request_screenshot(move |image| {
+            delivered.lock().unwrap().push((name, image));
+            repaint.request_repaint();
+        });
+    }
+    /// The first screenshot that landed before this frame, whatever it was requested for.
+    fn screenshot(&self) -> Option<std::sync::Arc<egui::ColorImage>> {
+        self.screenshots.first().map(|(_, image)| image.clone())
     }
     pub fn from_env() -> Option<Self> {
         std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").map(|directory| Self {
@@ -640,6 +667,9 @@ impl Smoke {
             multi_pick_events: None,
             multi_pick: None,
             multi_exposure_top: None,
+            delivered_screenshots: Default::default(),
+            screenshots: Vec::new(),
+            injected_modifiers: false,
         })
     }
     pub(super) fn configure_cache(&self, settings: &mut foveonic::decode_cache::Settings) {
@@ -1059,15 +1089,7 @@ impl App {
                     );
                 }
             }
-            let screenshot = ctx.input(|i| {
-                i.events.iter().find_map(|e| {
-                    if let egui::Event::Screenshot { image, .. } = e {
-                        Some(image.clone())
-                    } else {
-                        None
-                    }
-                })
-            });
+            let screenshot = smoke.screenshot();
             if let Some(image) = screenshot
                 .as_ref()
                 .filter(|_| smoke.targets == VIEWPORT_SCOPE_TARGETS && !smoke.preview_pending())
@@ -1082,7 +1104,7 @@ impl App {
                 });
                 if !requested_capture
                     || (smoke.targets[smoke.index] == "viewport-resize"
-                        && ctx.screen_rect().size() != egui::vec2(1200., 800.))
+                        && ctx.viewport_rect().size() != egui::vec2(1200., 800.))
                 {
                     // The scope request and native size can change while capture is pending.
                     // Do not pair an old screenshot with a newer scope report.
@@ -2416,10 +2438,11 @@ impl App {
                             crate::shortcuts::BrowserAction::Rate(4),
                             egui::Modifiers::NONE,
                         )]);
-                        let id = egui::Id::new("organizer");
+                        let id = crate::panel_id(ctx, "organizer");
                         if let Some(mut state) = egui::containers::panel::PanelState::load(ctx, id)
                         {
-                            state.rect.max.x = state.rect.min.x + IMPORT_WIDE_BROWSER_WIDTH;
+                            state.outer_rect.max.x =
+                                state.outer_rect.min.x + IMPORT_WIDE_BROWSER_WIDTH;
                             ctx.data_mut(|data| data.insert_persisted(id, state));
                         }
                         self.browser.reveal_selection();
@@ -2442,10 +2465,12 @@ impl App {
                         // Wheel to its end, where the Finder previews group is.
                         smoke.direct_events.extend([
                             vec![
-                                egui::Event::PointerMoved(ctx.screen_rect().center()),
+                                egui::Event::PointerMoved(ctx.viewport_rect().center()),
                                 egui::Event::MouseWheel {
                                     unit: egui::MouseWheelUnit::Point,
                                     delta: egui::vec2(0., -SETTINGS_WHEEL_POINTS),
+                                    phase: egui::TouchPhase::Move,
+                                    source: egui::MouseWheelSource::Unknown,
                                     modifiers: Default::default(),
                                 },
                             ],
@@ -2480,10 +2505,11 @@ impl App {
                     "import-render-options" => {
                         self.preferences.value.import_processing.copy_only = false;
                         self.processing_open = true;
-                        let id = egui::Id::new("organizer");
+                        let id = crate::panel_id(ctx, "organizer");
                         if let Some(mut state) = egui::containers::panel::PanelState::load(ctx, id)
                         {
-                            state.rect.max.x = state.rect.min.x + IMPORT_WIDE_BROWSER_WIDTH;
+                            state.outer_rect.max.x =
+                                state.outer_rect.min.x + IMPORT_WIDE_BROWSER_WIDTH;
                             ctx.data_mut(|data| data.insert_persisted(id, state));
                         }
                     }
@@ -2658,14 +2684,14 @@ impl App {
                     )),
                     "viewport-whole" => self.preferences.value.scope_viewport = false,
                     "display-wide" | "display-narrow" => {
-                        let id = egui::Id::new("settings");
+                        let id = crate::panel_id(ctx, "settings");
                         let mut panel = egui::containers::panel::PanelState::load(ctx, id).unwrap();
                         let width = if smoke.targets[smoke.index] == "display-wide" {
                             420.
                         } else {
                             300.
                         };
-                        panel.rect.min.x = panel.rect.max.x - width;
+                        panel.outer_rect.min.x = panel.outer_rect.max.x - width;
                         ctx.data_mut(|data| data.insert_persisted(id, panel));
                     }
                     "viewport-sensor" => {
@@ -2971,7 +2997,7 @@ impl App {
                         || current_native_whole)
                     && (smoke.targets != VIEWPORT_SCOPE_TARGETS
                         || smoke.targets[smoke.index] != "viewport-resize"
-                        || ctx.screen_rect().size() == egui::vec2(1200., 800.));
+                        || ctx.viewport_rect().size() == egui::vec2(1200., 800.));
                 let ready = ready
                     && (smoke.targets != FAST_PREVIEW_TARGETS
                         || smoke.preview_pending()
@@ -3194,13 +3220,13 @@ impl App {
                     smoke.scope_capture =
                         if smoke.targets == VIEWPORT_SCOPE_TARGETS && !smoke.preview_pending() {
                             let key = self.scope_key.expect("ready scope capture key");
-                            let pixels = ctx.screen_rect().size() * ctx.pixels_per_point();
+                            let pixels = ctx.viewport_rect().size() * ctx.pixels_per_point();
                             Some((key, [pixels.x.round() as usize, pixels.y.round() as usize]))
                         } else {
                             None
                         };
                     smoke.awaiting = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                    smoke.request_screenshot(ctx, "settled");
                 } else {
                     smoke.settled_frames = 0;
                 }

@@ -245,7 +245,7 @@ impl Browser {
             );
             let response = ui.interact(
                 cell,
-                ui.id().with(("list column", field.label())),
+                ui.scope_id().with(("list column", field.label())),
                 egui::Sense::click(),
             );
             if response.hovered() {
@@ -394,6 +394,7 @@ fn background(ui: &egui::Ui, response: &egui::Response, selected: bool, active: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn columns_fit_offscreen_values_and_refresh_when_metadata_or_review_controls_change() {
@@ -402,47 +403,50 @@ mod tests {
         browser.files = (0..60)
             .map(|index| format!("image-{index}.x3f").into())
             .collect();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let initial = browser.list_columns(ui);
-                let path =
-                    std::path::PathBuf::from("a-much-longer-filename-outside-the-visible-rows.x3f");
-                browser.files[59] = path.clone();
-                browser.records.insert(
-                    path,
-                    super::super::query::Entry::new(
-                        Some(
-                            foveonic::source::MetadataSummary::from_properties(
-                                std::collections::BTreeMap::from([
-                                    // The widest ISO a capture can record.
-                                    ("ISO".into(), u32::MAX.to_string()),
-                                    ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
-                                ]),
-                            )
-                            .unwrap(),
+        let _ = ctx
+            .run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let initial = browser.list_columns(ui);
+                    let path = std::path::PathBuf::from(
+                        "a-much-longer-filename-outside-the-visible-rows.x3f",
+                    );
+                    browser.files[59] = path.clone();
+                    browser.records.insert(
+                        path,
+                        super::super::query::Entry::new(
+                            Some(
+                                foveonic::source::MetadataSummary::from_properties(
+                                    std::collections::BTreeMap::from([
+                                        // The widest ISO a capture can record.
+                                        ("ISO".into(), u32::MAX.to_string()),
+                                        ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+                                    ]),
+                                )
+                                .unwrap(),
+                            ),
+                            None,
+                            Default::default(),
                         ),
-                        None,
-                        Default::default(),
-                    ),
-                );
-                browser.query_dirty = true;
-                browser.apply_query();
-                let updated = browser.list_columns(ui);
-                assert!(updated.widths[0] > initial.widths[0]);
-                assert!(updated.widths[2] > initial.widths[2]);
-                assert_eq!(updated.widths[3..], initial.widths[3..]);
+                    );
+                    browser.query_dirty = true;
+                    browser.apply_query();
+                    let updated = browser.list_columns(ui);
+                    assert!(updated.widths[0] > initial.widths[0]);
+                    assert!(updated.widths[2] > initial.widths[2]);
+                    assert_eq!(updated.widths[3..], initial.widths[3..]);
 
-                browser.import_mode = true;
-                let import = browser.list_columns(ui);
-                assert_eq!(
-                    import.widths[0],
-                    updated.widths[0] + super::super::review::MARK_GUTTER
-                );
-                browser.show_ratings = true;
-                let ratings = browser.list_columns(ui);
-                assert!(ratings.width() > import.width());
-                assert_eq!(ratings.widths, import.widths);
-            });
-        });
+                    browser.import_mode = true;
+                    let import = browser.list_columns(ui);
+                    assert_eq!(
+                        import.widths[0],
+                        updated.widths[0] + super::super::review::MARK_GUTTER
+                    );
+                    browser.show_ratings = true;
+                    let ratings = browser.list_columns(ui);
+                    assert!(ratings.width() > import.width());
+                    assert_eq!(ratings.widths, import.widths);
+                });
+            })
+            .discard_textures();
     }
 }

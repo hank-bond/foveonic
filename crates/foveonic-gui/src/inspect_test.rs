@@ -1,20 +1,23 @@
 //! Exercises inspection menus, preview preferences, and display comparisons.
 
 use super::*;
+use crate::DiscardTextures as _;
 #[test]
 fn undocumented_inspection_disclosures_remain_available() {
     assert!(help::inspection("future.stage").is_none());
     let context = egui::Context::default();
-    let _ = context.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            assert!(!group_row(ui, "future.stage", false));
-            let response = inspection_help(
-                widgets::menu_row(ui, "future.scalar", false),
-                "future.scalar",
-            );
-            assert!(response.enabled());
-        });
-    });
+    let _ = context
+        .run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                assert!(!group_row(ui, "future.stage", false));
+                let response = inspection_help(
+                    widgets::menu_row(ui, "future.scalar", false),
+                    "future.scalar",
+                );
+                assert!(response.enabled());
+            });
+        })
+        .discard_textures();
 }
 #[test]
 fn quattro_layer_popup_opens_without_requiring_hover_help() {
@@ -42,29 +45,31 @@ fn quattro_layer_popup_opens_without_requiring_hover_help() {
     let mut output = "sensor.rgb".to_owned();
     let mut channel = 0;
     let mut draw = |events| {
-        context.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 1200.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.spacing_mut().combo_height = 1000.;
-                    assert!(!show(
-                        ui,
-                        &settings,
-                        &mut output,
-                        &mut channel,
-                        Some(&metadata),
-                        metadata.processing_family().ok()
-                    ));
-                });
-            },
-        )
+        context
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 1200.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.spacing_mut().combo_height = 1000.;
+                        assert!(!show(
+                            ui,
+                            &settings,
+                            &mut output,
+                            &mut channel,
+                            Some(&metadata),
+                            metadata.processing_family().ok()
+                        ));
+                    });
+                },
+            )
+            .discard_textures()
     };
     let closed = draw(vec![]);
     let point = closed
@@ -107,7 +112,7 @@ fn inspect_width_follows_available_labels_and_preserves_long_selected_components
             ] {
                 let ctx = egui::Context::default();
                 crate::widgets::install_style(&ctx);
-                ctx.style_mut(|style| {
+                ctx.global_style_mut(|style| {
                     style.override_font_id = Some(egui::FontId::proportional(em))
                 });
                 let mut settings = Settings::new("Sunlight", "Standard");
@@ -115,23 +120,29 @@ fn inspect_width_follows_available_labels_and_preserves_long_selected_components
                 let mut output = name.to_owned();
                 let mut channel = component;
                 let mut expected = 0.;
-                let rendered = ctx.run(egui::RawInput::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        expected = menu_width(
-                            ui,
-                            &inspection::image_outputs(&settings, ProcessingFamily::Merrill, None),
-                            selected,
-                        );
-                        assert!(!show(
-                            ui,
-                            &settings,
-                            &mut output,
-                            &mut channel,
-                            None,
-                            Some(ProcessingFamily::Merrill)
-                        ));
-                    });
-                });
+                let rendered = ctx
+                    .run_ui(egui::RawInput::default(), |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            expected = menu_width(
+                                ui,
+                                &inspection::image_outputs(
+                                    &settings,
+                                    ProcessingFamily::Merrill,
+                                    None,
+                                ),
+                                selected,
+                            );
+                            assert!(!show(
+                                ui,
+                                &settings,
+                                &mut output,
+                                &mut channel,
+                                None,
+                                Some(ProcessingFamily::Merrill)
+                            ));
+                        });
+                    })
+                    .discard_textures();
                 let text = rendered
                     .shapes
                     .iter()
@@ -173,14 +184,14 @@ fn scrolling_inspect_popup_keeps_disclosure_arrows_clear_of_long_labels() {
     for em in [13., 20.] {
         let ctx = egui::Context::default();
         crate::widgets::install_style(&ctx);
-        ctx.style_mut(|style| style.override_font_id = Some(egui::FontId::proportional(em)));
+        ctx.global_style_mut(|style| style.override_font_id = Some(egui::FontId::proportional(em)));
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
         settings.sharpen_amount = Some(1.);
         let mut output = "final".to_owned();
         let mut channel = -1;
         let mut draw = |events| {
-            ctx.run(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -189,8 +200,8 @@ fn scrolling_inspect_popup_keeps_disclosure_arrows_clear_of_long_labels() {
                     events,
                     ..Default::default()
                 },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
                         ui.spacing_mut().combo_height = 180.;
                         assert!(!show(
                             ui,
@@ -203,6 +214,7 @@ fn scrolling_inspect_popup_keeps_disclosure_arrows_clear_of_long_labels() {
                     });
                 },
             )
+            .discard_textures()
         };
         let closed = draw(vec![]);
         let point = closed
@@ -275,30 +287,32 @@ fn popup_disclosure_stays_open_but_component_scalar_and_outside_clicks_close() {
     let draw = |output: &mut String, channel: &mut i32, events: Vec<egui::Event>| {
         let mut id = egui::Id::NULL;
         let mut changed = false;
-        let result = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 1200.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.spacing_mut().combo_height = 1000.;
-                    id = ui.make_persistent_id(egui::Id::new("artifact"));
-                    changed = show(
-                        ui,
-                        &settings,
-                        output,
-                        channel,
-                        None,
-                        Some(ProcessingFamily::Merrill),
-                    );
-                });
-            },
-        );
+        let result = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 1200.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.spacing_mut().combo_height = 1000.;
+                        id = ui.make_persistent_id(egui::IdSalt::new("artifact"));
+                        changed = show(
+                            ui,
+                            &settings,
+                            output,
+                            channel,
+                            None,
+                            Some(ProcessingFamily::Merrill),
+                        );
+                    });
+                },
+            )
+            .discard_textures();
         (changed, egui::ComboBox::is_open(&ctx, id), result.shapes)
     };
     let click = |output: &mut String, channel: &mut i32, point| {
@@ -368,15 +382,17 @@ fn disclosure_rows_share_option_padding_at_each_font_size() {
         let ctx = egui::Context::default();
         crate::widgets::install_style(&ctx);
         let mut rect = egui::Rect::NOTHING;
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.style_mut().override_font_id = Some(egui::FontId::proportional(em));
-                rect = ui
-                    .scope(|ui| group_row(ui, "noise.layers", false))
-                    .response
-                    .rect;
-            });
-        });
+        let output = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.style_mut().override_font_id = Some(egui::FontId::proportional(em));
+                    rect = ui
+                        .scope(|ui| group_row(ui, "noise.layers", false))
+                        .response
+                        .rect;
+                });
+            })
+            .discard_textures();
         let text = output
             .shapes
             .iter()
@@ -399,25 +415,27 @@ fn disclosure_opens_and_closes_from_both_edges_of_the_row() {
     let draw = |events: Vec<egui::Event>| {
         let mut open = false;
         let mut rect = egui::Rect::NOTHING;
-        let rendered = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(300., 300.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let origin = ui.cursor().min;
-                    let width = ui.available_width();
-                    let height = ui.spacing().interact_size.y;
-                    open = group_row(ui, "repair.layers", false);
-                    rect = egui::Rect::from_min_size(origin, egui::vec2(width, height));
-                });
-            },
-        );
+        let rendered = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300., 300.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let origin = ui.cursor().min;
+                        let width = ui.available_width();
+                        let height = ui.spacing().interact_size.y;
+                        open = group_row(ui, "repair.layers", false);
+                        rect = egui::Rect::from_min_size(origin, egui::vec2(width, height));
+                    });
+                },
+            )
+            .discard_textures();
         assert_eq!(rendered.shapes.iter().filter(|shape| {
             matches!(&shape.shape, egui::Shape::Path(path) if path.closed && path.points.len() == 3)
         }).count(), 1, "the disclosure must be a drawn triangle, not a font glyph");
@@ -457,30 +475,32 @@ fn comparison_buttons_reuse_pairs_restore_the_side_and_support_rgb() {
     let mut comparison = Comparison::default();
     let draw = |comparison: &mut Comparison, output: &str, channel: i32, events| {
         let mut requested = false;
-        let result = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800., 400.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        requested = comparison.show(
-                            ui,
-                            &settings,
-                            output,
-                            channel,
-                            Some(&metadata),
-                            Some(ProcessingFamily::Merrill),
-                        );
+        let result = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            requested = comparison.show(
+                                ui,
+                                &settings,
+                                output,
+                                channel,
+                                Some(&metadata),
+                                Some(ProcessingFamily::Merrill),
+                            );
+                        });
                     });
-                });
-            },
-        );
+                },
+            )
+            .discard_textures();
         (requested, result)
     };
     let click = |comparison: &mut Comparison, output, channel, label| {
@@ -669,18 +689,20 @@ fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_compo
     let ctx = egui::Context::default();
     let mut output = "final".to_owned();
     let mut channel = -1;
-    let rendered = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            assert!(!show(
-                ui,
-                &settings,
-                &mut output,
-                &mut channel,
-                Some(&metadata),
-                metadata.processing_family().ok()
-            ));
-        });
-    });
+    let rendered = ctx
+        .run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                assert!(!show(
+                    ui,
+                    &settings,
+                    &mut output,
+                    &mut channel,
+                    Some(&metadata),
+                    metadata.processing_family().ok()
+                ));
+            });
+        })
+        .discard_textures();
     assert_eq!(output, "final");
     assert_eq!(channel, -1);
     assert!(rendered.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.job.text=="final (unavailable)")));
@@ -710,18 +732,20 @@ fn early_quattro_hint_keeps_final_unavailable_without_merrill_menu_choices() {
     let mut output = "final".to_owned();
     let mut channel = -1;
     let ctx = egui::Context::default();
-    let rendered = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            assert!(!show(
-                ui,
-                &settings,
-                &mut output,
-                &mut channel,
-                None,
-                Some(ProcessingFamily::Quattro)
-            ));
-        });
-    });
+    let rendered = ctx
+        .run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                assert!(!show(
+                    ui,
+                    &settings,
+                    &mut output,
+                    &mut channel,
+                    None,
+                    Some(ProcessingFamily::Quattro)
+                ));
+            });
+        })
+        .discard_textures();
     assert_eq!(output, "final");
     assert!(rendered.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.job.text=="final (unavailable)")));
     output = "sensor.blue".into();
@@ -748,21 +772,23 @@ mod preview_tests {
         let mut quality = ProcessingQuality::Quality;
         let mut draw = |events| {
             let mut changed = false;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(800., 200.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        changed = processing_quality(ui, &mut quality);
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800., 200.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            changed = processing_quality(ui, &mut quality);
+                        });
+                    },
+                )
+                .discard_textures();
             (changed, output)
         };
         draw(vec![]);
@@ -821,11 +847,13 @@ fn a_photo_without_a_known_family_offers_nothing_and_keeps_the_selection_and_com
         ..Default::default()
     };
     let draw = |comparison: &mut Comparison, family| {
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                comparison.show(ui, &settings, "repair.layers", 1, None, family);
-            });
-        });
+        let _ = ctx
+            .run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    comparison.show(ui, &settings, "repair.layers", 1, None, family);
+                });
+            })
+            .discard_textures();
     };
     // No family yet, then a Classic photo whose metadata has not arrived.
     for family in [None, Some(ProcessingFamily::Classic)] {
@@ -833,17 +861,19 @@ fn a_photo_without_a_known_family_offers_nothing_and_keeps_the_selection_and_com
         assert!(comparison.input && comparison.difference, "{family:?}");
     }
     // Once metadata has arrived, a stage without an input switches both off.
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            comparison.show(
-                ui,
-                &settings,
-                "sensor.layers",
-                1,
-                Some(&merrill_metadata()),
-                Some(ProcessingFamily::Merrill),
-            );
-        });
-    });
+    let _ = ctx
+        .run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                comparison.show(
+                    ui,
+                    &settings,
+                    "sensor.layers",
+                    1,
+                    Some(&merrill_metadata()),
+                    Some(ProcessingFamily::Merrill),
+                );
+            });
+        })
+        .discard_textures();
     assert!(!comparison.input && !comparison.difference);
 }

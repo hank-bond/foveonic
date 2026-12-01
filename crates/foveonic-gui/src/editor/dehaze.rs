@@ -30,7 +30,7 @@ struct State {
     estimate: Option<Estimate>,
 }
 fn id() -> egui::Id {
-    egui::Id::new("Dehaze shadow picker")
+    egui::Id::unique("Dehaze shadow picker")
 }
 fn state(ctx: &egui::Context) -> State {
     ctx.data_mut(|d| d.get_temp(id())).unwrap_or_default()
@@ -206,6 +206,7 @@ pub fn photo(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn pickers_disarm_on_release_and_finish_the_pending_selection() {
         for advanced in [false, true] {
@@ -218,47 +219,49 @@ mod tests {
             }
             let frame = |settings: &Settings, events: Vec<egui::Event>, time| {
                 let mut result = (false, None);
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(400., 300.),
-                        )),
-                        events,
-                        time: Some(time),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            let (_, response) = ui.allocate_exact_size(
-                                ui.available_size(),
-                                egui::Sense::click_and_drag(),
-                            );
-                            result = if advanced {
-                                let (edits, request) = crate::editor::direct_color::photo(
-                                    ui,
-                                    &response,
-                                    Some([0.5, 0.5]),
-                                    Path::new("photo.x3f"),
-                                    settings,
-                                    true,
-                                    true,
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(400., 300.),
+                            )),
+                            events,
+                            time: Some(time),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                let (_, response) = ui.allocate_exact_size(
+                                    ui.available_size(),
+                                    egui::Sense::click_and_drag(),
                                 );
-                                (!edits.is_empty(), request)
-                            } else {
-                                let (picked, request) = photo(
-                                    ui,
-                                    &response,
-                                    Some([0.5, 0.5]),
-                                    Path::new("photo.x3f"),
-                                    settings,
-                                    true,
-                                );
-                                (picked.is_some(), request)
-                            };
-                        });
-                    },
-                );
+                                result = if advanced {
+                                    let (edits, request) = crate::editor::direct_color::photo(
+                                        ui,
+                                        &response,
+                                        Some([0.5, 0.5]),
+                                        Path::new("photo.x3f"),
+                                        settings,
+                                        true,
+                                        true,
+                                    );
+                                    (!edits.is_empty(), request)
+                                } else {
+                                    let (picked, request) = photo(
+                                        ui,
+                                        &response,
+                                        Some([0.5, 0.5]),
+                                        Path::new("photo.x3f"),
+                                        settings,
+                                        true,
+                                    );
+                                    (picked.is_some(), request)
+                                };
+                            });
+                        },
+                    )
+                    .discard_textures();
                 result
             };
             let position = egui::pos2(100., 100.);
@@ -357,26 +360,30 @@ mod tests {
             if recipe_changed {
                 current.exposure = 1.;
             }
-            let _ = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let (_, response) = ui
-                        .allocate_exact_size(egui::vec2(200., 200.), egui::Sense::click_and_drag());
-                    let (picked, request) = photo(
-                        ui,
-                        &response,
-                        None,
-                        Path::new(if photo_changed {
-                            "second.x3f"
-                        } else {
-                            "first.x3f"
-                        }),
-                        &current,
-                        true,
-                    );
-                    assert_eq!(picked.is_some(), !photo_changed && !recipe_changed);
-                    assert!(request.is_none());
-                });
-            });
+            let _ = ctx
+                .run_ui(Default::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let (_, response) = ui.allocate_exact_size(
+                            egui::vec2(200., 200.),
+                            egui::Sense::click_and_drag(),
+                        );
+                        let (picked, request) = photo(
+                            ui,
+                            &response,
+                            None,
+                            Path::new(if photo_changed {
+                                "second.x3f"
+                            } else {
+                                "first.x3f"
+                            }),
+                            &current,
+                            true,
+                        );
+                        assert_eq!(picked.is_some(), !photo_changed && !recipe_changed);
+                        assert!(request.is_none());
+                    });
+                })
+                .discard_textures();
             exit(&ctx);
             assert!(!active(&ctx));
         }

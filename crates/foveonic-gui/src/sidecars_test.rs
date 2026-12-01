@@ -1,6 +1,7 @@
 //! Checks that restored and unsaved edits survive reloading, failures, and shutdown.
 
 use super::*;
+use crate::DiscardTextures as _;
 use std::{
     fs,
     sync::atomic::{AtomicU64, Ordering},
@@ -570,7 +571,7 @@ fn files_wait_only_while_a_button_is_held_in_a_focused_window() {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |_| {});
+        let _ = ctx.run_pass(input, |_| {}).discard_textures();
         ctx.input(edit_in_progress)
     };
     assert!(!frame(true, vec![egui::Event::PointerMoved(at)]));

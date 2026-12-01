@@ -109,9 +109,7 @@ fn group_row(ui: &mut egui::Ui, name: &str, selected: bool) -> bool {
         !open,
         color,
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, ui.is_enabled(), name)
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     inspection_help(response, name);
     open
 }

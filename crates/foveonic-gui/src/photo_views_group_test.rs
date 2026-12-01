@@ -4,6 +4,7 @@ use super::{
     tests::{draw, draw_targets},
     *,
 };
+use crate::DiscardTextures as _;
 use eframe::egui;
 
 fn near(actual: egui::Vec2, expected: egui::Vec2) {
@@ -36,6 +37,8 @@ fn wheel(pos: egui::Pos2, modifiers: egui::Modifiers) -> Vec<egui::Event> {
         egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0., 80.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
             modifiers,
         },
     ]
@@ -409,52 +412,57 @@ fn draw_mixed_aspects(
     ];
     let extents = [[1800, 1200], [1200, 1800], [1800, 1200]];
     let mut requests = Vec::new();
-    let _ = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1000., 540.),
-            )),
-            time: Some(time),
-            modifiers,
-            events,
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let mut x = ui.min_rect().left();
-                for (index, path) in paths.iter().enumerate() {
-                    let rect =
-                        egui::Rect::from_min_size(egui::pos2(x, ui.min_rect().top()), sizes[index]);
-                    x += sizes[index].x;
-                    let mut tile =
-                        ui.new_child(egui::UiBuilder::new().id_salt(index).max_rect(rect));
-                    let view = views.view_mut(Some(path));
-                    view.editing = crate::photo_tools::takes_pointer(ctx);
-                    view.group_target = index < 2;
-                    view.show_preview(
-                        &mut tile,
-                        (egui::TextureId::User(index as u64), sizes[index]),
-                        extents[index],
-                        Default::default(),
-                    );
-                    let selecting = crate::photo_tools::selects_photos(ctx)
-                        && !ctx.input(|input| input.key_down(egui::Key::Space));
-                    if let Some(gesture) = view.response().and_then(|response| {
-                        crate::photo_tools::selection_gesture(
-                            &response,
-                            view.selection_eligible(selecting),
-                        )
-                    }) {
-                        requests.push(crate::viewport_selection::Request {
-                            path: path.to_path_buf(),
-                            gesture,
-                        });
+    let _ = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 540.),
+                )),
+                time: Some(time),
+                events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                    .chain(events)
+                    .collect(),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut x = ui.min_rect().left();
+                    for (index, path) in paths.iter().enumerate() {
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(x, ui.min_rect().top()),
+                            sizes[index],
+                        );
+                        x += sizes[index].x;
+                        let mut tile =
+                            ui.new_child(egui::UiBuilder::new().id_salt(index).max_rect(rect));
+                        let view = views.view_mut(Some(path));
+                        view.editing = crate::photo_tools::takes_pointer(ctx);
+                        view.group_target = index < 2;
+                        view.show_preview(
+                            &mut tile,
+                            (egui::TextureId::User(index as u64), sizes[index]),
+                            extents[index],
+                            Default::default(),
+                        );
+                        let selecting = crate::photo_tools::selects_photos(ctx)
+                            && !ctx.input(|input| input.key_down(egui::Key::Space));
+                        if let Some(gesture) = view.response().and_then(|response| {
+                            crate::photo_tools::selection_gesture(
+                                &response,
+                                view.selection_eligible(selecting),
+                            )
+                        }) {
+                            requests.push(crate::viewport_selection::Request {
+                                path: path.to_path_buf(),
+                                gesture,
+                            });
+                        }
                     }
-                }
-            });
-        },
-    );
+                });
+            },
+        )
+        .discard_textures();
     views.apply_group_input(
         &targets,
         &paths.map(Path::to_path_buf),

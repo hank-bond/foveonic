@@ -134,7 +134,7 @@ pub(super) fn show_dialog(
         Dialog::Remove(_) => "Remove aspect ratios",
     };
     egui::Window::new(title)
-        .id(egui::Id::new("Crop ratio dialog"))
+        .id(egui::Id::unique("Crop ratio dialog"))
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
