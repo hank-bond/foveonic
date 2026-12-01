@@ -540,13 +540,11 @@ impl<J: Job> Scheduler<J> {
             }
         }
         // A finished job's results must be complete before they are delivered.
-        // Several jobs keep the GPU busy by themselves, so only a job running
-        // alone leaves its step in flight.
-        let settle = self.admitted.len() > 1
-            || self
-                .admitted
-                .iter()
-                .any(|admitted| admitted.outcome.is_some());
+        // Ongoing multi-photo steps stay pipelined across ticks via `pace_in_flight`.
+        let settle = self
+            .admitted
+            .iter()
+            .any(|admitted| admitted.outcome.is_some());
         let waited = tick.complete(settle);
         for admitted in &mut self.admitted {
             match &waited {

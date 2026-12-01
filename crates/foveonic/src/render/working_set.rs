@@ -395,10 +395,18 @@ impl WorkingSet {
             })
             .sum()
     }
-    pub(super) fn trim_optional(&mut self) -> bool {
-        self.entries
-            .iter_mut()
-            .any(|entry| !entry.executing() && entry.session.cache_mut().trim_optional())
+    pub(super) fn trim_optional_unprotected(&mut self) -> bool {
+        self.trim_optional(false)
+    }
+    pub(super) fn trim_optional_protected(&mut self) -> bool {
+        self.trim_optional(true)
+    }
+    fn trim_optional(&mut self, protected: bool) -> bool {
+        self.entries.iter_mut().any(|entry| {
+            !entry.executing()
+                && self.eviction_protected.contains(&entry.key) == protected
+                && entry.session.cache_mut().trim_optional()
+        })
     }
     /// Drop whatever was used longest ago: a restart input of a photo's latest
     /// edit or a whole working photo. Eviction-protected photos keep both.

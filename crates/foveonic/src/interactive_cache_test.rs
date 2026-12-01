@@ -121,6 +121,21 @@ pub(crate) fn restart_inputs(gpu: &crate::gpu::Gpu, names: &[&str], edit_use: u6
     cache
 }
 
+/// A cache holding optional (non-sensor, non-restart) entries of the given byte size.
+pub(crate) fn optional_entries(
+    gpu: &crate::gpu::Gpu,
+    owner: &Arc<()>,
+    names: &[&str],
+    bytes: usize,
+) -> Cache {
+    let mut cache = admission_cache();
+    cache.owner = Some(owner.clone());
+    for name in names {
+        retain_admission_value(&mut cache, name, &admission_value(gpu, bytes), 1);
+    }
+    cache
+}
+
 #[test]
 #[ignore = "requires GPU"]
 fn restart_inputs_are_not_optional_and_carry_their_edits_use() {
