@@ -265,7 +265,11 @@ def execute(job, args, root):
             except BaseException:
                 if process.poll() is not None:
                     raise
-                if job['driver'] == 'smoke':
+                if job['driver'] == 'smoke' and os.name == 'nt':
+                    # Windows has no process groups. The app is this launch's only process.
+                    process.kill()
+                    process.wait()
+                elif job['driver'] == 'smoke':
                     os.killpg(process.pid, signal.SIGTERM)
                     try:
                         process.wait(timeout=5)
