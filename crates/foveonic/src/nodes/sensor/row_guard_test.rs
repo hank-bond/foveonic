@@ -650,7 +650,7 @@ fn calibration(extent: [u32; 2]) -> Arc<Calibration> {
             shading_geometry: [0., 0., 1., 0.],
             grids: [[0, 2, 2, 0], [4, 2, 2, 0], [8, 2, 2, 0]],
         },
-        grid_values: vec![1.; 12],
+        grid_values: vec![1.; 12].into(),
     })
 }
 

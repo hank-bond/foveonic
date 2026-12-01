@@ -9,6 +9,7 @@ use crate::{
         banding, calibration, color_field, despeckle, highlight, multiscale, row_guard,
     },
     profile::Profile,
+    recipe::Key,
     render::{Keep, Settings},
     source::{Metadata, Result},
 };
@@ -196,9 +197,18 @@ pub(super) fn build(
     let black_params = profile.measure("prepare black", || calibration::black(metadata))?;
     let black = graph.add(Operation::Black(black_params), &[input])?;
     finish!();
-    let calibration = profile.measure("prepare calibration", || {
-        calibration::prepare(metadata, &settings.white_balance)
-    })?;
+    // The grid is shared, so this copy is small.
+    let calibration = (*engine.prepared(
+        metadata,
+        Key::default().slice(settings.white_balance.as_bytes()),
+        Keep::Recent,
+        || {
+            profile.measure("prepare calibration", || {
+                calibration::prepare(metadata, &settings.white_balance)
+            })
+        },
+    )?)
+    .clone();
     let calibration_gains = std::array::from_fn(|c| calibration.params.gains[c]);
     let calibration_params = calibration.params;
     let mut working_multiscale = None;

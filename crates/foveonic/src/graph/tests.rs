@@ -119,8 +119,8 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
     };
     use bytemuck::Zeroable;
 
-    let mut grid_values = Vec::with_capacity(17);
-    grid_values.push(1.);
+    // Shared tables count their values, whatever capacity built them.
+    let grid_values: crate::recipe::Shared<f32> = vec![1.; 17].into();
     let mut tables = Vec::with_capacity(23);
     tables.push(2.);
     let mut repairs = Vec::with_capacity(31);
@@ -129,7 +129,7 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
     prepared.offsets.reserve(37);
     let mut values = Vec::with_capacity(41);
     values.push(4);
-    let expected = (grid_values.capacity() + tables.capacity()) * std::mem::size_of::<f32>()
+    let expected = (grid_values.len() + tables.capacity()) * std::mem::size_of::<f32>()
         + (repairs.capacity() + prepared.offsets.capacity()) * std::mem::size_of::<u32>()
         + values.capacity() * std::mem::size_of::<i32>()
         + std::mem::size_of::<advanced_color::Params>();
@@ -351,7 +351,7 @@ fn rejects_wrong_space_and_forward_dependencies() {
         .add(
             Operation::Calibrate(Calibration {
                 params: black,
-                grid_values: vec![1.; 3],
+                grid_values: vec![1.; 3].into(),
             }),
             &[source, black_id],
         )
