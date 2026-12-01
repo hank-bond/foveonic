@@ -65,15 +65,18 @@ impl Motion {
     pub(super) fn evidence(self) -> serde_json::Value {
         let started = self.started.expect("motion was injected");
         let ended = self.ended.expect("motion finished before observation");
-        if let (Some(start), Some(end)) = (trace::timestamp_at(started), trace::timestamp_at(ended))
-        {
-            trace::interval(Category::Scenario, "loupe.motion", start, end, |fields| {
+        trace::elapsed_interval(
+            Category::Scenario,
+            "loupe.motion",
+            started,
+            ended,
+            |fields| {
                 fields
                     .str("motion", self.name)
                     .u64("samples", self.samples.len() as u64)
                     .str("measurement", "in-process input cadence");
-            });
-        }
+            },
+        );
         serde_json::json!({"motion":self.name,"duration_seconds":ended.duration_since(started).as_secs_f64(),
             "coverage":"egui-input","samples":self.samples})
     }

@@ -365,14 +365,15 @@ impl Observations {
             return;
         }
         for value in self.pending.lock().unwrap().drain(..) {
-            if let (Some(start), Some(end)) = (
-                trace::timestamp_at(value.started),
-                trace::timestamp_at(value.finished),
-            ) {
-                trace::interval(trace::Category::Ui, value.name, start, end, |fields| {
+            trace::elapsed_interval(
+                trace::Category::Ui,
+                value.name,
+                value.started,
+                value.finished,
+                |fields| {
                     fields.str("measurement", "host_elapsed");
-                });
-            }
+                },
+            );
         }
     }
 }

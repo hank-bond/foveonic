@@ -5,6 +5,10 @@ fn saturation_transform(v: vec3<f32>, rows: array<vec4<f32>, 3>) -> vec3<f32> {
 fn saturation_rgb(lab: vec3<f32>, rows: array<vec4<f32>, 3>) -> vec3<f32> {
     return saturation_transform(from_lab(lab), rows);
 }
+// Enough halvings to reach f32 spacing over any chroma limit. A coarser
+// boundary pulls colors already on the gamut edge inward whenever division
+// rounding lifts their gain a unit above one, which Vulkan permits.
+const BOUNDARY_BISECTIONS = 32u;
 fn polynomial(c: vec4<f32>, x: f32) -> f32 {
     return ((c.w * x + c.z) * x + c.y) * x + c.x;
 }
@@ -36,8 +40,9 @@ fn channel_boundary(c: vec4<f32>, lower: f32, upper: f32, limit: f32) -> f32 {
         var high = endpoints[segment];
         let value = polynomial(c, high);
         if value < lower || value > upper {
-            for (var k = 0u; k < 20u; k++) {
+            for (var k = 0u; k < BOUNDARY_BISECTIONS; k++) {
                 let middle = (low + high) * 0.5;
+                if middle <= low || middle >= high { break; }
                 let sample = polynomial(c, middle);
                 if sample >= lower && sample <= upper { low = middle; }
                 else { high = middle; }

@@ -142,23 +142,23 @@ pub fn pointer_input(input: &eframe::egui::RawInput, pointer_tool: bool) {
     }
 }
 pub fn paint_stage(timing: egui_wgpu::PaintTiming) {
-    let (Some(start), Some(end)) = (
-        trace::timestamp_at(timing.started),
-        trace::timestamp_at(timing.finished),
-    ) else {
-        return;
-    };
     let name = match timing.stage {
         egui_wgpu::PaintStage::SurfaceAcquire => "presentation.surface_acquire",
         egui_wgpu::PaintStage::QueueSubmit => "presentation.queue_submit",
         egui_wgpu::PaintStage::Present => "presentation.present",
     };
-    trace::interval(trace::Category::Presentation, name, start, end, |fields| {
-        fields
-            .u64("viewport", timing.viewport.0.value())
-            .u64("pass", timing.pass)
-            .str("measurement", "host_elapsed");
-    });
+    trace::elapsed_interval(
+        trace::Category::Presentation,
+        name,
+        timing.started,
+        timing.finished,
+        |fields| {
+            fields
+                .u64("viewport", timing.viewport.0.value())
+                .u64("pass", timing.pass)
+                .str("measurement", "host_elapsed");
+        },
+    );
 }
 pub fn selected(revision: u64, path: &std::path::Path) {
     trace::event(trace::Category::Ui, "photo_selected", |fields| {
@@ -189,21 +189,17 @@ pub fn requested(
     });
 }
 pub fn worker_started(revision: u64, queued_at: Instant, started: Instant) {
-    if let (Some(queued), Some(started)) =
-        (trace::timestamp_at(queued_at), trace::timestamp_at(started))
-    {
-        trace::interval(
-            trace::Category::Coordinator,
-            "render_queue",
-            queued,
-            started,
-            |fields| {
-                if trace::current_context().is_none() {
-                    fields.u64("revision", revision);
-                }
-            },
-        );
-    }
+    trace::elapsed_interval(
+        trace::Category::Coordinator,
+        "render_queue",
+        queued_at,
+        started,
+        |fields| {
+            if trace::current_context().is_none() {
+                fields.u64("revision", revision);
+            }
+        },
+    );
 }
 pub fn native_frame(revision: u64, previous_cpu: Option<f32>, gap_ms: Option<f64>, busy: bool) {
     trace::event(

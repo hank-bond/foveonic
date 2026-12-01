@@ -356,15 +356,35 @@ pub fn interval(
         fields(values);
     });
 }
+/// Both endpoints share one backend clock reading, so the recorded interval keeps
+/// the host duration and order. Anchoring each endpoint separately adds the
+/// latency between two clock reads, which can exceed short intervals.
+pub fn elapsed_interval(
+    category: Category,
+    name: &str,
+    started: Instant,
+    finished: Instant,
+    fields: impl FnOnce(&mut Fields<'_>),
+) {
+    let Some(end) = timestamp_at(finished) else {
+        return;
+    };
+    let duration = finished.saturating_duration_since(started).as_nanos();
+    let start = Timestamp {
+        nanoseconds: end
+            .nanoseconds
+            .saturating_sub(duration.min(u64::MAX as u128) as u64),
+        ..end
+    };
+    interval(category, name, start, end, fields);
+}
 pub fn interval_since(
     category: Category,
     name: &str,
     start: Instant,
     fields: impl FnOnce(&mut Fields<'_>),
 ) {
-    if let (Some(start), Some(end)) = (timestamp_at(start), timestamp()) {
-        interval(category, name, start, end, fields);
-    }
+    elapsed_interval(category, name, start, Instant::now(), fields);
 }
 
 pub fn counter(category: Category, name: &str, value: f64) {
