@@ -1051,3 +1051,13 @@ fn quattro_as_shot_waits_for_recorded_white_balance_and_keeps_explicit_choices()
     assert_eq!(resolved.white_balance, "Shade");
     assert_eq!(resolved.color_mode, "Vivid");
 }
+
+#[test]
+fn a_dng_under_universal_saturation_keeps_no_saved_reference_amount() {
+    let mut settings = Settings::new("Daylight", "Standard");
+    settings.saturation = 0.5;
+    assert_eq!(settings.dng_settings().reference_saturation(), 0.5);
+    settings.photographic.saturation_method = PhotographicMethod::Universal;
+    assert_eq!(settings.reference_saturation(), 1.);
+    assert_eq!(settings.dng_settings().reference_saturation(), 1.);
+}

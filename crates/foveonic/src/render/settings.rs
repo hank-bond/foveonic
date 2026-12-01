@@ -660,6 +660,10 @@ impl Settings {
         settings.parameters.output_size = None;
         settings.dehaze = Default::default();
         settings.parameters.dehaze_estimate = false;
+        // Resetting the method below would make the saved Reference amount
+        // active. Under Universal saturation it is not, and the Universal
+        // result is baked into the base, so the profile keeps none of it.
+        settings.saturation = self.reference_saturation();
         settings.photographic = PhotographicControls {
             // The selection is retained for appearance range policy. Its spatial
             // gain is baked through the shared linear edit reference.
