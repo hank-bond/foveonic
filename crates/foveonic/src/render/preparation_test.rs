@@ -682,7 +682,9 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         "other source release"
     );
     engine.release_native_preparation(&first.metadata);
-    assert_eq!(engine.cached_preparation_bytes(), before - native_bytes);
+    // The flags leave with their small store entry.
+    let released = before - engine.cached_preparation_bytes();
+    assert!(released >= native_bytes && released < native_bytes + 1024);
     compare(
         &engine,
         &mut session,
