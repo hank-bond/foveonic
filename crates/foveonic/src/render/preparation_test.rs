@@ -639,8 +639,9 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         "recreated native preparation",
     );
     let selected = color_mode::prepare(&first.metadata, &settings.color_mode).unwrap();
-    // Universal tone leaves shadows and highlights to the shared edits.
-    let rendered_tone = settings.active_tone_settings().tone;
+    // Universal tone applies all three controls after the camera curve, so the
+    // render asked for the neutral one.
+    let rendered_tone = tone::Controls::default();
     let previous_curve = engine
         .prepared::<Shared<f32>>(
             &first.metadata,
