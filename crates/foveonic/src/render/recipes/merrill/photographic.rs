@@ -8,7 +8,7 @@ use crate::{
     graph::Operation,
     interactive::Execution,
     profile::Profile,
-    render::{Engine, Settings},
+    render::{Engine, Keep, Settings},
     source::Result,
 };
 
@@ -54,6 +54,7 @@ pub(super) fn build(
             &mode,
             Default::default(),
             settings.is_monochrome(),
+            Keep::ForPhoto,
         )?;
         Some(linear_edits::Adaptive::new(
             settings,
@@ -75,6 +76,7 @@ pub(super) fn build(
                 &mode,
                 settings.tone,
                 settings.is_monochrome(),
+                Keep::Recent,
             )
         })
     };

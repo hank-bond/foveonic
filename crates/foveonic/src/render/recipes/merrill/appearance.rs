@@ -22,16 +22,18 @@ pub(super) fn curve(
     tone::prepare_selected(metadata, mode, settings.tone, settings.is_monochrome())
 }
 
-/// The response for these controls from the engine's preparation cache.
+/// The response for these controls from the engine's preparation cache. The
+/// Adaptive basis is kept for the photograph, an edited response as recent.
 pub(super) fn cached_curve(
     engine: &Engine,
     metadata: &Arc<Metadata>,
     mode: &color_mode::Settings,
     controls: tone::Controls,
     monochrome: bool,
+    keep: Keep,
 ) -> Result<Shared<f32>> {
     let key = tone::key(mode, controls, monochrome);
-    let curve: Arc<Shared<f32>> = engine.prepared(metadata, key, Keep::Recent, || {
+    let curve: Arc<Shared<f32>> = engine.prepared(metadata, key, keep, || {
         Ok(tone::prepare_selected(metadata, mode, controls, monochrome)?.into())
     })?;
     Ok((*curve).clone())
