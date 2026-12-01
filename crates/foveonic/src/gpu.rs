@@ -88,6 +88,8 @@ fn failure(
 mod completion;
 mod diagnostics;
 mod field;
+#[cfg(test)]
+pub(crate) use field::modules as color_field_modules;
 mod kernels;
 mod scheduling;
 pub(crate) use scheduling::Tick;

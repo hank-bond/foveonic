@@ -9,14 +9,7 @@ fn color_field_shaders_validate() {
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     };
-    for code in [
-        format!(
-            "{}\n{}",
-            include_str!("color_field_math.wgsl"),
-            include_str!("color_field.wgsl")
-        ),
-        include_str!("color_field_solver.wgsl").into(),
-    ] {
+    for code in crate::gpu::color_field_modules() {
         let module =
             wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
         Validator::new(ValidationFlags::all(), Capabilities::all())

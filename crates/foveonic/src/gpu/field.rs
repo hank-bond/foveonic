@@ -62,8 +62,9 @@ impl Gpu {
         }
     }
 }
+
 /// The color field's two shader modules, as compiled.
-pub(super) fn modules() -> [String; 2] {
+pub(crate) fn modules() -> [String; 2] {
     [
         format!(
             "{}\n{}",

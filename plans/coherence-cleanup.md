@@ -12,6 +12,7 @@ Each item needs a design discussion and owner approval before implementation.
 
 Details are in the linked plans. Move each item here when its work starts.
 
+- [ ] **Upgrade wgpu.** Owner, 2026-11-30: slated for later and A/B'd against the current build. naga 30 lowers signed `%` to `a - b*(a/b)`, which removes the Vulkan hazard that six shader mirrors hit, and wgpu 28 drops the Metal pipeline-build lock that serialises startup. Check DX12 allocator behaviour again afterwards, since gpu-allocator frees emptied blocks and that costs fresh renders on discrete cards.
 - [ ] **Ratings in the photo's sidecar.** [Persisted stores](./view-planning.md#persisted-stores-owner-direction-replaces-step-2-pieces-24) slice 3. Breaking change: `ratings.json` is not carried over.
 - [ ] **`AppSettings`.** Slice 4. One atomic JSON writer and one `settings.json` for every app setting, including presets and family defaults (owner, 2026-11-27: there are only app settings and per-photo settings, so one file replaces one file per key). Breaking change: preferences leave `app.ron`.
   - [x] `foveonic::json_file` reads within a size limit and replaces atomically. Sidecars, import history, the noise calibration and its capture lists use it. `ratings.json` keeps its own copy until ratings move into the sidecar. The support log's `cutoffs.json` stays with its store.
