@@ -66,6 +66,14 @@ impl Prepared {
     }
 }
 
+/// Names the one input of `prepare` besides the photograph.
+pub(crate) fn key(threshold: Threshold) -> crate::recipe::Key {
+    match threshold {
+        Threshold::Camera => crate::recipe::Key::pod(&[0_u32, 0]),
+        Threshold::Manual(value) => crate::recipe::Key::pod(&[1, value]),
+    }
+}
+
 pub(crate) fn prepare(metadata: &Metadata, threshold: Threshold) -> Result<Prepared> {
     let cutoff = threshold.resolve(metadata)?;
     let main = super::repair::prepare(metadata, 0)?;

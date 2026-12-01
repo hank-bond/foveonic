@@ -892,7 +892,6 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
 fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
     use crate::{
         nodes::sensor::{camera_repair, repair::Threshold},
-        recipe::Key,
         render::Keep,
     };
     let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
@@ -917,7 +916,7 @@ fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
     engine
         .prepared::<camera_repair::Prepared>(
             &source.metadata,
-            Key::pod(&[0, 0]),
+            camera_repair::key(Threshold::Camera),
             Keep::Recent,
             || panic!("the render stored its repair"),
         )

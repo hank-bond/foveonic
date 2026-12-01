@@ -207,11 +207,12 @@ impl Cache {
         self.prepared.push(entry);
         Some(prepared)
     }
-    /// Drops the stored preparation of this type and key for the photograph.
-    fn release<T: Preparation>(&mut self, metadata: &Arc<Metadata>, key: &Key) {
+    /// Drops the photograph's stored preparations of this type, under one key
+    /// or under every key.
+    fn release<T: Preparation>(&mut self, metadata: &Arc<Metadata>, key: Option<&Key>) {
         self.prepared.retain(|entry| {
             !(same_metadata(&entry.metadata, metadata)
-                && entry.key == *key
+                && key.is_none_or(|key| entry.key == *key)
                 && entry.prepared.holds::<T>())
         });
     }
@@ -258,9 +259,6 @@ impl Cache {
             prepared: stored,
             bytes: retained.bytes(),
         });
-        // Keep every preparation of the current photo together. An unusually
-        // large catalogue can exceed the target alone. Retaining that explicitly
-        // accounted bundle avoids rebuilding it on every edit.
         // Photographs from the most to the least recently used.
         let mut sources = Vec::new();
         for entry in self.prepared.iter().rev() {
@@ -273,6 +271,9 @@ impl Cache {
             self.prepared
                 .retain(|entry| entry.metadata.as_ptr() != cold);
         }
+        // Keep every preparation of the current photo together. An unusually
+        // large catalogue can exceed the target alone. Retaining that explicitly
+        // accounted bundle avoids rebuilding it on every edit.
         loop {
             let bytes: usize = self.prepared.iter().map(|entry| entry.bytes).sum();
             if bytes <= PREPARED_BYTES {
@@ -364,17 +365,18 @@ impl Engine {
             .expect("calibration statistics cache") = Vec::new();
     }
 
-    /// Reduced sensor data does not need the full sensor's clipping map.
-    /// The caller must also release upstream graph keys to release their readers.
+    /// Reduced sensor data needs neither the full sensor's clipping map nor
+    /// camera repair, which runs before reduction. The caller must also release
+    /// upstream graph keys to release their readers.
     pub fn release_native_preparation(&self, metadata: &Arc<Metadata>) {
-        self.preparation
-            .lock()
-            .expect("metadata preparation cache")
-            .release::<Shared<u32>>(metadata, &highlight::clipping_key(None));
+        let mut cache = self.preparation.lock().expect("metadata preparation cache");
+        cache.release::<Shared<u32>>(metadata, Some(&highlight::clipping_key(None)));
+        cache.release::<camera_repair::Prepared>(metadata, None);
     }
 
     /// The photograph's clipping flags on the native sensor or a working grid.
-    /// A photograph keeps its two most recently used grids.
+    /// A photograph keeps its two most recently used grids, as the only recent
+    /// `Shared<u32>` preparation.
     pub(crate) fn clipping_flags(
         &self,
         metadata: &Arc<Metadata>,

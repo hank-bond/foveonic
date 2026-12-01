@@ -814,7 +814,7 @@ fn clipping_cache_shares_consumers_and_separates_native_and_working_grids() {
     let native_again = cache.clipping_flags(&metadata, None).unwrap();
     assert!(native.shares_storage(&native_again));
     // Releasing the native flags leaves the working grid's.
-    cache.release::<Shared<u32>>(&metadata, &highlight::clipping_key(None));
+    cache.release::<Shared<u32>>(&metadata, Some(&highlight::clipping_key(None)));
     let stored = cache
         .prepared
         .iter()

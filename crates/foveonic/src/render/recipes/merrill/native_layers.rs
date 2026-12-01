@@ -6,11 +6,9 @@ use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
     nodes::sensor::{
-        banding, calibration, color_field, despeckle, highlight, multiscale, repair::Threshold,
-        row_guard,
+        banding, calibration, color_field, despeckle, highlight, multiscale, row_guard,
     },
     profile::Profile,
-    recipe::Key,
     render::{Keep, Settings},
     source::{Metadata, Result},
 };
@@ -302,10 +300,7 @@ pub(super) fn build(
     let unrepaired = calibrated;
     if let Some(threshold) = settings.repair {
         execution.check()?;
-        let key = match threshold {
-            Threshold::Camera => Key::pod(&[0, 0]),
-            Threshold::Manual(value) => Key::pod(&[1, value]),
-        };
+        let key = crate::nodes::sensor::camera_repair::key(threshold);
         let prepared = engine.prepared(metadata, key, Keep::Recent, || {
             profile.measure("prepare repair records", || {
                 crate::nodes::sensor::camera_repair::prepare(metadata, threshold)
