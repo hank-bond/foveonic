@@ -1441,4 +1441,17 @@ mod pipeline_tests {
             .all(|pipeline| pipeline.get().is_some()));
         gpu.prepare_color_field().unwrap();
     }
+
+    /// Startup builds kernels on several threads under one error scope, which
+    /// relies on wgpu sharing a device's scopes between threads.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn one_error_scope_catches_a_failed_build_on_another_thread() {
+        let gpu = Gpu::new().unwrap();
+        gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        std::thread::scope(|scope| {
+            scope.spawn(|| kernels::shader_module(&gpu.device, "broken", "fn broken( {"));
+        });
+        assert!(pollster::block_on(gpu.device.pop_error_scope()).is_some());
+    }
 }

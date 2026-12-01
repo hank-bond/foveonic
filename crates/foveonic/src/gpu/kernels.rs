@@ -747,9 +747,17 @@ impl Gpu {
             crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.pipelines.create");
         let count = gpu.pipelines.len();
         progress(0, count);
-        for (index, pipeline) in gpu.pipelines.iter().enumerate() {
-            let _ = pipeline.set(gpu.build_kernel(index)?);
-            progress(index + 1, count);
+        if let Err(error) = gpu.create_all_kernels(&mut |built| progress(built, count)) {
+            // One scope covered the whole batch, so rebuild one at a time to
+            // name the kernel that failed.
+            for index in 0..count {
+                gpu.build_kernel(index)?;
+            }
+            return Err(super::failure(
+                "compile-pipelines",
+                error.into(),
+                serde_json::json!({"adapter":gpu.adapter_name}),
+            ));
         }
         if let Some(began) = began {
             profile.record("gpu pipelines and validation", began);
@@ -768,8 +776,43 @@ impl Gpu {
         })
     }
 
+    /// Builds every pipeline across the CPU's threads, reporting each one built.
+    fn create_all_kernels(
+        &self,
+        progress: &mut dyn FnMut(usize),
+    ) -> std::result::Result<(), wgpu::Error> {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let (built, finished) = std::sync::mpsc::channel();
+        // wgpu 25 keeps one error-scope stack per device, shared by every thread,
+        // so one scope covers the batch and the lock keeps other builds out of it.
+        let _build = self
+            .builds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                let built = built.clone();
+                let next = &next;
+                scope.spawn(move || loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(pipeline) = self.pipelines.get(index) else {
+                        break;
+                    };
+                    let _ = pipeline.set(self.create_kernel(index));
+                    let _ = built.send(());
+                });
+            }
+            drop(built);
+            for (count, ()) in (1..).zip(finished) {
+                progress(count);
+            }
+        });
+        pollster::block_on(self.device.pop_error_scope()).map_or(Ok(()), Err)
+    }
+
     fn build_kernel(&self, index: usize) -> Result<wgpu::ComputePipeline> {
-        let KernelSource { module, entry } = &self.sources[index];
         // wgpu keeps one error-scope stack per device, shared by every thread. The lock
         // keeps builds apart; other device work could still report into this scope,
         // which only happens after a bug or out of memory.
@@ -777,6 +820,21 @@ impl Gpu {
             .builds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = self.create_kernel(index);
+        let entry = self.sources[index].entry;
+        match pollster::block_on(self.device.pop_error_scope()) {
+            None => Ok(pipeline),
+            Some(error) => Err(super::failure(
+                "compile-pipelines",
+                error.into(),
+                serde_json::json!({"adapter":self.adapter_name,"kernel":index,"entry":entry}),
+            )),
+        }
+    }
+
+    fn create_kernel(&self, index: usize) -> wgpu::ComputePipeline {
+        let KernelSource { module, entry } = &self.sources[index];
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.shader.compile",
@@ -784,7 +842,6 @@ impl Gpu {
                 fields.str("entry", entry).u64("kernel", index as u64);
             },
         );
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = shader_module(&self.device, entry, &kernel_code(index, module));
         let same_grid_constants = [("SAME_GRID_APPLICATION", 1.)];
         let compilation_options = if index == Kernel::AdaptiveToneGainSameGrid as usize {
@@ -795,8 +852,7 @@ impl Gpu {
         } else {
             Default::default()
         };
-        let pipeline = self
-            .device
+        self.device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: None,
@@ -804,15 +860,7 @@ impl Gpu {
                 entry_point: Some(entry),
                 compilation_options,
                 cache: None,
-            });
-        match pollster::block_on(self.device.pop_error_scope()) {
-            None => Ok(pipeline),
-            Some(error) => Err(super::failure(
-                "compile-pipelines",
-                error.into(),
-                serde_json::json!({"adapter":self.adapter_name,"kernel":index,"entry":entry}),
-            )),
-        }
+            })
     }
 }
 
