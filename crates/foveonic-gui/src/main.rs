@@ -2159,6 +2159,16 @@ fn run() -> eframe::Result {
                 let observations = startup_observations.clone();
                 Arc::new(move |value| observations.paint(value))
             }),
+            on_surface_status: {
+                let observations = startup_observations.clone();
+                let upstream = egui_wgpu::WgpuConfiguration::default().on_surface_status;
+                Arc::new(move |status| {
+                    if matches!(status, wgpu::CurrentSurfaceTexture::Occluded) {
+                        observations.occluded();
+                    }
+                    upstream(status)
+                })
+            },
             on_setup_stage: timing::requested_mode().map(|_| {
                 let observations = startup_observations.clone();
                 Arc::new(move |value| observations.setup(value))

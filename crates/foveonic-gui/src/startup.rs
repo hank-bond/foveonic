@@ -312,6 +312,7 @@ pub(crate) struct Observations {
     requested: bool,
     pending: Mutex<Vec<Observation>>,
     presented: AtomicBool,
+    occluded: AtomicBool,
     attached: AtomicBool,
     recording_paint: AtomicBool,
     paint_samples: Mutex<Vec<egui_wgpu::PaintTiming>>,
@@ -323,6 +324,7 @@ impl Observations {
             requested: timing::requested_mode().is_some(),
             pending: Mutex::new(Vec::new()),
             presented: AtomicBool::new(false),
+            occluded: AtomicBool::new(false),
             attached: AtomicBool::new(false),
             recording_paint: AtomicBool::new(false),
             paint_samples: Mutex::new(Vec::new()),
@@ -362,6 +364,11 @@ impl Observations {
             egui_wgpu::SetupStage::SurfaceConfiguration => "startup.surface_configure",
         };
         self.record(name, value.started, value.finished);
+    }
+    /// The surface had no frame to give because the window cannot be seen,
+    /// for example behind the macOS lock screen.
+    pub fn occluded(&self) {
+        self.occluded.store(true, Ordering::Release);
     }
     pub fn paint(&self, value: egui_wgpu::PaintTiming) {
         timing::paint_stage(value);
@@ -590,10 +597,10 @@ impl eframe::App for Startup {
         self.capture.controller().poll(context);
         self.observations.flush();
         if self.error.is_none() {
-            // A hidden window presents nothing, so it has nothing to wait for.
-            let hidden = context.input(|input| input.viewport().visible() == Some(false));
+            // An occluded window presents nothing, so it has nothing to wait for.
             if let Err(error) = self.preparation.start_if_ready(
-                self.observations.presented.load(Ordering::Acquire) || hidden,
+                self.observations.presented.load(Ordering::Acquire)
+                    || self.observations.occluded.load(Ordering::Acquire),
                 !self.capture.controller().starting(),
                 context,
             ) {
