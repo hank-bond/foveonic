@@ -247,6 +247,8 @@ impl Engine {
         self.calibration_resources = Some(Arc::new(
             recipes::quattro::resources::ResourceDirectory::new(directory.as_ref())?,
         ));
+        // Stored preparations may have been built from the previous maps.
+        self.clear_preparation();
         Ok(self)
     }
 

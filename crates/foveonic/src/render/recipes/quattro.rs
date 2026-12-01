@@ -364,7 +364,7 @@ fn compose(
         let (refreshed, corrected_blue) = if low {
             (extracted, blue)
         } else {
-            // The engine's calibration resources are fixed for its lifetime.
+            // Changing the engine's calibration resources clears the store.
             let gain = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
                 calibration::phase_gain(metadata, engine.calibration_resources.as_deref())
             })?;
@@ -940,10 +940,8 @@ fn compose(
         std::sync::Arc::new(region.crop)
     } else {
         let output = [params.output[0], params.output[1]];
-        let key = Key::pod(&[physical_extent, output])
-            .with(&crop)
-            .with(&[u32::from(reduced), grid.divisor()])
-            .with(&[output_geometry.extent, output_geometry.origin]);
+        // Everything else the crop reads follows from the metadata and the grid.
+        let key = Key::pod(&[output[0], output[1], grid.divisor()]);
         engine.prepared(metadata, key, Keep::Recent, || {
             let crop = crate::nodes::finish::code_crop::Prepared::new(
                 physical_extent,

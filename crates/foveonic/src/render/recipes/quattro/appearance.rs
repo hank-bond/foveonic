@@ -120,8 +120,8 @@ pub(super) fn response(
     })
 }
 
-/// The Adaptive basis: the green response without exposure or tone edits,
-/// sampled for each linear code. It is kept for the photograph.
+/// The Adaptive basis: the response's middle channel without exposure or tone
+/// edits, sampled for each linear code. It is kept for the photograph.
 pub(super) fn adaptive_basis(
     engine: &Engine,
     metadata: &Arc<Metadata>,
@@ -130,7 +130,10 @@ pub(super) fn adaptive_basis(
     let controls = tone::Controls::default();
     let key = response_key(mode, 0., controls);
     let curve: Arc<Shared<f32>> = engine.prepared(metadata, key, Keep::ForPhoto, || {
-        let response = response(engine, metadata, mode, 0., controls)?;
+        let response = match mode {
+            Some(mode) => prepare(metadata, mode, 0., controls)?,
+            None => prepare_monochrome(0., controls)?,
+        };
         Ok(linear_edits::response_curve(|code| response.evaluate_codes([code; 3])[1]).into())
     })?;
     Ok((*curve).clone())
@@ -351,6 +354,55 @@ fn curve_table_sampled(
 mod tests {
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires GPU and QUATTRO_X3F"]
+    fn warm_edits_reuse_photo_preparation_and_one_adaptive_basis() {
+        use crate::render::{BaseResponse, PhotographicMethod, Scale, Settings};
+        let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
+        let metadata = &source.metadata;
+        let engine = Engine::test_executor();
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        settings.photographic.tone_method = PhotographicMethod::Universal;
+        settings.photographic.base_response = BaseResponse::Natural;
+        assert!(settings.adaptive_tone_active());
+        let render = |settings: &Settings| {
+            engine
+                .render(&source, settings, &mut crate::profile::Profile::default())
+                .unwrap();
+        };
+        render(&settings);
+        let bytes = engine.cached_preparation_bytes();
+        render(&settings);
+        assert_eq!(engine.cached_preparation_bytes(), bytes);
+        settings.exposure = 0.5;
+        render(&settings);
+        fn stored<T>(what: &str) -> Result<T> {
+            panic!("{what} was not kept")
+        }
+        let key = response_key(Some("Standard"), 0., Default::default());
+        let basis: Arc<Shared<f32>> = engine
+            .prepared(metadata, key.clone(), Keep::ForPhoto, || {
+                stored("the basis")
+            })
+            .unwrap();
+        assert_eq!(basis.len(), 65536);
+        // The unedited response is an ordinary recent entry beside it.
+        engine
+            .prepared::<code_response::Prepared>(metadata, key, Keep::Recent, || {
+                stored("the unedited response")
+            })
+            .unwrap();
+        engine
+            .prepared::<Option<crate::nodes::sensor::column_gain::Prepared>>(
+                metadata,
+                Key::default(),
+                Keep::ForPhoto,
+                || stored("the column gain"),
+            )
+            .unwrap();
+    }
 
     #[test]
     fn response_keys_separate_every_input_the_tables_read() {
