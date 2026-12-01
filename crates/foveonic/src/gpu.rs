@@ -248,7 +248,10 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pipelines: std::sync::Arc<[std::sync::OnceLock<wgpu::ComputePipeline>]>,
     sources: std::sync::Arc<[kernels::KernelSource]>,
-    /// Serializes pipeline building. See `Gpu::build_kernel`.
+    /// Held by whoever pushes an error scope to build pipelines. wgpu 25 keeps one
+    /// scope stack per device, shared by every thread, so concurrent builds would
+    /// report into each other's scopes. Other device work could still report into
+    /// one, which only happens after a bug or out of memory.
     builds: std::sync::Arc<std::sync::Mutex<()>>,
     field: std::sync::Arc<
         std::sync::OnceLock<std::result::Result<field::FieldKernels, field::CompilationFailure>>,

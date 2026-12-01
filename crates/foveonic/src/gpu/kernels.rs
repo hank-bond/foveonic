@@ -782,10 +782,11 @@ impl Gpu {
         progress: &mut dyn FnMut(usize),
     ) -> std::result::Result<(), wgpu::Error> {
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(self.pipelines.len());
         let (built, finished) = std::sync::mpsc::channel();
-        // wgpu 25 keeps one error-scope stack per device, shared by every thread,
-        // so one scope covers the batch and the lock keeps other builds out of it.
+        // One scope covers the whole batch; see `Gpu::builds`.
         let _build = self
             .builds
             .lock()
@@ -805,17 +806,14 @@ impl Gpu {
                 });
             }
             drop(built);
-            for (count, ()) in (1..).zip(finished) {
-                progress(count);
+            for (index, ()) in finished.iter().enumerate() {
+                progress(index + 1);
             }
         });
         pollster::block_on(self.device.pop_error_scope()).map_or(Ok(()), Err)
     }
 
     fn build_kernel(&self, index: usize) -> Result<wgpu::ComputePipeline> {
-        // wgpu keeps one error-scope stack per device, shared by every thread. The lock
-        // keeps builds apart; other device work could still report into this scope,
-        // which only happens after a bug or out of memory.
         let _build = self
             .builds
             .lock()
