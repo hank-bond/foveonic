@@ -685,9 +685,10 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         "other source release"
     );
     engine.release_native_preparation(&first.metadata);
-    // The flags leave with their small store entry.
+    // The flags leave, and so does the photo's camera repair, which runs
+    // before reduction.
     let released = before - engine.cached_preparation_bytes();
-    assert!(released >= native_bytes && released < native_bytes + 1024);
+    assert!(released > native_bytes);
     compare(
         &engine,
         &mut session,
