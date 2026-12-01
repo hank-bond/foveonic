@@ -5,9 +5,10 @@ fn saturation_transform(v: vec3<f32>, rows: array<vec4<f32>, 3>) -> vec3<f32> {
 fn saturation_rgb(lab: vec3<f32>, rows: array<vec4<f32>, 3>) -> vec3<f32> {
     return saturation_transform(from_lab(lab), rows);
 }
-// Enough halvings to reach f32 spacing over any chroma limit. A coarser
-// boundary pulls colors already on the gamut edge inward whenever division
-// rounding lifts their gain a unit above one, which Vulkan permits.
+// A coarser boundary pulls colors already on the gamut edge inward whenever
+// division rounding lifts their gain one float step above one, which Vulkan
+// permits. Thirty-two halvings leave at most limit/2^32, below f32 spacing
+// unless chroma is tiny next to lightness, and most pixels stop sooner.
 const BOUNDARY_BISECTIONS = 32u;
 fn polynomial(c: vec4<f32>, x: f32) -> f32 {
     return ((c.w * x + c.z) * x + c.y) * x + c.x;

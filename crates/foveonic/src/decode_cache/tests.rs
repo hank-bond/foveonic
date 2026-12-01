@@ -1795,7 +1795,7 @@ fn an_entry_without_a_recorded_orientation_takes_it_from_the_cached_decode_while
 }
 
 /// A second path to the same photograph. Hard links cannot cross
-/// filesystems, as when the temporary folder is on its own one under Linux.
+/// filesystems, as when the temporary folder is on a separate filesystem under Linux.
 fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
     if std::fs::hard_link(&original, path).is_err() {
         std::fs::copy(original, path).unwrap();

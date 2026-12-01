@@ -582,7 +582,7 @@ fn files_wait_only_while_a_button_is_held_in_a_focused_window() {
 }
 
 /// A second path to the same photograph. Hard links cannot cross
-/// filesystems, as when the temporary folder is on its own one under Linux.
+/// filesystems, as when the temporary folder is on a separate filesystem under Linux.
 fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
     if std::fs::hard_link(&original, path).is_err() {
         std::fs::copy(original, path).unwrap();

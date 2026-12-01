@@ -332,7 +332,9 @@ pub fn scope_with(category: Category, name: &str, fields: impl FnOnce(&mut Field
 /// Retrospective elapsed intervals are observations with explicit endpoints.
 /// Actual CPU execution uses scoped slices. Overlapping observations neither
 /// invent thread nesting nor grow a catalogue of one-use synthetic tracks.
-pub fn interval(
+/// Records an interval between two backend timestamps. Callers with host
+/// `Instant`s use `elapsed_interval`, which anchors both on one clock reading.
+fn interval(
     category: Category,
     name: &str,
     start: Timestamp,
@@ -358,7 +360,8 @@ pub fn interval(
 }
 /// Both endpoints share one backend clock reading, so the recorded interval keeps
 /// the host duration and order. Anchoring each endpoint separately adds the
-/// latency between two clock reads, which can exceed short intervals.
+/// latency between two clock reads, which can exceed short intervals. A
+/// `finished` before `started` records a zero-length interval at `finished`.
 pub fn elapsed_interval(
     category: Category,
     name: &str,
@@ -384,7 +387,9 @@ pub fn interval_since(
     start: Instant,
     fields: impl FnOnce(&mut Fields<'_>),
 ) {
-    elapsed_interval(category, name, start, Instant::now(), fields);
+    if enabled() {
+        elapsed_interval(category, name, start, Instant::now(), fields);
+    }
 }
 
 pub fn counter(category: Category, name: &str, value: f64) {
