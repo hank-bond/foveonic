@@ -92,6 +92,7 @@ mod field;
 pub(crate) use field::modules as color_field_modules;
 mod kernels;
 mod scheduling;
+pub use scheduling::SubmissionPause;
 pub(crate) use scheduling::Tick;
 mod storage;
 pub use kernels::Kernel;
@@ -100,11 +101,12 @@ pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 pub(crate) struct Retirement {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    submission_pause: std::sync::Arc<SubmissionPause>,
 }
 
 impl Retirement {
     pub(crate) fn wait(&self) -> Result<()> {
-        completion::submitted(&self.device, &self.queue)
+        completion::submitted(&self.device, &self.queue, Some(&self.submission_pause))
     }
 }
 
@@ -255,13 +257,19 @@ pub struct Gpu {
     shader_writes: Vec<u32>,
     pub adapter_name: String,
     activity: std::sync::Mutex<crate::profile::GpuActivity>,
-    /// Signals when the previous tick's work has finished. See [`scheduling::Tick`].
-    in_flight: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Tracks the submission count and completion marker of the single in-flight
+    /// paced GPU submission. See [`scheduling::Tick`] and [`Gpu::pace_in_flight`].
+    in_flight: std::sync::Mutex<Option<(u64, std::sync::mpsc::Receiver<()>)>>,
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
     recycler: std::sync::Arc<storage::Recycler>,
+    submission_pause: std::sync::Arc<SubmissionPause>,
 }
 
 impl Gpu {
+    /// Shared gate that pauses GPU submissions during active viewport or browser motion.
+    pub fn submission_pause(&self) -> std::sync::Arc<SubmissionPause> {
+        self.submission_pause.clone()
+    }
     /// Keep storage released from now on as spare for later requests.
     pub(crate) fn reuse_scope(&self) -> ReuseScope {
         self.recycler.scope()
@@ -281,6 +289,7 @@ impl Gpu {
         Retirement {
             device: self.device.clone(),
             queue: self.queue.clone(),
+            submission_pause: self.submission_pause.clone(),
         }
     }
 
@@ -308,6 +317,7 @@ impl Gpu {
             in_flight: Default::default(),
             diagnostics: self.diagnostics.clone(),
             recycler: self.recycler.clone(),
+            submission_pause: self.submission_pause.clone(),
         }
     }
     pub fn new() -> Result<Self> {
@@ -391,7 +401,7 @@ impl Gpu {
                     .bool("blocking_poll", false);
             },
         );
-        completion::submitted(&self.device, &self.queue)
+        completion::submitted(&self.device, &self.queue, Some(&self.submission_pause))
     }
 
     fn submit(&self, encoder: wgpu::CommandEncoder) {
@@ -402,6 +412,7 @@ impl Gpu {
         // Import renders inherit the cache's foreground gate. Never queue an
         // entire batch ahead of interactive work on the shared device queue.
         if !diagnostic {
+            self.submission_pause.wait();
             crate::priority::checkpoint();
         }
         let id = self.diagnostics.submission();
@@ -427,19 +438,26 @@ impl Gpu {
             );
             self.queue.submit(Some(command));
         };
-        if !diagnostic && crate::priority::context().is_some() && !scheduling::stage_controls(self)
-        {
-            let _scope = crate::diagnostics::scope_with(
-                crate::diagnostics::Category::Gpu,
-                "gpu.wait",
-                |fields| {
-                    fields
-                        .u64("submission", id)
-                        .str("reason", "existing-foreground-gate")
-                        .bool("blocking_poll", false);
-                },
-            );
-            completion::submitted(&self.device, &self.queue).expect("GPU submission completion");
+        if !diagnostic && crate::priority::context().is_some() {
+            if scheduling::stage_controls(self) {
+                // Keep at most one background submission queued ahead of the UI
+                // without idling the GPU between dispatches.
+                self.pace_in_flight("background-pace")
+                    .expect("GPU submission completion");
+            } else {
+                let _scope = crate::diagnostics::scope_with(
+                    crate::diagnostics::Category::Gpu,
+                    "gpu.wait",
+                    |fields| {
+                        fields
+                            .u64("submission", id)
+                            .str("reason", "existing-foreground-gate")
+                            .bool("blocking_poll", false);
+                    },
+                );
+                completion::submitted(&self.device, &self.queue, Some(&self.submission_pause))
+                    .expect("GPU submission completion");
+            }
         }
         id
     }
@@ -453,6 +471,7 @@ impl Gpu {
     }
 
     pub fn upload<T: bytemuck::Pod>(&self, label: &str, values: &[T]) -> Result<ReadGuard> {
+        self.submission_pause.wait();
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.upload",
@@ -519,6 +538,7 @@ impl Gpu {
         let bytes = count
             .checked_mul(std::mem::size_of::<f32>())
             .ok_or("sensor upload size overflow")? as u64;
+        self.submission_pause.wait();
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.upload",
@@ -864,6 +884,7 @@ impl Gpu {
         resources: &mut [(u32, ReadGuard)],
         trace: &mut GpuTrace,
     ) {
+        self.submission_pause.wait();
         let _scope =
             crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.encode.field_batch");
         let first = trace.len();
@@ -995,6 +1016,7 @@ impl Gpu {
         groups: [u32; 2],
         trace: &mut GpuTrace,
     ) {
+        self.submission_pause.wait();
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.encode.dispatch",
@@ -1099,7 +1121,7 @@ impl Gpu {
             });
         encoder.copy_buffer_to_buffer(source.raw(), 0, &staging, 0, source.size());
         self.submit(encoder);
-        map_readback(&self.device, &staging)?;
+        map_readback_with_pause(&self.device, &staging, Some(&self.submission_pause))?;
         let slice = staging.slice(..);
         let data = slice.get_mapped_range().to_vec();
         staging.unmap();
@@ -1111,6 +1133,14 @@ impl Gpu {
 /// Shared nonblocking polling keeps completion waits outside device locks.
 /// Background readback retains its existing priority and interruption policy.
 pub fn map_readback(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> {
+    map_readback_with_pause(device, buffer, None)
+}
+
+fn map_readback_with_pause(
+    device: &wgpu::Device,
+    buffer: &wgpu::Buffer,
+    pause: Option<&SubmissionPause>,
+) -> Result<()> {
     let background = crate::priority::context().is_some();
     let _wait =
         crate::diagnostics::scope_with(crate::diagnostics::Category::Gpu, "gpu.wait", |fields| {
@@ -1132,7 +1162,7 @@ pub fn map_readback(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> 
             });
             let _ = tx.send(result);
         });
-    completion::wait(device, rx, || {
+    completion::wait(device, rx, pause, || {
         if background {
             crate::priority::checkpoint_or_cancel()?;
         }
@@ -1309,6 +1339,54 @@ mod scheduling_tests {
         );
         assert_eq!(foreground.activity().submissions, 1);
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn submission_pause_blocks_executor_until_resumed() {
+        let pause = Arc::new(SubmissionPause::default());
+        pause.set_paused(true);
+        assert!(pause.is_paused());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_pause = pause.clone();
+        let thread = std::thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            worker_pause.wait();
+            done_tx.send(()).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(done_rx.recv_timeout(Duration::from_millis(30)).is_err());
+        pause.set_paused(false);
+        assert!(!pause.is_paused());
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        thread.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn background_tick_paces_submissions_and_settles_on_last_tick() {
+        let gpu = Gpu::new().unwrap();
+        let gate = Arc::new(crate::priority::Gate::default());
+        gate.run(crate::priority::Priority::Speculative, || {
+            let tick = gpu.tick();
+            gpu.submit(gpu.device.create_command_encoder(&Default::default()));
+            assert!(
+                gpu.has_work_in_flight(),
+                "first background submission inside a tick should leave one marker in flight"
+            );
+            gpu.submit(gpu.device.create_command_encoder(&Default::default()));
+            assert!(
+                gpu.has_work_in_flight(),
+                "second background submission should pace the first and track the second"
+            );
+            tick.complete(false).unwrap();
+            assert!(gpu.has_work_in_flight());
+
+            let last = gpu.tick();
+            gpu.submit(gpu.device.create_command_encoder(&Default::default()));
+            last.complete(true).unwrap();
+            assert!(!gpu.has_work_in_flight());
+        });
     }
 }
 

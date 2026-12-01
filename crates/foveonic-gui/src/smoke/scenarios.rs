@@ -41,6 +41,7 @@ enum Case {
     ChoiceJourney,
     SourceLoading,
     CacheWorkflow,
+    Smoothness,
 }
 impl Case {
     fn observes_controls(self) -> bool {
@@ -129,6 +130,11 @@ struct Config {
     seed: u64,
     #[serde(default = "default_action_count")]
     action_count: usize,
+    #[serde(default = "default_edit_kind")]
+    edit_kind: String,
+}
+fn default_edit_kind() -> String {
+    "exposure".into()
 }
 fn default_native_photo_count() -> usize {
     1
@@ -186,6 +192,7 @@ enum Action {
     BrowserJourney,
     CollectionJourney,
     CacheWorkflow,
+    Smoothness,
 }
 impl Action {
     fn name(self) -> &'static str {
@@ -212,6 +219,7 @@ impl Action {
             Self::BrowserJourney => "browser-journey",
             Self::CollectionJourney => "collection-journey",
             Self::CacheWorkflow => "cache-workflow",
+            Self::Smoothness => "smoothness",
         }
     }
     fn coverage(self) -> &'static str {
@@ -222,7 +230,8 @@ impl Action {
             | Self::Rebuild
             | Self::TransitionJourney
             | Self::LifecycleJourney
-            | Self::BrowserJourney => "mixed",
+            | Self::BrowserJourney
+            | Self::Smoothness => "mixed",
             Self::Switch(_)
             | Self::Readd
             | Self::SliderDrag
@@ -285,12 +294,14 @@ pub(super) struct Scenario {
     browser_journey: Option<super::browser_journey::BrowserJourney>,
     collection_journey: Option<super::collection::CollectionJourney>,
     cache_workflow: Option<super::cache_workflow::Driver>,
+    smoothness: Option<super::smoothness::Driver>,
     feedback: Vec<super::journey::ImageFeedback>,
     retained_before: Vec<PathBuf>,
     eviction: Option<serde_json::Value>,
     rebuild_edited: bool,
     ui_started: Option<Instant>,
     ui_samples: Vec<serde_json::Value>,
+    paint_stages: Vec<serde_json::Value>,
     geometry: serde_json::Value,
     shutdown_exposures: Vec<f32>,
     shutdown_pending: Option<serde_json::Value>,
@@ -312,11 +323,16 @@ impl Scenario {
         current: bool,
         visible: Option<[u32; 4]>,
     ) {
-        if matches!(self.phase, Phase::Running)
-            && matches!(self.action, Some(Action::CacheWorkflow))
-        {
-            if let Some(driver) = &mut self.cache_workflow {
-                driver.observe_admitted(&self.paths, frame, current, visible);
+        if matches!(self.phase, Phase::Running) {
+            if matches!(self.action, Some(Action::CacheWorkflow)) {
+                if let Some(driver) = &mut self.cache_workflow {
+                    driver.observe_admitted(&self.paths, frame, current, visible);
+                }
+            }
+            if matches!(self.action, Some(Action::Smoothness)) {
+                if let Some(driver) = &mut self.smoothness {
+                    driver.observe_admitted(frame);
+                }
             }
         }
     }
@@ -522,6 +538,7 @@ impl Scenario {
         let cache_workflow = (config.name == Case::CacheWorkflow).then(|| {
             super::cache_workflow::Driver::new(exposures.clone(), config.native_photo_count)
         });
+        let smoothness = (config.name == Case::Smoothness).then(super::smoothness::Driver::new);
         let feedback = (0..config.photo_count)
             .map(|_| super::journey::ImageFeedback::default())
             .collect();
@@ -560,12 +577,14 @@ impl Scenario {
             browser_journey,
             collection_journey,
             cache_workflow,
+            smoothness,
             feedback,
             retained_before: Vec::new(),
             eviction: None,
             rebuild_edited: false,
             ui_started: None,
             ui_samples: Vec::new(),
+            paint_stages: Vec::new(),
             geometry: serde_json::Value::Null,
             shutdown_exposures,
             shutdown_pending: None,
@@ -592,7 +611,13 @@ impl Scenario {
         settings.enabled = self.config.disk_cache_bytes > 0;
         settings.max_bytes = self.config.disk_cache_bytes;
     }
-    pub(super) fn tick(&mut self, app: &mut App, ctx: &egui::Context, smoke: &mut Smoke) {
+    pub(super) fn tick(
+        &mut self,
+        app: &mut App,
+        ctx: &egui::Context,
+        smoke: &mut Smoke,
+        previous_cpu_ms: Option<f64>,
+    ) {
         ctx.request_repaint_after(Duration::from_millis(20));
         if matches!(self.phase, Phase::Setup) {
             if let Some(session) = &self.session {
@@ -600,7 +625,7 @@ impl Scenario {
             }
         }
         if matches!(self.phase, Phase::Running) {
-            self.observe_ui(app, ctx);
+            self.observe_ui(app, ctx, smoke, previous_cpu_ms);
             if self.exposure_model().is_some() {
                 for index in 0..self.paths.len() {
                     let desired = self.exposure_model().unwrap().exposures()[index];
@@ -626,7 +651,10 @@ impl Scenario {
                 .get_or_insert_with(|| format!("scenario step {} did not settle", self.step));
         }
         if self.failed.is_some() && !matches!(self.phase, Phase::Saving | Phase::Done) {
-            self.finish(app);
+            if let Some(driver) = &mut self.smoothness {
+                driver.release(app, ctx, smoke);
+            }
+            self.finish(app, smoke);
         }
         match self.phase {
             Phase::Setup => {
@@ -810,6 +838,7 @@ impl Scenario {
                     Case::BrowserJourney => self.actions.push_back(Action::BrowserJourney),
                     Case::CollectionJourney => self.actions.push_back(Action::CollectionJourney),
                     Case::CacheWorkflow => self.actions.push_back(Action::CacheWorkflow),
+                    Case::Smoothness => self.actions.push_back(Action::Smoothness),
                     Case::BackgroundEdit => self
                         .actions
                         .extend([Action::BackgroundEdit, Action::BackgroundWait]),
@@ -830,6 +859,30 @@ impl Scenario {
                 }
             }
             Phase::Running => {
+                if matches!(self.action, Some(Action::Smoothness)) {
+                    let completed =
+                        self.smoothness
+                            .as_mut()
+                            .unwrap()
+                            .advance(app, ctx, smoke, &self.paths);
+                    match completed {
+                        Ok(false) => return,
+                        Ok(true) => {
+                            for path in &self.targets {
+                                self.expected
+                                    .insert(path.clone(), self.settings(app, path).clone());
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(driver) = &mut self.smoothness {
+                                driver.release(app, ctx, smoke);
+                            }
+                            self.failed = Some(error);
+                            self.finish(app, smoke);
+                            return;
+                        }
+                    }
+                }
                 if matches!(self.action, Some(Action::CacheWorkflow)) {
                     let completed =
                         self.cache_workflow
@@ -842,7 +895,7 @@ impl Scenario {
                         Ok(true) => {}
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                             return;
                         }
                     }
@@ -859,7 +912,7 @@ impl Scenario {
                         Ok(true) => {}
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                             return;
                         }
                     }
@@ -875,7 +928,7 @@ impl Scenario {
                         Ok(true) => {}
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                             return;
                         }
                     }
@@ -886,7 +939,7 @@ impl Scenario {
                         Ok(true) => {}
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                             return;
                         }
                     }
@@ -903,7 +956,7 @@ impl Scenario {
                         Ok(true) => {}
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                             return;
                         }
                     }
@@ -922,7 +975,7 @@ impl Scenario {
                         Ok(true) => {}
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                             return;
                         }
                     }
@@ -939,7 +992,7 @@ impl Scenario {
                         Ok(true) => {}
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                             return;
                         }
                     }
@@ -963,7 +1016,7 @@ impl Scenario {
                         Ok(true) => {}
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                             return;
                         }
                     }
@@ -973,7 +1026,7 @@ impl Scenario {
                     if !progress.errors.is_empty() {
                         self.failed =
                             Some(format!("background export failed: {:?}", progress.errors));
-                        self.finish(app);
+                        self.finish(app, smoke);
                         return;
                     }
                     if progress.running {
@@ -982,7 +1035,7 @@ impl Scenario {
                     if progress.completed != 1 {
                         self.failed =
                             Some("background export did not complete one photograph".into());
-                        self.finish(app);
+                        self.finish(app, smoke);
                         return;
                     }
                 }
@@ -998,7 +1051,7 @@ impl Scenario {
                         Ok(true) => {}
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                             return;
                         }
                     }
@@ -1093,7 +1146,7 @@ impl Scenario {
                         }
                         Err(error) => {
                             self.failed = Some(error);
-                            self.finish(app);
+                            self.finish(app, smoke);
                         }
                     }
                     return;
@@ -1116,7 +1169,7 @@ impl Scenario {
                     if let Err(error) = self.drag.as_mut().expect("slider gesture started").check()
                     {
                         self.failed = Some(error);
-                        self.finish(app);
+                        self.finish(app, smoke);
                         return;
                     }
                     for path in &self.targets {
@@ -1158,7 +1211,7 @@ impl Scenario {
                             .any(|path| self.settings(app, path).exposure_auto)
                     {
                         self.failed = Some("prefetched selection requires manual exposure".into());
-                        self.finish(app);
+                        self.finish(app, smoke);
                         return;
                     }
                     let observed: Vec<_> = self
@@ -1168,7 +1221,7 @@ impl Scenario {
                         .collect();
                     if let Err(error) = model.check_exposures(&observed) {
                         self.failed = Some(error);
-                        self.finish(app);
+                        self.finish(app, smoke);
                         return;
                     }
                 }
@@ -1186,7 +1239,7 @@ impl Scenario {
                     if let Err(error) = self.drag.as_mut().expect("slider gesture started").check()
                     {
                         self.failed = Some(error);
-                        self.finish(app);
+                        self.finish(app, smoke);
                         return;
                     }
                 }
@@ -1227,9 +1280,10 @@ impl Scenario {
                         "native_extent":native_extent,"pixels_per_point":pixels_per_point,
                         "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
                         "presentation_revision":frame.request.id,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),
+                        "worker_elapsed_ms":frame.milliseconds,
                         "settings":self.settings(app,path)})
                 }).collect::<Vec<_>>();
-                self.results.push(serde_json::json!({"step":self.step,"action":self.action.unwrap().name(),"coverage":self.action.unwrap().coverage(),"baseline_elapsed_ms":if self.config.mode==Mode::Off && !matches!(self.action,Some(Action::CacheWorkflow)) {Some(self.began.elapsed().as_secs_f64()*1000.)}else{None},"photos":photos,"retained":app.worker.memory_status().resources}));
+                self.results.push(serde_json::json!({"step":self.step,"action":self.action.unwrap().name(),"coverage":self.action.unwrap().coverage(),"baseline_elapsed_ms":if self.config.mode==Mode::Off && !matches!(self.action,Some(Action::CacheWorkflow | Action::Smoothness)) {Some(self.began.elapsed().as_secs_f64()*1000.)}else{None},"photos":photos,"retained":app.worker.memory_status().resources}));
                 if matches!(self.action, Some(Action::PrepareGrid)) {
                     self.results.last_mut().unwrap()["exposure_delta"] = 0.125.into();
                 }
@@ -1363,6 +1417,7 @@ impl Scenario {
                         "image_captures":captures,
                         "geometry":self.geometry,
                         "ui_samples":self.ui_samples,
+                        "paint_stages":self.paint_stages,
                         "journey":self.journey.as_ref().map(|journey|journey.evidence()),
                         "transitions":self.transitions.as_ref().map(|journey|journey.evidence()),
                         "choices":self.choices.as_ref().map(|journey|journey.evidence()),
@@ -1370,6 +1425,7 @@ impl Scenario {
                         "browser_journey":self.browser_journey.as_ref().map(|journey|journey.evidence()),
                         "collection_journey":self.collection_journey.as_ref().map(|journey|journey.evidence()),
                         "cache_workflow":self.cache_workflow.as_ref().map(|journey|journey.evidence()),
+                        "smoothness":self.smoothness.as_ref().map(|journey|journey.evidence()),
                         "lifecycle":self.lifecycle.as_ref().map(|journey| {
                             let mut evidence = journey.evidence();
                             evidence["expected"] = serde_json::json!({"exposures":self.paths.iter()
@@ -1439,7 +1495,13 @@ impl Scenario {
             .expect("scenario photos have loaded settings")
     }
 
-    fn observe_ui(&mut self, app: &App, ctx: &egui::Context) {
+    fn observe_ui(
+        &mut self,
+        app: &App,
+        ctx: &egui::Context,
+        smoke: &Smoke,
+        previous_cpu_ms: Option<f64>,
+    ) {
         let Some(started) = self.ui_started else {
             return;
         };
@@ -1450,6 +1512,8 @@ impl Scenario {
         self.geometry = serde_json::json!({"window_points":[window.x,window.y],
             "viewport_points":[viewport.x,viewport.y],"pixels_per_point":ctx.pixels_per_point()});
         let mut sample = serde_json::json!({"elapsed_ms":started.elapsed().as_secs_f64()*1000.,
+            "pass":ctx.cumulative_pass_nr(),
+            "previous_cpu_ms":previous_cpu_ms,
             "action":self.action.map_or("initial-selection",Action::name),"worker_busy":app.view_busy()});
         if self.session.is_some() && matches!(self.action, Some(Action::SliderDrag)) {
             let (position, down) = ctx.input(|input| {
@@ -1476,6 +1540,13 @@ impl Scenario {
             sample["background_running"] = (progress.running && progress.decisions_saved).into();
         }
         self.ui_samples.push(sample);
+        if let Some(observations) = &smoke.paint_observations {
+            record_paint_timings(
+                &mut self.paint_stages,
+                started,
+                observations.drain_paint_timings(),
+            );
+        }
     }
 
     fn exposure_model(&self) -> Option<&super::journey::ExposureJourney> {
@@ -1649,7 +1720,14 @@ impl Scenario {
         if let Some(journey) = &mut self.source_loading {
             journey.model.adjust_exposure(delta as f32);
         }
-        apply_exposure(app, delta);
+        if self.config.name == Case::WarmEdit
+            && matches!(self.action, Some(Action::Edit(_)))
+            && self.config.edit_kind != "exposure"
+        {
+            apply_edit_kind(app, &self.config.edit_kind, delta);
+        } else {
+            apply_exposure(app, delta);
+        }
         if self.prefetched_exposure.is_some()
             || self.journey.is_some()
             || self.source_loading.is_some()
@@ -1668,11 +1746,11 @@ impl Scenario {
                 if let Err(error) = self.queue_shutdown_edit(app) {
                     self.failed = Some(error);
                 }
-                self.finish(app);
-                self.tick(app, ctx, smoke);
+                self.finish(app, smoke);
+                self.tick(app, ctx, smoke, None);
                 return;
             }
-            self.finish(app);
+            self.finish(app, smoke);
             return;
         };
         self.action = Some(action);
@@ -1680,8 +1758,17 @@ impl Scenario {
         self.observed.clear();
         self.ready_time = None;
         self.began = Instant::now();
-        self.ui_started.get_or_insert_with(Instant::now);
-        self.observe_ui(app, ctx);
+        if self.ui_started.is_none() {
+            let started = Instant::now();
+            self.ui_started = Some(started);
+            if let Some(observations) = &smoke.paint_observations {
+                observations.start_paint_recording();
+            }
+            if let Some(driver) = &mut self.smoothness {
+                driver.set_origin(started);
+            }
+        }
+        self.observe_ui(app, ctx, smoke, None);
         match action {
             Action::Initial => self.targets = self.paths.clone(),
             Action::SourceLoading => self.targets = self.paths[1..2].to_vec(),
@@ -1726,6 +1813,7 @@ impl Scenario {
                     | Action::CollectionJourney
                     | Action::ChoiceJourney
                     | Action::CacheWorkflow
+                    | Action::Smoothness
             );
         let target_reuse = self.config.name.selection_journey()
             && (matches!(action, Action::Switch(_))
@@ -1819,7 +1907,8 @@ impl Scenario {
             Action::SelectionJourney
             | Action::TransitionJourney
             | Action::ChoiceJourney
-            | Action::CacheWorkflow => {}
+            | Action::CacheWorkflow
+            | Action::Smoothness => {}
             Action::Restore => {
                 let (first, last) = app.smoke_visual_range(&self.paths);
                 self.click(app, ctx, smoke, first, egui::Modifiers::NONE);
@@ -1907,7 +1996,14 @@ impl Scenario {
         Ok(())
     }
 
-    fn finish(&mut self, app: &mut App) {
+    fn finish(&mut self, app: &mut App, smoke: &Smoke) {
+        if let (Some(started), Some(observations)) = (self.ui_started, &smoke.paint_observations) {
+            record_paint_timings(
+                &mut self.paint_stages,
+                started,
+                observations.stop_paint_recording(),
+            );
+        }
         if self.config.capture_images && self.failed.is_none() {
             if let Err(error) = self.snapshot_images(app) {
                 self.failed = Some(error);
@@ -2133,6 +2229,118 @@ pub(super) fn apply_exposure(app: &mut App, delta: f64) {
     );
 }
 
+fn apply_edit_kind(app: &mut App, kind: &str, delta: f64) {
+    let sign = if delta >= 0. { 1. } else { -1. };
+    let universal = serde_json::to_value(foveonic::render::PhotographicMethod::Universal)
+        .expect("PhotographicMethod serializes");
+    let assign = |pointer: &str, value: serde_json::Value| Edit::Assign {
+        pointer: pointer.into(),
+        value,
+    };
+    let edits: Vec<Edit> = match kind {
+        "shadows" => vec![
+            assign("/tone_enabled", serde_json::json!(true)),
+            assign("/photographic/tone_method", universal),
+            number_edit(
+                "/tonal_ranges/shadows",
+                NumberChange::Relative(0.25 * sign),
+                [-2., 2.],
+            ),
+        ],
+        "highlights" => vec![
+            assign("/tone_enabled", serde_json::json!(true)),
+            assign("/photographic/tone_method", universal),
+            number_edit(
+                "/tonal_ranges/highlights",
+                NumberChange::Relative(0.25 * sign),
+                [-2., 2.],
+            ),
+        ],
+        "saturation" => vec![
+            assign("/photographic/saturation_method", universal),
+            number_edit(
+                "/photographic/perceptual/saturation",
+                NumberChange::Relative(0.15 * sign),
+                [-1., 1.],
+            ),
+        ],
+        "clarity" => vec![
+            assign("/tone_enabled", serde_json::json!(true)),
+            assign("/photographic/tone_method", universal),
+            number_edit(
+                "/photographic/local_contrast",
+                NumberChange::Relative(0.15 * sign),
+                [-1., 1.],
+            ),
+        ],
+        "sharpen" => vec![
+            assign("/sharpening_enabled", serde_json::json!(true)),
+            assign("/photographic/sharpening/method", universal),
+            number_edit(
+                "/photographic/sharpening/amount",
+                NumberChange::Set(if delta >= 0. { 0.75 } else { 0.25 }),
+                [0., 2.],
+            ),
+        ],
+        "wb" => vec![number_edit(
+            "/white_balance_bias/warmth",
+            NumberChange::Relative(0.15 * sign),
+            [-1., 1.],
+        )],
+        "noise" => vec![number_edit(
+            "/reconstruction/chroma",
+            NumberChange::Set(if delta >= 0. { 1. } else { 2. }),
+            [0., 4.],
+        )],
+        _ => vec![number_edit(
+            "/exposure",
+            NumberChange::Relative(delta),
+            EXPOSURE_RANGE,
+        )],
+    };
+    apply_edits(app, &edits);
+}
+
+fn record_paint_timings(
+    out: &mut Vec<serde_json::Value>,
+    origin: Instant,
+    timings: Vec<eframe::egui_wgpu::PaintTiming>,
+) {
+    for timing in timings {
+        if timing.viewport != egui::ViewportId::ROOT {
+            continue;
+        }
+        let stage = match timing.stage {
+            eframe::egui_wgpu::PaintStage::SurfaceAcquire => "surface_acquire",
+            eframe::egui_wgpu::PaintStage::QueueSubmit => "queue_submit",
+            eframe::egui_wgpu::PaintStage::Present => "present",
+        };
+        let start_ms = timing
+            .started
+            .saturating_duration_since(origin)
+            .as_secs_f64()
+            * 1000.;
+        let end_ms = timing
+            .finished
+            .saturating_duration_since(origin)
+            .as_secs_f64()
+            * 1000.;
+        let duration_ms = timing
+            .finished
+            .saturating_duration_since(timing.started)
+            .as_secs_f64()
+            * 1000.;
+        out.push(serde_json::json!({
+            "pass": timing.pass,
+            "stage": stage,
+            "viewport": timing.viewport.0.value(),
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "duration_ms": duration_ms,
+        }));
+    }
+}
+
 pub(super) fn number_edit(pointer: &str, change: NumberChange, range: [f64; 2]) -> Edit {
     Edit::Number {
         pointer: pointer.into(),
@@ -2350,6 +2558,7 @@ mod automation_tests {
             Case::BrowserJourney,
             Case::CollectionJourney,
             Case::CacheWorkflow,
+            Case::Smoothness,
         ];
         for case in others {
             assert!(!case.observes_controls());

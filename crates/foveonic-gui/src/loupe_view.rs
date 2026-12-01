@@ -13,6 +13,24 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Loupe {
     path: Option<PathBuf>,
     geometry: Option<Geometry>,
+    last_pointer: Option<egui::Pos2>,
+    moved: bool,
+}
+
+impl Loupe {
+    pub(crate) fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
+    }
+
+    fn observe_pointer(&mut self, pointer: egui::Pos2) {
+        if self
+            .last_pointer
+            .is_some_and(|previous| previous != pointer)
+        {
+            self.moved = true;
+        }
+        self.last_pointer = Some(pointer);
+    }
 }
 
 /// Whether the lens can place this image over the view: same geometry, quality
@@ -116,6 +134,7 @@ impl App {
         }
         self.loupe.geometry = None;
         let Some(gesture) = gesture else { return };
+        self.loupe.observe_pointer(gesture.pointer);
         let Some(canvas) = crate::photo_tools::viewport_rect(ui.ctx()) else {
             return;
         };
@@ -194,5 +213,23 @@ impl App {
             self.srgb_target,
         );
         self.loupe.geometry = Some(geometry);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loupe_marks_moved_only_after_pointer_changes_within_a_gesture() {
+        let mut loupe = Loupe::default();
+        assert!(!loupe.take_moved());
+        loupe.observe_pointer(egui::pos2(10., 20.));
+        assert!(!loupe.take_moved());
+        loupe.observe_pointer(egui::pos2(10., 20.));
+        assert!(!loupe.take_moved());
+        loupe.observe_pointer(egui::pos2(14., 20.));
+        assert!(loupe.take_moved());
+        assert!(!loupe.take_moved());
     }
 }

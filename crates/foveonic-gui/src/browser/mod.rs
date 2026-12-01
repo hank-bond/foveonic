@@ -160,6 +160,8 @@ pub struct Browser {
     thumbnail_bytes: u64,
     resource_revision: u64,
     reveal_selection: bool,
+    scroll_state: Option<(egui::Vec2, egui::Vec2, egui::Vec2)>,
+    scrolled: bool,
 }
 impl Drop for Browser {
     fn drop(&mut self) {
@@ -273,6 +275,8 @@ impl Browser {
             thumbnail_bytes: 0,
             resource_revision: 0,
             reveal_selection: false,
+            scroll_state: None,
+            scrolled: false,
         }
     }
     #[cfg(test)]
@@ -333,6 +337,8 @@ impl Browser {
         self.preview_demand.clear();
         self.preview_checked.clear();
         self.preview_attempts.clear();
+        self.scroll_state = None;
+        self.scrolled = false;
         self.rendered_revisions.clear();
         self.order.clear();
     }
@@ -718,6 +724,9 @@ impl Browser {
     pub fn reveal_selection(&mut self) {
         self.reveal_selection = true;
     }
+    pub fn take_scrolled(&mut self) -> bool {
+        std::mem::take(&mut self.scrolled)
+    }
     pub fn thumbnails_ready(&self) -> bool {
         self.pending.is_empty() && self.cache.values().all(Option::is_some)
     }
@@ -1019,7 +1028,7 @@ impl Browser {
         let reveal_selection = std::mem::take(&mut self.reveal_selection);
         let reveal = active.filter(|_| chosen.is_some() || reveal_selection);
         let highlighted = self.highlighted.clone();
-        scroll.show_viewport(ui, |ui, viewport| {
+        let output = scroll.show_viewport(ui, |ui, viewport| {
             ui.set_height(layout.height + header_height);
             ui.set_width(width);
             let origin = ui.max_rect().min;
@@ -1134,6 +1143,24 @@ impl Browser {
                 );
             }
         });
+        let current_scroll = (
+            output.state.offset,
+            output.content_size,
+            output.inner_rect.size(),
+        );
+        if !reveal_selection
+            && reveal.is_none()
+            && self
+                .scroll_state
+                .is_some_and(|(prev_offset, prev_content, prev_inner)| {
+                    prev_content == current_scroll.1
+                        && prev_inner == current_scroll.2
+                        && (current_scroll.0 - prev_offset).length_sq() > 0.
+                })
+        {
+            self.scrolled = true;
+        }
+        self.scroll_state = Some(current_scroll);
         // Background history updates may conceal a row, but must not move the
         // viewed photo or trigger another render as each import completes.
         let advance_hidden = std::mem::take(&mut self.advance_hidden);
@@ -1556,5 +1583,103 @@ mod selection_generation_tests {
         assert_eq!(browser.selection_generation(), selected);
         browser.invalidate_prefetch();
         assert!(browser.selection_generation() > selected);
+    }
+
+    #[test]
+    fn scrolling_browser_marks_scrolled_until_taken() {
+        let ctx = egui::Context::default();
+        let mut browser = Browser::new(ctx.clone());
+        let files: Vec<PathBuf> = (0..40)
+            .map(|index| PathBuf::from(format!("photo-{index:02}.x3f")))
+            .collect();
+        browser.open_discovered("photos".into(), files.clone());
+        let mut time = 0.0_f64;
+        let mut run_frame =
+            |browser: &mut Browser, selected: Option<&Path>, events: Vec<egui::Event>, dt: f64| {
+                time += dt;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(260., 220.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            browser.organizer(ui, selected, crate::preferences::Organizer::Icons);
+                        });
+                    },
+                );
+            };
+        run_frame(&mut browser, None, Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "initial browser layout must not report scroll motion"
+        );
+
+        run_frame(
+            &mut browser,
+            None,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(100., 120.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -120.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.016,
+        );
+        assert!(
+            browser.take_scrolled(),
+            "scrolling the browser strip should report scroll motion"
+        );
+        assert!(!browser.take_scrolled());
+
+        // Let egui's smooth-scroll decay finish before checking an idle frame.
+        for _ in 0..8 {
+            run_frame(&mut browser, None, Vec::new(), 0.1);
+            let _ = browser.take_scrolled();
+        }
+        run_frame(&mut browser, None, Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "an idle frame without scroll motion must not re-mark scrolled"
+        );
+
+        // Programmatic reveal_selection must not trigger a user scroll pause.
+        browser.reveal_selection();
+        run_frame(&mut browser, Some(&files[39]), Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "programmatic reveal_selection must not report user scroll motion"
+        );
+
+        // Shrinking content while scrolled down clamps offset without user scrolling.
+        browser.open_discovered("photos".into(), files[..4].to_vec());
+        run_frame(&mut browser, None, Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "opening a shorter folder must not report user scroll motion"
+        );
+
+        // Re-open long list, scroll to bottom, then shrink visible content via exclusion.
+        browser.open_discovered("photos".into(), files.clone());
+        run_frame(&mut browser, None, Vec::new(), 0.016);
+        browser.reveal_selection();
+        run_frame(&mut browser, Some(&files[39]), Vec::new(), 0.016);
+        assert!(!browser.take_scrolled());
+        for path in &files[10..] {
+            browser.excluded.insert(path.clone());
+        }
+        browser.invalidate_organizer();
+        run_frame(&mut browser, Some(&files[0]), Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "content-shrink offset clamping must not report user scroll motion"
+        );
     }
 }
