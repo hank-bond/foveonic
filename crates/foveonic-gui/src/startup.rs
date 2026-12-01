@@ -590,8 +590,10 @@ impl eframe::App for Startup {
         self.capture.controller().poll(context);
         self.observations.flush();
         if self.error.is_none() {
+            // A hidden window presents nothing, so it has nothing to wait for.
+            let hidden = context.input(|input| input.viewport().visible() == Some(false));
             if let Err(error) = self.preparation.start_if_ready(
-                self.observations.presented.load(Ordering::Acquire),
+                self.observations.presented.load(Ordering::Acquire) || hidden,
                 !self.capture.controller().starting(),
                 context,
             ) {
