@@ -259,7 +259,10 @@ impl Gpu {
                     return;
                 }
                 {
-                    let bytes = callback_buffer.slice(..).get_mapped_range();
+                    let bytes = callback_buffer
+                        .slice(..)
+                        .get_mapped_range()
+                        .expect("mapped");
                     // Read only tiny timestamp pairs. No image/source data or
                     // borrowed mapped range escapes this callback.
                     let ticks: Vec<_> = bytes

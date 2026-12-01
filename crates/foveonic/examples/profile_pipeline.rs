@@ -204,7 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let render_call = milliseconds(start);
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         let completed = milliseconds(start);
         let activity = engine.gpu_activity().since(before);
@@ -226,7 +226,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             engine.write_tiff(&image, &destination, &mut profile)?;
             engine
                 .device()
-                .poll(wgpu::PollType::Wait)
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             println!(
                 "{}",

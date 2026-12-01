@@ -106,7 +106,7 @@ fn manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait() {
     // This represents the application's existing completion/presentation polling;
     // finish_capture_trace itself must never poll or wait for its readback.
     gpu.device
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     assert!(trace
         .capture

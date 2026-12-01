@@ -44,7 +44,7 @@ fn complete(
     let _texture = engine.view_texture(&image, None, &mut Profile::default())?;
     engine
         .device()
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     Ok((image, began.elapsed().as_secs_f64() * 1000.))
 }

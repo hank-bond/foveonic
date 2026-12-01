@@ -205,7 +205,7 @@ fn main() -> Result<()> {
             }
         }
         warm.device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         warm.clear_preparation();
         let source_identity = match source.origin() {
@@ -237,7 +237,7 @@ fn main() -> Result<()> {
                     let render_call_ms = started.elapsed().as_secs_f64() * 1000.;
                     engine
                         .device()
-                        .poll(wgpu::PollType::Wait)
+                        .poll(wgpu::PollType::wait_indefinitely())
                         .expect("GPU polling failed");
                     let completed_ms = started.elapsed().as_secs_f64() * 1000.;
                     let activity = engine.gpu_activity().since(before);
@@ -259,7 +259,7 @@ fn main() -> Result<()> {
                         )?;
                         fresh
                             .device()
-                            .poll(wgpu::PollType::Wait)
+                            .poll(wgpu::PollType::wait_indefinitely())
                             .expect("GPU polling failed");
                         let equal = geometry == image_data(&expected)
                             && engine.readback_image(&image)? == fresh.readback_image(&expected)?;

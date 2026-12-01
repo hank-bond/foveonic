@@ -129,7 +129,7 @@ fn render(engine: &Engine, request: &Request, settings: &Settings) -> Result<()>
     )?;
     let source = Source::open(&request.source)?;
     let image = engine.render(&source, settings, &mut Profile::default())?;
-    engine.device().poll(wgpu::PollType::Wait)?;
+    engine.device().poll(wgpu::PollType::wait_indefinitely())?;
     let bytes = engine.readback_image(&image)?;
     let mut hasher = std::hash::DefaultHasher::new();
     hasher.write(&bytes);

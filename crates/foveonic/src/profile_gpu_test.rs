@@ -297,7 +297,7 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
         }
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         session
     };
@@ -315,7 +315,7 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
         .unwrap();
     engine
         .device()
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     let expected_activity = engine.gpu_activity().since(before);
     let Content::Image(image) = artifacts.remove(0).content else {
@@ -352,7 +352,7 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
         .unwrap();
     engine
         .device()
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     assert_eq!(
         serde_json::to_value(engine.gpu_activity().since(before)).unwrap(),

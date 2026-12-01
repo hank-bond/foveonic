@@ -216,15 +216,16 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
             backend_options: wgpu::BackendOptions {
                 dx12: wgpu::Dx12BackendOptions {
                     shader_compiler: wgpu::Dx12Compiler::default_dynamic_dxc(),
+                    ..Default::default()
                 },
                 ..Default::default()
             },
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        wgpu::InstanceDescriptor::default()
+        wgpu::InstanceDescriptor::new_without_display_handle()
     }
 }
 
@@ -248,11 +249,6 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pipelines: std::sync::Arc<[std::sync::OnceLock<wgpu::ComputePipeline>]>,
     sources: std::sync::Arc<[kernels::KernelSource]>,
-    /// Held by whoever pushes an error scope to build pipelines. wgpu 25 keeps one
-    /// scope stack per device, shared by every thread, so concurrent builds would
-    /// report into each other's scopes. Other device work could still report into
-    /// one, which only happens after a bug or out of memory.
-    builds: std::sync::Arc<std::sync::Mutex<()>>,
     field: std::sync::Arc<
         std::sync::OnceLock<std::result::Result<field::FieldKernels, field::CompilationFailure>>,
     >,
@@ -311,7 +307,6 @@ impl Gpu {
             queue: self.queue.clone(),
             pipelines: self.pipelines.clone(),
             sources: self.sources.clone(),
-            builds: self.builds.clone(),
             field: self.field.clone(),
             #[cfg(test)]
             shader_writes: self.shader_writes.clone(),
@@ -329,13 +324,14 @@ impl Gpu {
             "instance-start",
             format_args!("descriptor={:?}", instance_descriptor()),
         );
-        let instance = wgpu::Instance::new(&instance_descriptor());
+        let instance = wgpu::Instance::new(instance_descriptor());
         #[cfg(test)]
         test_trace("adapter-start", format_args!(""));
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         }))
         .map_err(|error| {
             failure(
@@ -502,7 +498,12 @@ impl Gpu {
                 usage: STORAGE_USAGE | wgpu::BufferUsages::MAP_WRITE,
                 mapped_at_creation: true,
             });
-            buffer.slice(..).get_mapped_range_mut()[..contents.len()].copy_from_slice(contents);
+            buffer
+                .slice(..)
+                .get_mapped_range_mut()
+                .expect("mapped")
+                .slice(..contents.len())
+                .copy_from_slice(contents);
             buffer.unmap();
             return Ok(ReadGuard::new(buffer, label));
         }
@@ -568,14 +569,16 @@ impl Gpu {
             mapped_at_creation: true,
         });
         let result = (|| -> Result<()> {
-            let mut mapped = codes.slice(..).get_mapped_range_mut();
+            let mut mapped = codes.slice(..).get_mapped_range_mut().expect("mapped");
             let mut offset = 0;
             for plane in planes {
                 for input in
                     bytemuck::cast_slice::<u16, u8>(plane).chunks(crate::priority::IO_CHUNK_BYTES)
                 {
                     crate::priority::checkpoint_or_cancel()?;
-                    mapped[offset..offset + input.len()].copy_from_slice(input);
+                    mapped
+                        .slice(offset..offset + input.len())
+                        .copy_from_slice(input);
                     offset += input.len();
                 }
             }
@@ -730,7 +733,7 @@ impl Gpu {
         let limits = self.device.limits();
         if size == 0
             || size > limits.max_buffer_size
-            || size > u64::from(limits.max_storage_buffer_binding_size)
+            || size > limits.max_storage_buffer_binding_size
         {
             return Err(failure(
                 "validate-buffer-size",
@@ -1126,7 +1129,7 @@ impl Gpu {
         self.submit(encoder);
         map_readback_with_pause(&self.device, &staging, Some(&self.submission_pause))?;
         let slice = staging.slice(..);
-        let data = slice.get_mapped_range().to_vec();
+        let data = slice.get_mapped_range().expect("mapped").to_vec();
         staging.unmap();
         Ok(data)
     }
@@ -1267,7 +1270,11 @@ mod scheduling_tests {
                 // Viewport demand arrives while the readback is under way.
                 proceed_rx.recv().unwrap();
                 map_readback(&device, &staging).unwrap();
-                let actual = staging.slice(..).get_mapped_range().to_vec();
+                let actual = staging
+                    .slice(..)
+                    .get_mapped_range()
+                    .expect("mapped")
+                    .to_vec();
                 staging.unmap();
                 done_tx.send(actual).unwrap();
             })
@@ -1329,7 +1336,7 @@ mod scheduling_tests {
         );
         foreground
             .device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         assert_eq!(foreground.activity().submissions, 1);
         drop(active);
@@ -1443,18 +1450,5 @@ mod pipeline_tests {
             .iter()
             .all(|pipeline| pipeline.get().is_some()));
         gpu.prepare_color_field().unwrap();
-    }
-
-    /// Startup builds kernels on several threads under one error scope, which
-    /// relies on wgpu sharing a device's scopes between threads.
-    #[test]
-    #[ignore = "requires a GPU"]
-    fn one_error_scope_catches_a_failed_build_on_another_thread() {
-        let gpu = Gpu::new().unwrap();
-        gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        std::thread::scope(|scope| {
-            scope.spawn(|| kernels::shader_module(&gpu.device, "broken", "fn broken( {"));
-        });
-        assert!(pollster::block_on(gpu.device.pop_error_scope()).is_some());
     }
 }

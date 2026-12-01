@@ -27,7 +27,7 @@ fn completed_submission_preserves_copy_results_and_allows_later_work() {
         gpu.queue.submit([encoder.finish()]);
         gpu.wait_for_submitted_work().unwrap();
         crate::gpu::map_readback(&gpu.device, &target).unwrap();
-        assert_eq!(&*target.slice(..).get_mapped_range(), expected);
+        assert_eq!(&*target.slice(..).get_mapped_range().unwrap(), expected);
         target.unmap();
     }
 }
@@ -70,7 +70,9 @@ fn waiting_for_running_work_adds_far_less_than_a_timer_tick() {
         times[ROUNDS / 2]
     };
     let blocking = median(&|| {
-        gpu.device.poll(wgpu::PollType::Wait).unwrap();
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
     });
     let completion = median(&|| gpu.wait_for_submitted_work().unwrap());
     assert!(

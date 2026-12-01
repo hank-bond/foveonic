@@ -614,7 +614,6 @@
         "gpu::completion::tests::completed_submission_preserves_copy_results_and_allows_later_work",
         "gpu::completion::tests::waiting_for_running_work_adds_far_less_than_a_timer_tick",
         "gpu::pipeline_tests::every_kernel_pipeline_builds",
-        "gpu::pipeline_tests::one_error_scope_catches_a_failed_build_on_another_thread",
         "gpu::diagnostics::tests::executor_clones_share_one_bounded_capture_query_budget",
         "gpu::diagnostics::tests::manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait",
         "gpu::scheduling_tests::background_executor_yields_submissions_and_keeps_activity_separate",
