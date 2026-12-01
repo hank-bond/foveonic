@@ -549,11 +549,6 @@ impl Startup {
     }
 }
 impl eframe::App for Startup {
-    fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
-        // Startup, render delivery and smoke checks advance in `ui`. eframe 0.37
-        // skips it while the window is hidden unless asked for each frame.
-        context.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-    }
     fn raw_input_hook(&mut self, context: &egui::Context, input: &mut egui::RawInput) {
         if let Some(app) = &mut self.app {
             app.raw_input_hook(context, input);
