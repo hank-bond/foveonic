@@ -150,6 +150,7 @@ struct UniformBuffer {
     ///
     /// See also <https://github.com/emilk/egui/issues/5295>.
     predictable_texture_filtering: u32,
+    color_transform: crate::ColorTransform,
 }
 
 struct SlicedBuffer {
@@ -258,6 +259,7 @@ pub struct Renderer {
     samplers: HashMap<epaint::textures::TextureOptions, wgpu::Sampler>,
 
     options: RendererOptions,
+    color_transform: crate::ColorTransform,
 
     /// Storage for resources shared with all invocations of [`CallbackTrait`]'s methods.
     ///
@@ -279,7 +281,11 @@ impl Renderer {
 
         let shader = wgpu::ShaderModuleDescriptor {
             label: Some("egui"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("egui.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(format!(
+                "{}\n{}",
+                crate::COLOR_TRANSFORM_SHADER,
+                include_str!("egui.wgsl"),
+            ))),
         };
         let module = {
             profiling::scope!("create_shader_module");
@@ -292,6 +298,7 @@ impl Renderer {
                 screen_size_in_points: [0.0, 0.0],
                 dithering: u32::from(options.dithering),
                 predictable_texture_filtering: u32::from(options.predictable_texture_filtering),
+                color_transform: Default::default(),
             }]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -489,8 +496,15 @@ impl Renderer {
             next_user_texture_id: 0,
             samplers: HashMap::default(),
             options,
+            color_transform: Default::default(),
             callback_resources: CallbackResources::default(),
         }
+    }
+
+    /// Apply the client's linear RGB gamut transform before transfer encoding.
+    /// The client owns colorants, white adaptation and the surface color-space tag.
+    pub fn set_color_transform(&mut self, transform: crate::ColorTransform) {
+        self.color_transform = transform;
     }
 
     /// Executes the egui renderer onto an existing wgpu renderpass.
@@ -726,9 +740,9 @@ impl Renderer {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+                    view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
                 })
             };
             let origin = wgpu::Origin3d::ZERO;
@@ -805,7 +819,7 @@ impl Renderer {
     ///
     /// This enables the application to reference the texture inside an image ui element.
     /// This effectively enables off-screen rendering inside the egui UI. Texture must have
-    /// the texture format [`wgpu::TextureFormat::Rgba8Unorm`].
+    /// the texture format [`wgpu::TextureFormat::Rgba8UnormSrgb`].
     pub fn register_native_texture(
         &mut self,
         device: &wgpu::Device,
@@ -853,7 +867,7 @@ impl Renderer {
     /// This allows applications to specify individual minification/magnification filters as well as
     /// custom mipmap and tiling options.
     ///
-    /// The texture must have the format [`wgpu::TextureFormat::Rgba8Unorm`].
+    /// The texture must have the format [`wgpu::TextureFormat::Rgba8UnormSrgb`].
     /// Any compare function supplied in the [`wgpu::SamplerDescriptor`] will be ignored.
     #[expect(clippy::needless_pass_by_value)] // false positive
     pub fn register_native_texture_with_sampler_options(
@@ -977,6 +991,7 @@ impl Renderer {
             screen_size_in_points,
             dithering: u32::from(self.options.dithering),
             predictable_texture_filtering: u32::from(self.options.predictable_texture_filtering),
+            color_transform: self.color_transform,
         };
         if uniform_buffer_content != self.previous_uniform_buffer_content {
             profiling::scope!("update uniforms");

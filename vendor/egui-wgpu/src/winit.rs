@@ -59,7 +59,10 @@ impl Painter {
         support_transparent_backbuffer: bool,
         options: RendererOptions,
     ) -> Self {
-        let instance = config.wgpu_setup.new_instance().await;
+        let instance = {
+            let _setup = config.setup_timer(crate::SetupStage::Instance);
+            config.wgpu_setup.new_instance().await
+        };
 
         Self {
             context,
@@ -110,14 +113,14 @@ impl Painter {
     fn configure_surface(
         surface_state: &SurfaceState,
         render_state: &RenderState,
-        config: &SurfaceConfig,
+        configuration: &WgpuConfiguration,
     ) {
         profiling::function_scope!();
 
         let SurfaceConfig {
             present_mode,
             desired_maximum_frame_latency,
-        } = *config;
+        } = configuration.surface;
 
         // Transaction presentation can hold a drawable during AppKit live resize. Keep the
         // configured low-latency path normally, but use three Metal drawables while resizing.
@@ -147,6 +150,7 @@ impl Painter {
             surf_config.desired_maximum_frame_latency = desired_maximum_frame_latency;
         }
 
+        let _setup = configuration.setup_timer(crate::SetupStage::SurfaceConfiguration);
         surface_state
             .surface
             .configure(&render_state.device, &surf_config);
@@ -210,7 +214,10 @@ impl Painter {
         if let Some(window) = window {
             let size = window.inner_size();
             if !self.surfaces.contains_key(&viewport_id) {
-                let surface = self.instance.create_surface(window)?;
+                let surface = {
+                    let _setup = self.config.setup_timer(crate::SetupStage::SurfaceCreation);
+                    self.instance.create_surface(window)?
+                };
                 self.add_surface(surface, viewport_id, size).await?;
             }
         } else {
@@ -237,6 +244,7 @@ impl Painter {
             let size = window.inner_size();
             if !self.surfaces.contains_key(&viewport_id) {
                 let surface = unsafe {
+                    let _setup = self.config.setup_timer(crate::SetupStage::SurfaceCreation);
                     self.instance
                         .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::from_window(&window)?)?
                 };
@@ -353,7 +361,7 @@ impl Painter {
         surface_state.width = width;
         surface_state.height = height;
 
-        Self::configure_surface(surface_state, render_state, &self.config.surface);
+        Self::configure_surface(surface_state, render_state, &self.config);
 
         if let Some(depth_format) = self.options.depth_stencil_format {
             self.depth_texture_view.insert(
@@ -453,7 +461,7 @@ impl Painter {
                         .lock()
                         .setPresentsWithTransaction(resizing);
 
-                    Self::configure_surface(state, render_state, &self.config.surface);
+                    Self::configure_surface(state, render_state, &self.config);
                 }
             }
         }
@@ -523,6 +531,20 @@ impl Painter {
 
         let capture = !capture_data.is_empty();
         let mut vsync_sec = 0.0;
+        // end_pass has advanced the counter past the UI pass being painted.
+        let pass = self.context.cumulative_pass_nr().saturating_sub(1);
+        let paint_observer = self.config.on_paint_stage.clone();
+        let observe = |stage, started, finished| {
+            if let Some(observer) = &paint_observer {
+                observer(crate::PaintTiming {
+                    stage,
+                    viewport: viewport_id,
+                    pass,
+                    started,
+                    finished,
+                });
+            }
+        };
 
         // If the previous frame produced `CurrentSurfaceTexture::Lost`, the action match
         // below set `needs_recreate`. Recreate the surface now, before re-borrowing
@@ -587,7 +609,7 @@ impl Painter {
         };
 
         if surface_state.needs_reconfigure {
-            Self::configure_surface(surface_state, render_state, &self.config.surface);
+            Self::configure_surface(surface_state, render_state, &self.config);
             surface_state.needs_reconfigure = false;
         }
 
@@ -596,7 +618,9 @@ impl Painter {
             // This is what vsync-waiting happens on my Mac.
             let start = web_time::Instant::now();
             let output_frame = surface_state.surface.get_current_texture();
-            vsync_sec += start.elapsed().as_secs_f32();
+            let end = web_time::Instant::now();
+            vsync_sec += (end - start).as_secs_f32();
+            observe(crate::PaintStage::SurfaceAcquire, start, end);
             output_frame
         };
 
@@ -612,7 +636,7 @@ impl Painter {
             other => {
                 match (*self.config.on_surface_status)(&other) {
                     SurfaceErrorAction::Reconfigure => {
-                        Self::configure_surface(surface_state, render_state, &self.config.surface);
+                        Self::configure_surface(surface_state, render_state, &self.config);
                         self.context.request_repaint_of(viewport_id);
                     }
                     SurfaceErrorAction::RecreateSurface => {
@@ -760,7 +784,9 @@ impl Painter {
             render_state
                 .queue
                 .submit(core::iter::chain(user_cmd_bufs, [encoded]));
-            vsync_sec += start.elapsed().as_secs_f32();
+            let end = web_time::Instant::now();
+            vsync_sec += (end - start).as_secs_f32();
+            observe(crate::PaintStage::QueueSubmit, start, end);
         };
 
         // Ensure that the queue guard does not do unnecessary work when dropped
@@ -790,8 +816,15 @@ impl Painter {
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
-            vsync_sec += start.elapsed().as_secs_f32();
+            let end = web_time::Instant::now();
+            vsync_sec += (end - start).as_secs_f32();
+            observe(crate::PaintStage::Present, start, end);
         }
+
+        // Retire completed UI frame resources incrementally so wgpu's lifetime
+        // tracker does not accumulate hundreds of frames and stall queue
+        // submission in one burst when a worker polls the device.
+        let _ = render_state.device.poll(wgpu::PollType::Poll);
 
         vsync_sec
     }

@@ -18,6 +18,9 @@
 
 pub use wgpu;
 
+mod color_transform;
+pub use color_transform::{ColorTransform, COLOR_TRANSFORM_SHADER};
+
 /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
 mod renderer;
 
@@ -211,6 +214,7 @@ impl RenderState {
                 wgpu::Backends::all()
             };
 
+            let _setup = config.setup_timer(SetupStage::AdapterEnumeration);
             instance.enumerate_adapters(backends).await
         };
 
@@ -223,6 +227,7 @@ impl RenderState {
                 device_descriptor,
             }) => {
                 let adapter = {
+                    let _setup = config.setup_timer(SetupStage::AdapterSelection);
                     #[cfg(target_arch = "wasm32")]
                     {
                         request_adapter(instance, power_preference, compatible_surface, &[]).await
@@ -244,6 +249,7 @@ impl RenderState {
 
                 let (device, queue) = {
                     profiling::scope!("request_device");
+                    let _setup = config.setup_timer(SetupStage::Device);
                     adapter
                         .request_device(&(*device_descriptor)(&adapter))
                         .await?
@@ -268,9 +274,16 @@ impl RenderState {
                 |s| s.get_capabilities(&adapter).formats,
             )
         };
-        let target_format = crate::preferred_framebuffer_format(&surface_formats)?;
+        let target_format = config
+            .preferred_framebuffer_format
+            .filter(|format| surface_formats.contains(format))
+            .map(Ok)
+            .unwrap_or_else(|| crate::preferred_framebuffer_format(&surface_formats))?;
 
-        let renderer = Renderer::new(&device, target_format, options);
+        let renderer = {
+            let _setup = config.setup_timer(SetupStage::Renderer);
+            Renderer::new(&device, target_format, options)
+        };
 
         // On wasm, depending on feature flags, wgpu objects may or may not implement sync.
         // It doesn't make sense to switch to Rc for that special usecase, so simply disable the lint.
@@ -321,9 +334,82 @@ pub enum SurfaceErrorAction {
     RecreateSurface,
 }
 
+/// Host-side stages that can delay a native window frame.
+#[derive(Clone, Copy, Debug)]
+pub enum PaintStage {
+    SurfaceAcquire,
+    QueueSubmit,
+    Present,
+}
+
+/// Observed host interval. This is not a device timestamp or physical presentation time.
+#[derive(Clone, Copy, Debug)]
+pub struct PaintTiming {
+    pub stage: PaintStage,
+    pub viewport: egui::ViewportId,
+    pub pass: u64,
+    pub started: web_time::Instant,
+    pub finished: web_time::Instant,
+}
+
+/// Host preparation stages before the application can draw its first frame.
+#[derive(Clone, Copy, Debug)]
+pub enum SetupStage {
+    Instance,
+    AdapterEnumeration,
+    AdapterSelection,
+    Device,
+    Renderer,
+    SurfaceCreation,
+    SurfaceConfiguration,
+}
+
+/// Host elapsed interval, including backend work and waits.
+#[derive(Clone, Copy, Debug)]
+pub struct SetupTiming {
+    pub stage: SetupStage,
+    pub started: web_time::Instant,
+    pub finished: web_time::Instant,
+}
+
+pub(crate) struct SetupTimer<'a> {
+    configuration: &'a WgpuConfiguration,
+    stage: SetupStage,
+    started: Option<web_time::Instant>,
+}
+impl Drop for SetupTimer<'_> {
+    fn drop(&mut self) {
+        if let (Some(observer), Some(started)) = (&self.configuration.on_setup_stage, self.started)
+        {
+            observer(SetupTiming {
+                stage: self.stage,
+                started,
+                finished: web_time::Instant::now(),
+            });
+        }
+    }
+}
+impl WgpuConfiguration {
+    pub(crate) fn setup_timer(&self, stage: SetupStage) -> SetupTimer<'_> {
+        SetupTimer {
+            configuration: self,
+            stage,
+            started: self
+                .on_setup_stage
+                .as_ref()
+                .map(|_| web_time::Instant::now()),
+        }
+    }
+}
+
 /// Configuration for using wgpu with eframe or the egui-wgpu winit feature.
 #[derive(Clone)]
 pub struct WgpuConfiguration {
+    /// Prefer this framebuffer format when the surface supports it.
+    /// The caller must configure the platform surface's matching color space.
+    /// A float format preserves extended values. Its transfer function is caller-owned.
+    pub preferred_framebuffer_format: Option<wgpu::TextureFormat>,
+
     /// Runtime-mutable configuration for the surface (present mode, frame latency).
     pub surface: SurfaceConfig,
 
@@ -339,6 +425,14 @@ pub struct WgpuConfiguration {
     /// in that case either.
     pub on_surface_status:
         Arc<dyn Fn(&wgpu::CurrentSurfaceTexture) -> SurfaceErrorAction + Send + Sync>,
+
+    /// Optional observer for the native painter's existing host timings.
+    /// Called after each stage. Keep the observer nonblocking.
+    pub on_paint_stage: Option<Arc<dyn Fn(PaintTiming) + Send + Sync>>,
+
+    /// Optional observer for initialization. Called after each stage, including failures.
+    /// Keep the observer nonblocking.
+    pub on_setup_stage: Option<Arc<dyn Fn(SetupTiming) + Send + Sync>>,
 }
 
 // Compile-time check that `WgpuConfiguration` is `Send + Sync`.
@@ -360,11 +454,15 @@ const _: () = {
 impl core::fmt::Debug for WgpuConfiguration {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {
+            preferred_framebuffer_format,
             surface,
             wgpu_setup,
             on_surface_status: _,
+            on_paint_stage: _,
+            on_setup_stage: _,
         } = self;
         f.debug_struct("WgpuConfiguration")
+            .field("preferred_framebuffer_format", preferred_framebuffer_format)
             .field("surface", &surface)
             .field("wgpu_setup", &wgpu_setup)
             .finish_non_exhaustive()
@@ -382,7 +480,10 @@ impl WgpuConfiguration {
 impl Default for WgpuConfiguration {
     fn default() -> Self {
         Self {
+            preferred_framebuffer_format: None,
             surface: SurfaceConfig::HIGH_THROUGHPUT,
+            on_paint_stage: None,
+            on_setup_stage: None,
 
             // No display handle available at this point — callers should replace this with
             // `WgpuSetup::from_display_handle(...)` before creating the instance if one is available.

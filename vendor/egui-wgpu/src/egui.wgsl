@@ -15,6 +15,7 @@ struct Locals {
     /// 1 to do manual filtering for more predictable kittest snapshot images.
     /// See also https://github.com/emilk/egui/issues/5295
     predictable_texture_filtering: u32,
+    color_transform: ColorTransform,
 };
 @group(0) @binding(0) var<uniform> r_locals: Locals;
 
@@ -50,10 +51,14 @@ fn linear_from_gamma_rgb(srgb: vec3<f32>) -> vec3<f32> {
 
 // 0-1 sRGB gamma  from  0-1 linear
 fn gamma_from_linear_rgb(rgb: vec3<f32>) -> vec3<f32> {
-    let cutoff = rgb < vec3<f32>(0.0031308);
-    let lower = rgb * vec3<f32>(12.92);
-    let higher = vec3<f32>(1.055) * pow(rgb, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(higher, lower, cutoff);
+    // Foveonic's opaque photographic textures retain extended linear sRGB.
+    // Preserve negative components with the matching extended transfer. Bounded
+    // UI colors and the upstream premultiplied-alpha policy are unchanged.
+    let absolute = abs(rgb);
+    let cutoff = absolute < vec3<f32>(0.0031308);
+    let lower = absolute * vec3<f32>(12.92);
+    let higher = vec3<f32>(1.055) * pow(absolute, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return sign(rgb) * select(higher, lower, cutoff);
 }
 
 // 0-1 sRGBA gamma  from  0-1 linear
@@ -172,8 +177,9 @@ fn sample_texture(in: VertexOutput) -> vec4<f32> {
 
 @fragment
 fn fs_main_linear_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
-    // We expect "normal" textures that are NOT sRGB-aware.
-    let tex_gamma = sample_texture(in);
+    // Managed sRGB textures decode on sampling; native float textures are already linear.
+    let tex_linear = sample_texture(in);
+    let tex_gamma = gamma_from_linear_rgba(vec4(map_display_color(tex_linear.rgb, r_locals.color_transform), tex_linear.a));
     var out_color_gamma = in.color * tex_gamma;
     // Dither the float color down to eight bits to reduce banding.
     // This step is optional for egui backends.
@@ -189,8 +195,9 @@ fn fs_main_linear_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
-    // We expect "normal" textures that are NOT sRGB-aware.
-    let tex_gamma = sample_texture(in);
+    // Managed sRGB textures decode on sampling; native float textures are already linear.
+    let tex_linear = sample_texture(in);
+    let tex_gamma = gamma_from_linear_rgba(vec4(map_display_color(tex_linear.rgb, r_locals.color_transform), tex_linear.a));
     var out_color_gamma = in.color * tex_gamma;
     // Dither the float color down to eight bits to reduce banding.
     // This step is optional for egui backends.

@@ -84,7 +84,7 @@ impl CaptureState {
             view_formats: &[],
         });
 
-        let padding = BufferPadding::new(size.width);
+        let padding = BufferPadding::new(size.width, format);
 
         let view = texture.create_view(&Default::default());
 
@@ -201,9 +201,10 @@ impl CaptureState {
         let to_rgba = match format {
             wgpu::TextureFormat::Rgba8Unorm => [0, 1, 2, 3],
             wgpu::TextureFormat::Bgra8Unorm => [2, 1, 0, 3],
+            wgpu::TextureFormat::Rgba16Float => [0, 1, 2, 3],
             _ => {
                 log::error!(
-                    "Screen can't be captured unless the surface format is Rgba8Unorm or Bgra8Unorm. Current surface format is {format:?}"
+                    "Screen can't be captured unless the surface format is Rgba8Unorm, Bgra8Unorm or Rgba16Float. Current surface format is {format:?}"
                 );
                 return;
             }
@@ -225,7 +226,21 @@ impl CaptureState {
             };
             for padded_row in mapped_range.chunks(padding.padded_bytes_per_row as usize) {
                 let row = &padded_row[..padding.unpadded_bytes_per_row as usize];
-                for color in row.chunks(4) {
+                for pixel in row.chunks(padding.bytes_per_pixel as usize) {
+                    // Foveonic's float window carries extended, gamma-encoded
+                    // sRGB. Screenshot events remain ordinary bounded sRGB8.
+                    let converted;
+                    let color = if format == wgpu::TextureFormat::Rgba16Float {
+                        converted = std::array::from_fn::<_, 4, _>(|channel| {
+                            let offset = channel * std::mem::size_of::<u16>();
+                            let value = half::f16::from_le_bytes([pixel[offset], pixel[offset + 1]])
+                                .to_f32();
+                            (value.clamp(0.0, 1.0) * 255.0).round() as u8
+                        });
+                        converted.as_slice()
+                    } else {
+                        pixel
+                    };
                     pixels.push(epaint::Color32::from_rgba_premultiplied(
                         color[to_rgba[0]],
                         color[to_rgba[1]],
@@ -250,17 +265,23 @@ impl CaptureState {
 
 #[derive(Copy, Clone)]
 struct BufferPadding {
+    bytes_per_pixel: u32,
     unpadded_bytes_per_row: u32,
     padded_bytes_per_row: u32,
 }
 
 impl BufferPadding {
-    fn new(width: u32) -> Self {
-        let bytes_per_pixel = core::mem::size_of::<u32>() as u32;
+    fn new(width: u32, format: wgpu::TextureFormat) -> Self {
+        let bytes_per_pixel = if format == wgpu::TextureFormat::Rgba16Float {
+            std::mem::size_of::<[u16; 4]>() as u32
+        } else {
+            std::mem::size_of::<[u8; 4]>() as u32
+        };
         let unpadded_bytes_per_row = width * bytes_per_pixel;
         let padded_bytes_per_row =
             wgpu::util::align_to(unpadded_bytes_per_row, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         Self {
+            bytes_per_pixel,
             unpadded_bytes_per_row,
             padded_bytes_per_row,
         }

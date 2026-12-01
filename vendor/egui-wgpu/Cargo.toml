@@ -278,3 +278,6 @@ check-cfg = ["cfg(web_sys_unstable_apis)"]
 
 [lints.rustdoc]
 all = "warn"
+
+[dependencies.half]
+version = "2"
