@@ -2,8 +2,8 @@
 
 use crate::{
     nodes::finish::{code_response, tone},
-    recipe::Key,
-    render::{Engine, Keep},
+    recipe::{Key, Shared},
+    render::{recipes::linear_edits, Engine, Keep},
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -105,21 +105,35 @@ pub(super) fn prepare(
 }
 
 /// The response for these controls from the engine's preparation cache. No color
-/// mode selects the monochrome response. The Adaptive basis is kept for the
-/// photograph, an edited response as recent.
+/// mode selects the monochrome response.
 pub(super) fn response(
     engine: &Engine,
     metadata: &Arc<Metadata>,
     mode: Option<&str>,
     exposure: f64,
     controls: tone::Controls,
-    keep: Keep,
 ) -> Result<Arc<code_response::Prepared>> {
     let key = response_key(mode, exposure, controls);
-    engine.prepared(metadata, key, keep, || match mode {
+    engine.prepared(metadata, key, Keep::Recent, || match mode {
         Some(mode) => prepare(metadata, mode, exposure, controls),
         None => prepare_monochrome(exposure, controls),
     })
+}
+
+/// The Adaptive basis: the green response without exposure or tone edits,
+/// sampled for each linear code. It is kept for the photograph.
+pub(super) fn adaptive_basis(
+    engine: &Engine,
+    metadata: &Arc<Metadata>,
+    mode: Option<&str>,
+) -> Result<Shared<f32>> {
+    let controls = tone::Controls::default();
+    let key = response_key(mode, 0., controls);
+    let curve: Arc<Shared<f32>> = engine.prepared(metadata, key, Keep::ForPhoto, || {
+        let response = response(engine, metadata, mode, 0., controls)?;
+        Ok(linear_edits::response_curve(|code| response.evaluate_codes([code; 3])[1]).into())
+    })?;
+    Ok((*curve).clone())
 }
 
 /// Everything `prepare` and `prepare_monochrome` read besides the metadata.

@@ -322,9 +322,12 @@ fn compose(
     }
     finish!(raw);
 
-    let calibrated_input = if let Some(prepared) = calibration::column_gain(metadata)? {
+    let column_gain = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+        calibration::column_gain(metadata)
+    })?;
+    let calibrated_input = if let Some(prepared) = column_gain.as_ref() {
         graph.add(
-            Operation::ColumnGain(std::sync::Arc::new(prepared)),
+            Operation::ColumnGain(std::sync::Arc::new(prepared.clone())),
             &[input],
         )?
     } else {
@@ -343,11 +346,15 @@ fn compose(
     let is_interchangeable = calibration::is_interchangeable(metadata);
     let (sparse, sparse_blue) = if is_interchangeable {
         let rgb = graph.add(
-            Operation::Fppd(std::sync::Arc::new(if is_tiger {
-                tiger::chroma(metadata)?
-            } else {
-                sd::chroma(metadata)?
-            })),
+            Operation::Fppd(
+                engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+                    if is_tiger {
+                        tiger::chroma(metadata)
+                    } else {
+                        sd::chroma(metadata)
+                    }
+                })?,
+            ),
             &[extracted],
         )?;
         finish!(rgb);
@@ -357,9 +364,11 @@ fn compose(
         let (refreshed, corrected_blue) = if low {
             (extracted, blue)
         } else {
-            let gain = calibration::phase_gain(metadata, engine.calibration_resources.as_deref())?;
-            let corrected_blue =
-                graph.add(Operation::PhaseGain(std::sync::Arc::new(gain)), &[blue])?;
+            // The engine's calibration resources are fixed for its lifetime.
+            let gain = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+                calibration::phase_gain(metadata, engine.calibration_resources.as_deref())
+            })?;
+            let corrected_blue = graph.add(Operation::PhaseGain(gain), &[blue])?;
             finish!(corrected_blue);
 
             let refreshed = graph.add(
@@ -928,20 +937,27 @@ fn compose(
     // Nominal output dimensions still include that final recorded pixel.
     let regional_origin = region.as_ref().map(|r| [r.physical[0], r.physical[1]]);
     let crop = if let Some(region) = region {
-        region.crop
+        std::sync::Arc::new(region.crop)
     } else {
-        let crop = crate::nodes::finish::code_crop::Prepared::new(
-            physical_extent,
-            crop,
-            [params.output[0], params.output[1]],
-            metadata.rotation,
-            true,
-        )?;
-        if reduced {
-            crop.on_working_grid(grid, output_geometry.extent, output_geometry.origin)?
-        } else {
-            crop
-        }
+        let output = [params.output[0], params.output[1]];
+        let key = Key::pod(&[physical_extent, output])
+            .with(&crop)
+            .with(&[u32::from(reduced), grid.divisor()])
+            .with(&[output_geometry.extent, output_geometry.origin]);
+        engine.prepared(metadata, key, Keep::Recent, || {
+            let crop = crate::nodes::finish::code_crop::Prepared::new(
+                physical_extent,
+                crop,
+                output,
+                metadata.rotation,
+                true,
+            )?;
+            if reduced {
+                crop.on_working_grid(grid, output_geometry.extent, output_geometry.origin)
+            } else {
+                Ok(crop)
+            }
+        })?
     };
     let mut rgb_to_native = crop.input_mapping();
     for axis in 0..2 {
@@ -956,7 +972,7 @@ fn compose(
             rgb_to_native[axis][2] -= 0.5;
         }
     }
-    let cropped = graph.add(Operation::CodeCrop(std::sync::Arc::new(crop)), &[sharpened])?;
+    let cropped = graph.add(Operation::CodeCrop(crop), &[sharpened])?;
     finish!(cropped);
     validate_photographic(settings)?;
     let response_input = if settings.is_monochrome() {
@@ -1022,7 +1038,6 @@ fn compose(
                 (!settings.is_monochrome()).then_some(color_mode),
                 f64::from(settings.exposure),
                 settings.tone,
-                Keep::Recent,
             )
         };
         let mut response = None;
@@ -1041,16 +1056,11 @@ fn compose(
             None
         };
         let adaptive = if settings.adaptive_tone_active() {
-            let response = appearance::response(
+            let curve = appearance::adaptive_basis(
                 engine,
                 metadata,
                 (!settings.is_monochrome()).then_some(color_mode),
-                0.,
-                Default::default(),
-                Keep::ForPhoto,
             )?;
-            let curve =
-                super::linear_edits::response_curve(|code| response.evaluate_codes([code; 3])[1]);
             Some(super::linear_edits::Adaptive::new(
                 settings,
                 &recipe,
@@ -1131,7 +1141,6 @@ fn compose(
         (!settings.is_monochrome()).then_some(color_mode),
         f64::from(settings.exposure),
         settings.tone,
-        Keep::Recent,
     )?;
     let mut final_id = graph.add(
         Operation::CodeResponse {

@@ -4,10 +4,10 @@ use super::Engine;
 use crate::{
     nodes::{
         color::{log_reconstruction, weighted_white_balance},
-        finish::{code_response, signed_response},
+        finish::{code_crop, code_response, signed_response},
         sensor::{
-            chroma_clusters, chroma_repair, highlight, hlp_calibration, luma_cluster,
-            ordered_blue_repair,
+            chroma_clusters, chroma_repair, column_gain, fppd, highlight, hlp_calibration,
+            luma_cluster, ordered_blue_repair, phase_gain,
         },
     },
     recipe::{Key, RetainedBytes, Shared},
@@ -95,6 +95,26 @@ impl Preparation for log_reconstruction::Prepared {
     }
 }
 impl Preparation for weighted_white_balance::Prepared {}
+impl Preparation for column_gain::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        column_gain::Prepared::account(self, retained);
+    }
+}
+impl Preparation for phase_gain::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        phase_gain::Prepared::account(self, retained);
+    }
+}
+impl Preparation for code_crop::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        code_crop::Prepared::account(self, retained);
+    }
+}
+impl Preparation for fppd::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        fppd::Prepared::account(self, retained);
+    }
+}
 
 /// A cached preparation of any type, with the accounting for that type.
 struct Stored {

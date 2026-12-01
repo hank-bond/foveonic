@@ -5,7 +5,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -30,7 +30,7 @@ struct Params {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    kernel: Vec<f32>,
+    kernel: Shared<f32>,
 }
 impl Prepared {
     /// Crop right/bottom are exclusive. Output dimensions include rotation.
@@ -92,7 +92,8 @@ impl Prepared {
                 vec![0.]
             } else {
                 interpolation_kernel(sx, sy)
-            },
+            }
+            .into(),
         })
     }
     /// Keep native Q16 framing while sampling a padded sensor working grid.
@@ -127,7 +128,8 @@ impl Prepared {
         let dy = ((self.params.column[3] as i32).unsigned_abs()
             + (self.params.row[1] as i32).unsigned_abs())
         .max(1);
-        self.kernel = interpolation_kernel(FIXED_ONE / f64::from(dx), FIXED_ONE / f64::from(dy));
+        self.kernel =
+            interpolation_kernel(FIXED_ONE / f64::from(dx), FIXED_ONE / f64::from(dy)).into();
         Ok(self)
     }
     /// Output sample centers on the input lattice, including Q16 step truncation.
@@ -211,7 +213,10 @@ impl Prepared {
         [self.params.shape[2], self.params.shape[3]]
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.kernel)
+        Key::pod(&self.params).join(self.kernel.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.kernel.account(retained);
     }
 }
 

@@ -5,7 +5,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 #[repr(C)]
@@ -17,7 +17,7 @@ struct Params {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    gains: Vec<f32>,
+    gains: Shared<f32>,
 }
 impl Prepared {
     /// Gains are interleaved by physical column, then the six packed channels.
@@ -41,7 +41,7 @@ impl Prepared {
                 shape: [extent[0], extent[1], if triplets { 3 } else { 0 }, 0],
                 controls: [offset as f32, 0., 0., 0.],
             },
-            gains,
+            gains: gains.into(),
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
@@ -51,7 +51,10 @@ impl Prepared {
         self.params.shape[2] == 3
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.gains)
+        Key::pod(&self.params).join(self.gains.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.gains.account(retained);
     }
 }
 pub(crate) fn apply(
