@@ -111,6 +111,35 @@ fn first_present_is_retained_once_even_without_recording() {
     });
     assert!(observations.presented.load(Ordering::Acquire));
     assert!(observations.pending.lock().unwrap().is_empty());
+    assert!(observations.drain_paint_timings().is_empty());
+}
+
+#[test]
+fn opt_in_paint_recording_collects_and_stops_cleanly() {
+    let observations = Observations::new(Instant::now());
+    let paint = egui_wgpu::PaintTiming {
+        stage: egui_wgpu::PaintStage::SurfaceAcquire,
+        viewport: egui::ViewportId::ROOT,
+        pass: 3,
+        started: Instant::now(),
+        finished: Instant::now(),
+    };
+    observations.paint(paint);
+    assert!(observations.drain_paint_timings().is_empty());
+
+    observations.start_paint_recording();
+    observations.paint(paint);
+    observations.paint(egui_wgpu::PaintTiming {
+        stage: egui_wgpu::PaintStage::Present,
+        ..paint
+    });
+    assert_eq!(observations.drain_paint_timings().len(), 2);
+    assert!(observations.drain_paint_timings().is_empty());
+
+    observations.paint(paint);
+    assert_eq!(observations.stop_paint_recording().len(), 1);
+    observations.paint(paint);
+    assert!(observations.drain_paint_timings().is_empty());
 }
 
 #[test]

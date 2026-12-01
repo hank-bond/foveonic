@@ -41,6 +41,7 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[scenario_checks.py](./scenario_checks.py)** Check declared scenario actions and intended edits independently of image replay.
 - **[scenarios.py](./scenarios.py)** Run declared real-app diagnostic scenarios with isolated inputs and shared Perfetto artifacts.
 - **[slider_sessions.py](./slider_sessions.py)** Run finite slider correctness groups in one owned app, then check each case after exit.
+- **[smoothness.py](./smoothness.py)** Record and compare portable UI hitching, single/multi-edit consistency, and GPU saturation.
 - **[summarize.py](./summarize.py)** Summarize declared aggregate benchmark JSON; native SDK captures use trace_analysis.py.
 - **[trace_analysis.py](./trace_analysis.py)** Query real Perfetto captures for loss, scenario correctness and shared-clock latency.
 - **[verified_images.py](./verified_images.py)** Remove only rehashed raw samples from complete successful GUI slider cases.

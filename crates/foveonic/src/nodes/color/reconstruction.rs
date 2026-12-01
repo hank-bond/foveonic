@@ -45,8 +45,9 @@ fn in_bands(
     params: Parameters,
     across: u32,
     mut dispatch: impl FnMut(&crate::gpu::ReadGuard, [u32; 2]),
-) {
+) -> Result<()> {
     let [width, height] = params.atlas_extent();
+    let pace = height > BAND_ROWS;
     for first in (0..height).step_by(BAND_ROWS as usize) {
         let mut band = params;
         band.sampling[2] = first;
@@ -55,7 +56,13 @@ fn in_bands(
             &gpu.uniform(&band),
             [width.div_ceil(across), rows.div_ceil(8)],
         );
+        if pace {
+            // Bound native multi-band compute in the shared FIFO queue so
+            // interactive motion does not stall behind an entire node's bands.
+            gpu.pace_in_flight("band-pace")?;
+        }
     }
+    Ok(())
 }
 /// Filter the atlas into `filtered`.
 fn filter_bilateral(
@@ -66,7 +73,7 @@ fn filter_bilateral(
     tables: &crate::gpu::ReadGuard,
     radii: &crate::gpu::ReadGuard,
     trace: &mut crate::gpu::GpuTrace,
-) {
+) -> Result<()> {
     in_bands(gpu, params, 32, |band, groups| {
         gpu.dispatch(
             Kernel::NoiseBilateral,
@@ -80,7 +87,7 @@ fn filter_bilateral(
             groups,
             trace,
         );
-    });
+    })
 }
 
 /// Contracts for renders that keep every tile use checked geometry before
@@ -442,9 +449,10 @@ fn filter(
         &tables,
         &radii,
         &mut trace,
-    );
+    )?;
     // Median values are reused across neighboring gradients, then this buffer
     // is fully overwritten by the horizontal directional-mean pass.
+    let pace = params.atlas_extent()[1] > BAND_ROWS;
     let mut horizontal = gpu.storage("Cross-median / directional-mean workspace", n * 12)?;
     gpu.dispatch(
         Kernel::NoiseMedian,
@@ -470,6 +478,9 @@ fn filter(
     if !need_tiles {
         gpu.finish_trace(&trace, profile)?;
         return Ok(Filtered { tiles: None, edges });
+    }
+    if pace {
+        gpu.pace_in_flight("band-pace")?;
     }
     // The bilateral pass was the last reader of the raw tiles.
     let mut prefix = raw;
@@ -507,6 +518,9 @@ fn filter(
         [(params.tile[1] * params.tile_count()).div_ceil(64), 1],
         &mut trace,
     );
+    if pace {
+        gpu.pace_in_flight("band-pace")?;
+    }
     gpu.dispatch(
         Kernel::NoiseMeanRestore,
         &mut [
@@ -587,7 +601,7 @@ pub(crate) fn column(
             groups,
             &mut trace,
         );
-    });
+    })?;
     gpu.dispatch(
         Kernel::ColumnDeltas,
         &mut [

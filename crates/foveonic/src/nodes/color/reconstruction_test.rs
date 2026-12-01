@@ -76,7 +76,7 @@ fn reduced_local_and_global_bases_match_native_filters_restore_and_transposed_se
     let radii = gpu.upload("Unused global radii", &[0_u32]).unwrap();
     let lookup = gpu.upload("Global lookup", &tables(p)).unwrap();
     let mut trace = gpu.trace(false, 1);
-    filter_bilateral(&gpu, p, &input, &mut bilateral, &lookup, &radii, &mut trace);
+    filter_bilateral(&gpu, p, &input, &mut bilateral, &lookup, &radii, &mut trace).unwrap();
     gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
     check(
         floats(&gpu, &bilateral),
@@ -404,7 +404,7 @@ fn noise_base_and_luminance_conditioning_match_synthetic_fixtures() {
         &mut trace,
     );
     let mut filtered = gpu.storage("Bilateral fixture", 80 * 72 * 12).unwrap();
-    filter_bilateral(&gpu, p, &input, &mut filtered, &lookup, &radii, &mut trace);
+    filter_bilateral(&gpu, p, &input, &mut filtered, &lookup, &radii, &mut trace).unwrap();
     gpu.finish_trace(&trace, &mut profile).unwrap();
     let fixture: Value =
         serde_json::from_str(include_str!("../../../tests/data/noise-reference.json")).unwrap();

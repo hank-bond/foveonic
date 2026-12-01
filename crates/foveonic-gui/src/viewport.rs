@@ -685,6 +685,7 @@ pub struct Viewport {
     pending_pan: egui::Vec2,
     group_drag: bool,
     group_changes: Vec<ViewChange>,
+    interacted: bool,
     main_click: PhotoDoubleClick,
     navigator_click: PhotoDoubleClick,
 }
@@ -793,6 +794,7 @@ impl Default for Viewport {
             pending_pan: egui::Vec2::ZERO,
             group_drag: false,
             group_changes: Vec::new(),
+            interacted: false,
             main_click: PhotoDoubleClick::default(),
             navigator_click: PhotoDoubleClick::default(),
         }
@@ -804,6 +806,9 @@ impl Viewport {
     }
     pub fn response(&self) -> Option<egui::Response> {
         self.response.clone()
+    }
+    pub fn take_interacted(&mut self) -> bool {
+        std::mem::take(&mut self.interacted)
     }
 
     pub fn show_empty(&mut self, ui: &mut egui::Ui) {
@@ -1146,6 +1151,9 @@ impl Viewport {
         if response.dragged() && pan {
             self.scale.get_or_insert(fit);
             let delta = ui.input(|i| i.pointer.delta());
+            if delta != egui::Vec2::ZERO {
+                self.interacted = true;
+            }
             self.pan += delta;
             if self.group_drag {
                 self.group_changes.push(ViewChange::Pan(delta));
@@ -1195,6 +1203,7 @@ impl Viewport {
                 (scroll * 0.005).exp()
             };
             if factor != 1. {
+                self.interacted = true;
                 let old = self.scale.unwrap_or(fit);
                 let pixels_per_point = ui.ctx().pixels_per_point();
                 let next = (old * factor).clamp(0.05 / pixels_per_point, 64. / pixels_per_point);
@@ -1503,6 +1512,9 @@ impl Viewport {
         } else if self.scale.is_some() && (response.dragged() || response.clicked()) {
             // A first click must leave Fit unchanged, or the following double-click
             // would start from the wrong zoom state.
+            if response.dragged() && ui.input(|i| i.pointer.delta()) != egui::Vec2::ZERO {
+                self.interacted = true;
+            }
             if let Some(mouse) = response.interact_pointer_pos() {
                 self.pan_to((mouse - image.min) / image.size() - self.navigator_offset);
                 ui.ctx().request_repaint();
@@ -3112,6 +3124,89 @@ mod loupe_tests {
             draw(0.1, events);
             assert_eq!(viewport.explicit_zoom(), space);
         }
+    }
+
+    #[test]
+    fn pan_and_wheel_zoom_mark_viewport_interacted_until_taken() {
+        let ctx = egui::Context::default();
+        let mut viewport = Viewport::default();
+        let draw = |viewport: &mut Viewport, time: f64, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 300.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        viewport.layout(ui, [1000, 800]);
+                    });
+                },
+            );
+        };
+        draw(&mut viewport, 0.0, vec![]);
+        assert!(!viewport.take_interacted());
+        draw(
+            &mut viewport,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(200., 150.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., 40.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(viewport.take_interacted());
+        assert!(!viewport.take_interacted());
+
+        let ctx = egui::Context::default();
+        let mut viewport = Viewport::default();
+        let draw_pan = |viewport: &mut Viewport, time: f64, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 300.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        viewport.layout(ui, [1000, 800]);
+                    });
+                },
+            );
+        };
+        draw_pan(&mut viewport, 0.0, vec![]);
+        draw_pan(
+            &mut viewport,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(200., 150.)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(200., 150.),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!viewport.take_interacted());
+        draw_pan(
+            &mut viewport,
+            0.07,
+            vec![egui::Event::PointerMoved(egui::pos2(220., 150.))],
+        );
+        assert!(viewport.take_interacted());
+        assert!(!viewport.take_interacted());
     }
 }
 
