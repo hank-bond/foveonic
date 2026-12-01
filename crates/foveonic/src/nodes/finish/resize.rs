@@ -251,7 +251,7 @@ pub(crate) fn apply(
     {
         return Err("photographic resize exceeds GPU dispatch limits".into());
     }
-    let mut output = gpu.storage(
+    let mut output = gpu.output_storage(
         "Resized photographic RGB",
         u64::from(ow) * u64::from(oh) * 12,
     )?;

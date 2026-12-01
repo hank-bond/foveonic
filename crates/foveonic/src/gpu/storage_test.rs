@@ -72,14 +72,21 @@ fn recycled_storage_is_bound_at_the_requested_size_within_the_fit_limit() {
     assert_eq!(reused(&gpu), 2 * MIB);
     drop(small);
     drop(scope);
-    assert_eq!(gpu.recycler.spare_bytes(), 0, "spare ends with its jobs");
-    drop(gpu.storage("after the jobs", MIB).unwrap());
+    assert_eq!(
+        gpu.recycler.spare_bytes(),
+        MIB,
+        "warm spare stays bounded across renders"
+    );
+    let reused_after_scope = gpu.storage("after the jobs", MIB).unwrap();
+    assert_eq!(reused(&gpu), 3 * MIB);
+    drop(reused_after_scope);
+    gpu.drop_spare();
     assert_eq!(gpu.recycler.spare_bytes(), 0);
 }
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn spare_lasts_until_the_last_job_and_skips_small_storage() {
+fn spare_survives_across_scopes_and_skips_small_storage() {
     let gpu = Gpu::new().unwrap();
     let first = gpu.reuse_scope();
     let second = gpu.executor().reuse_scope();
@@ -93,6 +100,12 @@ fn spare_lasts_until_the_last_job_and_skips_small_storage() {
         "another job is still alive"
     );
     drop(second);
+    assert_eq!(
+        gpu.recycler.spare_bytes(),
+        MIB,
+        "warm spare stays bounded by MAX_IDLE_SPARE_BYTES when idle"
+    );
+    gpu.drop_spare();
     assert_eq!(gpu.recycler.spare_bytes(), 0);
 }
 
@@ -142,8 +155,17 @@ fn random_storage_traffic_follows_the_recycling_rules() {
         let mut jobs: Vec<ReuseScope> = Vec::new();
         // The model: spare capacities oldest first, live recyclable bytes and their peak.
         let (mut spare, mut live, mut high) = (Vec::<u64>::new(), 0_u64, 0_u64);
-        let trim = |spare: &mut Vec<u64>, live: u64, high: u64| {
-            while !spare.is_empty() && live + spare.iter().sum::<u64>() > high {
+        let trim = |spare: &mut Vec<u64>, live: u64, high: u64, active: bool| {
+            let limit = if active {
+                MAX_SPARE_BYTES
+            } else {
+                MAX_IDLE_SPARE_BYTES
+            };
+            spare.retain(|&capacity| capacity <= limit);
+            while !spare.is_empty()
+                && (spare.iter().sum::<u64>() > limit
+                    || (active && live + spare.iter().sum::<u64>() > high))
+            {
                 spare.remove(0);
             }
         };
@@ -175,7 +197,7 @@ fn random_storage_traffic_follows_the_recycling_rules() {
                     if capacity >= MIB {
                         live += capacity;
                         high = high.max(live);
-                        trim(&mut spare, live, high);
+                        trim(&mut spare, live, high, !jobs.is_empty());
                     }
                     held.push(buffer);
                 }
@@ -185,22 +207,27 @@ fn random_storage_traffic_follows_the_recycling_rules() {
                     drop(buffer);
                     if capacity >= MIB {
                         live -= capacity;
-                        if !jobs.is_empty() {
+                        let limit = if !jobs.is_empty() {
+                            MAX_SPARE_BYTES
+                        } else {
+                            MAX_IDLE_SPARE_BYTES
+                        };
+                        if capacity <= limit {
                             spare.push(capacity);
-                            trim(&mut spare, live, high);
+                            trim(&mut spare, live, high, !jobs.is_empty());
                         }
                     }
                 }
                 8 => {
                     if jobs.is_empty() {
-                        high = live;
+                        high = live + spare.iter().sum::<u64>();
                     }
                     jobs.push(gpu.reuse_scope());
                 }
                 9 if !jobs.is_empty() => {
                     jobs.pop();
                     if jobs.is_empty() {
-                        spare.clear();
+                        trim(&mut spare, live, high, false);
                     }
                 }
                 _ => {
@@ -214,8 +241,14 @@ fn random_storage_traffic_follows_the_recycling_rules() {
                 spare.iter().sum::<u64>(),
                 "seed {seed} step {step}: spare"
             );
-            assert!(jobs.is_empty() <= (actual == 0), "spare outlived its jobs");
-            assert!(live + actual <= high.max(live), "spare lifted held storage");
+            if jobs.is_empty() {
+                assert!(
+                    actual <= MAX_IDLE_SPARE_BYTES,
+                    "idle spare exceeded MAX_IDLE_SPARE_BYTES"
+                );
+            } else {
+                assert!(live + actual <= high.max(live), "spare lifted held storage");
+            }
         }
     }
 }
@@ -283,4 +316,77 @@ fn shader_write_cannot_be_mislabeled_as_a_read_binding() {
         &mut Default::default(),
     )))
     .is_err());
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn output_storage_reuses_warm_spare_without_submitting_clear() {
+    let gpu = Gpu::new().unwrap();
+    let values = vec![9_u32; (MIB / 4) as usize];
+    let uploaded = gpu.upload("nonzero seed", &values).unwrap();
+    let mut first = gpu.output_storage("first output", MIB).unwrap();
+    gpu.copy(&uploaded, first.write(), MIB);
+    drop(first);
+    assert_eq!(gpu.recycler.spare_bytes(), MIB);
+
+    let before = gpu.activity();
+    let recycled = gpu.output_storage("reused output", MIB).unwrap();
+    let after = gpu.activity();
+    assert_eq!(after.reused_bytes - before.reused_bytes, MIB);
+    assert_eq!(
+        after.submissions - before.submissions,
+        0,
+        "output_storage must skip the clear command buffer on recycled spare"
+    );
+    assert_eq!(
+        gpu.readback(&recycled).unwrap(),
+        bytemuck::cast_slice::<u32, u8>(&values),
+        "output_storage preserves prior bytes until overwritten"
+    );
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn idle_spare_trims_to_bound_when_last_scope_drops() {
+    let gpu = Gpu::new().unwrap();
+    let chunk = 64 * MIB;
+    {
+        let _scope = gpu.reuse_scope();
+        let a = gpu.output_storage("a", chunk).unwrap();
+        let b = gpu.output_storage("b", chunk).unwrap();
+        let c = gpu.output_storage("c", chunk).unwrap();
+        drop((a, b, c));
+        assert_eq!(gpu.recycler.spare_bytes(), 3 * chunk);
+    }
+    assert_eq!(
+        gpu.recycler.spare_bytes(),
+        MAX_IDLE_SPARE_BYTES,
+        "dropping the last scope trims spare down to MAX_IDLE_SPARE_BYTES"
+    );
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
+    let gpu = Gpu::new().unwrap();
+    let small = 48 * MIB;
+    let oversized = 160 * MIB;
+    {
+        let _scope = gpu.reuse_scope();
+        let a = gpu.output_storage("small a", small).unwrap();
+        let b = gpu.output_storage("small b", small).unwrap();
+        let big = gpu.output_storage("oversized native", oversized).unwrap();
+        drop(a);
+        drop(b);
+        drop(big);
+        assert_eq!(gpu.recycler.spare_bytes(), 2 * small + oversized);
+    }
+    assert_eq!(
+        gpu.recycler.spare_bytes(),
+        2 * small,
+        "dropping the oversized buffer keeps smaller warm buffers intact"
+    );
+    // Releasing an oversized buffer while idle must not disturb existing warm spare.
+    drop(gpu.output_storage("idle oversized", oversized).unwrap());
+    assert_eq!(gpu.recycler.spare_bytes(), 2 * small);
 }

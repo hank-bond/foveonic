@@ -256,6 +256,20 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
     engine.trim_memory(&mut working, total - 1, &held);
     assert_eq!(engine.gpu.spare_bytes(), 0);
     drop(job);
+
+    // Same contract when idle (no active ReuseScope): warm idle spare stays
+    // within target and drops immediately when over target.
+    drop(
+        engine
+            .gpu
+            .output_storage("warm idle spare", 4 * MIB)
+            .unwrap(),
+    );
+    assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
+    engine.trim_memory(&mut working, total, &held);
+    assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
+    engine.trim_memory(&mut working, total - 1, &held);
+    assert_eq!(engine.gpu.spare_bytes(), 0);
 }
 
 #[test]
@@ -290,7 +304,6 @@ fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
             .any(|buffer| buffer.capacity() >= MIB),
         "the fixture must hold storage large enough to recycle"
     );
-    assert_eq!(engine.gpu.spare_bytes(), 0, "spare ends with its render");
     // Another photo's job is still running when memory is trimmed.
     let running = engine.gpu.reuse_scope();
     let reservation = MemoryReservation::default();

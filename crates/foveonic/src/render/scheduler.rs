@@ -163,7 +163,7 @@ impl<J: Job> Scheduler<J> {
             dropped = true;
         };
         if dropped {
-            // While a job runs, a dropped image's storage would stay resident as spare.
+            // Dropped image storage returns to spare (active or idle); drop it under pressure.
             self.engine.gpu.drop_spare();
         }
         let trim = self.engine.trim_memory(&mut self.working, limit, &held);

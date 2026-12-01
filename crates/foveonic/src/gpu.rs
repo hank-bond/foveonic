@@ -633,7 +633,18 @@ impl Gpu {
         )
     }
 
+    /// Zero-initialized storage buffer. Recycled buffers are cleared before returning.
     pub fn storage(&self, label: &str, size: u64) -> Result<ReadGuard> {
+        self.allocate_storage(label, size, true)
+    }
+
+    /// Storage buffer whose entire `0..size` byte range will be unconditionally
+    /// overwritten before any read. Skips clearing recycled buffers.
+    pub(crate) fn output_storage(&self, label: &str, size: u64) -> Result<ReadGuard> {
+        self.allocate_storage(label, size, false)
+    }
+
+    fn allocate_storage(&self, label: &str, size: u64, clear_reused: bool) -> Result<ReadGuard> {
         self.check_size(size)?;
         let spare = self.recycler.take(size);
         let _scope = crate::diagnostics::scope_with(
@@ -656,14 +667,16 @@ impl Gpu {
         }
         let buffer = match spare {
             Some(buffer) => {
-                // Callers rely on zeroed storage, as a fresh buffer provides.
-                let mut encoder =
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Clear recycled storage"),
-                        });
-                encoder.clear_buffer(&buffer, 0, Some(size));
-                self.submit(encoder);
+                if clear_reused {
+                    // Callers using `storage` rely on zeroed contents, as a fresh buffer provides.
+                    let mut encoder =
+                        self.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("Clear recycled storage"),
+                            });
+                    encoder.clear_buffer(&buffer, 0, Some(size));
+                    self.submit(encoder);
+                }
                 buffer
             }
             None => self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -682,7 +695,7 @@ impl Gpu {
         if input.exclusive() {
             return Ok(input);
         }
-        let mut copy = self.storage(label, input.size())?;
+        let mut copy = self.output_storage(label, input.size())?;
         self.copy(&input, copy.write(), input.size());
         Ok(copy)
     }

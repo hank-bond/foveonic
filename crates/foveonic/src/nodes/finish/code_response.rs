@@ -62,7 +62,7 @@ pub(crate) fn apply(
     }
     let tables = gpu.upload("linear code response tables", &prepared.tables)?;
     let uniform = gpu.uniform(&[width, height, 0, 0]);
-    let mut output = gpu.storage("linear photographic response", source.size())?;
+    let mut output = gpu.output_storage("linear photographic response", source.size())?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::CodeResponse,

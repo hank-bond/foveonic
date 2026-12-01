@@ -307,17 +307,17 @@ pub(crate) fn build_guide(
         return Err("HDR mask input extent mismatch".into());
     }
     let storage = GuideStorage::new(guide);
-    let mut output = gpu.storage("Compact HDR brightness base", storage.mask)?;
+    let mut output = gpu.output_storage("Compact HDR brightness base", storage.mask)?;
     let fine_groups = [guide.shape[2].div_ceil(8), guide.shape[3].div_ceil(8)];
     let stages = guide.stages();
     let passes =
         2 + u32::from(storage.coarse_moments.is_some()) + PASSES_PER_SCALE * stages.len() as u32;
     let mut trace = gpu.trace(profile.mode.gpu(), passes);
-    let mut fine = gpu.storage("HDR original fine guide", storage.moments)?;
+    let mut fine = gpu.output_storage("HDR original fine guide", storage.moments)?;
     let coarse_guide = guide.at_scale(true, 8, 0, 0, false);
     let mut coarse = storage
         .coarse_moments
-        .map(|bytes| gpu.storage("HDR original coarse guide", bytes))
+        .map(|bytes| gpu.output_storage("HDR original coarse guide", bytes))
         .transpose()?;
     for (parameters, target) in [(guide, Some(&mut fine)), (coarse_guide, coarse.as_mut())] {
         let Some(target) = target else { continue };
@@ -336,8 +336,8 @@ pub(crate) fn build_guide(
             &mut trace,
         );
     }
-    let mut a = gpu.storage("HDR statistics and coefficients", storage.moments)?;
-    let mut b = gpu.storage("HDR horizontal means", storage.moments)?;
+    let mut a = gpu.output_storage("HDR statistics and coefficients", storage.moments)?;
+    let mut b = gpu.output_storage("HDR horizontal means", storage.moments)?;
     for (index, &(radius, residual_radius)) in stages.iter().enumerate() {
         let largest = index + 1 == stages.len();
         let reduced = radius / GUIDE_SCALE > COARSE_THRESHOLD;
@@ -447,7 +447,7 @@ pub(crate) fn expand_mask(
     if input.size() != u64::from(compact_width) * u64::from(compact_height) * 4 {
         return Err("brightness guide does not match its compact extent".into());
     }
-    let mut output = gpu.storage(
+    let mut output = gpu.output_storage(
         "Brightness mask inspection",
         u64::from(width) * u64::from(height) * 4,
     )?;
@@ -577,11 +577,11 @@ pub(crate) fn apply_with_white(
         luma: luminance(space)?.map(|v| v * NOMINAL_WHITE / white),
         pivot: [pivot, sample as f32, 0., 0.],
     });
-    let mut gains = gpu.storage(
+    let mut gains = gpu.output_storage(
         "HDR range gains",
         u64::from(half[0]) * u64::from(half[1]) * 4,
     )?;
-    let mut output = gpu.storage("HDR linear RGB", pixels * 12)?;
+    let mut output = gpu.output_storage("HDR linear RGB", pixels * 12)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         Kernel::ToneEqualizerGain,

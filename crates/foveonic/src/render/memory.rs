@@ -228,7 +228,7 @@ impl Engine {
             resources = self.memory_resources_with(working, reservation, &account);
         }
         if over_target {
-            // While another job runs, the storage just released became spare.
+            // Released storage returns to spare (active or idle); drop it under pressure.
             self.gpu.drop_spare();
         }
         crate::diagnostics::counter(

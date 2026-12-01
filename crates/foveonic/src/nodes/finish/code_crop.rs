@@ -287,7 +287,7 @@ pub(crate) fn apply(
     let [ow, oh] = prepared.extent();
     let uniform = gpu.uniform(&prepared.params);
     let weights = gpu.upload("Code interpolation phases", &prepared.kernel)?;
-    let mut output = gpu.storage(
+    let mut output = gpu.output_storage(
         "Cropped integral RGB codes",
         u64::from(ow) * u64::from(oh) * 12,
     )?;

@@ -2174,7 +2174,7 @@ impl Traversal {
                         return Err("color conversion rectangle lies outside its input".into());
                     }
                     let extent = [right - left, bottom - top];
-                    let mut output = gpu.storage(
+                    let mut output = gpu.output_storage(
                         IMAGE_LABEL,
                         u64::from(extent[0]) * u64::from(extent[1]) * 12,
                     )?;
@@ -2195,7 +2195,7 @@ impl Traversal {
                     Some(output)
                 }
                 Operation::Saturation { params, .. } => {
-                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
+                    let mut output = gpu.output_storage(IMAGE_LABEL, bytes)?;
                     let mut params = *params;
                     params.source[..2].copy_from_slice(&inherited);
                     let uniform = gpu.uniform(&params);
@@ -2211,7 +2211,7 @@ impl Traversal {
                     Some(output)
                 }
                 Operation::ColorDq { table, .. } => {
-                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
+                    let mut output = gpu.output_storage(IMAGE_LABEL, bytes)?;
                     let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
                     let uniform = gpu.uniform(&[inherited[0], inherited[1], table.period, 0]);
                     dispatch(
@@ -2453,7 +2453,7 @@ impl Traversal {
                 Operation::Tone {
                     curve, exposure, ..
                 } => {
-                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
+                    let mut output = gpu.output_storage(IMAGE_LABEL, bytes)?;
                     let curve = gpu.upload("Color-mode tone curve", curve)?;
                     let uniform = gpu.uniform(&ScalarParams {
                         source: dimensions,
@@ -2475,7 +2475,7 @@ impl Traversal {
                     if !scale.is_finite() || *scale <= 0. || *scale > 1. {
                         return Err("invalid high-pass working scale".into());
                     }
-                    let mut output = gpu.storage(
+                    let mut output = gpu.output_storage(
                         "Native signed mono high-pass",
                         u64::from(inherited[0]) * u64::from(inherited[1]) * 4,
                     )?;
@@ -2504,7 +2504,7 @@ impl Traversal {
                     if *amount == 0. {
                         Some(input(0).buffer.clone())
                     } else {
-                        let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
+                        let mut output = gpu.output_storage(IMAGE_LABEL, bytes)?;
                         let uniform = gpu.uniform(&ScalarParams {
                             source: dimensions,
                             value: [*amount, 0., 0., 0.],
