@@ -91,6 +91,11 @@ pub fn black(metadata: &Metadata) -> Result<CalibrationParams> {
     })
 }
 
+/// Names the one input of `prepare` besides the photograph.
+pub(crate) fn key(white_balance: &str) -> crate::recipe::Key {
+    crate::recipe::Key::default().slice(white_balance.as_bytes())
+}
+
 pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
     let aperture: f32 = metadata
         .properties

@@ -9,7 +9,6 @@ use crate::{
         banding, calibration, color_field, despeckle, highlight, multiscale, row_guard,
     },
     profile::Profile,
-    recipe::Key,
     render::{Keep, Settings},
     source::{Metadata, Result},
 };
@@ -197,18 +196,16 @@ pub(super) fn build(
     let black_params = profile.measure("prepare black", || calibration::black(metadata))?;
     let black = graph.add(Operation::Black(black_params), &[input])?;
     finish!();
-    // The grid is shared, so this copy is small.
-    let calibration = (*engine.prepared(
+    let calibration = engine.prepared(
         metadata,
-        Key::default().slice(settings.white_balance.as_bytes()),
+        calibration::key(&settings.white_balance),
         Keep::Recent,
         || {
             profile.measure("prepare calibration", || {
                 calibration::prepare(metadata, &settings.white_balance)
             })
         },
-    )?)
-    .clone();
+    )?;
     let calibration_gains = std::array::from_fn(|c| calibration.params.gains[c]);
     let calibration_params = calibration.params;
     let mut working_multiscale = None;
@@ -254,7 +251,7 @@ pub(super) fn build(
             })?;
             if let Some(grid) = grid {
                 working_rows = Some(WorkingRows {
-                    prepared: Arc::new(guard.on_grid(grid, Arc::new(calibration.clone()))),
+                    prepared: Arc::new(guard.on_grid(grid, calibration.clone())),
                     original: input,
                     shield: corrected,
                     black,
@@ -273,9 +270,7 @@ pub(super) fn build(
         };
         if policy.multiscale {
             if let Some(grid) = grid {
-                working_multiscale = Some(Arc::new(
-                    filter.on_grid(grid, Arc::new(calibration.clone())),
-                ));
+                working_multiscale = Some(Arc::new(filter.on_grid(grid, calibration.clone())));
                 corrected
             } else {
                 let filtered = graph.add(
@@ -305,7 +300,11 @@ pub(super) fn build(
     } else {
         corrected
     };
-    let mut calibrated = graph.add(Operation::Calibrate(calibration), &[corrected, black])?;
+    // The grid is shared, so this copy is small.
+    let mut calibrated = graph.add(
+        Operation::Calibrate((*calibration).clone()),
+        &[corrected, black],
+    )?;
     finish!();
     let unrepaired = calibrated;
     if let Some(threshold) = settings.repair {
