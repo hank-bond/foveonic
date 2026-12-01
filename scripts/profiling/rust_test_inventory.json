@@ -619,6 +619,7 @@
         "gpu::diagnostics::tests::manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait",
         "gpu::scheduling_tests::background_executor_yields_submissions_and_keeps_activity_separate",
         "gpu::scheduling_tests::background_readback_yields_to_foreground_and_preserves_samples",
+        "gpu::scheduling_tests::background_tick_paces_submissions_and_settles_on_last_tick",
         "gpu::scheduling_tests::cancelled_compact_upload_does_not_allocate",
         "gpu::scheduling_tests::compact_sensor_upload_preserves_every_unsigned_code",
         "gpu::scheduling_tests::planar_sensor_upload_interleaves_channels_across_chunks",
