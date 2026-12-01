@@ -6,8 +6,8 @@ use crate::{
         color::{log_reconstruction, weighted_white_balance},
         finish::{code_crop, code_response, signed_response},
         sensor::{
-            camera_repair, chroma_clusters, chroma_repair, column_gain, fppd, highlight,
-            hlp_calibration, luma_cluster, ordered_blue_repair, phase_gain,
+            calibration, camera_repair, chroma_clusters, chroma_repair, column_gain, fppd,
+            highlight, hlp_calibration, luma_cluster, ordered_blue_repair, phase_gain,
         },
     },
     recipe::{Key, RetainedBytes, Shared},
@@ -103,6 +103,11 @@ impl Preparation for phase_gain::Prepared {
 impl Preparation for camera_repair::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
         camera_repair::Prepared::account(self, retained);
+    }
+}
+impl Preparation for calibration::Calibration {
+    fn account(&self, retained: &mut RetainedBytes) {
+        self.grid_values.account(retained);
     }
 }
 impl Preparation for code_crop::Prepared {

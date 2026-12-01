@@ -182,7 +182,7 @@ impl Prepared {
         match &self.working {
             Some((_, calibration)) => key
                 .with(&calibration.params)
-                .slice(&calibration.grid_values),
+                .join(calibration.grid_values.key()),
             None => key,
         }
     }

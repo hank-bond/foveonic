@@ -22,11 +22,11 @@ pub struct CalibrationParams {
 #[derive(Clone, Debug)]
 pub struct Calibration {
     pub params: CalibrationParams,
-    pub grid_values: Vec<f32>,
+    pub grid_values: crate::recipe::Shared<f32>,
 }
 impl Calibration {
     pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.grid_values)
+        crate::recipe::Key::pod(&self.params).join(self.grid_values.key())
     }
 }
 
@@ -89,6 +89,11 @@ pub fn black(metadata: &Metadata) -> Result<CalibrationParams> {
         shading_geometry: [0.; 4],
         grids: [[0; 4]; 3],
     })
+}
+
+/// Names the one input of `prepare` besides the photograph.
+pub(crate) fn key(white_balance: &str) -> crate::recipe::Key {
+    crate::recipe::Key::default().slice(white_balance.as_bytes())
 }
 
 pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
@@ -159,7 +164,7 @@ pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
             shading_geometry: [left + half_width, top + half_height, radius, 0.],
             grids,
         },
-        grid_values,
+        grid_values: grid_values.into(),
     })
 }
 

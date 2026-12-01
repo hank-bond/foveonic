@@ -310,7 +310,7 @@ impl Operation {
     pub(super) fn account(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
         match self {
             Self::Calibrate(prepared) => {
-                retained.add_bytes(prepared.grid_values.capacity() * std::mem::size_of::<f32>());
+                prepared.grid_values.account(retained);
             }
             Self::Repair(prepared) => {
                 if retained.owner(

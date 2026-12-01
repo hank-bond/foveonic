@@ -632,9 +632,24 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     settings.parameters.working_scale = Scale::new(8).unwrap();
     settings.reconstruction = Some(Default::default());
     let retained = compare(&engine, &mut session, &settings, "initial");
+    let stored_calibration = |white_balance: &str| {
+        engine
+            .prepared::<calibration::Calibration>(
+                &first.metadata,
+                calibration::key(white_balance),
+                Keep::Recent,
+                || panic!("the render stored its calibration"),
+            )
+            .unwrap()
+    };
+    let sunlight = stored_calibration("Sunlight");
     let retained_bytes = engine.readback_image(&retained).unwrap();
     settings.exposure = 0.25;
     compare(&engine, &mut session, &settings, "exposure");
+    assert!(
+        Arc::ptr_eq(&sunlight, &stored_calibration("Sunlight")),
+        "an exposure edit reuses the calibration"
+    );
     settings.white_balance = first.metadata.lists["WhiteBalanceGains"]
         .names()
         .find(|name| *name != "Sunlight")
