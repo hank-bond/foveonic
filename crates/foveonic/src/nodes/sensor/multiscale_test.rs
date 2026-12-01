@@ -404,7 +404,12 @@ fn calibrated_filter_matches_sensor_basis_and_preserves_original_clipping() {
     flags[30 * grid.extent[0] as usize + 30] = 1;
     let expected = reference(&raw, &raw, [0.; 3], &p);
     let source = gpu.upload("Calibrated pooled input", &input).unwrap();
-    let clipping = gpu.upload("Pooled clipping evidence", &flags).unwrap();
+    let clipping = gpu
+        .upload(
+            "Pooled clipping evidence",
+            &crate::nodes::sensor::highlight::pack_clipping(&flags),
+        )
+        .unwrap();
     let output = apply(
         &gpu,
         &source,
@@ -456,7 +461,10 @@ fn calibrated_filter_handles_one_cell_and_replicated_padding() {
         let input = vec![[120., 180., 30.]; (grid.extent[0] * grid.extent[1]) as usize];
         let source = gpu.upload("Flat calibrated cells", &input).unwrap();
         let flags = gpu
-            .upload("Unclipped cells", &vec![0_u32; input.len()])
+            .upload(
+                "Unclipped cells",
+                &crate::nodes::sensor::highlight::pack_clipping(&vec![0_u32; input.len()]),
+            )
             .unwrap();
         let output = apply(
             &gpu,

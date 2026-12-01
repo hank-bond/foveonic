@@ -42,7 +42,8 @@ fn donor_bucket(rgb:vec3<f32>)->u32{
     if at_least_boundary(numerator,denominator,bucket+1u){bucket+=1u;}
     return min(bucket,255u);
 }
-fn clipped(p:u32)->u32 { return original[p]; }
+// Clipping flags pack four bits per pixel, eight pixels per word.
+fn clipped(p:u32)->u32 { return (original[p>>3u]>>((p&7u)*4u))&7u; }
 @compute @workgroup_size(8,8)
 fn connected_flags(@builtin(global_invocation_id)id:vec3<u32>){
     let xy=id.xy;if !in_image(xy){return;}let p=xy.y*params.extent.x+xy.x;var connected=clipped(p);

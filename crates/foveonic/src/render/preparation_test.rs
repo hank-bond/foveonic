@@ -363,7 +363,7 @@ fn highlight_thresholds_share_clipping_evidence_and_remain_exact() {
         highlight::prepare(&metadata, Some(-1.)).unwrap().key()
     );
     // The flags plus the store's small entry and key.
-    let flags = metadata.width * metadata.height * 4;
+    let flags = highlight::clipping_bytes((metadata.width * metadata.height) as u64) as usize;
     assert!(cache.bytes() >= flags && cache.bytes() < flags + 1024);
     assert!(cache.highlights(&metadata, Some(f32::NAN)).is_err());
     assert!(changed.flags.as_ref().unwrap().shares_storage(
@@ -672,7 +672,10 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     // explicitly so this release check owns a real native payload.
     let native = engine.clipping_flags(&first.metadata, None).unwrap();
     let native_bytes = native.len() * std::mem::size_of::<u32>();
-    assert_eq!(native.len(), first.metadata.width * first.metadata.height);
+    assert_eq!(
+        native_bytes as u64,
+        highlight::clipping_bytes((first.metadata.width * first.metadata.height) as u64)
+    );
     let before = engine.cached_preparation_bytes();
     assert!(before >= native_bytes);
     engine.release_native_preparation(&second.metadata);
@@ -802,7 +805,10 @@ fn clipping_cache_shares_consumers_and_separates_native_and_working_grids() {
     .unwrap();
     let reduced = cache.clipping_flags(&metadata, Some(grid)).unwrap();
     assert!(!native.shares_storage(&reduced));
-    assert_eq!(reduced.len(), (grid.extent[0] * grid.extent[1]) as usize);
+    assert_eq!(
+        reduced.len() as u64 * 4,
+        highlight::clipping_bytes(u64::from(grid.extent[0] * grid.extent[1]))
+    );
     let description = highlight::deferred(&metadata, Some(-1.))
         .unwrap()
         .on_grid(Some(grid));

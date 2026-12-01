@@ -756,7 +756,12 @@ fn resized_rows_match_independent_equations_and_preserve_repairs() {
         let shield_buffer = gpu.upload("Resized post-shield evidence", &shield).unwrap();
         let black_buffer = gpu.upload("Native black levels", &black).unwrap();
         let input_buffer = gpu.upload("Repaired calibrated layers", &input).unwrap();
-        let clipping = gpu.upload("Original cell clipping", &flags).unwrap();
+        let clipping = gpu
+            .upload(
+                "Original cell clipping",
+                &crate::nodes::sensor::highlight::pack_clipping(&flags),
+            )
+            .unwrap();
         let output = apply(
             &gpu,
             Inputs::Calibrated {
@@ -844,7 +849,10 @@ fn resized_rows_handle_single_cells_and_short_spans_without_inventing_offsets() 
             .unwrap();
         let black = gpu.upload("Black levels", &[18_f32, 16., 19.]).unwrap();
         let clipping = gpu
-            .upload("Flat unclipped cells", &vec![0_u32; count])
+            .upload(
+                "Flat unclipped cells",
+                &crate::nodes::sensor::highlight::pack_clipping(&vec![0_u32; count]),
+            )
             .unwrap();
         let output = apply(
             &gpu,

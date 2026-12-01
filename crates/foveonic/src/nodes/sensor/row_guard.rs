@@ -231,7 +231,8 @@ pub(crate) fn apply(
             clipping,
         } => {
             if input.size() != bytes
-                || clipping.size() != bytes / LAYERS
+                || clipping.size()
+                    != super::highlight::clipping_bytes(u64::from(width) * u64::from(height))
                 || prepared.working.is_none()
             {
                 return Err("guarded row calibrated input geometry mismatch".into());
