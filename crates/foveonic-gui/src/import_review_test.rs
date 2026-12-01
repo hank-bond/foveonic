@@ -213,7 +213,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
             let folder = directory.path().join(folder);
             fs::create_dir(&folder).unwrap();
             let path = folder.join("photo.x3f");
-            fs::hard_link(&fixture, &path).unwrap();
+            link_or_copy(&fixture, &path);
             path
         })
         .collect();
@@ -410,4 +410,12 @@ fn stale_scan_replays_completions_without_erasing_later_picks_or_hidden_choices(
         0,
     );
     assert!(browser.recorded_marks.is_empty());
+}
+
+/// A second path to the same photograph. Hard links cannot cross
+/// filesystems, as when the temporary folder is on its own one under Linux.
+fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
+    if std::fs::hard_link(&original, path).is_err() {
+        std::fs::copy(original, path).unwrap();
+    }
 }

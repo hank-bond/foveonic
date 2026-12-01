@@ -1344,8 +1344,8 @@ fn foreground_open_interrupts_inflight_prefetch_then_resumes_browser_order() {
     let fixture = Fixture::new();
     let first = fixture.root.join("a.x3f");
     let second = fixture.root.join("b.x3f");
-    fs::hard_link(&original, &first).unwrap();
-    fs::hard_link(&original, &second).unwrap();
+    link_or_copy(&original, &first);
+    link_or_copy(&original, &second);
     let cache = Cache::at(fixture.root.join("cache"));
     cache.configure(Settings::default());
     cache.prefetch_window(vec![first.clone(), second.clone()], Some(first.clone()));
@@ -1408,7 +1408,7 @@ fn parallel_prefetch_throughput_preserves_exact_samples_and_disk_budget() {
     let paths: Vec<_> = (0..PHOTOS)
         .map(|i| {
             let path = fixture.root.join(format!("{i}.x3f"));
-            fs::hard_link(&original, &path).unwrap();
+            link_or_copy(&original, &path);
             path
         })
         .collect();
@@ -1501,7 +1501,7 @@ fn navigation_keeps_nearest_decodes_when_the_window_exceeds_the_disk_budget() {
     let files: Vec<_> = (0..24)
         .map(|i| {
             let path = fixture.root.join(format!("{i:02}.x3f"));
-            fs::hard_link(&original, &path).unwrap();
+            link_or_copy(&original, &path);
             path
         })
         .collect();
@@ -1792,4 +1792,12 @@ fn an_entry_without_a_recorded_orientation_takes_it_from_the_cached_decode_while
     fs::remove_file(&fixture.source).unwrap();
     let properties = cache.capture_properties(&fixture.source).unwrap();
     assert_eq!(properties["X3F_ROTATION"], "90");
+}
+
+/// A second path to the same photograph. Hard links cannot cross
+/// filesystems, as when the temporary folder is on its own one under Linux.
+fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
+    if std::fs::hard_link(&original, path).is_err() {
+        std::fs::copy(original, path).unwrap();
+    }
 }
