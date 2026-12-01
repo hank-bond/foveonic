@@ -12,7 +12,7 @@ Each item needs a design discussion and owner approval before implementation.
 
 Details are in the linked plans. Move each item here when its work starts.
 
-- [ ] **Ratings in the photo's sidecar.** [Persisted stores](./view-planning.md#persisted-stores-owner-direction-replaces-step-2-pieces-24) slice 3. Breaking change: `ratings.json` is not carried over.
+- [ ] **Ratings in the photo's sidecar.** Moved to the [0.10.0 plan](./release-0.10.0.md#work), item 11 (owner, 2026-12-01). [Persisted stores](./view-planning.md#persisted-stores-owner-direction-replaces-step-2-pieces-24) slice 3. Breaking change: `ratings.json` is not carried over.
 - [ ] **`AppSettings`.** Slice 4. One atomic JSON writer and one `settings.json` for every app setting, including presets and family defaults (owner, 2026-11-27: there are only app settings and per-photo settings, so one file replaces one file per key). Breaking change: preferences leave `app.ron`.
   - [x] `foveonic::json_file` reads within a size limit and replaces atomically. Sidecars, import history, the noise calibration and its capture lists use it. `ratings.json` keeps its own copy until ratings move into the sidecar. The support log's `cutoffs.json` stays with its store.
   - [x] `AppSettings` owns the value and `settings.json`. egui has no store or change notification, so controls keep editing fields in place and the store compares with the last frame's value once a frame. A change sets an unsaved flag, and the file is written off the UI thread once no pointer button is held, and on exit (owner, 2026-11-27: the value follows a drag every frame, the file is written on release, and a per-field mask or typed edits would be needless at this size). A drag that ends where it began still writes.

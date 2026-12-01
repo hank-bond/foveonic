@@ -16,7 +16,6 @@ pub(super) type Entry = (PathBuf, u64, SystemTime);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum EntryKind {
     Decoded,
-    Original,
     Metadata,
     Preview,
 }
@@ -118,9 +117,10 @@ fn entries(root: &Path) -> Result<Vec<Entry>> {
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let path = entry.path();
-            if !path.extension().is_some_and(|s| {
-                s == "decode" || s == "preview" || s == "metadata" || s == "original"
-            }) {
+            if !path
+                .extension()
+                .is_some_and(|s| s == "decode" || s == "preview" || s == "metadata")
+            {
                 return None;
             }
             let metadata = entry.metadata().ok()?;
@@ -135,10 +135,6 @@ fn priorities(root: &Path, nearby: &[PathBuf]) -> Result<HashMap<PathBuf, Priori
         crate::priority::checkpoint_or_cancel()?;
         if let Ok(identity) = Identity::read(path) {
             priorities.insert(root.join(identity.name()), (rank, EntryKind::Decoded));
-            priorities.insert(
-                root.join(identity.name()).with_extension("original"),
-                (rank, EntryKind::Original),
-            );
             priorities.insert(
                 root.join(identity.name()).with_extension("metadata"),
                 (rank, EntryKind::Metadata),

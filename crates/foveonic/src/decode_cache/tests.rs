@@ -361,32 +361,7 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Only an import copies the original, so browsing does not keep one.
-    let kept = cache
-        .root
-        .join(Identity::read(&fixture.source).unwrap().name())
-        .with_extension("original");
-    assert!(!kept.exists());
-    assert!(!cache
-        .copy_original(
-            &fixture.source,
-            &fixture.root.join("not-kept.x3f"),
-            &cache.import_identity(&fixture.source).unwrap(),
-            crate::importing::ConflictPolicy::Rename
-        )
-        .unwrap());
-    // Selecting the photograph while importing keeps it for the later copy.
-    cache.keep_selected_original(true);
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !kept.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the selected original was not kept"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
     let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
-    let identity = Identity::read(&fixture.source).unwrap();
     let selection = cache.selection(&fixture.source).unwrap();
     assert_eq!(selection.settings, Some(recipe.clone()));
     assert!(selection.thumbnail.is_some());
@@ -414,65 +389,9 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
         Some(recipe)
     );
     assert_eq!(cache.preview(&fixture.source).unwrap().rgb, preview.rgb);
-    let expected_identity = cache.import_identity(&fixture.source).unwrap();
-    let destination = fixture.root.join("imported.x3f");
-    assert!(cache
-        .copy_original(
-            &fixture.source,
-            &destination,
-            &expected_identity,
-            crate::importing::ConflictPolicy::Rename
-        )
-        .unwrap());
-    assert_eq!(
-        fs::read(&destination).unwrap(),
-        fs::read(fixture.root.join("removed.x3f")).unwrap()
-    );
-    fs::write(&destination, b"previous imported original").unwrap();
-    assert!(cache
-        .copy_original(
-            &fixture.source,
-            &destination,
-            &expected_identity,
-            crate::importing::ConflictPolicy::Overwrite
-        )
-        .unwrap());
-    assert_eq!(
-        fs::read(&destination).unwrap(),
-        fs::read(fixture.root.join("removed.x3f")).unwrap()
-    );
     let source = cache.open(&fixture.source, |_| {}).unwrap();
     assert_eq!(source.metadata.properties, selection.properties);
     assert_eq!(cache.status().hits, 1);
-    assert_eq!(
-        fs::metadata(fixture.root.join("imported.x3f"))
-            .unwrap()
-            .modified()
-            .unwrap(),
-        fs::metadata(fixture.root.join("removed.x3f"))
-            .unwrap()
-            .modified()
-            .unwrap()
-    );
-    let cached_original = cache.root.join(identity.name()).with_extension("original");
-    let mut damaged = fs::read(&cached_original).unwrap();
-    damaged[0] ^= 1;
-    fs::write(&cached_original, &damaged).unwrap();
-    let rejected = fixture.root.join("rejected.x3f");
-    assert!(!cache
-        .copy_original(
-            &fixture.source,
-            &rejected,
-            &expected_identity,
-            crate::importing::ConflictPolicy::Rename
-        )
-        .unwrap());
-    assert!(
-        !rejected.exists(),
-        "a corrupt cached original must not be imported"
-    );
-    damaged[0] ^= 1;
-    fs::write(cached_original, damaged).unwrap();
     let mut changed = crate::render::Settings::new("Shade", "Vivid");
     changed.exposure = 0.5;
     cache.saved_settings(&fixture.source, &changed);
@@ -815,14 +734,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     .unwrap();
     let selection = super::selection::read(&root, &identity, &Settings::default()).unwrap();
     assert_eq!(selection.settings, Some(recipe));
-    assert_eq!(selection.original_checksum, crc32fast::hash(&original));
-    assert!(
-        !root
-            .join(identity.name())
-            .with_extension("original")
-            .exists(),
-        "publishing a selection does not keep the original"
-    );
     let restored = load(
         &root.join(identity.name()),
         &identity,

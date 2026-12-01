@@ -27,7 +27,7 @@ fn idle_recipe_snapshot_uses_requested_then_saved_then_camera_defaults_without_i
     };
     let selection = || {
         serde_json::from_value(serde_json::json!({
-            "properties":{"CAMMODEL":"SIGMA DP2 Merrill"}, "extent":foveonic::source::Extent::default(), "settings":saved, "thumbnail":null, "original_checksum":0,
+            "properties":{"CAMMODEL":"SIGMA DP2 Merrill"}, "extent":foveonic::source::Extent::default(), "settings":saved, "thumbnail":null,
         }))
         .unwrap()
     };
@@ -51,7 +51,7 @@ fn idle_recipe_snapshot_uses_requested_then_saved_then_camera_defaults_without_i
         capture_defaults(summary).unwrap()
     );
     let unsupported = serde_json::from_value(serde_json::json!({
-        "properties":{}, "extent":foveonic::source::Extent::default(), "settings":null, "thumbnail":null, "original_checksum":0,
+        "properties":{}, "extent":foveonic::source::Extent::default(), "settings":null, "thumbnail":null,
     }))
     .unwrap();
     assert!(recipes.resolve(&path, unsupported).is_err());

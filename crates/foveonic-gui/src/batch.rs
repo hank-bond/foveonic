@@ -872,9 +872,7 @@ fn import_photo(
         reserved.extend(rendered.iter().cloned());
 
         phase = "copy-original";
-        if !cache.copy_original(&photo.path, &original, &photo.identity, output.conflict)? {
-            importing::copy_original(&photo.path, &original, &photo.identity, output.conflict)?;
-        }
+        importing::copy_original(&photo.path, &original, &photo.identity, output.conflict)?;
         published.push(original.clone());
         published_artifact(&operation_id, &photo.path, &original, "original");
         phase = "write-sidecar";

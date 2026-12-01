@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, fs, path::Path, sync::atomic::Ordering};
 const THUMBNAIL_SIDE: u32 = 256;
 const MAX_SELECTION_BYTES: u64 = 4 * 1024 * 1024;
 // Bump when the record or a family's extent changes.
-const FORMAT_VERSION: u32 = 4;
+const FORMAT_VERSION: u32 = 5;
 const CHECKSUM_BYTES: usize = size_of::<u32>();
 
 #[derive(Serialize, Deserialize)]
@@ -21,7 +21,6 @@ pub struct Selection {
     pub extent: crate::source::Extent,
     pub settings: Option<render::Settings>,
     pub thumbnail: Option<Preview>,
-    pub(super) original_checksum: u32,
 }
 impl Selection {
     pub fn summary(self) -> Result<crate::source::MetadataSummary> {
@@ -160,12 +159,6 @@ fn prepare_assets_cpu(
     original: &[u8],
     recipe: Option<render::Settings>,
 ) -> Result<PreparedSelection> {
-    let mut checksum = crc32fast::Hasher::new();
-    for chunk in original.chunks(crate::priority::IO_CHUNK_BYTES) {
-        crate::priority::checkpoint_or_cancel()?;
-        checksum.update(chunk);
-    }
-    let original_checksum = checksum.finalize();
     let small = crate::preview::from_original(original, false).ok();
     crate::priority::checkpoint_or_cancel()?;
     let large = crate::preview::from_original(original, true)
@@ -193,7 +186,6 @@ fn prepare_assets_cpu(
         extent: render::extent(metadata)?,
         settings: recipe.clone(),
         thumbnail,
-        original_checksum,
     };
     Ok(PreparedSelection {
         identity: identity.clone(),

@@ -208,7 +208,7 @@ Sources: [reply handling](../crates/foveonic-gui/src/main.rs), [view planning](.
 
 ## E. Cache reuse and preparation
 
-Sources: [decoded cache API](../crates/foveonic/src/decode_cache/mod.rs), [disk retention](../crates/foveonic/src/decode_cache/lru.rs), [preview identity](../crates/foveonic/src/decode_cache/previews.rs), [source identity snapshot](../crates/foveonic/src/decode_cache/original.rs), [processing adapter](../crates/foveonic-gui/src/rendering/worker/processing.rs), [idle preparation](../crates/foveonic-gui/src/rendering/worker/preparation.rs), [graph cache](../crates/foveonic/src/interactive.rs), [shared analysis](../crates/foveonic/src/render/recipes/linear_edits.rs).
+Sources: [decoded cache API](../crates/foveonic/src/decode_cache/mod.rs), [disk retention](../crates/foveonic/src/decode_cache/lru.rs), [preview identity](../crates/foveonic/src/decode_cache/previews.rs), [source identity snapshot](../crates/foveonic/src/decode_cache/mod.rs), [processing adapter](../crates/foveonic-gui/src/rendering/worker/processing.rs), [idle preparation](../crates/foveonic-gui/src/rendering/worker/preparation.rs), [graph cache](../crates/foveonic/src/interactive.rs), [shared analysis](../crates/foveonic/src/render/recipes/linear_edits.rs).
 
 | ID | Observed concern | Contract to establish before changing it |
 | --- | --- | --- |
