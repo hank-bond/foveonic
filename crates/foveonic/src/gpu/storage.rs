@@ -2,11 +2,12 @@
 //! recycles released storage within active renders and across consecutive renders.
 
 use std::{
+    any::Any,
     collections::VecDeque,
     fmt,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
 };
 
@@ -30,6 +31,111 @@ const MAX_SPARE_BYTES: u64 = 512 << 20;
 /// edits recycle large output buffers without fresh VM allocation or zero-faulting.
 /// Released immediately by `drop_spare` under memory pressure.
 const MAX_IDLE_SPARE_BYTES: u64 = 128 << 20;
+/// Bounded cache of small immutable GPU lookup tables (tone curves, code response
+/// tables, resize phase weights) reused across consecutive edits. Cleared on `drop_spare`.
+const MAX_CACHED_UPLOADS: usize = 12;
+
+pub(super) enum UploadKey {
+    Shared(Weak<dyn Any + Send + Sync>),
+    Keyed(&'static str, [u64; 2]),
+}
+
+impl UploadKey {
+    fn is_live(&self) -> bool {
+        match self {
+            Self::Shared(owner) => owner.strong_count() > 0,
+            Self::Keyed(_, _) => true,
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Shared(existing), Self::Shared(target)) => {
+                existing.strong_count() > 0 && Weak::ptr_eq(existing, target)
+            }
+            (Self::Keyed(existing_label, existing_key), Self::Keyed(label, key)) => {
+                existing_label == label && existing_key == key
+            }
+            _ => false,
+        }
+    }
+}
+
+struct CachedUpload {
+    key: UploadKey,
+    buffer: ReadGuard,
+}
+
+/// Caches immutable uploaded LUTs across consecutive edits on one device.
+/// Shared-table entries hold a `Weak` to the CPU `Shared<T>` owner so dead tables
+/// never alias freshly allocated tables at the same address.
+#[derive(Default)]
+pub(super) struct UploadCache(Mutex<VecDeque<CachedUpload>>);
+
+impl UploadCache {
+    fn entries(&self) -> std::sync::MutexGuard<'_, VecDeque<CachedUpload>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn get(&self, key: &UploadKey) -> Option<ReadGuard> {
+        let mut dropped = Vec::new();
+        let found = {
+            let mut entries = self.entries();
+            let mut i = 0;
+            while i < entries.len() {
+                if !entries[i].key.is_live() {
+                    if let Some(dead) = entries.remove(i) {
+                        dropped.push(dead);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            entries
+                .iter()
+                .position(|entry| entry.key.matches(key))
+                .and_then(|index| entries.remove(index))
+                .map(|entry| {
+                    let buffer = entry.buffer.clone();
+                    entries.push_back(entry);
+                    buffer
+                })
+        };
+        drop(dropped);
+        found
+    }
+
+    pub(super) fn insert(&self, key: UploadKey, buffer: ReadGuard) {
+        let mut dropped = Vec::new();
+        {
+            let mut entries = self.entries();
+            let mut i = 0;
+            while i < entries.len() {
+                if !entries[i].key.is_live() || entries[i].key.matches(&key) {
+                    if let Some(stale) = entries.remove(i) {
+                        dropped.push(stale);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            entries.push_back(CachedUpload { key, buffer });
+            while entries.len() > MAX_CACHED_UPLOADS {
+                if let Some(evicted) = entries.pop_front() {
+                    dropped.push(evicted);
+                }
+            }
+        }
+        drop(dropped);
+    }
+
+    pub(super) fn clear(&self) {
+        let drained = std::mem::take(&mut *self.entries());
+        drop(drained);
+    }
+}
 
 /// Storage released by completed or ongoing renders, kept for later requests. One
 /// recycler serves every executor of a device, so the spare limits are app-wide.

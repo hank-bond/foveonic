@@ -262,6 +262,7 @@ pub struct Gpu {
     in_flight: std::sync::Mutex<Option<(u64, std::sync::mpsc::Receiver<()>)>>,
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
     recycler: std::sync::Arc<storage::Recycler>,
+    uploads: std::sync::Arc<storage::UploadCache>,
     submission_pause: std::sync::Arc<SubmissionPause>,
 }
 
@@ -275,8 +276,10 @@ impl Gpu {
         self.recycler.scope()
     }
 
-    /// Free spare storage now. Spare is resident memory no inventory counts.
+    /// Free spare storage and cached read-only uploads now. Neither is counted in cache inventory.
     pub(crate) fn drop_spare(&self) {
+        // Clear cached uploads before draining the recycler so any recyclable upload returns and drops.
+        self.uploads.clear();
         self.recycler.drop_spare();
     }
 
@@ -317,6 +320,7 @@ impl Gpu {
             in_flight: Default::default(),
             diagnostics: self.diagnostics.clone(),
             recycler: self.recycler.clone(),
+            uploads: self.uploads.clone(),
             submission_pause: self.submission_pause.clone(),
         }
     }
@@ -513,6 +517,40 @@ impl Gpu {
             });
         let size = buffer.size();
         Ok(ReadGuard::recyclable(buffer, size, &self.recycler, label))
+    }
+
+    /// Upload an immutable shared table once and reuse its GPU buffer while the
+    /// CPU owner stays alive (bounded LRU, cleared by `drop_spare`).
+    pub(crate) fn upload_shared<T: bytemuck::Pod + Send + Sync + 'static>(
+        &self,
+        label: &str,
+        values: &crate::recipe::Shared<T>,
+    ) -> Result<ReadGuard> {
+        let key = storage::UploadKey::Shared(values.weak_owner());
+        if let Some(cached) = self.uploads.get(&key) {
+            return Ok(cached);
+        }
+        let guard = self.upload(label, values)?;
+        self.uploads.insert(key, guard.clone());
+        Ok(guard)
+    }
+
+    /// Reuse a small immutable GPU table keyed by `(label, key)`, skipping both
+    /// CPU construction and upload on a hit. Cleared by `drop_spare`.
+    pub(crate) fn cached_upload<T: bytemuck::Pod>(
+        &self,
+        key: [u64; 2],
+        label: &'static str,
+        build: impl FnOnce() -> Result<Vec<T>>,
+    ) -> Result<ReadGuard> {
+        let cache_key = storage::UploadKey::Keyed(label, key);
+        if let Some(cached) = self.uploads.get(&cache_key) {
+            return Ok(cached);
+        }
+        let values = build()?;
+        let guard = self.upload(label, &values)?;
+        self.uploads.insert(cache_key, guard.clone());
+        Ok(guard)
     }
 
     pub(crate) fn upload_sensor(

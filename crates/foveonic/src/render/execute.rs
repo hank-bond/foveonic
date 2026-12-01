@@ -2454,7 +2454,7 @@ impl Traversal {
                     curve, exposure, ..
                 } => {
                     let mut output = gpu.output_storage(IMAGE_LABEL, bytes)?;
-                    let curve = gpu.upload("Color-mode tone curve", curve)?;
+                    let curve = gpu.upload_shared("Color-mode tone curve", curve)?;
                     let uniform = gpu.uniform(&ScalarParams {
                         source: dimensions,
                         value: [*exposure, 0., 0., 0.],

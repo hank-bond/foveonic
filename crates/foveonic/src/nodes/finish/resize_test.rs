@@ -316,11 +316,11 @@ fn allocation_contract_covers_prepared_resize_branches_without_materializing_the
         match Prepared::new(&params).unwrap() {
             None => saw_bypass = true,
             Some(prepared) => {
-                saw_direct |= prepared.coefficients.len() == 1;
-                saw_table |= prepared.coefficients.len() == PHASES * PHASES * TAPS * TAPS;
-                let actual_temporaries = size_of::<EncodeParams>()
-                    + size_of::<Mapping>()
-                    + prepared.coefficients.len() * size_of::<f32>();
+                let coeff_len = prepared.build_coefficients().unwrap().len();
+                saw_direct |= coeff_len == 1;
+                saw_table |= coeff_len == PHASES * PHASES * TAPS * TAPS;
+                let actual_temporaries =
+                    size_of::<EncodeParams>() + size_of::<Mapping>() + coeff_len * size_of::<f32>();
                 assert!(actual_temporaries as u64 <= bound.temporary_bytes);
                 assert_eq!(
                     bound.output_bytes,
@@ -330,4 +330,80 @@ fn allocation_contract_covers_prepared_resize_branches_without_materializing_the
         }
     }
     assert!(saw_bypass && saw_direct && saw_table);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
+    let gpu = Gpu::new().unwrap();
+    let size = [53, 39];
+    let pixels: Vec<f32> = (0..size[0] * size[1])
+        .flat_map(|i| {
+            let v = i as f32;
+            [
+                (v * 0.017).sin() * 2.0,
+                (v * 0.031).cos() + 0.5,
+                (i % 19) as f32 * 0.125 - 0.5,
+            ]
+        })
+        .collect();
+    let input = gpu
+        .upload("Multi-workgroup resize fixture", &pixels)
+        .unwrap();
+    // Cover tiled edge clamping (full crop 53x39), tiled mild upsample/downsample
+    // (including exact tile_w == 20 && tile_h == 12 bound: 53->49 & 39->35),
+    // fallback tile_w > 20 transition (53->41), strong downsample (53->19),
+    // multi-workgroup direct copy (origin.z == 1, scales == [1, 1]), and rotations.
+    for (crop, rotation, target) in [
+        ([0, 0, 53, 39], 0, [55, 41]),
+        ([0, 0, 53, 39], 0, [49, 35]),
+        ([0, 0, 53, 39], 0, [41, 30]),
+        ([1, 2, 52, 37], 0, [55, 37]),
+        ([1, 2, 52, 37], 0, [48, 33]),
+        ([0, 0, 53, 39], 0, [52, 38]),
+        ([0, 0, 53, 39], 0, [19, 13]),
+        ([1, 2, 52, 37], 90, [37, 50]),
+        ([1, 2, 52, 37], 180, [50, 34]),
+        ([1, 2, 52, 37], 270, [36, 49]),
+    ] {
+        let p = params(size, crop, rotation, target);
+        let (output, _) = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+        let bytes = gpu.readback(&output).unwrap();
+        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
+        let expected = expected(&pixels, &p);
+        assert_eq!(actual.len(), expected.len());
+        let max = actual
+            .iter()
+            .zip(expected)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0_f32, f32::max);
+        assert!(
+            max < 0.000002,
+            "crop {crop:?} rotation {rotation} target {target:?}: max diff {max}"
+        );
+    }
+    // Exercise GPU affine mapping (mapping[0][3] != 0) on both tiled axis-aligned
+    // and fallback skewed paths and verify finite, non-trivial output.
+    let mut affine_tiled = params(size, [0, 0, 53, 39], 0, [50, 36]);
+    affine_tiled.mapping = [[51.5, 0., 0.25, 1.], [0., 37.5, 0.25, 0.]];
+    let (tiled_out, _) = apply(&gpu, &input, &affine_tiled, &mut Profile::default()).unwrap();
+    let tiled_samples = gpu.readback(&tiled_out).unwrap();
+    assert!(bytemuck::cast_slice::<u8, f32>(&tiled_samples)
+        .iter()
+        .all(|v| v.is_finite()));
+
+    let mut affine_skewed = params(size, [0, 0, 53, 39], 0, [32, 24]);
+    affine_skewed.mapping = [[48., 2., 1., 1.], [-1., 34., 1., 0.]];
+    let (skewed_out, _) = apply(&gpu, &input, &affine_skewed, &mut Profile::default()).unwrap();
+    let skewed_samples = gpu.readback(&skewed_out).unwrap();
+    assert!(bytemuck::cast_slice::<u8, f32>(&skewed_samples)
+        .iter()
+        .all(|v| v.is_finite()));
+
+    // On a dedicated Gpu, a second call with identical scales reuses the cached phase table (0 upload bytes).
+    let p = params(size, [1, 2, 52, 37], 0, [48, 33]);
+    let _ = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let before = gpu.activity();
+    let _ = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    assert_eq!(gpu.activity().since(before).upload_bytes, 0);
 }

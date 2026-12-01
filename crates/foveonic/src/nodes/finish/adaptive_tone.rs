@@ -234,12 +234,12 @@ impl Samples<'_> {
 pub(crate) fn fit_scene(
     gpu: &Gpu,
     analysis: Samples<'_>,
-    curve: &[f32],
+    curve: &crate::recipe::Shared<f32>,
     params: Params,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     analysis.check(params)?;
-    let curve = gpu.upload("adaptive tone parameters", curve)?;
+    let curve = gpu.upload_shared("adaptive tone parameters", curve)?;
     let mut buffers = FitBuffers {
         curve,
         histogram: gpu.storage("adaptive joint histogram", HISTOGRAM_BYTES)?,
@@ -329,7 +329,7 @@ pub(crate) fn apply_response(
     gpu: &Gpu,
     input: Samples<'_>,
     fitted: &ReadGuard,
-    curve: &[f32],
+    curve: &crate::recipe::Shared<f32>,
     params: Params,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
@@ -339,14 +339,14 @@ pub(crate) fn apply_response(
     }
     let Samples { rgb: input, mask } = input;
     let [width, height, _, _] = params.shape;
-    let curve = gpu.upload("adaptive tone parameters", curve)?;
+    let curve = gpu.upload_shared("adaptive tone parameters", curve)?;
     let step = params.sampling[1];
     let gain_extent = [width.div_ceil(step), height.div_ceil(step)];
-    let mut gain = gpu.storage(
+    let mut gain = gpu.output_storage(
         "adaptive HDR gains",
         u64::from(gain_extent[0]) * u64::from(gain_extent[1]) * 4,
     )?;
-    let mut output = gpu.storage(
+    let mut output = gpu.output_storage(
         "adaptive visible RGB",
         u64::from(width) * u64::from(height) * 12,
     )?;

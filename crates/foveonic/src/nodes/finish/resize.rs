@@ -17,6 +17,9 @@ mod tests;
 const PHASES: usize = 16;
 const TAPS: usize = 4;
 const ANGLE: f64 = f64::from_bits(0x4009_21f9_f01b_866e);
+/// Match `@workgroup_size(16, 8)` in resize.wgsl.
+const WORKGROUP_WIDTH: u32 = 16;
+const WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -27,14 +30,19 @@ struct Mapping {
 
 struct Prepared {
     mapping: Mapping,
-    coefficients: Vec<f32>,
+    scales: Option<[f64; 2]>,
+}
+
+fn validate_scales(sx: f64, sy: f64) -> Result<()> {
+    if [sx, sy].iter().any(|v| !v.is_finite() || *v <= 0.) {
+        return Err("invalid photographic resize scales".into());
+    }
+    Ok(())
 }
 
 // These are geometric tables only. Photographic samples never leave the GPU.
 fn coefficients(sx: f64, sy: f64) -> Result<Vec<f32>> {
-    if [sx, sy].iter().any(|v| !v.is_finite() || *v <= 0.) {
-        return Err("invalid photographic resize scales".into());
-    }
+    validate_scales(sx, sy)?;
     let radial = (sx / sy) > 0.9 && (sx / sy) < 1.1;
     let mut values = vec![0.; PHASES * PHASES * TAPS * TAPS];
     if radial {
@@ -147,6 +155,8 @@ impl Prepared {
             }
             let scale = |axis: usize| 1. / f64::from(rows[0][axis].hypot(rows[1][axis]));
             let fixed = |v: f32| (f64::from(v) * 65536.).round() as i32;
+            let scales = [scale(0), scale(1)];
+            validate_scales(scales[0], scales[1])?;
             return Ok(Some(Self {
                 mapping: Mapping {
                     origin: [fixed(rows[0][2]), fixed(rows[1][2]), 0, 0],
@@ -157,7 +167,7 @@ impl Prepared {
                         fixed(rows[1][1]),
                     ],
                 },
-                coefficients: coefficients(scale(0), scale(1))?,
+                scales: Some(scales),
             }));
         }
         let crop = [right - left, bottom - top];
@@ -199,17 +209,23 @@ impl Prepared {
             _ => unreachable!(),
         };
         let direct = scales == [1., 1.];
+        if !direct {
+            validate_scales(scales[0], scales[1])?;
+        }
         Ok(Some(Self {
             mapping: Mapping {
                 origin: [x, y, i32::from(direct), 0],
                 increments,
             },
-            coefficients: if direct {
-                vec![0.]
-            } else {
-                coefficients(scales[0], scales[1])?
-            },
+            scales: (!direct).then_some(scales),
         }))
+    }
+
+    fn build_coefficients(&self) -> Result<Vec<f32>> {
+        match self.scales {
+            Some([sx, sy]) => coefficients(sx, sy),
+            None => Ok(vec![0.]),
+        }
     }
 }
 
@@ -244,7 +260,7 @@ pub(crate) fn apply(
         return Err("photographic resize requires packed floating RGB".into());
     }
     let [ow, oh, _, _] = params.output;
-    let groups = [ow.div_ceil(8), oh.div_ceil(8)];
+    let groups = [ow.div_ceil(WORKGROUP_WIDTH), oh.div_ceil(WORKGROUP_HEIGHT)];
     if groups
         .iter()
         .any(|&n| n > gpu.device.limits().max_compute_workgroups_per_dimension)
@@ -257,7 +273,14 @@ pub(crate) fn apply(
     )?;
     let uniform = gpu.uniform(params);
     let mapping = gpu.uniform(&prepared.mapping);
-    let weights = gpu.upload("Photographic resize phases", &prepared.coefficients)?;
+    let key = prepared
+        .scales
+        .map_or([0, 0], |[sx, sy]| [sx.to_bits(), sy.to_bits()]);
+    let weights = gpu.cached_upload(key, "Photographic resize phases", || {
+        profile.measure("prepare photographic resize", || {
+            prepared.build_coefficients()
+        })
+    })?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::OutputResize,

@@ -390,3 +390,143 @@ fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
     drop(gpu.output_storage("idle oversized", oversized).unwrap());
     assert_eq!(gpu.recycler.spare_bytes(), 2 * small);
 }
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn upload_shared_reuses_live_table_across_executors_and_clears_on_drop_spare() {
+    let gpu = Gpu::new().unwrap();
+    let other = gpu.executor();
+    let table: crate::recipe::Shared<f32> = vec![1.0, 2.0, 3.0, 4.0].into();
+    let first = gpu.upload_shared("shared test lut", &table).unwrap();
+    let before = other.activity();
+    let second = other.upload_shared("shared test lut", &table).unwrap();
+    let after = other.activity();
+    assert_eq!(first.identity().0, second.identity().0);
+    assert_eq!(after.allocations - before.allocations, 0);
+    assert_eq!(after.upload_bytes - before.upload_bytes, 0);
+
+    gpu.drop_spare();
+    let third = gpu.upload_shared("shared test lut", &table).unwrap();
+    assert_ne!(first.identity().0, third.identity().0);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn cached_upload_skips_rebuild_on_hit_and_respects_key() {
+    let gpu = Gpu::new().unwrap();
+    let mut builds = 0_u32;
+    let first = gpu
+        .cached_upload([1, 2], "cached test table", || {
+            builds += 1;
+            Ok(vec![1.0_f32, 2.0, 3.0, 4.0])
+        })
+        .unwrap();
+    let second = gpu
+        .cached_upload([1, 2], "cached test table", || {
+            builds += 1;
+            Ok(vec![9.0_f32; 4])
+        })
+        .unwrap();
+    assert_eq!(builds, 1);
+    assert_eq!(first.identity().0, second.identity().0);
+
+    let different = gpu
+        .cached_upload([1, 3], "cached test table", || {
+            builds += 1;
+            Ok(vec![5.0_f32; 4])
+        })
+        .unwrap();
+    assert_eq!(builds, 2);
+    assert_ne!(first.identity().0, different.identity().0);
+
+    gpu.drop_spare();
+    let rebuilt = gpu
+        .cached_upload([1, 2], "cached test table", || {
+            builds += 1;
+            Ok(vec![1.0_f32, 2.0, 3.0, 4.0])
+        })
+        .unwrap();
+    assert_eq!(builds, 3);
+    assert_ne!(first.identity().0, rebuilt.identity().0);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn upload_cache_prunes_dead_owners_respects_lru_labels_errors_and_drop_spare() {
+    let gpu = Gpu::new().unwrap();
+
+    // Dead Shared<T> owners are pruned on lookup so their GPU buffer can drop.
+    let dropped_table: crate::recipe::Shared<f32> = vec![1.0, 2.0, 3.0, 4.0].into();
+    let weak = dropped_table.weak_owner();
+    let guard = gpu.upload_shared("ephemeral lut", &dropped_table).unwrap();
+    assert!(!guard.exclusive(), "cache holds a second ReadGuard");
+    drop(dropped_table);
+    assert!(gpu.uploads.get(&UploadKey::Shared(weak)).is_none());
+    assert!(
+        guard.exclusive(),
+        "pruning the dead owner releases the cached ReadGuard"
+    );
+    drop(guard);
+
+    // Identical [u64; 2] keys under distinct labels stay isolated, and build errors are not cached.
+    let mut error_calls = 0_u32;
+    assert!(gpu
+        .cached_upload::<f32>([7, 8], "label-a", || {
+            error_calls += 1;
+            Err("intentional build failure".into())
+        })
+        .is_err());
+    let a = gpu
+        .cached_upload([7, 8], "label-a", || {
+            error_calls += 1;
+            Ok(vec![1.0_f32; 4])
+        })
+        .unwrap();
+    let b = gpu
+        .cached_upload([7, 8], "label-b", || Ok(vec![2.0_f32; 4]))
+        .unwrap();
+    assert_eq!(error_calls, 2);
+    assert_ne!(a.identity().0, b.identity().0);
+    gpu.drop_spare();
+
+    // LRU promotion keeps a recently hit entry alive while evicting the oldest unreferenced entry.
+    let mut ids = Vec::new();
+    for i in 0..MAX_CACHED_UPLOADS as u64 {
+        let g = gpu
+            .cached_upload([i, 0], "lru", || Ok(vec![i as f32; 4]))
+            .unwrap();
+        ids.push(g.identity().0);
+    }
+    // Promote key 0 before overflowing by one entry, so key 1 is evicted instead of key 0.
+    let hit0 = gpu
+        .cached_upload::<f32>([0, 0], "lru", || {
+            unreachable!("key 0 should still be cached")
+        })
+        .unwrap();
+    assert_eq!(hit0.identity().0, ids[0]);
+    let _extra = gpu
+        .cached_upload([99, 0], "lru", || Ok(vec![99.0_f32; 4]))
+        .unwrap();
+    let still0 = gpu
+        .cached_upload::<f32>([0, 0], "lru", || {
+            unreachable!("promoted key 0 should survive")
+        })
+        .unwrap();
+    assert_eq!(still0.identity().0, ids[0]);
+    let mut rebuilt1 = false;
+    let evicted1 = gpu
+        .cached_upload([1, 0], "lru", || {
+            rebuilt1 = true;
+            Ok(vec![1.0_f32; 4])
+        })
+        .unwrap();
+    assert!(rebuilt1, "oldest entry (key 1) should have been evicted");
+    assert_ne!(evicted1.identity().0, ids[1]);
+    gpu.drop_spare();
+
+    // drop_spare() clears cached uploads BEFORE draining the recycler so >= 1 MiB uploads drop cleanly.
+    let big: crate::recipe::Shared<f32> = vec![3.0; (MIB / 4) as usize].into();
+    drop(gpu.upload_shared("large recyclable lut", &big).unwrap());
+    gpu.drop_spare();
+    assert_eq!(gpu.recycler.spare_bytes(), 0);
+}

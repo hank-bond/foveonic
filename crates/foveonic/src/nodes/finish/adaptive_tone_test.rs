@@ -64,8 +64,9 @@ fn apply_with_analysis(
     analysis_params: Params,
     profile: &mut Profile,
 ) -> Result<Output> {
-    let fit = fit_scene(gpu, analysis, curve, analysis_params, profile)?;
-    let rgb = apply_response(gpu, input, &fit, curve, params, profile)?;
+    let curve = crate::recipe::Shared::from(curve.to_vec());
+    let fit = fit_scene(gpu, analysis, &curve, analysis_params, profile)?;
+    let rgb = apply_response(gpu, input, &fit, &curve, params, profile)?;
     Ok(Output { rgb, fit })
 }
 

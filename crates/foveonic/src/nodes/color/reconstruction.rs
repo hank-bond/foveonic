@@ -131,7 +131,7 @@ pub(crate) fn project(
         * u64::from(params.output_extent()[1])
         * u64::from(components)
         * 4;
-    let mut output = gpu.storage("Projected processing tiles", size)?;
+    let mut output = gpu.output_storage("Projected processing tiles", size)?;
     params.weights[3] = components as f32;
     let uniform = gpu.uniform(&params);
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
