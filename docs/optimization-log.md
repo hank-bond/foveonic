@@ -75,6 +75,10 @@ When adjacent workgroups repeatedly load the same border pixels, try increasing 
 
 Inspect the final mix at neutral control values. With Merrill Coarse Amount at one, its broad blur cancels and both map inputs can read the Fine boundary. Derive the loop length from the effective controls and use it for dispatch accounting too. Exercise the inspector and non-neutral fallback. Algebraic cancellation can change floating-point rounding. [Merrill Detail measurements](../plans/graph-node-performance.md#skipping-the-broad-blur-at-neutral-coarse-amount)
 
+### Build startup pipelines on every core
+
+The app builds all of its compute pipelines before it is ready. One at a time, that took 6.7–6.9 s on Windows, where DXC compiles inside the process and no driver cache keeps the result. Built in parallel under one error scope, it took 1.0–1.1 s; Metal and warm Vulkan went from about 0.3 s to 0.05 s. wgpu 25 shares a device's error scopes between threads, which makes one scope enough; a test pins that, because later wgpu versions make scopes per thread. [Measurements](../plans/coherence-cleanup.md)
+
 ## Width
 
 A GPU needs several times its lane count in flight: about 2,048 lanes on an M1 Pro and 10,496 on an RTX 3090. Count the threads a dispatch launches at a typical size and the serial loop each one runs. A few thousand threads, each looping thousands of times, leaves most of the GPU idle.
