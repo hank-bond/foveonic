@@ -595,10 +595,9 @@ fn monochrome_chroma_keeps_only_doubled_small_support() {
     }
 }
 
-#[test]
-fn selected_mode_contrast_uses_shared_photographic_response() {
+fn synthetic_metadata() -> Metadata {
     use crate::source::{Matrix, MatrixEncoding, PropertyList};
-    let metadata = Metadata {
+    Metadata {
         processing_version: None,
         width: 32,
         height: 32,
@@ -619,7 +618,12 @@ fn selected_mode_contrast_uses_shared_photographic_response() {
             PropertyList::new(vec![("Vivid".into(), "VividContrast".into())]).unwrap(),
         )]
         .into(),
-    };
+    }
+}
+
+#[test]
+fn selected_mode_contrast_uses_shared_photographic_response() {
+    let metadata = synthetic_metadata();
     for rendering in [
         crate::render::Rendering::Color,
         crate::render::Rendering::Monochrome,
@@ -627,10 +631,36 @@ fn selected_mode_contrast_uses_shared_photographic_response() {
         let mut settings = Settings::new("Sunlight", "Vivid");
         settings.sharpen_amount = Some(1.);
         settings.rendering = rendering;
-        let selected = prepare_photographic(&metadata, &settings).unwrap();
+        let selected = appearance::prepare_photographic(&metadata, &settings).unwrap();
         settings.color_mode = "Standard".into();
         settings.tone.contrast = f64::from(0.3_f32);
-        let adjusted = prepare_photographic(&metadata, &settings).unwrap();
+        let adjusted = appearance::prepare_photographic(&metadata, &settings).unwrap();
         assert_eq!(selected, adjusted);
     }
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn adaptive_basis_is_one_entry_per_photo_whatever_the_sharpening() {
+    let metadata = std::sync::Arc::new(synthetic_metadata());
+    let engine = crate::render::Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Vivid");
+    settings.sharpen_amount = Some(0.5);
+    let basis = cached_adaptive_basis(&engine, &metadata, &settings).unwrap();
+    let bytes = engine.cached_preparation_bytes();
+    settings.sharpen_amount = Some(1.5);
+    settings.exposure = 0.5;
+    settings.tone.contrast = 0.3;
+    let again = cached_adaptive_basis(&engine, &metadata, &settings).unwrap();
+    assert!(basis.shares_storage(&again));
+    assert_eq!(engine.cached_preparation_bytes(), bytes);
+    // The basis is the response it samples.
+    settings.exposure = 0.;
+    settings.tone = Default::default();
+    let response = appearance::prepare_photographic(&metadata, &settings).unwrap();
+    let unit = crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT;
+    let expected = crate::render::recipes::linear_edits::response_curve(|code| {
+        response.evaluate_linear([code / unit; 3])[1]
+    });
+    assert_eq!(&*basis, expected.as_slice());
 }

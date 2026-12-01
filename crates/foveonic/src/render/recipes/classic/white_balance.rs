@@ -6,7 +6,7 @@ use crate::{
     nodes::color::weighted_white_balance::{self, Prepared},
     profile::Profile,
     recipe::Key,
-    render::{recipes::RecipeInput, source_preparation::StatisticKind, Engine},
+    render::{recipes::RecipeInput, source_preparation::StatisticKind, Engine, Keep, Preparation},
     source::{Metadata, Result, Source},
 };
 fn scalar(m: &Metadata, name: &str, fallback: f64) -> Result<f64> {
@@ -34,7 +34,11 @@ pub(crate) fn estimate(
     if prepare::capture_iso(source.metadata())? >= RANGE_RECONSTRUCTION_ISO
         && white_balance.eq_ignore_ascii_case("Incandescent")
     {
-        let prepared = mean_preparation(source.metadata())?;
+        // Each preparation is a whole calibration, built once per photograph.
+        let prepared =
+            engine.prepared(source.metadata(), Key::default(), Keep::ForPhoto, || {
+                mean_preparation(source.metadata())
+            })?;
         result.mean = Some(engine.source_statistic(
             source,
             StatisticKind::ChannelMean,
@@ -43,16 +47,20 @@ pub(crate) fn estimate(
         )?);
     }
     if auto {
-        if let Some(p) = preparation(source.metadata())? {
+        let prepared =
+            engine.prepared(source.metadata(), Key::default(), Keep::ForPhoto, || {
+                preparation(source.metadata())
+            })?;
+        if let Some(p) = prepared.as_ref() {
             result.neutral = Some(engine.source_statistic(
                 source,
                 StatisticKind::Neutral,
-                neutral_key(&p),
+                neutral_key(p),
                 |original| {
                     let pixels = engine
                         .gpu
                         .upload_sensor("Original layers for white balance", &original.pixels)?;
-                    weighted_white_balance::estimate(&engine.gpu, &pixels, &p, profile)
+                    weighted_white_balance::estimate(&engine.gpu, &pixels, p, profile)
                 },
             )?);
         }
@@ -83,6 +91,7 @@ struct MeanPreparation {
     estimate_drift: bool,
     drift: [f32; 3],
 }
+impl Preparation for MeanPreparation {}
 impl MeanPreparation {
     fn key(&self) -> Key {
         Key::pod(&self.extent)

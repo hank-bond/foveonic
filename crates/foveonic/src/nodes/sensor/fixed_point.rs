@@ -42,14 +42,15 @@ pub struct CorrectionParams {
     pub polynomial: [[i32; 4]; 9],
 }
 
+#[derive(Clone)]
 pub struct Correction {
     pub params: CorrectionParams,
     /// Row-major Float32 gain knots, vertically interpolated on the host.
-    pub knots: Vec<f32>,
+    pub knots: crate::recipe::Shared<f32>,
 }
 impl Correction {
     pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.knots)
+        crate::recipe::Key::pod(&self.params).join(self.knots.key())
     }
 }
 

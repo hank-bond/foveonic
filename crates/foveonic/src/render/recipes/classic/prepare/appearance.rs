@@ -8,7 +8,10 @@ use super::{
 use crate::{
     color_space::TransferFunction,
     nodes::finish::{root_detail, signed_response},
+    recipe::{Key, Shared},
+    render::{recipes::linear_edits, Engine, Keep},
 };
+use std::sync::Arc;
 
 pub(crate) fn prepare_root(
     metadata: &Metadata,
@@ -47,10 +50,59 @@ pub(crate) fn prepare_root_on_grid(
     Ok(root)
 }
 
-pub(crate) fn prepare_photographic(
+pub(super) fn prepare_photographic(
     metadata: &Metadata,
     settings: &Settings,
 ) -> Result<signed_response::Prepared> {
+    let (controls, adjustments) = photographic_inputs(metadata, settings)?;
+    photographic(controls, adjustments, settings.prevent_color_clipping)
+}
+
+/// The photographic response from the engine's preparation cache.
+pub(crate) fn cached_photographic(
+    engine: &Engine,
+    metadata: &Arc<Metadata>,
+    settings: &Settings,
+) -> Result<Arc<signed_response::Prepared>> {
+    let (controls, adjustments) = photographic_inputs(metadata, settings)?;
+    let clipping = settings.prevent_color_clipping;
+    let key = photographic_key(controls, adjustments, clipping);
+    engine.prepared(metadata, key, Keep::Recent, || {
+        photographic(controls, adjustments, clipping)
+    })
+}
+
+/// The Adaptive basis: the response without exposure, tone or saturation
+/// edits, sampled for each linear code. It is kept for the photograph.
+pub(crate) fn cached_adaptive_basis(
+    engine: &Engine,
+    metadata: &Arc<Metadata>,
+    settings: &Settings,
+) -> Result<Shared<f32>> {
+    let mut baseline = settings.clone();
+    baseline.exposure = 0.;
+    baseline.tone = Default::default();
+    baseline.saturation = 1.;
+    let (mut controls, adjustments) = photographic_inputs(metadata, &baseline)?;
+    // Sampling the linear response never reads detail, so sharpening edits
+    // must not store another basis.
+    controls.detail = 0.;
+    let clipping = baseline.prevent_color_clipping;
+    let key = photographic_key(controls, adjustments, clipping);
+    let curve: Arc<Shared<f32>> = engine.prepared(metadata, key, Keep::ForPhoto, || {
+        let response = photographic(controls, adjustments, clipping)?;
+        Ok(linear_edits::response_curve(|code| {
+            response.evaluate_linear([code / signed_response::SIGNAL_CODE_UNIT; 3])[1]
+        })
+        .into())
+    })?;
+    Ok((*curve).clone())
+}
+
+fn photographic_inputs(
+    metadata: &Metadata,
+    settings: &Settings,
+) -> Result<(signed_response::Controls, signed_response::ToneAdjustments)> {
     let iso = capture_iso(metadata)?;
     let mut adjustments =
         super::super::policy::CameraPolicy::from_metadata(metadata).tone_adjustments(iso);
@@ -63,26 +115,56 @@ pub(crate) fn prepare_photographic(
     ) {
         adjustments.contrast += f64::from(metadata.scalar(name)? as f32);
     }
-    let finish = signed_response::prepare(
-        signed_response::Controls {
-            exposure: settings.exposure as f64,
-            shadows: settings.tone.shadows,
-            contrast: settings.tone.contrast,
-            highlights: settings.tone.highlights,
-            saturation: if settings.is_monochrome() {
-                0.
-            } else {
-                (settings.reference_saturation() as f64 - 1.) * 2.
-            },
-            detail: f64::from(settings.effective_sharpen_amount(metadata)?) - 1.,
+    let controls = signed_response::Controls {
+        exposure: settings.exposure as f64,
+        shadows: settings.tone.shadows,
+        contrast: settings.tone.contrast,
+        highlights: settings.tone.highlights,
+        saturation: if settings.is_monochrome() {
+            0.
+        } else {
+            (settings.reference_saturation() as f64 - 1.) * 2.
         },
+        detail: f64::from(settings.effective_sharpen_amount(metadata)?) - 1.,
+    };
+    Ok((controls, adjustments))
+}
+
+/// Names every input `photographic` reads.
+fn photographic_key(
+    c: signed_response::Controls,
+    a: signed_response::ToneAdjustments,
+    clipping: bool,
+) -> Key {
+    Key::pod(&[
+        c.exposure,
+        c.shadows,
+        c.contrast,
+        c.highlights,
+        c.saturation,
+        c.detail,
+        a.exposure,
+        a.shadows,
+        a.contrast,
+        a.highlights,
+    ])
+    .with(&u32::from(clipping))
+}
+
+fn photographic(
+    controls: signed_response::Controls,
+    adjustments: signed_response::ToneAdjustments,
+    clipping: bool,
+) -> Result<signed_response::Prepared> {
+    let finish = signed_response::prepare(
+        controls,
         [1.; 3],
         adjustments,
         // The reference profile uses a pure power response, without the
         // standard ROMM shadow toe. Primaries remain ROMM after decoding.
         TransferFunction::Power(PROFILE_POWER),
     )?;
-    Ok(finish.with_clipping_protection(settings.prevent_color_clipping))
+    Ok(finish.with_clipping_protection(clipping))
 }
 
 /// Build an editable camera basis and approximate selected-mode mapping.

@@ -19,7 +19,8 @@ use crate::{
     interactive::Execution,
     nodes::sensor::signed_repair,
     profile::Profile,
-    render::{Engine, Settings},
+    recipe::Key,
+    render::{Engine, Keep, Settings, WhiteBalanceStats},
     source::{Result, Source},
 };
 use std::sync::Arc;
@@ -114,6 +115,15 @@ impl FamilyRecipe for Classic {
     }
 }
 
+/// Names every input of a calibration besides the photograph.
+fn calibration_key(white_balance: &str, statistics: WhiteBalanceStats) -> Key {
+    let present = |value: Option<[f64; 3]>| u32::from(value.is_some());
+    Key::pod(&[present(statistics.neutral), present(statistics.mean)])
+        .with(&statistics.neutral.unwrap_or_default())
+        .with(&statistics.mean.unwrap_or_default())
+        .slice(white_balance.as_bytes())
+}
+
 fn compose(
     engine: &Engine,
     source: RecipeInput<'_>,
@@ -158,9 +168,15 @@ fn compose(
     let route = route::Route::new(metadata, settings);
     let white_balance = route.white_balance(settings);
     let neutral = white_balance::estimate(engine, source, white_balance, profile)?;
-    let mut prepared = profile.measure("prepare fixed-point camera recipe", || {
-        prepare::prepare_with_white_balance(metadata, white_balance, neutral)
+    let key = calibration_key(white_balance, neutral);
+    let prepared = engine.prepared(metadata, key, Keep::Recent, || {
+        profile.measure("prepare fixed-point camera recipe", || {
+            prepare::prepare_with_white_balance(metadata, white_balance, neutral)
+        })
     })?;
+    // A reduced preview resizes the colour extent, so take a copy. The knots
+    // are shared, so it is small.
+    let mut prepared = (*prepared).clone();
     let gains = prepared.final_gain;
     final_id = graph.add(
         Operation::FixedPointCalibration(Arc::new(prepared.correction)),
@@ -280,11 +296,15 @@ fn compose(
         )?;
         finish!();
         if route.logarithmic()? {
-            if let Some(fir) = prepare::prepare_reconstruction(
-                metadata,
-                color.matrix_green_sum,
-                color.digital_gain,
-            )? {
+            let key = Key::pod(&[color.matrix_green_sum, color.digital_gain]);
+            let fir = engine.prepared(metadata, key, Keep::Recent, || {
+                prepare::prepare_reconstruction(
+                    metadata,
+                    color.matrix_green_sum,
+                    color.digital_gain,
+                )
+            })?;
+            if let Some(fir) = (*fir).clone() {
                 let fir = if let Some(grid) = &preview {
                     fir.on_grid(grid.grid)?
                 } else {
@@ -396,7 +416,6 @@ fn compose(
         if requested(&recipe.graph, names) {
             return Ok(recipe);
         }
-        let mut response = None;
         let dehaze_basis = if super::linear_edits::needs_dehaze(settings, names) {
             use crate::nodes::finish::dehaze::Basis;
             Some(if settings.is_monochrome() {
@@ -412,20 +431,12 @@ fn compose(
             None
         };
         let adaptive = if settings.adaptive_tone_active() {
-            let mut baseline = settings.clone();
-            baseline.exposure = 0.;
-            baseline.tone = Default::default();
-            baseline.saturation = 1.;
-            let response = prepare::prepare_photographic(metadata, &baseline)?;
-            let white = crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT as f32;
-            let curve = super::linear_edits::response_curve(|code| {
-                response.evaluate_linear([code / f64::from(white); 3])[1]
-            });
+            let curve = prepare::cached_adaptive_basis(engine, metadata, settings)?;
             Some(super::linear_edits::Adaptive::new(
                 settings,
                 &recipe,
                 space,
-                white,
+                crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT as f32,
                 curve,
                 crate::render::Family::thumb_scale(&Classic),
             )?)
@@ -449,12 +460,10 @@ fn compose(
             names,
             context,
             |_| {
-                let prepared = prepare::prepare_photographic(metadata, settings)?;
-                let pivot = super::linear_edits::pivot_from_response(context_white, |code| {
+                let prepared = prepare::cached_photographic(engine, metadata, settings)?;
+                super::linear_edits::pivot_from_response(context_white, |code| {
                     prepared.evaluate_linear([code / f64::from(context_white); 3])[1]
-                })?;
-                response = Some(prepared);
-                Ok(pivot)
+                })
             },
             profile,
             execution,
@@ -465,21 +474,14 @@ fn compose(
         if let Some(grid) = &preview {
             grid.frame(&mut recipe)?;
         }
-        let finish = match response {
-            Some(response) => response,
-            None => prepare::prepare_photographic(metadata, settings)?,
-        };
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearSignedResponse(Arc::new(finish)),
-            &[recipe.final_id],
-        )?;
+        let finish = prepare::cached_photographic(engine, metadata, settings)?;
+        recipe.final_id = recipe
+            .graph
+            .add(Operation::LinearSignedResponse(finish), &[recipe.final_id])?;
         return Ok(recipe);
     }
-    let finish = prepare::prepare_photographic(metadata, settings)?;
-    final_id = graph.add(
-        Operation::SignedPhotographic(Arc::new(finish)),
-        &[final_id, detail],
-    )?;
+    let finish = prepare::cached_photographic(engine, metadata, settings)?;
+    final_id = graph.add(Operation::SignedPhotographic(finish), &[final_id, detail])?;
     Ok(BuiltRecipe {
         graph,
         final_id,

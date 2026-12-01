@@ -25,7 +25,7 @@ mod family;
 mod image_cache;
 mod memory;
 mod preparation;
-pub(crate) use preparation::Keep;
+pub(crate) use preparation::{Keep, Preparation};
 mod quality;
 mod queue;
 mod recipes;
