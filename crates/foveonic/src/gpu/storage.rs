@@ -28,9 +28,10 @@ fn fits(capacity: u64, size: u64) -> bool {
 /// Spare is resident memory. More than this gained little in measured renders.
 const MAX_SPARE_BYTES: u64 = 512 << 20;
 /// Bounded warm spare kept between consecutive renders so repeated interactive
-/// edits recycle large output buffers without fresh VM allocation or zero-faulting.
-/// Released immediately by `drop_spare` under memory pressure.
-const MAX_IDLE_SPARE_BYTES: u64 = 128 << 20;
+/// edits recycle large output buffers (including Half-scale Merrill and Quattro
+/// working buffers) without fresh VM allocation or zero-faulting. Released
+/// immediately by `drop_spare` under memory pressure.
+const MAX_IDLE_SPARE_BYTES: u64 = 192 << 20;
 /// Bounded cache of small immutable GPU lookup tables (tone curves, code response
 /// tables, resize phase weights) reused across consecutive edits. Cleared on `drop_spare`.
 const MAX_CACHED_UPLOADS: usize = 12;

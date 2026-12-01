@@ -15,6 +15,9 @@ use crate::{
 // UV classification and the blend that protects the original RGB values.
 const GUIDE_BLEND_START: f32 = 200.;
 const GUIDE_BLEND_WIDTH: f32 = 25.;
+/// Match `@workgroup_size(16, 8)` in rgb_prefilter_range.wgsl.
+const RANGE_WORKGROUP_WIDTH: u32 = 16;
+const RANGE_WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -158,7 +161,7 @@ pub(crate) fn apply(
     if input.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
         return Err("RGB prefilter input does not match its extent".into());
     }
-    let balanced = gpu.storage("Camera RGB gain", input.size())?;
+    let balanced = gpu.output_storage("Camera RGB gain", input.size())?;
     let balanced = gain(gpu, input, balanced, prepared, false, profile)?;
     let yuv = uv_repair::convert(gpu, &balanced, extent, uv_repair::RGB_TO_YUV, profile)?;
     let classified = uv_repair::apply(gpu, &balanced, &yuv, &prepared.uv, profile)?;
@@ -200,7 +203,10 @@ pub(crate) fn apply(
             (5, Read(&range)),
             (6, Write(filtered.write())),
         ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+        [
+            extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
+            extent[1].div_ceil(RANGE_WORKGROUP_HEIGHT),
+        ],
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;
@@ -299,7 +305,7 @@ pub(crate) fn apply_range(
     let model = gpu.upload("Standalone RGB range noise model", &prepared.model)?;
     let intensity = gpu.upload("Standalone RGB range conditioning", &prepared.intensity)?;
     let range = gpu.upload("Standalone RGB range weights", &prepared.range)?;
-    let mut output = gpu.storage("Standalone RGB range filter", bytes)?;
+    let mut output = gpu.output_storage("Standalone RGB range filter", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     // The standalone mode never reads the mask binding; reuse immutable source
     // backing instead of allocating an unused full-image zero mask.
@@ -314,7 +320,10 @@ pub(crate) fn apply_range(
             (5, Read(&range)),
             (6, Write(output.write())),
         ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+        [
+            extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
+            extent[1].div_ceil(RANGE_WORKGROUP_HEIGHT),
+        ],
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;

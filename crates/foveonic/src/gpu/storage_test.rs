@@ -355,8 +355,9 @@ fn idle_spare_trims_to_bound_when_last_scope_drops() {
         let a = gpu.output_storage("a", chunk).unwrap();
         let b = gpu.output_storage("b", chunk).unwrap();
         let c = gpu.output_storage("c", chunk).unwrap();
-        drop((a, b, c));
-        assert_eq!(gpu.recycler.spare_bytes(), 3 * chunk);
+        let d = gpu.output_storage("d", chunk).unwrap();
+        drop((a, b, c, d));
+        assert_eq!(gpu.recycler.spare_bytes(), 4 * chunk);
     }
     assert_eq!(
         gpu.recycler.spare_bytes(),
@@ -370,7 +371,7 @@ fn idle_spare_trims_to_bound_when_last_scope_drops() {
 fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
     let gpu = Gpu::new().unwrap();
     let small = 48 * MIB;
-    let oversized = 160 * MIB;
+    let oversized = 224 * MIB;
     {
         let _scope = gpu.reuse_scope();
         let a = gpu.output_storage("small a", small).unwrap();
