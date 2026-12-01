@@ -244,22 +244,20 @@ fn matrix(block: Bytes<'_>, payload: usize) -> Result<Matrix> {
         MatrixEncoding::Uint8 => (1, "u32"),
         MatrixEncoding::Uint16 => (2, "u32"),
     };
-    let raw = Bytes(block.range(offset, product(count, size)?)?);
-    let mut values = Vec::with_capacity(count);
-    for i in 0..count {
-        let position = i * size;
-        let value = match encoding {
-            MatrixEncoding::Int16 => raw.u16(position)? as i16 as f64,
-            MatrixEncoding::Int32 => raw.u32(position)? as i32 as f64,
-            MatrixEncoding::Uint32 => raw.u32(position)? as f64,
-            MatrixEncoding::Float32 => f32::from_bits(raw.u32(position)?) as f64,
-            MatrixEncoding::Uint8 => raw.0[position] as f64,
-            MatrixEncoding::Uint16 => raw.u16(position)? as f64,
-        };
-        if !value.is_finite() {
-            return Err(damaged("nonfinite camera matrix"));
-        }
-        values.push(value);
+    let raw = block.range(offset, product(count, size)?)?;
+    let pairs = raw.as_chunks::<2>().0.iter();
+    let quads = raw.as_chunks::<4>().0.iter();
+    let values: Vec<f64> = match encoding {
+        MatrixEncoding::Int16 => pairs.map(|&b| i16::from_le_bytes(b) as f64).collect(),
+        MatrixEncoding::Int32 => quads.map(|&b| i32::from_le_bytes(b) as f64).collect(),
+        MatrixEncoding::Uint32 => quads.map(|&b| u32::from_le_bytes(b) as f64).collect(),
+        MatrixEncoding::Float32 => quads.map(|&b| f32::from_le_bytes(b) as f64).collect(),
+        MatrixEncoding::Uint8 => raw.iter().map(|&b| b as f64).collect(),
+        MatrixEncoding::Uint16 => pairs.map(|&b| u16::from_le_bytes(b) as f64).collect(),
+    };
+    // Only a recorded float can be nonfinite.
+    if encoding == MatrixEncoding::Float32 && !values.iter().all(|value| value.is_finite()) {
+        return Err(damaged("nonfinite camera matrix"));
     }
     Ok(Matrix {
         encoding,
