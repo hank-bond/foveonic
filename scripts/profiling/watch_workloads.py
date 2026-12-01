@@ -32,10 +32,10 @@ def is_workload_executable(executable):
 def processes():
     """Each running process ID with the program it executes."""
     if os.name == 'nt':
-        # Windows has no ps. Image names are enough for the workload names.
-        rows = csv.reader(subprocess.check_output(
-            ['tasklist', '/fo', 'csv', '/nh'], text=True).splitlines())
-        return [(int(row[1]), row[0].removesuffix('.exe')) for row in rows if len(row) > 1]
+        # Windows has no ps. Image names are enough for the workload names, and
+        # an undecodable name cannot be one of them.
+        return tasklist_processes(subprocess.check_output(
+            ['tasklist', '/fo', 'csv', '/nh'], text=True, errors='replace'))
     # comm identifies the executing program, preserving spaces in its path.
     # Arguments mentioning rustc/Foveonic are not evidence that either is running.
     rows = subprocess.check_output(['ps', '-axo', 'pid=,comm='], text=True).splitlines()
@@ -45,6 +45,11 @@ def processes():
         if pid:
             found.append((int(pid), executable.strip()))
     return found
+
+
+def tasklist_processes(output):
+    rows = csv.reader(output.splitlines())
+    return [(int(row[1]), row[0].removesuffix('.exe')) for row in rows if len(row) > 1]
 
 
 def running_workloads(exclude_pids=()):
