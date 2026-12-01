@@ -1326,7 +1326,7 @@ impl Scenario {
                         smoke.request_screenshot(ctx, "slider-failure");
                         return;
                     }
-                    let screenshot = smoke.screenshot();
+                    let screenshot = smoke.screenshot("slider-failure");
                     if let Some(image) = screenshot {
                         std::fs::create_dir_all(&smoke.directory).unwrap();
                         let bytes: Vec<_> = image

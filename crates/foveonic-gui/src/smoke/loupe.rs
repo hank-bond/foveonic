@@ -132,7 +132,7 @@ impl Driver {
             self.screenshot_requested = true;
             return Ok(false);
         }
-        let Some((_, image)) = smoke.screenshots.iter().find(|(tag, _)| *tag == name) else {
+        let Some(image) = smoke.screenshot(name) else {
             return Ok(false);
         };
         std::fs::create_dir_all(&smoke.directory).map_err(|error| error.to_string())?;

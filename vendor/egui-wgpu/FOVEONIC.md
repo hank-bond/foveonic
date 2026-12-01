@@ -11,7 +11,7 @@ Local changes add an optional preferred framebuffer format, use it only if suppo
 
 The published manifest's license include paths are adjusted to the licenses retained in this vendored directory.
 
-Screenshot readback handles RGBA16Float's eight-byte pixels and converts encoded float components into bounded sRGB8 screenshot events. Wide values remain available on screen but are clipped in these standard sRGB screenshots. The conversion uses the `half` dependency the manifest adds and runs only for requested captures. Ordinary eight-bit capture remains unchanged.
+Screenshot readback handles RGBA16Float's eight-byte pixels and converts encoded float components into bounded sRGB8 screenshots. Wide values remain available on screen but are clipped in these standard sRGB screenshots. The conversion uses the `half` dependency the manifest adds and runs only for requested captures. Ordinary eight-bit capture remains unchanged.
 
 The gamma encoder extends the sRGB transfer symmetrically to negative components for opaque floating photographic textures. Nonnegative UI colors and the upstream blending and alpha policy are unchanged. Photographic filtering occurs in linear light.
 

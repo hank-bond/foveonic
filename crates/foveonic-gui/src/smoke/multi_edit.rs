@@ -137,7 +137,7 @@ impl App {
         if PICK_TARGETS.contains(&target) && !smoke.awaiting {
             self.smoke_multi_pick_outcome(ctx, &mut smoke, target);
         }
-        let screenshot = smoke.screenshot();
+        let screenshot = smoke.screenshot("settled");
         if let Some(image) = screenshot {
             let progress = self.worker.progress.snapshot();
             if target != "preview" {

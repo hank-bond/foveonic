@@ -368,6 +368,12 @@ pub fn install_style(ctx: &egui::Context) {
         style.spacing.button_padding = egui::vec2(4., 1.);
         style.spacing.interact_size.y = 18.;
         style.animation_time = 1. / 12.;
+        // egui 0.37 coasts and springs back after a scroll; keep scrolling direct.
+        style.spacing.scroll.kinetic = egui::style::KineticScrollStyle {
+            decay_time: 0.,
+            rubber_band: false,
+            ..Default::default()
+        };
         style.interaction.resize_grab_radius_side = 5.;
         style.spacing.item_spacing = egui::vec2(7., 6.);
         style
@@ -607,6 +613,7 @@ pub fn button(ui: &mut egui::Ui, label: &str, on: bool, minimum: egui::Vec2) -> 
                 &mut widgets.inactive,
                 &mut widgets.hovered,
                 &mut widgets.active,
+                &mut widgets.open,
                 &mut widgets.noninteractive,
             ] {
                 visual.bg_stroke = egui::Stroke::NONE;

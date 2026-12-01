@@ -228,7 +228,7 @@ impl CaptureState {
                 let row = &padded_row[..padding.unpadded_bytes_per_row as usize];
                 for pixel in row.chunks(padding.bytes_per_pixel as usize) {
                     // Foveonic's float window carries extended, gamma-encoded
-                    // sRGB. Screenshot events remain ordinary bounded sRGB8.
+                    // sRGB. Screenshots remain ordinary bounded sRGB8.
                     let converted;
                     let color = if format == wgpu::TextureFormat::Rgba16Float {
                         converted = std::array::from_fn::<_, 4, _>(|channel| {

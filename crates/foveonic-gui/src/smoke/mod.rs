@@ -530,7 +530,6 @@ impl Smoke {
             // Inject focused input without moving the owner's system pointer or focus.
             input.focused = true;
         }
-        self.screenshots = std::mem::take(&mut *self.delivered_screenshots.lock().unwrap());
         if let Some(events) = self.direct_events.pop_front() {
             input.events.push(egui::Event::WindowFocused(true));
             if self.targets == multi_edit::TARGETS || self.scenario.is_some() {
@@ -565,9 +564,16 @@ impl Smoke {
             repaint.request_repaint();
         });
     }
-    /// The first screenshot that landed before this frame, whatever it was requested for.
-    fn screenshot(&self) -> Option<std::sync::Arc<egui::ColorImage>> {
-        self.screenshots.first().map(|(_, image)| image.clone())
+    /// Makes screenshots delivered since the last frame readable during this one.
+    pub(crate) fn receive_screenshots(&mut self) {
+        self.screenshots = std::mem::take(&mut *self.delivered_screenshots.lock().unwrap());
+    }
+    /// The screenshot requested under `name` that landed before this frame.
+    fn screenshot(&self, name: &str) -> Option<std::sync::Arc<egui::ColorImage>> {
+        self.screenshots
+            .iter()
+            .find(|(tag, _)| *tag == name)
+            .map(|(_, image)| image.clone())
     }
     pub fn from_env() -> Option<Self> {
         std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").map(|directory| Self {
@@ -1089,7 +1095,7 @@ impl App {
                     );
                 }
             }
-            let screenshot = smoke.screenshot();
+            let screenshot = smoke.screenshot("settled");
             if let Some(image) = screenshot
                 .as_ref()
                 .filter(|_| smoke.targets == VIEWPORT_SCOPE_TARGETS && !smoke.preview_pending())
