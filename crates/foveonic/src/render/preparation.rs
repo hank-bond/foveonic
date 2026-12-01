@@ -3,7 +3,8 @@
 use super::Engine;
 use crate::{
     nodes::{
-        finish::code_response,
+        color::{log_reconstruction, weighted_white_balance},
+        finish::{code_response, signed_response},
         sensor::{
             chroma_clusters, chroma_repair, highlight, hlp_calibration, luma_cluster,
             ordered_blue_repair,
@@ -37,7 +38,16 @@ struct Clipping {
 /// A preparation built from a photograph's immutable metadata and the inputs
 /// its key names, so repeated edits share it.
 pub(crate) trait Preparation: Send + Sync + 'static {
-    fn account(&self, retained: &mut RetainedBytes);
+    /// Adds payloads held beyond the value itself. Fixed-size values have none.
+    fn account(&self, _retained: &mut RetainedBytes) {}
+}
+/// A preparation some photographs do not have.
+impl<T: Preparation> Preparation for Option<T> {
+    fn account(&self, retained: &mut RetainedBytes) {
+        if let Some(prepared) = self {
+            prepared.account(retained);
+        }
+    }
 }
 impl Preparation for code_response::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
@@ -74,6 +84,17 @@ impl Preparation for hlp_calibration::Prepared {
         hlp_calibration::Prepared::account(self, retained);
     }
 }
+impl Preparation for signed_response::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        signed_response::Prepared::account(self, retained);
+    }
+}
+impl Preparation for log_reconstruction::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        log_reconstruction::Prepared::account(self, retained);
+    }
+}
+impl Preparation for weighted_white_balance::Prepared {}
 
 /// A cached preparation of any type, with the accounting for that type.
 struct Stored {

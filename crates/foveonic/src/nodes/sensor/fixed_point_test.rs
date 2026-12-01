@@ -93,7 +93,7 @@ fn disabled_scaling_matches_unit_multiplier_without_modifying_input() {
             controls: [0; 4],
             ..Default::default()
         },
-        knots: vec![1.; 5 * 2 * 3],
+        knots: vec![1.; 5 * 2 * 3].into(),
     };
     let unchanged = apply_correction(&gpu, &input, &prepared, &mut Default::default()).unwrap();
     prepared.params.source[3] = 16384;
@@ -156,7 +156,10 @@ fn drift_polynomial_and_fractional_knots_match_signed_scalar() {
         let knots: Vec<f32> = (0..height * 4 * 3)
             .map(|i| 0.75 + (i * 7 % 13) as f32 / 16.)
             .collect();
-        let prepared = Correction { params: p, knots };
+        let prepared = Correction {
+            params: p,
+            knots: knots.into(),
+        };
         let output = apply_correction(&gpu, &input, &prepared, &mut Default::default()).unwrap();
         let actual = gpu.readback(&output).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&actual);

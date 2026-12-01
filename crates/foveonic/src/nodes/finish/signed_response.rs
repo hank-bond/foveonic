@@ -3,6 +3,8 @@
 //! Equations are independently recovered in the reference implementation research.
 //! The operation contract uses signed 16-bit code values, not normalized linear RGB.
 
+use crate::recipe::{RetainedBytes, Shared};
+
 // Signed codes address tables through their low 16 bits, including negatives.
 const LUT_LEN: usize = 65536;
 const LUT_MASK: i32 = 65535;
@@ -38,7 +40,7 @@ pub(crate) struct ToneAdjustments {
 pub(crate) struct Prepared {
     /// Exponential, root, three tone channels, linear response tables.
     /// The response stores f32 bits. Other tables contain integer code values.
-    tables: Vec<i32>,
+    tables: Shared<i32>,
     saturation: [i32; 9],
     detail_q14: i32,
     guard_white: f32,
@@ -46,11 +48,14 @@ pub(crate) struct Prepared {
 
 impl Prepared {
     pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::default()
-            .slice(&self.tables)
+        self.tables
+            .key()
             .slice(&self.saturation)
             .with(&self.detail_q14)
             .with(&self.guard_white)
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.tables.account(retained);
     }
 
     pub(crate) fn with_clipping_protection(mut self, enabled: bool) -> Self {
@@ -168,7 +173,7 @@ pub(crate) fn prepare(
         (value * SATURATION_Q12_UNIT + 0.5) as i32
     });
     Ok(Prepared {
-        tables,
+        tables: tables.into(),
         saturation,
         detail_q14: ((c.detail + 1.) * DETAIL_Q14_UNIT) as i32,
         guard_white: 0.,
