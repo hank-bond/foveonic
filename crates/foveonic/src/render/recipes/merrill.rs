@@ -33,14 +33,23 @@ use crate::{
 /// The original's fixed black-and-white sharpening base.
 const MONOCHROME_SHARPEN_BASE: f32 = 1.25;
 
+/// Encoding parameters that show `merrill_areas::window` as the photograph.
+fn encode(
+    metadata: &Metadata,
+    space: crate::color_space::ColorSpace,
+) -> Result<crate::nodes::sensor::calibration::EncodeParams> {
+    crate::nodes::sensor::calibration::encode(
+        metadata,
+        crate::nodes::sensor::merrill_areas::window(metadata)?,
+        space,
+    )
+}
+
 pub(super) struct Merrill;
 
 impl FamilyRecipe for Merrill {
     fn native_extent(&self, metadata: &Metadata) -> Result<[u32; 2]> {
-        let params = crate::nodes::sensor::calibration::encode(
-            metadata,
-            crate::color_space::ColorSpace::Srgb,
-        )?;
+        let params = encode(metadata, crate::color_space::ColorSpace::Srgb)?;
         Ok([params.output[0], params.output[1]])
     }
 

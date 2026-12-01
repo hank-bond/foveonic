@@ -43,6 +43,7 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     assert!(base.description().view_baked);
     let params = crate::nodes::sensor::calibration::encode(
         &source.metadata,
+        crate::nodes::sensor::areas::rectangle(&source.metadata, "ActiveImageArea").unwrap(),
         crate::color_space::ColorSpace::Srgb,
     )
     .unwrap();

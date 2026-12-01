@@ -984,6 +984,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
     let engine = Engine::new().unwrap();
     let native = super::super::calibration::encode(
         &source.metadata,
+        super::super::merrill_areas::window(&source.metadata).unwrap(),
         ColorSpace::from_metadata(&source.metadata).unwrap(),
     )
     .unwrap();

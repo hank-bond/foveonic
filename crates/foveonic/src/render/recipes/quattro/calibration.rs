@@ -14,10 +14,23 @@ const BLUE_CLIP_AT_UNIT_SCALE: f32 = 14300.;
 // The blue-map operation uses this fixed cutoff on its already-scaled input.
 const PHASE_GAIN_CUTOFF: f32 = 14300.;
 
-/// The photograph's recorded corners, both inclusive. Each Reference
+/// The photograph's corners as recorded, both inclusive, unlike `window`. Each Reference
 /// operation reads the far corner its own way, so callers keep that arithmetic.
 pub(super) fn recorded_window(metadata: &Metadata) -> Result<[u32; 4]> {
     crate::nodes::sensor::areas::recorded(metadata, "ActiveImageArea")
+}
+
+/// The photograph on the stored samples, half-open.
+pub(super) fn window(metadata: &Metadata) -> Result<[u32; 4]> {
+    crate::nodes::sensor::areas::rectangle(metadata, "ActiveImageArea")
+}
+
+/// Encoding parameters that show Quattro's `window` as the photograph.
+pub(super) fn encode(
+    metadata: &Metadata,
+    space: crate::color_space::ColorSpace,
+) -> Result<crate::nodes::sensor::calibration::EncodeParams> {
+    crate::nodes::sensor::calibration::encode(metadata, window(metadata)?, space)
 }
 
 /// Ordinary DP cameras share the HI and LOW geometry contracts. Calibration tables still

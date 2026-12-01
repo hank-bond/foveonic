@@ -107,8 +107,7 @@ pub(super) fn expand_shared_edits(
     if margin == 0 {
         return Ok(None);
     }
-    let encode =
-        crate::nodes::sensor::calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
+    let encode = super::calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
     let alignment = tone_equalizer::GUIDE_ALIGNMENT;
     let expanded = [
         rect[0].saturating_sub(margin) / alignment * alignment,

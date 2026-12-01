@@ -123,10 +123,7 @@ pub(super) struct Quattro;
 
 impl FamilyRecipe for Quattro {
     fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
-        let params = crate::nodes::sensor::calibration::encode(
-            metadata,
-            crate::color_space::ColorSpace::Srgb,
-        )?;
+        let params = calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
         Ok([params.output[0], params.output[1]])
     }
 
@@ -741,8 +738,7 @@ fn compose(
         },
     )?;
     finish!(signals.processed);
-    params =
-        crate::nodes::sensor::calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
+    params = calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
     let physical_extent = [params.source[0], params.source[1]];
     let window = params.crop;
     params.source[..2].copy_from_slice(&output_geometry.extent);
@@ -1038,7 +1034,7 @@ fn compose(
             scale: if settings.parameters.preview_region.is_some() {
                 1.
             } else {
-                let native = crate::nodes::sensor::calibration::encode(metadata, space)?;
+                let native = calibration::encode(metadata, space)?;
                 (params.output[0] as f32 / native.output[0] as f32)
                     .min(params.output[1] as f32 / native.output[1] as f32)
             },

@@ -12,17 +12,9 @@ use crate::{
 // Aligning that support to the reconstruction lattice gives sixteen pixels.
 const FILTER_HALO: u32 = (5_u32 * 8).div_ceil(3).div_ceil(8) * 8;
 
-/// The image frame on a reduced grid: its cells, and its geometry once cut out.
-#[derive(Clone, Copy)]
-pub(super) struct ImageFrame {
-    pub cells: [u32; 4],
-    pub encode: EncodeParams,
-    pub to_native: [[f64; 3]; 2],
-}
-
 pub(super) struct Grid {
-    /// The image frame that RGB is cut to, when the recipe hands one over.
-    pub image: Option<ImageFrame>,
+    /// The image frame's whole cells, which RGB is cut to when the recipe hands one over.
+    pub frame_cells: Option<[u32; 4]>,
     reduction: pool::Prepared,
     pub grid: WorkingGrid,
     native: EncodeParams,
@@ -143,7 +135,7 @@ impl Grid {
         };
         encode.output[..2].copy_from_slice(&output_size.unwrap_or(shown));
         Ok(Self {
-            image: None,
+            frame_cells: None,
             reduction,
             grid,
             native,
@@ -157,24 +149,12 @@ impl Grid {
     pub fn with_image_frame(mut self, frame: [u32; 4]) -> Self {
         let divisor = self.grid.scale.divisor();
         let [x, y] = self.grid.origin;
-        let photograph = self.encode.crop;
-        let cells = [
+        self.frame_cells = Some([
             frame[0].div_ceil(divisor) + x,
             frame[1].div_ceil(divisor) + y,
             frame[2] / divisor + x,
             frame[3] / divisor + y,
-        ];
-        let mut encode = self.encode;
-        encode.source[..2].copy_from_slice(&[cells[2] - cells[0], cells[3] - cells[1]]);
-        encode.crop = std::array::from_fn(|edge| photograph[edge] - cells[edge % 2]);
-        let mut to_native = self.grid.native_mapping();
-        to_native[0][2] += to_native[0][0] * f64::from(cells[0]);
-        to_native[1][2] += to_native[1][1] * f64::from(cells[1]);
-        self.image = Some(ImageFrame {
-            cells,
-            encode,
-            to_native,
-        });
+        ]);
         self
     }
 

@@ -45,9 +45,7 @@ A family's build ends by returning one handover value. One shared function takes
 
 A family whose response fuses with its last sensor step when no shared edit is active keeps that branch before the handover, as Classic and Quattro do. A new camera needs only the handover.
 
-Re-entry goes through the family, not a metadata lookup. The shared edits ask the family for a whole-photo image at a scale and for a neutral color guide. Each family decides what those mean for its own settings, so the Foveon-only fields leave the shared code.
-
-DNG export stays an X3F feature. Its methods (`build_dng`, `dng_appearance`, the white balance bias space) leave `FamilyRecipe` for an X3F-only trait, so a family without DNG export implements nothing for it.
+Re-entry goes through the family, not a metadata lookup. The shared edits ask the family for a whole-photo image at a scale and for a neutral color guide. Each family decides what those mean for its own settings, so the Foveon-only fields leave the shared code. DNG export stays an X3F feature, and its methods (`build_dng`, `dng_appearance`, the white balance bias space) leave `FamilyRecipe` for an X3F-only trait, so a family without DNG export implements nothing for it. Both wait for the capture record and the owner of a supported original (plan items 5 and 6), which give a photograph's family a camera-neutral answer, and are done when the mosaic probe (item 8) needs them (owner, 2026-11-30).
 
 Every family cuts to the photograph's window the same way, through `BuiltRecipe::cut`. This removes Merrill's hand-built cut sites. `calibration::encode` takes the window from the family instead of reading the photograph's area by name.
 
@@ -98,6 +96,6 @@ Considered and set aside until real work needs them:
 
 Each slice is proved byte-identical against the build before it, including renders with shared edits.
 
-1. The handover: the shared function, re-entry through the family, the DNG trait split, and one cut. Before plan items 5 to 8.
+1. The handover: the shared function and one cut. Before plan items 5 to 8. Re-entry through the family and the DNG trait split go with items 5 to 8.
 2. Section coverage test.
 3. Resolved settings, with plan item 2.

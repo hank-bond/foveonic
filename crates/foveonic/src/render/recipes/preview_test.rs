@@ -304,12 +304,7 @@ pub(super) fn reduced_extent(metadata: &crate::source::Metadata, scale: Scale) -
         }
         ProcessingFamily::Merrill => crate::nodes::sensor::merrill_areas::window(metadata).unwrap(),
         ProcessingFamily::Quattro => {
-            crate::nodes::sensor::calibration::encode(
-                metadata,
-                crate::color_space::ColorSpace::Srgb,
-            )
-            .unwrap()
-            .crop
+            crate::nodes::sensor::areas::rectangle(metadata, "ActiveImageArea").unwrap()
         }
     };
     let [left, top, right, bottom] = scale.snap(window);

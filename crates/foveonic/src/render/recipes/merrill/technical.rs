@@ -32,7 +32,7 @@ pub(super) fn build(
     execution: &mut Execution<'_>,
 ) -> Result<Prepared> {
     let space = ColorSpace::from_metadata(source.metadata())?;
-    let mut params = calibration::encode(source.metadata(), space)?;
+    let mut params = super::encode(source.metadata(), space)?;
     let native_params = params;
     // Working scale sets sensor sampling. Native DNG requests select identity sampling.
     let image_frame = crate::nodes::sensor::merrill_areas::frame(source.metadata())?;
@@ -191,19 +191,8 @@ pub(super) fn build(
             region.as_ref(),
         )? {
             Prepared::Linear(mut recipe, mode, _) => {
-                if let Some(frame) = preview.as_ref().and_then(|grid| grid.image) {
-                    recipe.final_id = cut(
-                        &mut recipe.graph,
-                        recipe.final_id,
-                        recipe.rgb_extent,
-                        frame.cells,
-                        frame.encode,
-                        space,
-                    )?;
-                    recipe.params = frame.encode;
-                    recipe.rgb_to_native = frame.to_native;
-                    recipe.rgb_extent = [frame.encode.source[0], frame.encode.source[1]];
-                    recipe.rgb_bounds = frame.encode.crop;
+                if let Some(cells) = preview.as_ref().and_then(|grid| grid.frame_cells) {
+                    recipe.cut(cells)?;
                 }
                 Ok(Prepared::Linear(recipe, mode, preview))
             }
@@ -357,11 +346,27 @@ pub(super) fn build(
         finish!();
     }
     // A reduced grid still pads the stored sensor; keep its image frame.
-    if let Some(frame) = preview.as_ref().and_then(|grid| grid.image) {
-        let extent = [params.source[0], params.source[1]];
-        linear = cut(&mut graph, linear, extent, frame.cells, frame.encode, space)?;
-        params = frame.encode;
-        rgb_to_native = frame.to_native;
+    if let Some(grid) = &preview {
+        if let Some(cells) = grid.frame_cells {
+            // Outputs before the cut keep the identity mapping; the cut starts
+            // from the grid's mapping.
+            let mut framed = BuiltRecipe {
+                graph,
+                final_id: linear,
+                params,
+                rgb_to_native: grid.grid.native_mapping(),
+                rgb_extent: [params.source[0], params.source[1]],
+                rgb_bounds: params.crop,
+            };
+            framed.cut(cells)?;
+            BuiltRecipe {
+                graph,
+                final_id: linear,
+                params,
+                rgb_to_native,
+                ..
+            } = framed;
+        }
     }
     if !settings.neutralize_shadows.is_neutral() {
         linear = graph.add(
@@ -429,25 +434,4 @@ pub(super) fn build(
             .map_or(params.crop, |region| region.rgb_bounds),
     };
     Ok(Prepared::Linear(recipe, mode, preview))
-}
-
-/// Keep one rectangle of an RGB image and show the photograph from it.
-fn cut(
-    graph: &mut crate::graph::Graph,
-    rgb: usize,
-    extent: [u32; 2],
-    rectangle: [u32; 4],
-    encode: calibration::EncodeParams,
-    space: ColorSpace,
-) -> Result<usize> {
-    let framed = graph.add(
-        Operation::ImageRegion {
-            prepared: crate::nodes::finish::image_region::Prepared::new(extent, rectangle, 3)?,
-            data: crate::graph::DataType::LinearRgb(space),
-            output: "frame.rgb",
-        },
-        &[rgb],
-    )?;
-    graph.set_view(framed, super::super::camera_view(encode));
-    Ok(framed)
 }

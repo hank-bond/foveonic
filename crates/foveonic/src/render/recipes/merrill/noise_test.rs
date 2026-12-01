@@ -7,7 +7,6 @@ use crate::{
     image::RenderedImage,
     inspection::Content,
     interactive::Execution,
-    nodes::sensor::calibration,
     profile::Profile,
     render::{Engine, MerrillNoiseMethod, NativePhoto, Rendering, Scale, Settings},
     source::Source,
@@ -683,7 +682,7 @@ fn multiscale_regional_views_match_whole_frame() {
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         let local_bytes = engine.readback_image(&regional).unwrap();
-        let encode = calibration::encode(
+        let encode = super::encode(
             &source.metadata,
             ColorSpace::from_metadata(&source.metadata).unwrap(),
         )
@@ -760,7 +759,7 @@ fn monochrome_regional_views_match_whole_frame() {
                     [rect[2] - rect[0], rect[3] - rect[1]]
                 );
                 assert!(regional.description().extent[0] < full.description().extent[0]);
-                let encode = calibration::encode(
+                let encode = super::encode(
                     &source.metadata,
                     ColorSpace::from_metadata(&source.metadata).unwrap(),
                 )

@@ -31,15 +31,15 @@ fn framed(grid: &Grid) -> BuiltRecipe {
             &[],
         )
         .unwrap();
-    let image = grid.image.unwrap();
     let mut recipe = BuiltRecipe {
         graph,
         final_id: rgb,
-        params: image.encode,
-        rgb_to_native: image.to_native,
-        rgb_extent: [image.encode.source[0], image.encode.source[1]],
-        rgb_bounds: image.encode.crop,
+        params: grid.encode,
+        rgb_to_native: grid.grid.native_mapping(),
+        rgb_extent: [grid.encode.source[0], grid.encode.source[1]],
+        rgb_bounds: grid.encode.crop,
     };
+    recipe.cut(grid.frame_cells.unwrap()).unwrap();
     let resize = grid.resize();
     recipe
         .resize(resize.output, resize.window, ColorSpace::Srgb)
@@ -60,7 +60,14 @@ fn a_reduced_photograph_is_its_whole_cells_and_is_never_resampled() {
                 .unwrap()
                 .with_image_frame(FRAME);
             let recipe = framed(&grid);
-            assert_eq!(recipe.graph.nodes.len(), 1, "nothing resamples the cells");
+            assert!(
+                !recipe
+                    .graph
+                    .nodes
+                    .iter()
+                    .any(|node| matches!(node.operation, Operation::ResampleRgb { .. })),
+                "nothing resamples the cells"
+            );
             // The window keeps only cells that lie wholly inside the photograph.
             let window = scale.snap(native.crop);
             assert_eq!(grid.window, window);
@@ -720,7 +727,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                 settings.parameters.preview_region = Some(rect);
                 let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
                 let geometry = super::super::region::Prepared::new(
-                    crate::nodes::sensor::calibration::encode(
+                    super::super::encode(
                         &source.metadata,
                         crate::color_space::ColorSpace::from_metadata(&source.metadata).unwrap(),
                     )
@@ -916,7 +923,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
                 .unwrap();
             let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
             let geometry = super::super::region::Prepared::new(
-                crate::nodes::sensor::calibration::encode(
+                super::super::encode(
                     &source.metadata,
                     crate::color_space::ColorSpace::from_metadata(&source.metadata).unwrap(),
                 )
@@ -1132,15 +1139,15 @@ fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
     let grid = Grid::new(encoding(0), None, Scale::new(8).unwrap())
         .unwrap()
         .with_image_frame([20, 10, 4900, 3250]);
-    let image = grid.image.unwrap();
-    assert_eq!(image.cells, [16 + 3, 16 + 2, 16 + 612, 16 + 406]);
-    assert_eq!(image.encode.source[..2], [609, 404]);
-    // The photograph's cells, 14..602 by 8..400 on the sensor, counted from the cut.
-    assert_eq!(image.encode.crop, [11, 6, 599, 398]);
-    // The first kept cell covers sensor columns 24..32 and rows 16..24.
-    assert_eq!(image.to_native, [[8., 0., 27.5], [0., 8., 19.5]]);
+    assert_eq!(grid.frame_cells, Some([16 + 3, 16 + 2, 16 + 612, 16 + 406]));
     let recipe = framed(&grid);
-    assert_eq!(recipe.graph.nodes.len(), 1);
+    assert_eq!(recipe.params.source[..2], [609, 404]);
+    // The photograph's cells, 14..602 by 8..400 on the sensor, counted from the cut.
+    assert_eq!(recipe.params.crop, [11, 6, 599, 398]);
+    // The first kept cell covers sensor columns 24..32 and rows 16..24.
+    assert_eq!(recipe.rgb_to_native, [[8., 0., 27.5], [0., 8., 19.5]]);
+    // The input and the cut; the whole cells are not resized.
+    assert_eq!(recipe.graph.nodes.len(), 2);
     assert_eq!(recipe.rgb_extent, [609, 404]);
     assert_eq!(recipe.params.output[..2], [588, 392]);
 
@@ -1148,7 +1155,6 @@ fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
     let coarse = Grid::new(encoding(0), None, Scale::new(128).unwrap())
         .unwrap()
         .with_image_frame([20, 10, 4900, 3250]);
-    let image = coarse.image.unwrap();
-    assert_eq!(image.cells[..2], coarse.encode.crop[..2]);
-    assert_eq!(image.encode.crop[..2], [0, 0]);
+    assert_eq!(coarse.frame_cells.unwrap()[..2], coarse.encode.crop[..2]);
+    assert_eq!(framed(&coarse).params.crop[..2], [0, 0]);
 }

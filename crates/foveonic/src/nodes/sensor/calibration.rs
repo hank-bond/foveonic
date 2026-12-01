@@ -195,15 +195,16 @@ pub fn color(
     })
 }
 
-pub fn encode(metadata: &Metadata, space: ColorSpace) -> Result<EncodeParams> {
-    let crop = rectangle(metadata, "ActiveImageArea")?;
+/// Encoding parameters that show `window` (half-open, on the stored samples)
+/// as the photograph. The camera family supplies the window.
+pub fn encode(metadata: &Metadata, window: [u32; 4], space: ColorSpace) -> Result<EncodeParams> {
     let rotation = metadata.rotation % 360;
     if ![0, 90, 180, 270].contains(&rotation) {
         return Err("unsupported image orientation".into());
     }
     let [w, h] = metadata
         .recorded_extent()
-        .unwrap_or([crop[2] - crop[0], crop[3] - crop[1]]);
+        .unwrap_or([window[2] - window[0], window[3] - window[1]]);
     let (width, height) = if rotation == 90 || rotation == 270 {
         (h, w)
     } else {
@@ -212,7 +213,7 @@ pub fn encode(metadata: &Metadata, space: ColorSpace) -> Result<EncodeParams> {
     Ok(EncodeParams {
         mapping: [[0.; 4]; 2],
         source: [metadata.width as u32, metadata.height as u32, rotation, 0],
-        crop,
+        crop: window,
         output: [width, height, space as u32, 0],
     })
 }
