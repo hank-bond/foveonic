@@ -30,8 +30,7 @@ impl App {
                     .browser
                     .summary(path)
                     .read()
-                    .and_then(|summary| summary.extent)
-                    .unwrap_or(PLACEHOLDER_ASPECT);
+                    .map_or(PLACEHOLDER_ASPECT, |summary| summary.extent.shown());
                 settings.map_or(extent[0] as f32 / extent[1].max(1) as f32, |settings| {
                     composition_aspect(extent, settings)
                 })

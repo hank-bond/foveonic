@@ -2,7 +2,6 @@
 
 use eframe::egui;
 use foveonic::diagnostics as trace;
-use foveonic::source::MetadataSummary;
 use foveonic::{render::Settings, sidecar};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -99,7 +98,7 @@ fn restore(
     // including explicit neutral values, are complete edits.
     let settings = saved.unwrap_or_else(|| {
         cached
-            .map(|s| MetadataSummary::from_properties(s.properties))
+            .map(foveonic::decode_cache::Selection::summary)
             .unwrap_or_else(|| cache.metadata_summary(path))
             .ok()
             .and_then(|summary| defaults.from_properties(&summary.properties).ok())

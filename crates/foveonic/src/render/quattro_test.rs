@@ -26,6 +26,7 @@ fn source() -> Source {
         origin: Default::default(),
         storage: SourceStorage::PackedRgbBluePhases,
         metadata: Arc::new(Metadata {
+            recorded_extent: None,
             processing_version: Some([3, 1, 2, 0]),
             width: 6,
             height: 4,

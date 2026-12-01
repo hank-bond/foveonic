@@ -12,6 +12,7 @@ fn metadata() -> crate::source::Metadata {
         width: 17,
         height: 9,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: [
             ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),

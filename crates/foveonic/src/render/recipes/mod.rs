@@ -80,8 +80,9 @@ pub(super) enum Recipe<'a> {
 /// process a region alone. Shared recipe code selects a family once and never
 /// names one.
 pub(super) trait FamilyRecipe: super::Family {
-    /// The camera recipe's output size, before authored rotation and crop.
-    fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]>;
+    /// Where the photograph lies on the stored samples. Its shown size is the
+    /// recipe's output size, before authored rotation and crop.
+    fn extent(&self, metadata: &crate::source::Metadata) -> Result<crate::source::Extent>;
 
     /// The photographic graph up to the shared RGB boundary.
     fn build(
@@ -166,8 +167,12 @@ pub(super) fn family_recipe_of(
     Ok(family_recipe(metadata.processing_family()?))
 }
 
+pub(super) fn extent(metadata: &crate::source::Metadata) -> Result<crate::source::Extent> {
+    family_recipe_of(metadata)?.extent(metadata)
+}
+
 pub(super) fn native_extent(metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
-    family_recipe_of(metadata)?.native_extent(metadata)
+    Ok(extent(metadata)?.shown())
 }
 
 pub(super) struct BuiltRecipe {

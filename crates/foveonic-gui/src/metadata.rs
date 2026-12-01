@@ -125,17 +125,10 @@ pub fn rows(metadata: &Metadata, summary: Option<&MetadataSummary>) -> Vec<(&'st
         }
     };
     let mut rows = property_rows(facts, &metadata.properties);
-    if let Ok(area) = metadata.fixed::<4>("ActiveImageArea") {
+    if let Some([left, top, right, bottom]) = summary.map(|summary| summary.extent.window) {
         rows.insert(
             rows.len().min(12),
-            (
-                "Dimensions",
-                format!(
-                    "{} × {}",
-                    (area[2] - area[0] + 1.) as u32,
-                    (area[3] - area[1] + 1.) as u32
-                ),
-            ),
+            ("Dimensions", format!("{} × {}", right - left, bottom - top)),
         );
     } else if metadata.width > 0 && metadata.height > 0 {
         rows.push((
@@ -167,6 +160,7 @@ pub(crate) fn processing_metadata(
     properties: std::collections::BTreeMap<String, String>,
 ) -> foveonic::source::Metadata {
     foveonic::source::Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 0,
         height: 0,

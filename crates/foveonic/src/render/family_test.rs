@@ -36,6 +36,7 @@ fn merrill_monochrome_capture_starts_mono_with_a_normal_inactive_color_look() {
         ("CM_DESC".into(), " Monochrome ".into()),
     ];
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 1,
         height: 1,
@@ -88,6 +89,7 @@ fn merrill_settings() -> Settings {
 
 fn camera(model: &str) -> &'static dyn Family {
     crate::render::family_of(&Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 1,
         height: 1,
@@ -142,6 +144,7 @@ fn merrill_texture_defaults_keep_manual_sharpening_independent() {
     s.reconstruction = Some(Default::default());
     assert!(camera("SIGMA DP2 Merrill").validate(&s).is_ok());
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 4928,
         height: 3264,
@@ -205,6 +208,7 @@ fn classic_resets_noise_adjustments_without_disabling_reconstruction() {
 #[test]
 fn classic_camera_defaults_reconstruct_in_color_and_monochrome() {
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 2640,
         height: 1760,
@@ -228,6 +232,7 @@ fn classic_camera_defaults_reconstruct_in_color_and_monochrome() {
 #[test]
 fn merrill_recipes_without_noise_controls_get_the_camera_default_and_keep_an_explicit_off() {
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 4928,
         height: 3264,
@@ -380,6 +385,7 @@ fn quattro_preserves_photographic_edits_and_resets_unsupported_controls() {
 fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
     use crate::source::{Metadata, PropertyList};
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
         width: 5888,
         height: 3672,
@@ -416,6 +422,7 @@ fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
 fn quattro_capture_metadata(saved: &[(&str, &str)]) -> Metadata {
     use crate::source::PropertyList;
     let mut metadata = Metadata {
+        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
         width: 5888,
         height: 3672,

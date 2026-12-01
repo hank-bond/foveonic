@@ -778,8 +778,9 @@ mod tests {
         Some(ProcessingFamily::Merrill)
     }
     fn summary(model: &str) -> foveonic::source::MetadataSummary {
-        foveonic::source::MetadataSummary::from_properties(
+        foveonic::source::MetadataSummary::new(
             [("CAMMODEL".into(), model.into())].into(),
+            Default::default(),
         )
         .unwrap()
     }

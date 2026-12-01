@@ -95,13 +95,14 @@ mod tests {
     use super::*;
     #[test]
     fn every_readout_supports_drag_selection_and_copy() {
-        let properties = foveonic::source::MetadataSummary::from_properties(
+        let properties = foveonic::source::MetadataSummary::new(
             [
                 ("ISO".into(), "100".into()),
                 ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
             ]
             .into_iter()
             .collect(),
+            Default::default(),
         )
         .unwrap();
         let region = PixelRegion {
@@ -178,7 +179,7 @@ mod tests {
             }),
             "300×300 · (100,200)–(399,499)"
         );
-        let properties = foveonic::source::MetadataSummary::from_properties(
+        let properties = foveonic::source::MetadataSummary::new(
             [
                 ("SHUTTER", "0.01013"),
                 ("APERTURE", "2.8"),
@@ -190,6 +191,7 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.into(), v.into()))
             .collect(),
+            Default::default(),
         )
         .unwrap();
         assert_eq!(

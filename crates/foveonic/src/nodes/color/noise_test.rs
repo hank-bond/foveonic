@@ -286,6 +286,7 @@ fn pattern_thresholds_extrapolated_below_zero_select_nothing() {
         width: 0,
         height: 0,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: [("ISO".to_owned(), "6400".to_owned())].into(),
         matrices: Default::default(),

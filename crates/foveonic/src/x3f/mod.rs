@@ -194,6 +194,7 @@ fn decode(data: &[u8]) -> Result<Source> {
             height,
             rotation: sections.rotation,
             processing_version: sections.processing_version,
+            recorded_extent: sections.recorded_extent,
             properties: sections.properties,
             matrices,
             lists,
@@ -210,6 +211,7 @@ struct Sections<'a> {
     camera: Option<&'a [u8]>,
     rotation: u32,
     processing_version: Option<[u16; 4]>,
+    recorded_extent: Option<[u32; 2]>,
     properties: BTreeMap<String, String>,
 }
 
@@ -308,6 +310,7 @@ fn read_sections(data: &[u8]) -> Result<Sections<'_>> {
         camera,
         rotation,
         processing_version,
+        recorded_extent: recorded_extent(data)?,
         properties,
     })
 }
@@ -327,7 +330,7 @@ fn complete_properties(
     }
     properties.extend(adjustments);
     properties.insert("X3F_MARK_BITS".into(), mark_bits(header)?.to_string());
-    record_image_geometry(properties, header)
+    Ok(())
 }
 
 /// Older PROP records keep their authoritative camera choices and exposure units.
@@ -343,24 +346,21 @@ fn merge_preview_properties(
     }));
 }
 
-/// Keep the declared photograph size and orientation separate from compressed
-/// sensor storage, so the shown size is known before decoding.
-fn record_image_geometry(properties: &mut BTreeMap<String, String>, header: &[u8]) -> Result<()> {
-    properties.insert("X3F_ROTATION".into(), rotation(header)?.to_string());
+/// The photograph size the header declares, before orientation and
+/// separate from compressed sensor storage. Some files leave it zero.
+pub(super) fn recorded_extent(header: &[u8]) -> Result<Option<[u32; 2]>> {
     let bytes = Bytes(header);
     let offset = if bytes.u32(4)? >= 0x40000 { 40 } else { 28 };
     let extent = [bytes.u32(offset)?, bytes.u32(offset + 4)?];
     if extent.contains(&0) {
-        return Ok(());
+        return Ok(None);
     }
     if extent.iter().any(|v| *v > u16::MAX as u32)
         || u64::from(extent[0]) * u64::from(extent[1]) > huffman::MAXIMUM_PLANE_SAMPLES as u64
     {
         return Err(damaged("invalid X3F photograph dimensions"));
     }
-    properties.insert("X3F_IMAGE_WIDTH".into(), extent[0].to_string());
-    properties.insert("X3F_IMAGE_HEIGHT".into(), extent[1].to_string());
-    Ok(())
+    Ok(Some(extent))
 }
 
 /// Clockwise presentation degrees. Version 4 moves image geometry twelve bytes
@@ -584,22 +584,12 @@ mod tests {
             let offset = if version >= 0x40000 { 40 } else { 28 };
             header[offset..offset + 4].copy_from_slice(&3264_u32.to_le_bytes());
             header[offset + 4..offset + 8].copy_from_slice(&2176_u32.to_le_bytes());
-            let mut properties = BTreeMap::new();
-            record_image_geometry(&mut properties, &header).unwrap();
-            assert_eq!(properties["X3F_IMAGE_WIDTH"], "3264");
-            assert_eq!(properties["X3F_IMAGE_HEIGHT"], "2176");
-            assert_eq!(properties["X3F_ROTATION"], "0");
-            assert!(record_image_geometry(&mut properties, &header[..offset + 7]).is_err());
+            assert_eq!(recorded_extent(&header).unwrap(), Some([3264, 2176]));
+            assert!(recorded_extent(&header[..offset + 7]).is_err());
             header[offset..offset + 4].fill(255);
-            assert!(record_image_geometry(&mut properties, &header).is_err());
+            assert!(recorded_extent(&header).is_err());
             header[offset..offset + 8].fill(0);
-            let mut properties = BTreeMap::new();
-            record_image_geometry(&mut properties, &header).unwrap();
-            assert_eq!(
-                properties.keys().collect::<Vec<_>>(),
-                ["X3F_ROTATION"],
-                "an unrecorded size leaves only the orientation"
-            );
+            assert_eq!(recorded_extent(&header).unwrap(), None);
         }
     }
 

@@ -1,4 +1,4 @@
-//! Seeks directly to X3F capture properties without reading sensor or calibration payloads.
+//! Seeks directly to X3F capture properties, and to calibration when the whole metadata is wanted, without reading sensor samples.
 
 use super::{
     bytes::Bytes, read_properties, BASE_HEADER_BYTES, DIRECTORY_ENTRY_BYTES,
@@ -6,24 +6,73 @@ use super::{
     MINIMUM_FILE_BYTES, SECTION_VERSION, SUPPORTED_FILE_VERSIONS,
 };
 use crate::input_error::damaged;
-use crate::source::Result;
+use crate::source::{Metadata, Result};
 use std::{
     collections::BTreeMap,
     io::{Read, Seek, SeekFrom},
 };
 
 pub(crate) fn read(reader: &mut (impl Read + Seek)) -> Result<BTreeMap<String, String>> {
-    read_impl(reader, false)
+    Ok(read_impl(reader, false)?.properties)
 }
 
 pub(crate) fn read_for_export(reader: &mut (impl Read + Seek)) -> Result<BTreeMap<String, String>> {
-    read_impl(reader, true)
+    Ok(read_impl(reader, true)?.properties)
 }
 
-fn read_impl(
-    reader: &mut (impl Read + Seek),
-    include_embedded: bool,
-) -> Result<BTreeMap<String, String>> {
+/// A file's metadata, calibration included, without reading its sensor
+/// samples. Their format and geometry are left to a full decode to check.
+pub(crate) fn read_metadata(reader: &mut (impl Read + Seek)) -> Result<Metadata> {
+    let capture = read_impl(reader, true)?;
+    let mut stored = None;
+    for (start, _) in capture.images {
+        reader.seek(SeekFrom::Start(start))?;
+        let mut header = [0; 28];
+        reader.read_exact(&mut header)?;
+        let image = Bytes(&header);
+        if image.range(0, 4)? != b"SECi" {
+            return Err(damaged("invalid image section signature"));
+        }
+        if super::SENSOR_IMAGE_TYPES.contains(&image.u32(8)?)
+            && stored
+                .replace([image.offset(16)?, image.offset(20)?])
+                .is_some()
+        {
+            return Err(damaged("duplicate X3F input section"));
+        }
+    }
+    let [width, height] = stored.ok_or_else(|| damaged("missing X3F sensor image"))?;
+    let (start, size) = capture
+        .camera
+        .ok_or_else(|| damaged("missing X3F camera metadata"))?;
+    reader.seek(SeekFrom::Start(start))?;
+    let mut section = vec![0; size];
+    reader.read_exact(&mut section)?;
+    // A summary is small work that browsing waits on. Decoding without the
+    // caller's priority keeps an interrupted background pass from failing it.
+    let (_, matrices, lists) =
+        crate::priority::with_context(None, || super::camf::read(&section, &mut Vec::new()))?;
+    Ok(Metadata {
+        width,
+        height,
+        rotation: super::rotation(&capture.header)?,
+        processing_version: super::processing_version(&capture.header)?,
+        recorded_extent: super::recorded_extent(&capture.header)?,
+        properties: capture.properties,
+        matrices,
+        lists,
+    })
+}
+
+struct Capture {
+    properties: BTreeMap<String, String>,
+    header: [u8; 52],
+    /// Each image section's start and size.
+    images: Vec<(u64, usize)>,
+    camera: Option<(u64, usize)>,
+}
+
+fn read_impl(reader: &mut (impl Read + Seek), include_embedded: bool) -> Result<Capture> {
     let length = reader.seek(SeekFrom::End(0))?;
     if length < MINIMUM_FILE_BYTES {
         return Err(damaged("truncated X3F header"));
@@ -77,6 +126,7 @@ fn read_impl(
     reader.read_exact(&mut entries)?;
     let index = Bytes(&entries);
     let mut properties = None;
+    let mut camera = None;
     let mut images = Vec::new();
     let mut ranges = Vec::with_capacity(count);
     for i in 0..count {
@@ -90,6 +140,9 @@ fn read_impl(
         ranges.push((start, stop));
         if matches!(index.range(entry + 8, 4)?, b"IMAG" | b"IMA2") && size >= 28 {
             images.push((start, size));
+        }
+        if index.range(entry + 8, 4)? == b"CAMF" && camera.replace((start, size)).is_some() {
+            return Err(damaged("duplicate X3F input section"));
         }
         if index.range(entry + 8, 4)? == b"PROP" {
             if size > MAXIMUM_PROPERTY_BYTES {
@@ -123,7 +176,7 @@ fn read_impl(
     let preview = if checks_previews {
         let mut preview_properties = BTreeMap::new();
         let mut preview_area = 0_u64;
-        for (start, size) in images {
+        for &(start, size) in &images {
             reader.seek(SeekFrom::Start(start))?;
             let mut header = [0; 28];
             reader.read_exact(&mut header)?;
@@ -157,7 +210,12 @@ fn read_impl(
         BTreeMap::new()
     };
     super::complete_properties(&mut properties, preview, adjustments, &image_header)?;
-    Ok(properties)
+    Ok(Capture {
+        properties,
+        header: image_header,
+        images,
+        camera,
+    })
 }
 
 #[cfg(test)]

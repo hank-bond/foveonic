@@ -24,6 +24,7 @@ fn graph() -> (Graph, usize, usize) {
         width: 512,
         height: 384,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: Default::default(),
         lists: Default::default(),

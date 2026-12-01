@@ -730,6 +730,7 @@ fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
         },
         // Original source geometry differs deliberately: pointwise nodes must use resource extents.
         metadata: Arc::new(Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 30,
             height: 20,

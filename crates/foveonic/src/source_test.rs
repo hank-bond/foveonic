@@ -12,6 +12,7 @@ fn planar_samples_preserve_rgb_order_and_account_for_capacity() {
             width: 2464,
             height: 1632,
             rotation: 0,
+            recorded_extent: None,
             processing_version: None,
             properties: [
                 ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
@@ -64,6 +65,7 @@ fn classic_reduced_modes_require_slr_identity_and_declared_photograph_geometry()
         width: 1344,
         height: 896,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: Default::default(),
         matrices: Default::default(),
@@ -81,16 +83,9 @@ fn classic_reduced_modes_require_slr_identity_and_declared_photograph_geometry()
             metadata
                 .properties
                 .insert("RESOLUTION".into(), resolution.into());
-            metadata
-                .properties
-                .insert("X3F_IMAGE_WIDTH".into(), photo[0].to_string());
-            metadata
-                .properties
-                .insert("X3F_IMAGE_HEIGHT".into(), photo[1].to_string());
+            metadata.recorded_extent = Some(photo);
             assert!(classic_extent_supported(&metadata));
-            metadata
-                .properties
-                .insert("X3F_IMAGE_WIDTH".into(), "1".into());
+            metadata.recorded_extent = Some([1, photo[1]]);
             assert!(!classic_extent_supported(&metadata));
         }
     }
@@ -101,9 +96,7 @@ fn classic_reduced_modes_require_slr_identity_and_declared_photograph_geometry()
     metadata
         .properties
         .insert("CAMMODEL".into(), "SIGMA SD14".into());
-    metadata
-        .properties
-        .insert("X3F_IMAGE_WIDTH".into(), "1776".into());
+    metadata.recorded_extent = Some([1776, 1184]);
     metadata.width = 3000;
     assert!(!classic_extent_supported(&metadata));
     metadata.width = 0;
@@ -137,6 +130,7 @@ fn recorded_camera_choices_resolve_aliases_and_reject_unknown_presets() {
         width: 1,
         height: 1,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: [
             ("WB_DESC".into(), " Daylight ".into()),
@@ -185,6 +179,7 @@ fn matrix_lookup_preserves_names_and_ignores_ascii_case() {
         width: 0,
         height: 0,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: BTreeMap::new(),
         matrices: [(
@@ -291,6 +286,7 @@ fn classic_selection_stays_at_input_boundary() {
         width: 2688,
         height: 1792,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: [("CAMMODEL".into(), "SIGMA DP1S".into())].into(),
         matrices: Default::default(),
@@ -321,6 +317,7 @@ fn legacy_white_balance_catalogue_resolves_recorded_preset() {
         width: 2304,
         height: 1531,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: [
             ("CAMMODEL".into(), "SIGMA SD9".into()),
@@ -344,6 +341,7 @@ fn classic_white_balance_choices_exclude_monochrome_rendering() {
         width: 1,
         height: 1,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: [("CAMMODEL".into(), "SIGMA DP2".into())].into(),
         matrices: Default::default(),
@@ -592,26 +590,45 @@ fn memory_source_origins_are_unique_but_clones_keep_the_same_input_lifetime() {
 }
 
 #[test]
-fn oriented_extent_turns_the_recorded_size_by_the_file_orientation() {
-    let properties = |rotation: &str| {
-        BTreeMap::from([
-            ("X3F_IMAGE_WIDTH".to_string(), "4704".to_string()),
-            ("X3F_IMAGE_HEIGHT".to_string(), "3136".to_string()),
-            ("X3F_ROTATION".to_string(), rotation.to_string()),
-        ])
+fn an_extent_takes_the_declared_size_or_the_windows_and_rejects_odd_orientations() {
+    let mut metadata = Metadata {
+        width: 10,
+        height: 8,
+        rotation: 450,
+        recorded_extent: None,
+        processing_version: None,
+        properties: Default::default(),
+        matrices: Default::default(),
+        lists: Default::default(),
     };
-    assert_eq!(oriented_extent(&properties("0")), Some([4704, 3136]));
-    assert_eq!(oriented_extent(&properties("180")), Some([4704, 3136]));
-    assert_eq!(oriented_extent(&properties("90")), Some([3136, 4704]));
-    assert_eq!(oriented_extent(&properties("270")), Some([3136, 4704]));
-    let mut unrecorded = properties("0");
-    unrecorded.remove("X3F_IMAGE_WIDTH");
-    assert_eq!(oriented_extent(&unrecorded), None);
+    let extent = Extent::new(&metadata, [1, 2, 9, 7]).unwrap();
+    assert_eq!((extent.orientation, extent.size), (90, [8, 5]));
+    assert_eq!(extent.stored, [10, 8]);
+    metadata.recorded_extent = Some([4, 3]);
+    assert_eq!(Extent::new(&metadata, [1, 2, 9, 7]).unwrap().size, [4, 3]);
+    metadata.rotation = 45;
+    assert!(Extent::new(&metadata, [1, 2, 9, 7]).is_err());
+}
+
+#[test]
+fn an_extent_turns_its_size_by_the_file_orientation() {
+    let shown = |orientation| {
+        Extent {
+            size: [4704, 3136],
+            orientation,
+            ..Default::default()
+        }
+        .shown()
+    };
+    assert_eq!(shown(0), [4704, 3136]);
+    assert_eq!(shown(180), [4704, 3136]);
+    assert_eq!(shown(90), [3136, 4704]);
+    assert_eq!(shown(270), [3136, 4704]);
 }
 
 #[test]
 #[ignore = "requires FOVEONIC_FIXTURE_DIR pointing to original X3Fs of each family"]
-fn capture_read_describes_every_fixture_as_full_decoding_does() {
+fn the_summary_read_describes_every_fixture_as_full_decoding_does() {
     let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("set FOVEONIC_FIXTURE_DIR");
     let mut checked = 0;
     for entry in std::fs::read_dir(directory).unwrap() {
@@ -625,9 +642,16 @@ fn capture_read_describes_every_fixture_as_full_decoding_does() {
         let properties = read_capture_properties(&path).unwrap();
         let source = Source::open(path.clone()).unwrap();
         assert_eq!(properties, source.metadata.properties, "{}", path.display());
+        let summary = crate::render::read_summary(&path).unwrap();
         assert_eq!(
-            oriented_extent(&properties),
-            Some(crate::render::native_extent(&source.metadata).unwrap()),
+            summary,
+            crate::render::summary(&source.metadata).unwrap(),
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            summary.extent.shown(),
+            crate::render::native_extent(&source.metadata).unwrap(),
             "{}",
             path.display()
         );
@@ -638,12 +662,16 @@ fn capture_read_describes_every_fixture_as_full_decoding_does() {
 
 #[test]
 fn a_summary_needs_a_supported_camera_family() {
-    let summary =
-        |model: &str| MetadataSummary::from_properties([("CAMMODEL".into(), model.into())].into());
+    let summary = |model: &str| {
+        MetadataSummary::new(
+            [("CAMMODEL".into(), model.into())].into(),
+            Default::default(),
+        )
+    };
     assert_eq!(
         summary("SIGMA DP2 Merrill").unwrap().family,
         ProcessingFamily::Merrill
     );
     assert!(summary("Unknown camera").is_err());
-    assert!(MetadataSummary::from_properties(Default::default()).is_err());
+    assert!(MetadataSummary::new(Default::default(), Default::default()).is_err());
 }

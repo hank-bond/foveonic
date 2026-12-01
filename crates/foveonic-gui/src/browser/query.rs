@@ -88,8 +88,8 @@ impl Entry {
     pub(super) fn number(&self, field: Field) -> Option<f64> {
         let value = match field {
             Field::Rating => f64::from(self.rating.stars()),
-            Field::Width => f64::from(self.summary.as_ref()?.extent?[0]),
-            Field::Height => f64::from(self.summary.as_ref()?.extent?[1]),
+            Field::Width => f64::from(self.summary.as_ref()?.extent.shown()[0]),
+            Field::Height => f64::from(self.summary.as_ref()?.extent.shown()[1]),
             Field::FileSize => self.bytes? as f64,
             Field::Iso => f64::from(self.summary.as_ref()?.capture.iso?),
             Field::FocalLength => self.summary.as_ref()?.capture.focal_length?,

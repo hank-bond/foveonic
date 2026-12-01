@@ -5,6 +5,7 @@ use crate::source::{Matrix, MatrixEncoding};
 
 pub(crate) fn metadata(extent: [usize; 2], areas: &[(&str, [f64; 4])]) -> Metadata {
     let mut metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: extent[0],
         height: extent[1],

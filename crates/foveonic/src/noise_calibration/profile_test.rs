@@ -45,6 +45,7 @@ fn metadata(serial: Option<&str>) -> source::Metadata {
         width: 100,
         height: 80,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties,
         matrices: Default::default(),

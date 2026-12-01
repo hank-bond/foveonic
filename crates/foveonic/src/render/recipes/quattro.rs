@@ -122,9 +122,8 @@ pub(in crate::render) fn fast_available(metadata: &crate::source::Metadata) -> b
 pub(super) struct Quattro;
 
 impl FamilyRecipe for Quattro {
-    fn native_extent(&self, metadata: &crate::source::Metadata) -> Result<[u32; 2]> {
-        let params = calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
-        Ok([params.output[0], params.output[1]])
+    fn extent(&self, metadata: &crate::source::Metadata) -> Result<crate::source::Extent> {
+        calibration::extent(metadata)
     }
 
     fn build(

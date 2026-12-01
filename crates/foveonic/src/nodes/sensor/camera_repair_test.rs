@@ -20,6 +20,7 @@ fn metadata(
     words: Vec<f64>,
 ) -> Metadata {
     Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: w,
         height: h,

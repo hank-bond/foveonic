@@ -830,6 +830,7 @@ fn scope_normalization_follows_declared_linear_white() {
                 width: 4,
                 height: 1,
                 rotation: 0,
+                recorded_extent: None,
                 processing_version: None,
                 properties: Default::default(),
                 lists: Default::default(),

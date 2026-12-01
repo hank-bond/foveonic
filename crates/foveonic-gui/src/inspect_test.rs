@@ -23,6 +23,7 @@ fn quattro_layer_popup_opens_without_requiring_hover_help() {
         width: 5888,
         height: 3672,
         rotation: 0,
+        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
         properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
         matrices: [(
@@ -592,6 +593,7 @@ fn component_selection_reuses_the_root_and_scalar_views_have_no_layers() {
 #[test]
 fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
     let mut metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 2688,
         height: 1792,
@@ -648,6 +650,7 @@ fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
 #[test]
 fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_components() {
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
         width: 5888,
         height: 3672,
@@ -796,6 +799,7 @@ mod preview_tests {
 
 fn merrill_metadata() -> Metadata {
     Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 0,
         height: 0,

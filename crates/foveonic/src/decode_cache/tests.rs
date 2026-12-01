@@ -76,6 +76,30 @@ fn diagnostic_namespace_is_confined_to_temporary_cache_storage() {
     }
 }
 
+/// Camera metadata holding only the photograph's rectangle, the whole 8 by 6 sensor.
+fn active_area_camf() -> Vec<u8> {
+    let name = b"ActiveImageArea\0";
+    let payload = 20 + name.len();
+    let data = payload + 24;
+    let mut block = vec![0_u8; data];
+    block[..4].copy_from_slice(b"CMbM");
+    block[20..payload].copy_from_slice(name);
+    for (at, value) in [
+        (4, 0x20000),
+        (8, data + 16),
+        (12, 20),
+        (16, payload),
+        (payload, crate::source::MatrixEncoding::Uint32 as usize),
+        (payload + 4, 1),
+        (payload + 8, data),
+        (payload + 12, 4),
+    ] {
+        block[at..at + 4].copy_from_slice(&(value as u32).to_le_bytes());
+    }
+    block.extend([0_u32, 0, 7, 5].into_iter().flat_map(u32::to_le_bytes));
+    block
+}
+
 struct Fixture {
     root: PathBuf,
     source: PathBuf,
@@ -99,14 +123,17 @@ impl Fixture {
                 width: 8,
                 height: 6,
                 rotation: 90,
+                recorded_extent: None,
                 processing_version: Some([3, 1, 2, 0]),
                 properties: [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
-                matrices: Default::default(),
+                matrices: crate::x3f::cached_camera_metadata(&active_area_camf())
+                    .unwrap()
+                    .0,
                 lists: Default::default(),
             }),
             pixels: (0..72).map(|i| i as f32 - 2048.).collect::<Vec<_>>().into(),
             storage: SourceStorage::PackedRgbBluePhases,
-            camf: vec![],
+            camf: active_area_camf(),
             timings: vec![],
         }
     }
@@ -1657,6 +1684,7 @@ pub(crate) fn small_x3f_with_exif() -> Vec<u8> {
         width: 8,
         height: 6,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: [
             ("CAMMODEL".into(), "SIGMA dp0 Quattro".into()),
@@ -1785,11 +1813,12 @@ fn a_malformed_recipe_is_never_recorded_in_a_cached_selection() {
 }
 
 #[test]
-fn an_entry_without_a_recorded_orientation_takes_it_from_the_cached_decode_while_offline() {
-    // The fixture's cached properties predate the recorded orientation.
+fn a_summary_takes_its_extent_from_the_cached_decode_while_offline() {
     let fixture = Fixture::new();
     let (cache, _foreground, _identity) = fixture.ready_cache();
     fs::remove_file(&fixture.source).unwrap();
-    let properties = cache.capture_properties(&fixture.source).unwrap();
-    assert_eq!(properties["X3F_ROTATION"], "90");
+    let extent = cache.metadata_summary(&fixture.source).unwrap().extent;
+    assert_eq!(extent.orientation, 90);
+    assert_eq!(extent.window, [0, 0, 8, 6]);
+    assert_eq!(extent.shown(), [6, 8]);
 }

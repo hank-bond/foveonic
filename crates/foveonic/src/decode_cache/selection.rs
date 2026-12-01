@@ -11,17 +11,24 @@ use std::{collections::BTreeMap, fs, path::Path, sync::atomic::Ordering};
 
 const THUMBNAIL_SIDE: u32 = 256;
 const MAX_SELECTION_BYTES: u64 = 4 * 1024 * 1024;
-// Version 3 retains RGB16 samples and their declared primaries.
-const FORMAT_VERSION: u32 = 3;
+// Bump when the record or a family's extent changes.
+const FORMAT_VERSION: u32 = 4;
 const CHECKSUM_BYTES: usize = size_of::<u32>();
 
 #[derive(Serialize, Deserialize)]
 pub struct Selection {
     pub properties: BTreeMap<String, String>,
+    pub extent: crate::source::Extent,
     pub settings: Option<render::Settings>,
     pub thumbnail: Option<Preview>,
     pub(super) original_checksum: u32,
 }
+impl Selection {
+    pub fn summary(self) -> Result<crate::source::MetadataSummary> {
+        crate::source::MetadataSummary::new(self.properties, self.extent)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Record {
     version: u32,
@@ -183,6 +190,7 @@ fn prepare_assets_cpu(
     crate::priority::checkpoint_or_cancel()?;
     let selection = Selection {
         properties: metadata.properties.clone(),
+        extent: render::extent(metadata)?,
         settings: recipe.clone(),
         thumbnail,
         original_checksum,

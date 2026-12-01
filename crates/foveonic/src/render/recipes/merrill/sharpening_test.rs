@@ -11,6 +11,7 @@ fn metadata(resolution: Option<&str>) -> Metadata {
         properties.insert("RESOLUTION".into(), resolution.into());
     }
     Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 4928,
         height: 3264,

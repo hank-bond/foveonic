@@ -513,12 +513,7 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
             }
         }
         metadata.properties.insert("RESOLUTION".into(), mode.into());
-        metadata
-            .properties
-            .insert("X3F_IMAGE_WIDTH".into(), photo[0].to_string());
-        metadata
-            .properties
-            .insert("X3F_IMAGE_HEIGHT".into(), photo[1].to_string());
+        metadata.recorded_extent = Some(photo);
         let mut pixels = Vec::with_capacity(metadata.width * metadata.height * 3);
         for y in (0..original.metadata.height).step_by(2) {
             for x in (0..original.metadata.width).step_by(divisor) {

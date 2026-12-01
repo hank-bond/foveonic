@@ -290,6 +290,7 @@ impl Defaults {
         properties: &BTreeMap<String, String>,
     ) -> crate::source::Result<Settings> {
         self.for_metadata(&crate::source::Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 0,
             height: 0,

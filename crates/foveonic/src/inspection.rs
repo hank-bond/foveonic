@@ -383,6 +383,7 @@ mod tests {
             width: 4928,
             height: 3264,
             rotation: 0,
+            recorded_extent: None,
             processing_version: None,
             properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
             matrices: Default::default(),
@@ -753,6 +754,7 @@ mod quattro_tests {
             width: 5888,
             height: 3672,
             rotation: 0,
+            recorded_extent: None,
             processing_version: Some([3, 1, 2, 0]),
             properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
             matrices: [(

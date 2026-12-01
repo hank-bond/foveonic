@@ -34,6 +34,7 @@ fn encoded(properties: &[(&str, &str)]) -> Decoder<Cursor<Vec<u8>>> {
         width: 1,
         height: 2,
         rotation: 90,
+        recorded_extent: None,
         processing_version: None,
         properties: properties
             .iter()

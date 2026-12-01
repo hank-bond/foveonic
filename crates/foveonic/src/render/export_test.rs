@@ -49,6 +49,7 @@ fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
             extent: [32, 24],
         },
         metadata: Arc::new(crate::source::Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 32,
             height: 24,
@@ -165,6 +166,7 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
             extent: [6, 4],
         },
         metadata: Arc::new(crate::source::Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 8,
             height: 6,
@@ -245,6 +247,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
     ]
     .concat();
     let metadata = Arc::new(crate::source::Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 10,
         height: 1,
@@ -411,6 +414,7 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
             extent: [5, 5],
         },
         metadata: Arc::new(crate::source::Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 5,
             height: 5,
@@ -585,6 +589,7 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
     let engine = Engine::test_executor();
     let directory = Directory::new();
     let metadata = Arc::new(crate::source::Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 64,
         height: 64,
@@ -672,6 +677,7 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
         })
         .collect();
     let metadata = Arc::new(crate::source::Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 32,
         height: 24,

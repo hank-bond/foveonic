@@ -125,8 +125,9 @@ impl Panel {
                 let paths = runtime.editing_paths.clone();
                 let settings = runtime.settings(&paths[0]).unwrap().clone();
                 let metadata = runtime.metadata(&paths[0]);
-                let summary = foveonic::source::MetadataSummary::from_properties(
+                let summary = foveonic::source::MetadataSummary::new(
                     metadata.as_ref().unwrap().properties.clone(),
+                    Default::default(),
                 )
                 .unwrap();
                 runtime.begin_panel(ctx);

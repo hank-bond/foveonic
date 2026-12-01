@@ -343,7 +343,7 @@ fn read_entry(
     // at full size.
     let summary = cache
         .map_or_else(
-            || foveonic::source::read_metadata_summary(&request.path),
+            || foveonic::render::read_summary(&request.path),
             |cache| cache.metadata_summary(&request.path),
         )
         .inspect_err(|error| {

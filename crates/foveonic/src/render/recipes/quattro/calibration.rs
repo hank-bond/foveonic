@@ -25,12 +25,19 @@ pub(super) fn window(metadata: &Metadata) -> Result<[u32; 4]> {
     crate::nodes::sensor::areas::rectangle(metadata, "ActiveImageArea")
 }
 
+pub(super) fn extent(metadata: &Metadata) -> Result<crate::source::Extent> {
+    crate::source::Extent::new(metadata, window(metadata)?)
+}
+
 /// Encoding parameters that show Quattro's `window` as the photograph.
 pub(super) fn encode(
     metadata: &Metadata,
     space: crate::color_space::ColorSpace,
 ) -> Result<crate::nodes::sensor::calibration::EncodeParams> {
-    crate::nodes::sensor::calibration::encode(metadata, window(metadata)?, space)
+    Ok(crate::nodes::sensor::calibration::encode(
+        &extent(metadata)?,
+        space,
+    ))
 }
 
 /// Ordinary DP cameras share the HI and LOW geometry contracts. Calibration tables still

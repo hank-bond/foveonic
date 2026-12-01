@@ -5,6 +5,7 @@ use crate::render::Scale;
 
 fn merrill() -> Metadata {
     Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 0,
         height: 0,

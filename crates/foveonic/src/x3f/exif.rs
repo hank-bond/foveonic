@@ -662,6 +662,7 @@ mod tests {
             width: 1,
             height: 1,
             rotation: 0,
+            recorded_extent: None,
             processing_version: None,
             properties: [
                 ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),

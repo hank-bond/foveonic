@@ -123,6 +123,7 @@ fn metadata() -> Arc<Metadata> {
         width: 64,
         height: 128,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: Default::default(),
         matrices: Default::default(),

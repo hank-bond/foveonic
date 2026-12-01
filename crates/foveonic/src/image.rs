@@ -393,6 +393,7 @@ mod composition_tests {
                 width: 2,
                 height: 2,
                 rotation: 0,
+                recorded_extent: None,
                 processing_version: None,
                 properties: Default::default(),
                 matrices: Default::default(),

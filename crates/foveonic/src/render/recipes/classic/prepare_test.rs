@@ -252,6 +252,7 @@ fn camera_calibration_matches_reference_matrix() {
 fn kept_sensor_origin_and_rotation_define_visible_extent() {
     use crate::source::{Matrix, MatrixEncoding, Metadata};
     let mut metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 2304,
         height: 1531,
@@ -281,12 +282,7 @@ fn kept_sensor_origin_and_rotation_define_visible_extent() {
     assert_eq!(&output.output[..2], &[2268, 1512]);
     metadata.rotation = 90;
     assert_eq!(&geometry(&metadata).unwrap().output[..2], &[1512, 2268]);
-    metadata
-        .properties
-        .insert("X3F_IMAGE_WIDTH".into(), "1512".into());
-    metadata
-        .properties
-        .insert("X3F_IMAGE_HEIGHT".into(), "1008".into());
+    metadata.recorded_extent = Some([1512, 1008]);
     let output = geometry(&metadata).unwrap();
     assert_eq!(output.crop, [18, 8, 2286, 1520]);
     assert_eq!(&output.output[..2], &[1008, 1512]);
@@ -304,6 +300,7 @@ fn sd10_matched_green_filter_is_reduced_before_quadratic_fallback() {
         values,
     };
     let mut metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 2304,
         height: 1531,
@@ -353,6 +350,7 @@ fn despeckle_compares_recorded_exposure_in_microseconds() {
     ] {
         for (seconds, old) in [(0.15, false), (0.2, true)] {
             let mut metadata = Metadata {
+                recorded_extent: None,
                 processing_version: None,
                 width: 16,
                 height: 16,
@@ -419,6 +417,7 @@ fn disabled_fir_keeps_native_coefficients_and_marks_direct_output() {
         source::{Matrix, MatrixEncoding},
     };
     let mut metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 32,
         height: 32,
@@ -468,6 +467,7 @@ fn monochrome_fallback_builds_rank_one_flash_mixture() {
     use crate::source::{Matrix, MatrixEncoding};
     let flash = [0.7, 0.1, 0.2, 0.2, 0.8, 0.1, 0.1, 0.2, 0.9];
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 32,
         height: 32,
@@ -519,6 +519,7 @@ fn monochrome_color_mode_changes_sensor_mixture_like_reference() {
 fn monochrome_chroma_keeps_only_doubled_small_support() {
     use crate::source::{Matrix, MatrixEncoding};
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 32,
         height: 32,
@@ -599,6 +600,7 @@ fn monochrome_chroma_keeps_only_doubled_small_support() {
 fn selected_mode_contrast_uses_shared_photographic_response() {
     use crate::source::{Matrix, MatrixEncoding, PropertyList};
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 32,
         height: 32,

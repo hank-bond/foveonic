@@ -29,8 +29,9 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-// Bump when decoder semantics or the stored source representation change.
-const FORMAT_VERSION: u32 = 4;
+// Bump when decoder semantics, the stored source representation or a family's
+// extent change.
+const FORMAT_VERSION: u32 = 5;
 const NAMESPACE: &str = "foveonic-decoded-v1";
 pub const DEFAULT_BUDGET: u64 = 10_000_000_000;
 const DEFAULT_PREFETCH_BEHIND: usize = 3;
@@ -131,6 +132,9 @@ struct Header {
     height: usize,
     rotation: u32,
     processing_version: Option<[u16; 4]>,
+    recorded_extent: Option<[u32; 2]>,
+    /// Kept so a summary needs no calibration from the payload.
+    extent: crate::source::Extent,
     properties: BTreeMap<String, String>,
     packed_phases: bool,
     sample_encoding: samples::Encoding,
@@ -156,7 +160,7 @@ struct Control {
     generation: u64,
     preview: Option<previews::PendingPreview>,
     identities: HashMap<PathBuf, Identity>,
-    capture_metadata: HashMap<PathBuf, (Identity, BTreeMap<String, String>)>,
+    summaries: HashMap<PathBuf, (Identity, crate::source::MetadataSummary)>,
     rejected: HashSet<Identity>,
     recipes: HashMap<PathBuf, crate::render::Settings>,
     recipe_updates: BTreeMap<PathBuf, crate::render::Settings>,
@@ -233,7 +237,7 @@ impl Cache {
             generation: 0,
             preview: None,
             identities: HashMap::new(),
-            capture_metadata: HashMap::new(),
+            summaries: HashMap::new(),
             rejected: HashSet::new(),
             recipes: HashMap::new(),
             recipe_updates: BTreeMap::new(),
@@ -330,9 +334,7 @@ impl Cache {
         let order_changed = state.watched != paths;
         state.watched = paths;
         let watched: HashSet<_> = state.watched.iter().cloned().collect();
-        state
-            .capture_metadata
-            .retain(|path, _| watched.contains(path));
+        state.summaries.retain(|path, _| watched.contains(path));
         state.selected = selected;
         state.restart_prefetch();
         self.gate.interrupt_speculative();
@@ -397,10 +399,6 @@ impl Cache {
     /// A photograph's metadata summary, from verified cached header metadata
     /// when present, so selection and editing defaults do not seek through the card again.
     pub fn metadata_summary(&self, path: &Path) -> Result<crate::source::MetadataSummary> {
-        crate::source::MetadataSummary::from_properties(self.capture_properties(path)?)
-    }
-
-    pub(crate) fn capture_properties(&self, path: &Path) -> Result<BTreeMap<String, String>> {
         let identity = self
             .control
             .lock()
@@ -410,7 +408,7 @@ impl Cache {
             .cloned()
             .or_else(|| Identity::read(path).ok());
         if let Some(identity) = identity.as_ref() {
-            if let Some(cached) = self.memoized_capture(path, identity) {
+            if let Some(cached) = self.memoized_summary(path, identity) {
                 return Ok(cached);
             }
         }
@@ -422,85 +420,68 @@ impl Cache {
         };
         let cached = self
             .selection(path)
-            .map(|s| s.properties)
-            .or_else(|| header().map(|header| header.properties))
-            .map(|mut properties| {
-                // Entries written before capture properties recorded the
-                // orientation take it from the decoded entry, which still
-                // holds it while the original is offline.
-                if !properties.contains_key("X3F_ROTATION") {
-                    if let Some(header) = header() {
-                        properties.insert("X3F_ROTATION".into(), header.rotation.to_string());
-                    }
-                }
-                properties
+            .map(|selection| selection.summary())
+            .or_else(|| {
+                header().map(|header| {
+                    crate::source::MetadataSummary::new(header.properties, header.extent)
+                })
             });
-        let properties = match cached {
-            // Older entries lack the embedded EXIF check or the orientation.
-            Some(properties)
-                if properties.contains_key("EXIF_CAPTURE_CHECKED")
-                    && properties.contains_key("X3F_ROTATION") =>
-            {
-                properties
-            }
-            Some(properties) => identity
-                .as_ref()
-                .and_then(|id| self.refresh_capture(path, id).ok())
-                .unwrap_or(properties),
-            None => match identity.as_ref() {
-                Some(id) => self.refresh_capture(path, id)?,
-                None => crate::source::read_capture_properties(path)?,
-            },
+        let summary = match (cached, identity.as_ref()) {
+            (Some(summary), _) => summary?,
+            (None, Some(identity)) => self.refresh_summary(path, identity)?,
+            (None, None) => crate::render::read_summary(path)?,
         };
         if let Some(identity) = identity {
-            self.remember_capture(path, identity, &properties);
+            self.remember_summary(path, identity, &summary);
         }
-        Ok(properties)
+        Ok(summary)
     }
 
-    fn memoized_capture(
+    pub(crate) fn capture_properties(&self, path: &Path) -> Result<BTreeMap<String, String>> {
+        Ok(self.metadata_summary(path)?.properties)
+    }
+
+    fn memoized_summary(
         &self,
         path: &Path,
         identity: &Identity,
-    ) -> Option<BTreeMap<String, String>> {
+    ) -> Option<crate::source::MetadataSummary> {
         self.control
             .lock()
             .unwrap()
-            .capture_metadata
+            .summaries
             .get(path)
             .filter(|(old, _)| old == identity)
-            .map(|(_, properties)| properties.clone())
+            .map(|(_, summary)| summary.clone())
     }
 
-    fn remember_capture(
+    fn remember_summary(
         &self,
         path: &Path,
         identity: Identity,
-        properties: &BTreeMap<String, String>,
+        summary: &crate::source::MetadataSummary,
     ) {
-        if properties.contains_key("EXIF_CAPTURE_CHECKED") {
-            self.control
-                .lock()
-                .unwrap()
-                .capture_metadata
-                .insert(path.to_owned(), (identity, properties.clone()));
-        }
+        self.control
+            .lock()
+            .unwrap()
+            .summaries
+            .insert(path.to_owned(), (identity, summary.clone()));
     }
 
-    fn refresh_capture(
+    fn refresh_summary(
         &self,
         path: &Path,
         identity: &Identity,
-    ) -> Result<BTreeMap<String, String>> {
+    ) -> Result<crate::source::MetadataSummary> {
         if Identity::read(path)? != *identity {
             return Err("source changed before reading capture metadata".into());
         }
-        let properties = crate::source::read_capture_properties(path)?;
+        let summary = crate::render::read_summary(path)?;
         if Identity::read(path)? != *identity {
             return Err("source changed while reading capture metadata".into());
         }
-        self.remember_capture(path, identity.clone(), &properties);
-        Ok(properties)
+        self.remember_summary(path, identity.clone(), &summary);
+        Ok(summary)
     }
 
     pub fn open(&self, path: &Path, progress: impl Fn(LoadStage)) -> Result<Arc<Source>> {
@@ -870,6 +851,7 @@ fn load(
             height: header.height,
             rotation: header.rotation,
             processing_version: header.processing_version,
+            recorded_extent: header.recorded_extent,
             properties: header.properties,
             matrices,
             lists,
@@ -1077,6 +1059,8 @@ fn prepare_decoded(identity: Identity, source: &Source) -> Result<PreparedDecode
         height: source.metadata.height,
         rotation: source.metadata.rotation,
         processing_version: source.metadata.processing_version,
+        recorded_extent: source.metadata.recorded_extent,
+        extent: crate::render::extent(&source.metadata)?,
         properties: source.metadata.properties.clone(),
         packed_phases: source.storage() == SourceStorage::PackedRgbBluePhases,
         sample_encoding,

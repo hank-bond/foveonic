@@ -272,6 +272,7 @@ fn native_regions_support_color_monochrome_and_camera_rotations() {
         width: 4928,
         height: 3264,
         rotation: 0,
+        recorded_extent: None,
         processing_version: None,
         properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
         matrices: [(

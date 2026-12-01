@@ -358,6 +358,7 @@ mod tests {
     #[test]
     fn command_line_starts_from_the_camera_defaults_the_app_uses() {
         let metadata = foveonic::source::Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 1,
             height: 1,
@@ -393,6 +394,7 @@ mod tests {
     #[test]
     fn a_quattro_noise_edit_keeps_the_files_other_noise_controls() {
         let metadata = foveonic::source::Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 1,
             height: 1,

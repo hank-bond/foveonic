@@ -198,6 +198,8 @@ pub struct Metadata {
     pub rotation: u32,
     /// Version-4 processing words, distinct from camera identity and compression.
     pub processing_version: Option<[u16; 4]>,
+    /// The photograph size the file declares, before orientation and independent of sensor sampling.
+    pub recorded_extent: Option<[u32; 2]>,
     pub properties: BTreeMap<String, String>,
     pub matrices: BTreeMap<String, Matrix>,
     pub lists: BTreeMap<String, PropertyList>,
@@ -353,14 +355,6 @@ impl Metadata {
             )
     }
 
-    /// Unrotated photographic dimensions declared by the file, independent of sensor sampling.
-    pub fn recorded_extent(&self) -> Option<[u32; 2]> {
-        Some([
-            self.properties.get("X3F_IMAGE_WIDTH")?.parse().ok()?,
-            self.properties.get("X3F_IMAGE_HEIGHT")?.parse().ok()?,
-        ])
-    }
-
     /// Read saved numeric choices without substituting family defaults.
     pub fn capture_adjustments(&self) -> Result<CaptureAdjustments> {
         CaptureAdjustments::from_properties(&self.properties)
@@ -485,15 +479,53 @@ impl Metadata {
     }
 }
 
-/// A photograph's metadata as read without decoding sensor data or calibration.
-/// Browsing and planning read its facts here instead of interpreting property
-/// keys, so another raw format only has to produce this summary.
+/// Where a photograph lies on its stored samples and how it is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Extent {
+    pub stored: [u32; 2],
+    /// The photograph on the stored samples, half-open.
+    pub window: [u32; 4],
+    /// The photograph's size before orientation.
+    pub size: [u32; 2],
+    /// Clockwise degrees: 0, 90, 180 or 270.
+    pub orientation: u32,
+}
+
+impl Extent {
+    /// `window` is the camera family's. The size is the one the file
+    /// declares, which need not be the window's, or else the window's.
+    pub(crate) fn new(metadata: &Metadata, window: [u32; 4]) -> Result<Self> {
+        let orientation = metadata.rotation % 360;
+        if ![0, 90, 180, 270].contains(&orientation) {
+            return Err("unsupported image orientation".into());
+        }
+        Ok(Self {
+            stored: [metadata.width as u32, metadata.height as u32],
+            window,
+            size: metadata
+                .recorded_extent
+                .unwrap_or([window[2] - window[0], window[3] - window[1]]),
+            orientation,
+        })
+    }
+
+    /// The size as shown, before authored rotation and crop. Rendering produces this size.
+    pub fn shown(&self) -> [u32; 2] {
+        let [width, height] = self.size;
+        if matches!(self.orientation, 90 | 270) {
+            [height, width]
+        } else {
+            [width, height]
+        }
+    }
+}
+
+/// A photograph's camera-neutral record: what browsing, planning and shared
+/// code read about it. Another raw format only has to produce this.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MetadataSummary {
     pub family: ProcessingFamily,
-    /// The size as shown: the recorded size after the file's orientation,
-    /// before authored rotation and crop. Rendering produces this size.
-    pub extent: Option<[u32; 2]>,
+    pub extent: Extent,
     /// Every recorded property, for display and recipe defaults.
     pub properties: BTreeMap<String, String>,
     /// Capture details resolved once from the properties.
@@ -502,32 +534,14 @@ pub struct MetadataSummary {
 
 impl MetadataSummary {
     /// Properties of a camera without a processing family have no summary.
-    pub fn from_properties(properties: BTreeMap<String, String>) -> Result<Self> {
+    pub fn new(properties: BTreeMap<String, String>, extent: Extent) -> Result<Self> {
         Ok(Self {
             family: ProcessingFamily::from_properties(&properties)?,
-            extent: oriented_extent(&properties),
+            extent,
             capture: CaptureFacts::from_properties(&properties),
             properties,
         })
     }
-}
-
-fn oriented_extent(properties: &BTreeMap<String, String>) -> Option<[u32; 2]> {
-    let extent: [u32; 2] = [
-        properties.get("X3F_IMAGE_WIDTH")?.parse().ok()?,
-        properties.get("X3F_IMAGE_HEIGHT")?.parse().ok()?,
-    ];
-    match properties.get("X3F_ROTATION")?.parse::<u32>().ok()? % 360 {
-        0 | 180 => Some(extent),
-        90 | 270 => Some([extent[1], extent[0]]),
-        _ => None,
-    }
-}
-
-/// Read a photograph's metadata summary without loading sensor samples or CAMF
-/// calibration, so capture details appear while those are still loading.
-pub fn read_metadata_summary(path: impl AsRef<Path>) -> Result<MetadataSummary> {
-    MetadataSummary::from_properties(read_capture_properties(path)?)
 }
 
 pub(crate) fn read_capture_properties(path: impl AsRef<Path>) -> Result<BTreeMap<String, String>> {
@@ -842,7 +856,7 @@ fn classic_extent_supported(metadata: &Metadata) -> bool {
         }
         _ => return false,
     };
-    metadata.recorded_extent() == Some(photograph)
+    metadata.recorded_extent == Some(photograph)
 }
 
 fn family(model: Option<&str>) -> Option<ProcessingFamily> {

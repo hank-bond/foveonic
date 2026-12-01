@@ -314,6 +314,7 @@ fn metadata() -> Metadata {
         row
     });
     Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 1,
         height: 1,
@@ -524,6 +525,7 @@ fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recip
 #[test]
 fn camera_validation_accepts_recorded_as_shot_and_ignores_inactive_choices() {
     let mut metadata = crate::source::Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 1,
         height: 1,
@@ -1009,6 +1011,7 @@ fn corrections_bypass_is_saved_scoped_and_preserves_noise_and_authored_values() 
 fn quattro_as_shot_waits_for_recorded_white_balance_and_keeps_explicit_choices() {
     use crate::source::PropertyList;
     let mut metadata = Metadata {
+        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
         width: 5888,
         height: 3672,

@@ -501,6 +501,7 @@ mod tests {
             revision: 1,
             rotation: None,
             source: SourceId(Arc::new(foveonic::source::Metadata {
+                recorded_extent: None,
                 processing_version: None,
                 width: 3136,
                 height: 4704,

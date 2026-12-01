@@ -2702,6 +2702,7 @@ mod support_failure_tests {
             width: 3,
             height: 2,
             rotation: 0,
+            recorded_extent: None,
             processing_version: None,
             properties: [("CAMMODEL".into(), "test camera".into())].into(),
             matrices: Default::default(),
@@ -2771,6 +2772,7 @@ mod observation_tests {
                 extent,
             },
             metadata: Arc::new(Metadata {
+                recorded_extent: None,
                 processing_version: None,
                 width: 2,
                 height: 2,
@@ -3067,6 +3069,7 @@ mod observation_tests {
                 extent,
             },
             metadata: Arc::new(Metadata {
+                recorded_extent: None,
                 processing_version: None,
                 width: 8,
                 height: 8,
@@ -3156,6 +3159,7 @@ mod observation_tests {
                 extent,
             },
             metadata: Arc::new(Metadata {
+                recorded_extent: None,
                 processing_version: None,
                 width: 8,
                 height: 8,

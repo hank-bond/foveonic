@@ -140,7 +140,7 @@ pub(crate) use appearance::{
     prepare_dng_appearance, prepare_photographic, prepare_root, prepare_root_on_grid,
 };
 pub(crate) use calibration::{
-    geometry, prepare, prepare_despeckle, prepare_red_detail, prepare_with_white_balance,
+    extent, geometry, prepare, prepare_despeckle, prepare_red_detail, prepare_with_white_balance,
 };
 pub(crate) use color::{
     prepare_color, prepare_unselected_color, selected_camera, validate_color_mode,

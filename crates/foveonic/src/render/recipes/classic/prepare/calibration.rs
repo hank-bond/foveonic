@@ -76,33 +76,17 @@ fn window(metadata: &Metadata) -> Result<[u32; 4]> {
     Ok([left, top, right, bottom])
 }
 
+pub(crate) fn extent(metadata: &Metadata) -> Result<crate::source::Extent> {
+    crate::source::Extent::new(metadata, window(metadata)?)
+}
+
 pub(crate) fn geometry(
     metadata: &Metadata,
 ) -> Result<crate::nodes::sensor::calibration::EncodeParams> {
-    let crop = window(metadata)?;
-    let rotation = metadata.rotation % 360;
-    if ![0, 90, 180, 270].contains(&rotation) {
-        return Err("unsupported image orientation".into());
-    }
-    let extent = metadata
-        .recorded_extent()
-        .unwrap_or([crop[2] - crop[0], crop[3] - crop[1]]);
-    let extent = if matches!(rotation, 90 | 270) {
-        [extent[1], extent[0]]
-    } else {
-        extent
-    };
-    Ok(crate::nodes::sensor::calibration::EncodeParams {
-        mapping: [[0.; 4]; 2],
-        source: [metadata.width as u32, metadata.height as u32, rotation, 0],
-        crop,
-        output: [
-            extent[0],
-            extent[1],
-            crate::color_space::ColorSpace::ProPhotoRgb as u32,
-            0,
-        ],
-    })
+    Ok(crate::nodes::sensor::calibration::encode(
+        &extent(metadata)?,
+        crate::color_space::ColorSpace::ProPhotoRgb,
+    ))
 }
 
 pub(crate) fn prepare_column_filters(metadata: &Metadata) -> Result<([f64; 3], [f64; 3])> {

@@ -4,8 +4,9 @@ use foveonic::{
     dng,
     output::{EncodingOptions, Format},
     profile::Profile,
+    render::read_summary,
     render::{Engine, Settings},
-    source::{read_metadata_summary, Source},
+    source::Source,
 };
 use serde_json::{json, Value};
 
@@ -82,7 +83,7 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
     let directory = tempfile::tempdir().unwrap();
     let local = directory.path().join(file);
     fs::copy(path, &local).unwrap();
-    let capture = read_metadata_summary(&local).unwrap().properties;
+    let capture = read_summary(&local).unwrap().properties;
     assert_eq!(capture["EXIF_CAPTURE_CHECKED"], "1");
     let source = Source::open(&local).unwrap();
     assert_eq!(

@@ -83,7 +83,7 @@ fn tile_density(
 
 /// The scale a photo is processed at, from its shown size before edits
 /// (`MetadataSummary::extent`), its view settings and its tile. A photo whose
-/// file records no size renders at full size (owner), and one never given a
+/// summary cannot be read renders at full size (owner), and one never given a
 /// tile, such as an overflowed editing photo, at the camera's smallest grid.
 pub(crate) fn photo_scale(
     policy: ProcessingQuality,
@@ -145,7 +145,7 @@ impl App {
             Summary::Pending => return None,
             // A photo whose summary cannot be read has no known size.
             Summary::Unreadable => None,
-            Summary::Read(summary) => summary.extent,
+            Summary::Read(summary) => Some(summary.extent.shown()),
         };
         Some(photo_scale(
             policy,

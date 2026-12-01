@@ -597,6 +597,7 @@ mod tests {
                     3672
                 },
                 rotation: 0,
+                recorded_extent: None,
                 processing_version: Some(if camera == 41. {
                     [4, 0, 1, 0]
                 } else {
@@ -724,6 +725,7 @@ mod tests {
 fn classic_inspection_stages_have_help_and_layer_components() {
     use foveonic::source::{Matrix, MatrixEncoding, Metadata};
     let mut metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 2304,
         height: 1531,

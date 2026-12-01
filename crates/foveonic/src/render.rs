@@ -80,6 +80,41 @@ impl EncodedImage {
     }
 }
 
+/// Where the photograph lies on the stored samples and how it is shown.
+pub fn extent(metadata: &crate::source::Metadata) -> crate::source::Result<crate::source::Extent> {
+    recipes::extent(metadata)
+}
+
+/// A photograph's summary, with the extent its camera family states.
+pub(crate) fn summary(
+    metadata: &crate::source::Metadata,
+) -> crate::source::Result<crate::source::MetadataSummary> {
+    crate::source::MetadataSummary::new(metadata.properties.clone(), extent(metadata)?)
+}
+
+/// Read a photograph's summary without loading its sensor samples, so capture
+/// details appear while those are still loading. Calibration is decoded for the
+/// photograph's window and then dropped.
+pub fn read_summary(
+    path: impl AsRef<std::path::Path>,
+) -> crate::source::Result<crate::source::MetadataSummary> {
+    let path = path.as_ref();
+    let _scope = crate::diagnostics::scope_with(
+        crate::diagnostics::Category::Io,
+        "source.summary",
+        |fields| {
+            fields.str("source", &path.to_string_lossy());
+        },
+    );
+    crate::input_error::read(path, || {
+        let file = std::fs::File::open(path)?;
+        let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-metadata", path);
+        let metadata = crate::x3f::capture::read_metadata(&mut file)?;
+        file.complete();
+        summary(&metadata)
+    })
+}
+
 /// Camera-active oriented dimensions, independent of authored crop, preview quality or output size.
 pub fn native_extent(metadata: &crate::source::Metadata) -> crate::source::Result<[u32; 2]> {
     recipes::native_extent(metadata)

@@ -8,6 +8,7 @@ use crate::{
 
 fn metadata(width: usize, height: usize, records: &[Vec<f64>]) -> Metadata {
     Metadata {
+        recorded_extent: None,
         processing_version: None,
         width,
         height,

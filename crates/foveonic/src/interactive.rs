@@ -1410,6 +1410,7 @@ mod tests {
             width: 1,
             height: 1,
             rotation: 0,
+            recorded_extent: None,
             processing_version: None,
             properties: Default::default(),
             matrices: Default::default(),

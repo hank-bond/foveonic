@@ -91,6 +91,7 @@ fn preview_storage_policy_avoids_unused_handoffs_and_source_access() {
         width: 8,
         height: 6,
         rotation: 0,
+        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
         properties: [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
         matrices: Default::default(),
@@ -393,6 +394,7 @@ fn rendered_handoff_rejects_settings_that_are_newer_or_older_than_the_recipe() {
         width: 8,
         height: 6,
         rotation: 90,
+        recorded_extent: None,
         processing_version: Some([3, 1, 2, 0]),
         properties: [
             ("CAMMODEL".into(), "SIGMA dp0 Quattro".into()),

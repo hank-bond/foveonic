@@ -10,11 +10,12 @@ fn sorting_is_numeric_stable_and_missing_last_in_both_directions() {
             files[0].clone(),
             Entry::new(
                 Some(
-                    foveonic::source::MetadataSummary::from_properties(
+                    foveonic::source::MetadataSummary::new(
                         std::collections::BTreeMap::from([
                             ("ISO".into(), "1000".into()),
                             ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
                         ]),
+                        Default::default(),
                     )
                     .unwrap(),
                 ),
@@ -26,11 +27,12 @@ fn sorting_is_numeric_stable_and_missing_last_in_both_directions() {
             files[1].clone(),
             Entry::new(
                 Some(
-                    foveonic::source::MetadataSummary::from_properties(
+                    foveonic::source::MetadataSummary::new(
                         std::collections::BTreeMap::from([
                             ("ISO".into(), "200".into()),
                             ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
                         ]),
+                        Default::default(),
                     )
                     .unwrap(),
                 ),
@@ -75,9 +77,10 @@ fn sorting_is_numeric_stable_and_missing_last_in_both_directions() {
 fn substring_search_combines_names_relative_paths_and_ratings_without_hidden_metadata_matches() {
     let entry = Entry::new(
         Some(
-            foveonic::source::MetadataSummary::from_properties(std::collections::BTreeMap::from([
-                ("CAMMODEL".into(), "SIGMA DP3 Merrill".into()),
-            ]))
+            foveonic::source::MetadataSummary::new(
+                std::collections::BTreeMap::from([("CAMMODEL".into(), "SIGMA DP3 Merrill".into())]),
+                Default::default(),
+            )
             .unwrap(),
         ),
         None,
@@ -91,10 +94,13 @@ fn substring_search_combines_names_relative_paths_and_ratings_without_hidden_met
     .matches(path, Some(Path::new("card")), Some(&entry)));
     let serial_match = Entry::new(
         Some(
-            foveonic::source::MetadataSummary::from_properties(std::collections::BTreeMap::from([
-                ("CAMSERIAL".into(), "123899".into()),
-                ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
-            ]))
+            foveonic::source::MetadataSummary::new(
+                std::collections::BTreeMap::from([
+                    ("CAMSERIAL".into(), "123899".into()),
+                    ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+                ]),
+                Default::default(),
+            )
             .unwrap(),
         ),
         None,

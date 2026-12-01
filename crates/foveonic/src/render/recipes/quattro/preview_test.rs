@@ -127,14 +127,10 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         }
     }
     let active = metadata.fixed::<4>("ActiveImageArea").unwrap();
-    metadata.properties.insert(
-        "X3F_IMAGE_WIDTH".into(),
-        ((active[2] - active[0] + 1.) as u32).to_string(),
-    );
-    metadata.properties.insert(
-        "X3F_IMAGE_HEIGHT".into(),
-        ((active[3] - active[1] + 1.) as u32).to_string(),
-    );
+    metadata.recorded_extent = Some([
+        (active[2] - active[0] + 1.) as u32,
+        (active[3] - active[1] + 1.) as u32,
+    ]);
     metadata
         .properties
         .insert("RESOLUTION".into(), "LOW".into());
@@ -760,6 +756,7 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
                 width: sensor[0],
                 height: sensor[1],
                 rotation: 0,
+                recorded_extent: None,
                 processing_version: Some([major, 0, 0, 0]),
                 properties: [("CAMMODEL".into(), model.into())].into(),
                 matrices: [(

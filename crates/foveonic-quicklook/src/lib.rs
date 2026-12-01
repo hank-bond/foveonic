@@ -274,7 +274,7 @@ impl FoveonicCapture {
             out
         }
         let facts = &summary.capture;
-        let [width, height] = summary.extent.unwrap_or_default();
+        let [width, height] = summary.extent.shown();
         Self {
             make: text(Some(&facts.make)),
             model: text(facts.model.as_deref()),
@@ -311,7 +311,7 @@ pub unsafe extern "C" fn foveonic_ql_capture(
             path,
             error,
             error_len,
-            |path| foveonic::source::read_metadata_summary(path).map(|s| FoveonicCapture::new(&s)),
+            |path| foveonic::render::read_summary(path).map(|s| FoveonicCapture::new(&s)),
             |value| capture.write(value),
         )
     }
@@ -377,6 +377,7 @@ mod tests {
 
     fn merrill() -> foveonic::source::Metadata {
         foveonic::source::Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 0,
             height: 0,

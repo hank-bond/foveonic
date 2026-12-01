@@ -127,10 +127,7 @@ pub(super) fn show(
 ) -> bool {
     let exposure = Some(super::capture_exposure(summary));
     let family = foveonic::render::family(summary.family);
-    let rotation = metadata
-        .map(|m| m.rotation)
-        .or_else(|| summary.properties.get("ROTATION")?.parse().ok())
-        .unwrap_or(0);
+    let rotation = summary.extent.orientation;
     let mut changed = common::rendering(ui, settings);
     let mono = settings.is_monochrome();
     changed |= common::color_mode(ui, settings, metadata, !mono);

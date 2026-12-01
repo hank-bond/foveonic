@@ -5,6 +5,7 @@ use crate::render::{MerrillNoiseMethod, PhotographicMethod, Scale, TiffColorSpac
 
 fn classic_metadata() -> Metadata {
     Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 1,
         height: 1,

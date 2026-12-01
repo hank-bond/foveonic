@@ -412,12 +412,13 @@ mod tests {
                     path,
                     super::super::query::Entry::new(
                         Some(
-                            foveonic::source::MetadataSummary::from_properties(
+                            foveonic::source::MetadataSummary::new(
                                 std::collections::BTreeMap::from([
                                     // The widest ISO a capture can record.
                                     ("ISO".into(), u32::MAX.to_string()),
                                     ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
                                 ]),
+                                Default::default(),
                             )
                             .unwrap(),
                         ),

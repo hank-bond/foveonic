@@ -103,7 +103,7 @@ fn processing(ui: &mut egui::Ui, settings: &mut Settings, metadata: Option<&Meta
     properties
         .entry("CAMMODEL".into())
         .or_insert_with(|| "SIGMA DP2 Merrill".into());
-    let summary = foveonic::source::MetadataSummary::from_properties(properties).unwrap();
+    let summary = foveonic::source::MetadataSummary::new(properties, Default::default()).unwrap();
     edited(ui, settings, metadata, |ui, settings| {
         super::processing(
             ui,
@@ -180,12 +180,12 @@ fn directional_band_groups_follow_capture_orientation_and_preserve_saved_values(
         settings.merrill_banding.rows.bands[0].size = 17;
         settings.merrill_banding.columns.bands[0].size = 35;
         let before = settings.clone();
-        let capture = foveonic::source::MetadataSummary::from_properties(
-            [
-                ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
-                ("ROTATION".into(), rotation.to_string()),
-            ]
-            .into(),
+        let capture = foveonic::source::MetadataSummary::new(
+            [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+            foveonic::source::Extent {
+                orientation: rotation,
+                ..Default::default()
+            },
         )
         .unwrap();
         let output = ctx.run(
@@ -759,6 +759,7 @@ fn advanced_disclosures_are_independent_and_preserve_corrections() {
 fn classic_choices_use_profile_catalogues_and_fixed_standard_mode() {
     use foveonic::source::PropertyList;
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 2688,
         height: 1792,
@@ -805,6 +806,7 @@ fn classic_metadata_restores_intrinsic_correction_contract() {
         "SIGMA DP2X",
     ] {
         let metadata = Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 1,
             height: 1,
@@ -833,6 +835,7 @@ fn classic_metadata_restores_intrinsic_correction_contract() {
 fn camera_choices_keep_loading_layout_and_saved_values_until_metadata_arrives() {
     use foveonic::source::PropertyList;
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 1,
         height: 1,
@@ -982,6 +985,7 @@ fn all_visible_editing_controls_have_explanations() {
     settings.color_dq_gain = Some(1.);
     settings.repair = Some(RepairThreshold::Camera);
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 1,
         height: 1,
@@ -2924,6 +2928,7 @@ fn double_click_resets_the_slider_and_value_remains_editable() {
 
 fn family_metadata(model: &str) -> Metadata {
     Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 2688,
         height: 1792,
@@ -3086,8 +3091,9 @@ fn family_metadata_changes_normalize_only_incompatible_settings() {
 
 #[test]
 fn a_read_summary_selects_the_family_panel_and_anything_else_gives_a_notice() {
-    let capture = foveonic::source::MetadataSummary::from_properties(
+    let capture = foveonic::source::MetadataSummary::new(
         [("CAMMODEL".into(), "SIGMA SD14".into())].into(),
+        Default::default(),
     )
     .unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -3232,6 +3238,7 @@ fn unsupported_tiger_geometry_keeps_inspection_without_photographic_controls() {
     let capture: std::collections::BTreeMap<String, String> =
         [("CAMMODEL".into(), "SIGMA sd Quattro H".into())].into();
     let metadata = Metadata {
+        recorded_extent: None,
         processing_version: Some([4, 0, 1, 0]),
         width: 0,
         height: 0,
@@ -3249,8 +3256,11 @@ fn unsupported_tiger_geometry_keeps_inspection_without_photographic_controls() {
                     &mut None,
                     Some(&metadata),
                     Some(Summary::Read(
-                        &foveonic::source::MetadataSummary::from_properties(capture.clone())
-                            .unwrap(),
+                        &foveonic::source::MetadataSummary::new(
+                            capture.clone(),
+                            Default::default(),
+                        )
+                        .unwrap(),
                     )),
                     &mut EditingSection::ALL.to_vec(),
                     &mut crate::editor::Menus {
@@ -3293,8 +3303,9 @@ fn ordinary_quattro_controls_arrive_with_capture_before_processing_metadata() {
     ] {
         for rendering in [Rendering::Color, Rendering::Monochrome] {
             let ctx = egui::Context::default();
-            let capture = foveonic::source::MetadataSummary::from_properties(
+            let capture = foveonic::source::MetadataSummary::new(
                 [("CAMMODEL".into(), model.into())].into(),
+                Default::default(),
             )
             .unwrap();
             let mut settings = Settings::new("Sunlight", "Standard");
@@ -3405,8 +3416,9 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
                         &mut None,
                         Some(&metadata),
                         Some(Summary::Read(
-                            &foveonic::source::MetadataSummary::from_properties(
+                            &foveonic::source::MetadataSummary::new(
                                 metadata.properties.clone(),
+                                Default::default(),
                             )
                             .unwrap(),
                         )),
@@ -3470,8 +3482,9 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
                         &mut None,
                         Some(&metadata),
                         Some(Summary::Read(
-                            &foveonic::source::MetadataSummary::from_properties(
+                            &foveonic::source::MetadataSummary::new(
                                 metadata.properties.clone(),
+                                Default::default(),
                             )
                             .unwrap(),
                         )),
@@ -3556,8 +3569,9 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
                                 &mut None,
                                 full,
                                 Some(Summary::Read(
-                                    &foveonic::source::MetadataSummary::from_properties(
+                                    &foveonic::source::MetadataSummary::new(
                                         capture.clone(),
+                                        Default::default(),
                                     )
                                     .unwrap(),
                                 )),

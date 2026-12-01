@@ -26,6 +26,7 @@ fn metadata_tables_match_native_rounding_and_reject_invalid_values() {
 }
 fn metadata() -> Metadata {
     let mut metadata = Metadata {
+        recorded_extent: None,
         processing_version: None,
         width: 64,
         height: 64,
@@ -983,11 +984,13 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::new().unwrap();
     let native = super::super::calibration::encode(
-        &source.metadata,
-        super::super::merrill_areas::window(&source.metadata).unwrap(),
+        &crate::source::Extent::new(
+            &source.metadata,
+            super::super::merrill_areas::window(&source.metadata).unwrap(),
+        )
+        .unwrap(),
         ColorSpace::from_metadata(&source.metadata).unwrap(),
-    )
-    .unwrap();
+    );
     for method in [
         MerrillSpeckleMethod::Reference,
         MerrillSpeckleMethod::Compact,

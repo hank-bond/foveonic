@@ -42,11 +42,13 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     assert_eq!(base.description().space, Space::LinearCodeRgb);
     assert!(base.description().view_baked);
     let params = crate::nodes::sensor::calibration::encode(
-        &source.metadata,
-        crate::nodes::sensor::areas::rectangle(&source.metadata, "ActiveImageArea").unwrap(),
+        &crate::source::Extent::new(
+            &source.metadata,
+            crate::nodes::sensor::areas::rectangle(&source.metadata, "ActiveImageArea").unwrap(),
+        )
+        .unwrap(),
         crate::color_space::ColorSpace::Srgb,
-    )
-    .unwrap();
+    );
     let extent = [params.output[0], params.output[1]];
     assert_eq!(base.description().extent, extent);
     assert_eq!(base.view().extent, extent);

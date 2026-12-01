@@ -1188,7 +1188,7 @@ mod tests {
             path.into(),
             super::query::Entry::new(
                 Some(
-                    foveonic::source::MetadataSummary::from_properties(
+                    foveonic::source::MetadataSummary::new(
                         [
                             ("SHUTTER", "0.00625"),
                             ("APERTURE", "5.6"),
@@ -1200,6 +1200,7 @@ mod tests {
                         .into_iter()
                         .map(|(key, value)| (key.into(), value.into()))
                         .collect(),
+                        Default::default(),
                     )
                     .unwrap(),
                 ),

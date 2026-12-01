@@ -99,6 +99,7 @@ mod tests {
 
     fn metadata(entries: &[(&str, &[f64])]) -> Metadata {
         Metadata {
+            recorded_extent: None,
             processing_version: None,
             width: 1,
             height: 1,
