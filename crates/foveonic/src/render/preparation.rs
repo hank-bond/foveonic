@@ -6,8 +6,8 @@ use crate::{
         color::{log_reconstruction, weighted_white_balance},
         finish::{code_crop, code_response, signed_response},
         sensor::{
-            chroma_clusters, chroma_repair, column_gain, fppd, highlight, hlp_calibration,
-            luma_cluster, ordered_blue_repair, phase_gain,
+            camera_repair, chroma_clusters, chroma_repair, column_gain, fppd, highlight,
+            hlp_calibration, luma_cluster, ordered_blue_repair, phase_gain,
         },
     },
     recipe::{Key, RetainedBytes, Shared},
@@ -30,11 +30,6 @@ pub(crate) enum Keep {
     /// photograph keeps its `RECENT_PER_PHOTO` most recently used of each type.
     Recent,
 }
-struct Clipping {
-    metadata: Weak<Metadata>,
-    grid: Option<super::WorkingGrid>,
-    flags: Shared<u32>,
-}
 /// A preparation built from a photograph's immutable metadata and the inputs
 /// its key names, so repeated edits share it.
 pub(crate) trait Preparation: Send + Sync + 'static {
@@ -54,7 +49,7 @@ impl Preparation for code_response::Prepared {
         code_response::Prepared::account(self, retained);
     }
 }
-impl Preparation for Shared<f32> {
+impl<T: bytemuck::Pod + Send + Sync + 'static> Preparation for Shared<T> {
     fn account(&self, retained: &mut RetainedBytes) {
         Shared::account(self, retained);
     }
@@ -103,6 +98,11 @@ impl Preparation for column_gain::Prepared {
 impl Preparation for phase_gain::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
         phase_gain::Prepared::account(self, retained);
+    }
+}
+impl Preparation for camera_repair::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        camera_repair::Prepared::account(self, retained);
     }
 }
 impl Preparation for code_crop::Prepared {
@@ -159,7 +159,6 @@ fn same_metadata(previous: &Weak<Metadata>, metadata: &Arc<Metadata>) -> bool {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    clipping: Option<Clipping>,
     prepared: Vec<Entry>,
 }
 impl Cache {
@@ -169,14 +168,6 @@ impl Cache {
                 .iter()
                 .any(|current| same_metadata(metadata, current))
         };
-        if self
-            .clipping
-            .as_ref()
-            .is_some_and(|entry| cold(&entry.metadata))
-        {
-            self.clipping = None;
-            return true;
-        }
         if let Some(index) = self.prepared.iter().position(|entry| cold(&entry.metadata)) {
             self.prepared.remove(index);
             if self.prepared.is_empty() {
@@ -216,10 +207,15 @@ impl Cache {
         self.prepared.push(entry);
         Some(prepared)
     }
+    /// Drops the stored preparation of this type and key for the photograph.
+    fn release<T: Preparation>(&mut self, metadata: &Arc<Metadata>, key: &Key) {
+        self.prepared.retain(|entry| {
+            !(same_metadata(&entry.metadata, metadata)
+                && entry.key == *key
+                && entry.prepared.holds::<T>())
+        });
+    }
     fn account(&self, retained: &mut RetainedBytes) {
-        if let Some(entry) = &self.clipping {
-            entry.flags.account(retained);
-        }
         retained.add_bytes(self.prepared.capacity() * std::mem::size_of::<Entry>());
         for entry in &self.prepared {
             entry.key.account(retained);
@@ -371,70 +367,28 @@ impl Engine {
     /// Reduced sensor data does not need the full sensor's clipping map.
     /// The caller must also release upstream graph keys to release their readers.
     pub fn release_native_preparation(&self, metadata: &Arc<Metadata>) {
-        let mut cache = self.preparation.lock().expect("metadata preparation cache");
-        if cache
-            .clipping
-            .as_ref()
-            .is_some_and(|entry| same_metadata(&entry.metadata, metadata) && entry.grid.is_none())
-        {
-            cache.clipping = None;
-        }
+        self.preparation
+            .lock()
+            .expect("metadata preparation cache")
+            .release::<Shared<u32>>(metadata, &highlight::clipping_key(None));
     }
 
+    /// The photograph's clipping flags on the native sensor or a working grid.
+    /// A photograph keeps its two most recently used grids.
     pub(crate) fn clipping_flags(
         &self,
         metadata: &Arc<Metadata>,
         grid: Option<super::WorkingGrid>,
     ) -> Result<Shared<u32>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .clipping_flags(metadata, grid)
+        let key = highlight::clipping_key(grid);
+        let flags: Arc<Shared<u32>> = self.prepared(metadata, key, Keep::Recent, || {
+            Ok(highlight::clipping(metadata, grid)?.into())
+        })?;
+        Ok((*flags).clone())
     }
 
     pub(crate) fn materialize_highlights(
         &self,
-        metadata: &Arc<Metadata>,
-        description: &highlight::Prepared,
-    ) -> Result<Arc<highlight::Prepared>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .materialize_highlights(metadata, description)
-    }
-}
-
-impl Cache {
-    #[cfg(test)]
-    fn highlights(
-        &mut self,
-        metadata: &Arc<Metadata>,
-        threshold: Option<f32>,
-    ) -> Result<Arc<highlight::Prepared>> {
-        self.materialize_highlights(metadata, &highlight::deferred(metadata, threshold)?)
-    }
-
-    fn clipping_flags(
-        &mut self,
-        metadata: &Arc<Metadata>,
-        grid: Option<super::WorkingGrid>,
-    ) -> Result<Shared<u32>> {
-        if let Some(entry) = self.clipping.as_ref().filter(|entry| {
-            same_metadata(&entry.metadata, metadata)
-                && highlight::clipping_key(entry.grid) == highlight::clipping_key(grid)
-        }) {
-            return Ok(entry.flags.clone());
-        }
-        let flags: Shared<u32> = highlight::clipping(metadata, grid)?.into();
-        self.clipping = Some(Clipping {
-            metadata: Arc::downgrade(metadata),
-            grid,
-            flags: flags.clone(),
-        });
-        Ok(flags)
-    }
-    fn materialize_highlights(
-        &mut self,
         metadata: &Arc<Metadata>,
         description: &highlight::Prepared,
     ) -> Result<Arc<highlight::Prepared>> {

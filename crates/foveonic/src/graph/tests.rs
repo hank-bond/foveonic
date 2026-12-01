@@ -51,7 +51,12 @@ fn graph_parameters_share_retained_identity_with_preparation_and_keys() {
     });
     let curve: Shared<f32> = vec![0., 0.5, 1.].into();
     let mut retained = RetainedBytes::default();
-    retained.owner(repair.clone(), repair.retained_bytes().unwrap());
+    if retained.owner(
+        repair.clone(),
+        std::mem::size_of::<camera_repair::Prepared>(),
+    ) {
+        repair.account(&mut retained);
+    }
     flags.account(&mut retained);
     curve.key().account(&mut retained);
     let before = retained.bytes();

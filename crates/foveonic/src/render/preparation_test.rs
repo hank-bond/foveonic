@@ -20,6 +20,38 @@ impl Cache {
         }
         Ok(self.insert(metadata, key, keep, build()?))
     }
+    /// What `Engine::clipping_flags` does, without the lock.
+    fn clipping_flags(
+        &mut self,
+        metadata: &Arc<Metadata>,
+        grid: Option<super::super::WorkingGrid>,
+    ) -> Result<Shared<u32>> {
+        let key = highlight::clipping_key(grid);
+        let flags: Arc<Shared<u32>> = self.prepared(metadata, key, Keep::Recent, || {
+            Ok(highlight::clipping(metadata, grid)?.into())
+        })?;
+        Ok((*flags).clone())
+    }
+    /// What `Engine::materialize_highlights` does, without the lock.
+    fn materialize_highlights(
+        &mut self,
+        metadata: &Arc<Metadata>,
+        description: &highlight::Prepared,
+    ) -> Result<Arc<highlight::Prepared>> {
+        let flags = self.clipping_flags(metadata, description.grid)?;
+        Ok(Arc::new(highlight::materialize(
+            metadata,
+            description,
+            Some(flags),
+        )?))
+    }
+    fn highlights(
+        &mut self,
+        metadata: &Arc<Metadata>,
+        threshold: Option<f32>,
+    ) -> Result<Arc<highlight::Prepared>> {
+        self.materialize_highlights(metadata, &highlight::deferred(metadata, threshold)?)
+    }
 }
 
 fn blue(stage: ordered_blue_repair::Stage) -> ordered_blue_repair::Prepared {
@@ -330,7 +362,9 @@ fn highlight_thresholds_share_clipping_evidence_and_remain_exact() {
         changed.key(),
         highlight::prepare(&metadata, Some(-1.)).unwrap().key()
     );
-    assert_eq!(cache.bytes(), metadata.width * metadata.height * 4);
+    // The flags plus the store's small entry and key.
+    let flags = metadata.width * metadata.height * 4;
+    assert!(cache.bytes() >= flags && cache.bytes() < flags + 1024);
     assert!(cache.highlights(&metadata, Some(f32::NAN)).is_err());
     assert!(changed.flags.as_ref().unwrap().shares_storage(
         cache
@@ -430,6 +464,23 @@ fn setting_dependent_entries_turn_over_without_displacing_photo_constants() {
             )
             .unwrap()
     ));
+}
+
+#[test]
+fn a_failed_build_stores_nothing() {
+    let metadata = metadata();
+    let mut cache = Cache::default();
+    let key = Key::default();
+    let failed: Result<Arc<ordered_blue_repair::Prepared>> =
+        cache.prepared(&metadata, key.clone(), Keep::Recent, || {
+            Err("invalid input".into())
+        });
+    assert!(failed.is_err());
+    assert!(cache.prepared.is_empty());
+    let stage = ordered_blue_repair::Stage::General;
+    cache
+        .prepared(&metadata, key, Keep::Recent, || Ok(blue(stage)))
+        .unwrap();
 }
 
 #[test]
@@ -757,8 +808,16 @@ fn clipping_cache_shares_consumers_and_separates_native_and_working_grids() {
         .materialize_highlights(&metadata, &description)
         .unwrap();
     assert!(reduced.shares_storage(restoration.flags.as_ref().unwrap()));
-    assert_eq!(cache.bytes(), reduced.len() * 4);
+    // Both grids stay, so moving between detail and overview rebuilds neither.
     let native_again = cache.clipping_flags(&metadata, None).unwrap();
-    assert_eq!(native, native_again);
-    assert!(!native.shares_storage(&native_again));
+    assert!(native.shares_storage(&native_again));
+    // Releasing the native flags leaves the working grid's.
+    cache.release::<Shared<u32>>(&metadata, &highlight::clipping_key(None));
+    let stored = cache
+        .prepared
+        .iter()
+        .map(|entry| entry.bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0] >= reduced.len() * 4 && stored[0] < reduced.len() * 4 + 1024);
 }
