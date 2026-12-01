@@ -1022,6 +1022,7 @@ fn compose(
                 (!settings.is_monochrome()).then_some(color_mode),
                 f64::from(settings.exposure),
                 settings.tone,
+                Keep::Recent,
             )
         };
         let mut response = None;
@@ -1046,6 +1047,7 @@ fn compose(
                 (!settings.is_monochrome()).then_some(color_mode),
                 0.,
                 Default::default(),
+                Keep::ForPhoto,
             )?;
             let curve =
                 super::linear_edits::response_curve(|code| response.evaluate_codes([code; 3])[1]);
@@ -1129,6 +1131,7 @@ fn compose(
         (!settings.is_monochrome()).then_some(color_mode),
         f64::from(settings.exposure),
         settings.tone,
+        Keep::Recent,
     )?;
     let mut final_id = graph.add(
         Operation::CodeResponse {

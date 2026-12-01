@@ -14,8 +14,8 @@ use crate::{
 };
 use std::sync::{Arc, Weak};
 
-// A photograph's Adaptive basis and its adjusted response. A Merrill table is
-// 256 KiB and a Quattro table 768 KiB.
+// The current and previous value while a control is dragged. A Merrill tone
+// table is 256 KiB and a Quattro response 768 KiB.
 const RECENT_PER_PHOTO: usize = 2;
 const PREPARED_SOURCES: usize = 8;
 pub(super) const PREPARED_BYTES: usize = 64 * 1024 * 1024;
@@ -26,8 +26,7 @@ pub(crate) enum Keep {
     /// Depends only on the photograph. Kept while the photograph is recent.
     ForPhoto,
     /// Depends on settings too, so edits keep making new ones. Each
-    /// photograph keeps its `RECENT_PER_PHOTO` most recently used, whatever
-    /// their types.
+    /// photograph keeps its `RECENT_PER_PHOTO` most recently used of each type.
     Recent,
 }
 struct Clipping {
@@ -96,6 +95,9 @@ impl Stored {
     fn get<T: Preparation>(&self) -> Option<Arc<T>> {
         self.prepared.clone().downcast().ok()
     }
+    fn holds<T: Preparation>(&self) -> bool {
+        self.prepared.is::<T>()
+    }
     fn account(&self, retained: &mut RetainedBytes) {
         (self.account)(&self.prepared, retained);
     }
@@ -143,33 +145,35 @@ impl Cache {
         }
         false
     }
-    /// The preparation of this type and key for the photograph, built when
-    /// absent. Metadata is immutable, so the key names every other input.
-    /// Neither the cache nor a preparation retains decoded sensor storage.
-    fn prepared<T: Preparation>(
+    /// The stored preparation of this type and key for the photograph, marked
+    /// most recently used. A photo constant can first be stored by an edit
+    /// that happened to ask for the same inputs, so asking with
+    /// `Keep::ForPhoto` promotes it.
+    fn find<T: Preparation>(
         &mut self,
         metadata: &Arc<Metadata>,
-        key: Key,
+        key: &Key,
         keep: Keep,
-        build: impl FnOnce() -> Result<T>,
-    ) -> Result<Arc<T>> {
+    ) -> Option<Arc<T>> {
         self.prepared
             .retain(|entry| entry.metadata.strong_count() > 0);
-        let found = self.prepared.iter().enumerate().find_map(|(index, entry)| {
-            (same_metadata(&entry.metadata, metadata) && entry.key == key)
-                .then(|| entry.prepared.get::<T>())
-                .flatten()
-                .map(|prepared| (index, prepared))
-        });
-        if let Some((index, prepared)) = found {
-            // The most recently used preparation is the last to be trimmed.
-            let entry = self.prepared.remove(index);
-            self.prepared.push(entry);
-            return Ok(prepared);
+        let (index, prepared) = self
+            .prepared
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| {
+                (same_metadata(&entry.metadata, metadata) && entry.key == *key)
+                    .then(|| entry.prepared.get::<T>())
+                    .flatten()
+                    .map(|prepared| (index, prepared))
+            })?;
+        // The most recently used preparation is the last to be trimmed.
+        let mut entry = self.prepared.remove(index);
+        if keep == Keep::ForPhoto {
+            entry.keep = Keep::ForPhoto;
         }
-        let prepared = Arc::new(build()?);
-        self.insert(metadata, key, keep, Stored::new(prepared.clone()));
-        Ok(prepared)
+        self.prepared.push(entry);
+        Some(prepared)
     }
     fn account(&self, retained: &mut RetainedBytes) {
         if let Some(entry) = &self.clipping {
@@ -181,10 +185,24 @@ impl Cache {
             entry.prepared.account(retained);
         }
     }
-    fn insert(&mut self, metadata: &Arc<Metadata>, key: Key, keep: Keep, prepared: Stored) {
+    /// Stores a built preparation, or returns the one another render stored
+    /// for the same inputs while this one was building.
+    fn insert<T: Preparation>(
+        &mut self,
+        metadata: &Arc<Metadata>,
+        key: Key,
+        keep: Keep,
+        prepared: T,
+    ) -> Arc<T> {
+        if let Some(stored) = self.find(metadata, &key, keep) {
+            return stored;
+        }
+        let prepared = Arc::new(prepared);
         if keep == Keep::Recent {
             let recent = |entry: &Entry| {
-                entry.keep == Keep::Recent && same_metadata(&entry.metadata, metadata)
+                entry.keep == Keep::Recent
+                    && entry.prepared.holds::<T>()
+                    && same_metadata(&entry.metadata, metadata)
             };
             if self.prepared.iter().filter(|entry| recent(entry)).count() == RECENT_PER_PHOTO {
                 // Entries are in order of last use.
@@ -192,14 +210,15 @@ impl Cache {
                 self.prepared.remove(oldest);
             }
         }
+        let stored = Stored::new(prepared.clone());
         let mut retained = RetainedBytes::default();
         key.account(&mut retained);
-        prepared.account(&mut retained);
+        stored.account(&mut retained);
         self.prepared.push(Entry {
             metadata: Arc::downgrade(metadata),
             key,
             keep,
-            prepared,
+            prepared: stored,
             bytes: retained.bytes(),
         });
         // Keep every preparation of the current photo together. An unusually
@@ -231,6 +250,7 @@ impl Cache {
             };
             self.prepared.remove(index);
         }
+        prepared
     }
     #[cfg(test)]
     fn bytes(&self) -> usize {
@@ -257,7 +277,8 @@ impl Engine {
         self.trim_cold_source_preparation(origins)
     }
     /// The preparation of this type and key for the photograph, built when
-    /// absent. The key names every input besides the metadata.
+    /// absent. Metadata is immutable, so the key names every other input.
+    /// Neither the cache nor a preparation retains decoded sensor storage.
     pub(crate) fn prepared<T: Preparation>(
         &self,
         metadata: &Arc<Metadata>,
@@ -265,10 +286,19 @@ impl Engine {
         keep: Keep,
         build: impl FnOnce() -> Result<T>,
     ) -> Result<Arc<T>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .prepared(metadata, key, keep, build)
+        let cache = || {
+            self.preparation
+                .lock()
+                .map_err(|_| "metadata preparation cache poisoned")
+        };
+        if let Some(prepared) = cache()?.find(metadata, &key, keep) {
+            return Ok(prepared);
+        }
+        // Builds run unlocked so one photograph's preparation does not hold up
+        // another's. Two renders may rarely build the same thing, and the
+        // first to finish is kept.
+        let prepared = build()?;
+        Ok(cache()?.insert(metadata, key, keep, prepared))
     }
     /// Adds cached payloads to a shared inventory of engine and session ownership.
     pub(crate) fn account_preparation(&self, retained: &mut RetainedBytes) {

@@ -6,6 +6,22 @@ use crate::{
     source::{Matrix, MatrixEncoding},
 };
 
+impl Cache {
+    /// What `Engine::prepared` does, without the lock.
+    fn prepared<T: Preparation>(
+        &mut self,
+        metadata: &Arc<Metadata>,
+        key: Key,
+        keep: Keep,
+        build: impl FnOnce() -> Result<T>,
+    ) -> Result<Arc<T>> {
+        if let Some(prepared) = self.find(metadata, &key, keep) {
+            return Ok(prepared);
+        }
+        Ok(self.insert(metadata, key, keep, build()?))
+    }
+}
+
 fn blue(stage: ordered_blue_repair::Stage) -> ordered_blue_repair::Prepared {
     ordered_blue_repair::Prepared::new(
         [128, 128],
@@ -205,10 +221,20 @@ fn merrill_tone(
     controls: tone::Controls,
     monochrome: bool,
 ) -> Result<Shared<f32>> {
+    kept_tone(cache, metadata, mode, controls, monochrome, Keep::Recent)
+}
+fn kept_tone(
+    cache: &mut Cache,
+    metadata: &Arc<Metadata>,
+    mode: &color_mode::Settings,
+    controls: tone::Controls,
+    monochrome: bool,
+    keep: Keep,
+) -> Result<Shared<f32>> {
     let curve: Arc<Shared<f32>> = cache.prepared(
         metadata,
         tone::key(mode, controls, monochrome),
-        Keep::Recent,
+        keep,
         || Ok(tone::prepare_selected(metadata, mode, controls, monochrome)?.into()),
     )?;
     Ok((*curve).clone())
@@ -353,20 +379,30 @@ fn setting_dependent_entries_turn_over_without_displacing_photo_constants() {
             Ok(blue(stage))
         })
         .unwrap();
-    let curve = |cache: &mut Cache, contrast: f64| {
+    let curve = |cache: &mut Cache, contrast: f64, keep: Keep| {
         let controls = tone::Controls {
             contrast,
             ..Default::default()
         };
-        merrill_tone(cache, &metadata, &mode(), controls, false).unwrap()
+        kept_tone(cache, &metadata, &mode(), controls, false, keep).unwrap()
     };
-    let basis = curve(&mut cache, 0.);
+    // An unedited render stores the response the Adaptive basis also uses.
+    let basis = curve(&mut cache, 0., Keep::Recent);
+    let recent_repair = |cache: &mut Cache, step: u32| {
+        cache
+            .prepared(&metadata, Key::pod(&step), Keep::Recent, || Ok(blue(stage)))
+            .unwrap()
+    };
+    let repair = recent_repair(&mut cache, 0);
     // A drag asks for the basis and then a new response on every step.
-    for step in 1..=5 {
-        assert!(basis.shares_storage(&curve(&mut cache, 0.)));
-        curve(&mut cache, f64::from(step) * 0.05);
-        assert_eq!(cache.prepared.len(), 1 + RECENT_PER_PHOTO);
+    for step in 1..=5_usize {
+        assert!(basis.shares_storage(&curve(&mut cache, 0., Keep::ForPhoto)));
+        curve(&mut cache, step as f64 * 0.05, Keep::Recent);
+        // The constant, the basis, one recent repair and the recent responses.
+        assert_eq!(cache.prepared.len(), 3 + step.min(RECENT_PER_PHOTO));
     }
+    // Responses turned over without displacing the other recent type.
+    assert!(Arc::ptr_eq(&repair, &recent_repair(&mut cache, 0)));
     let same_constant = cache
         .prepared::<ordered_blue_repair::Prepared>(
             &metadata,
@@ -394,6 +430,19 @@ fn setting_dependent_entries_turn_over_without_displacing_photo_constants() {
             )
             .unwrap()
     ));
+}
+
+#[test]
+fn a_build_that_finishes_second_returns_the_first_stored() {
+    let metadata = metadata();
+    let mut cache = Cache::default();
+    let stage = ordered_blue_repair::Stage::General;
+    let key = Key::pod(&(stage as u32));
+    // Two renders found nothing and built the same inputs unlocked.
+    let first = cache.insert(&metadata, key.clone(), Keep::ForPhoto, blue(stage));
+    let second = cache.insert(&metadata, key, Keep::ForPhoto, blue(stage));
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(cache.prepared.len(), 1);
 }
 
 #[test]
@@ -590,10 +639,13 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         "recreated native preparation",
     );
     let selected = color_mode::prepare(&first.metadata, &settings.color_mode).unwrap();
+    // Universal tone applies all three controls after the camera curve, so the
+    // render asked for the neutral one.
+    let rendered_tone = tone::Controls::default();
     let previous_curve = engine
         .prepared::<Shared<f32>>(
             &first.metadata,
-            tone::key(&selected, settings.tone, false),
+            tone::key(&selected, rendered_tone, false),
             Keep::Recent,
             || panic!("the render already prepared this curve"),
         )
@@ -617,7 +669,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
             &engine
                 .prepared::<Shared<f32>>(
                     &first.metadata,
-                    tone::key(&selected, settings.tone, false),
+                    tone::key(&selected, rendered_tone, false),
                     Keep::Recent,
                     || panic!("the render already prepared this curve"),
                 )

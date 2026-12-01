@@ -105,16 +105,18 @@ pub(super) fn prepare(
 }
 
 /// The response for these controls from the engine's preparation cache. No color
-/// mode selects the monochrome response.
+/// mode selects the monochrome response. The Adaptive basis is kept for the
+/// photograph, an edited response as recent.
 pub(super) fn response(
     engine: &Engine,
     metadata: &Arc<Metadata>,
     mode: Option<&str>,
     exposure: f64,
     controls: tone::Controls,
+    keep: Keep,
 ) -> Result<Arc<code_response::Prepared>> {
     let key = response_key(mode, exposure, controls);
-    engine.prepared(metadata, key, Keep::Recent, || match mode {
+    engine.prepared(metadata, key, keep, || match mode {
         Some(mode) => prepare(metadata, mode, exposure, controls),
         None => prepare_monochrome(exposure, controls),
     })
