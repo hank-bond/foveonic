@@ -22,6 +22,8 @@ pub enum Priority {
     Auxiliary,
     /// Browser thumbnails needed to use the app.
     Thumbnail,
+    /// Capture summaries the browser lists, sorts and filters by.
+    Summary,
     /// User-requested file output.
     Export,
     /// Run-ahead work nobody has asked for yet.
@@ -150,9 +152,9 @@ impl Gate {
         })
     }
     /// Run speculative work that viewport or auxiliary demand cancels at its next
-    /// checkpoint, even if that demand has already finished. Thumbnail and export
-    /// demand only pause it. Decoder children inherit the cancellation. Unlike
-    /// `attempt(Speculative)`, demand from thumbnails or exports does not cancel it.
+    /// checkpoint, even if that demand has already finished. Thumbnail, summary and
+    /// export demand only pause it. Decoder children inherit the cancellation. Unlike
+    /// `attempt(Speculative)`, demand from those tiers does not cancel it.
     pub fn speculate<T>(self: &Arc<Self>, work: impl FnOnce(&dyn Fn() -> bool) -> T) -> Option<T> {
         if !self.ready(Priority::Speculative) {
             return None;
@@ -324,7 +326,9 @@ pub(crate) fn decode_priority() {
             QOS_UTILITY
         }
         Some(context) if matches!(context.priority, Priority::Auxiliary) => QOS_USER_INITIATED,
-        Some(context) if matches!(context.priority, Priority::Thumbnail) => QOS_UTILITY,
+        Some(context) if matches!(context.priority, Priority::Thumbnail | Priority::Summary) => {
+            QOS_UTILITY
+        }
         Some(_) => QOS_BACKGROUND,
         None => QOS_USER_INITIATED,
     });
@@ -699,6 +703,17 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn summaries_wait_for_thumbnails_and_hold_back_exports_and_speculative_work() {
+        let gate = Arc::new(Gate::default());
+        let thumbnails = gate.demand(Priority::Thumbnail);
+        assert!(!gate.ready(Priority::Summary));
+        drop(thumbnails);
+        let _summaries = gate.demand(Priority::Summary);
+        assert!(gate.ready(Priority::Summary) && gate.ready(Priority::Thumbnail));
+        assert!(!gate.ready(Priority::Export) && !gate.ready(Priority::Speculative));
     }
 
     #[test]

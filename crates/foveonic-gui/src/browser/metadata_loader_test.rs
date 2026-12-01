@@ -176,3 +176,22 @@ fn a_needed_photo_arrives_through_the_browser_and_is_asked_for_again_after_a_rel
     );
     arrive(&mut browser);
 }
+
+#[test]
+fn the_folder_pass_holds_back_run_ahead_work_until_its_last_read_finishes() {
+    let gate = Arc::new(Gate::default());
+    let mut state = State::default();
+    state.queue.push_back("a.x3f".into());
+    state.reserve(Some(&gate));
+    assert!(gate.ready(Priority::Summary));
+    assert!(!gate.ready(Priority::Export) && !gate.ready(Priority::Speculative));
+
+    state.queue.clear();
+    state.active = 1;
+    state.reserve(Some(&gate));
+    assert!(!gate.ready(Priority::Speculative));
+
+    state.active = 0;
+    state.reserve(Some(&gate));
+    assert!(gate.ready(Priority::Speculative));
+}

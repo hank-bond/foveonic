@@ -68,7 +68,7 @@ As each unit is implemented, record which application glue was added and which r
 
 ## Foreground and speculative execution
 
-Render work follows the [Scheduler priority tiers](./render-scheduling.md#priority): Viewport, Auxiliary, Thumbnail, Export, then Speculative. Viewport work includes all requested editing targets and native detail. Navigator and scopes share the Auxiliary tier. Browser thumbnails must not wait behind speculative work.
+Render work follows the [Scheduler priority tiers](./render-scheduling.md#priority): Viewport, Auxiliary, Thumbnail, Export, then Speculative. No render job uses the Summary tier. Viewport work includes all requested editing targets and native detail. Navigator and scopes share the Auxiliary tier. Browser thumbnails must not wait behind speculative work.
 
 Full-image continuation after useful regional delivery is an idle-compute optimization. It may start or advance only when higher-priority UI-facing render work is neither pending nor active. Regional delivery must not depend on continuation, and foreground settlement and progress must exclude it. On new UI-facing demand, continuation must stop admitting work and yield at a safe preparation or graph boundary. Already-submitted GPU work must retire safely, with a bounded submission backlog rather than a complete image queued ahead of interaction.
 

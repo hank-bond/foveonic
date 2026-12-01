@@ -36,7 +36,7 @@ The owner agreed these names on 2026-11-17 and 2026-11-18. They replace the sepa
 | Queue | The Scheduler's prioritized collection of submitted jobs. A newer job for the same target replaces the queued one. | `WorkPlan` service order, `Cursor` |
 | Job | One submitted render: a target, settings, priority and requested output. It ends finished, failed or cancelled. | `Task` |
 | Target | The photo and requested view that a job serves. Replacement and cancellation use it. | Unchanged |
-| Priority | The single ordered set of tiers: Viewport, Auxiliary, Thumbnail, Export, Speculative. It governs the queue and the shared cross-thread gate. | `TaskPriority`, core gate `Priority` |
+| Priority | The single ordered set of tiers: Viewport, Auxiliary, Thumbnail, Summary, Export, Speculative. It governs the queue and the shared cross-thread gate. | `TaskPriority`, core gate `Priority` |
 | Auxiliary | The tier for navigator images and scopes. The name may be revisited. | Navigator/scope priority |
 | Speculative | Run-ahead work nobody has asked for yet: neighbor decoding, reduced preparation and full-image completion after a zoomed region. | Prefetch, idle, decode and background tiers |
 | Working set | Everything the Scheduler keeps in memory for rendering: working photos and cached images. Trimming returns it to the user's memory target. | `ProcessingWorkingSet`, GUI frontend memory inventory |

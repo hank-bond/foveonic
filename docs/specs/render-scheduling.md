@@ -35,10 +35,11 @@ One `Priority` type in core **must** define the order and govern both the queue 
 | Viewport | Images shown in the editor's photo viewports, including zoomed regions and Before/After. |
 | Auxiliary | Navigator images and scopes. |
 | Thumbnail | Browser thumbnails needed to use the app. |
+| Summary | Capture summaries the browser lists, sorts and filters by, read for every photograph of an opened folder. |
 | Export | User-requested file output from the app or CLI. |
 | Speculative | Run-ahead work: decoding neighbors into the disk cache, preparing reduced working photos ahead of use and full-image completion after a zoomed region. |
 
-Higher tiers come first. Export ranks above Speculative so that, once interaction stops, exports run at roughly command-line speed. Speculative work uses leftover compute. Requested decoding for a job keeps that job's tier. Only run-ahead decoding is Speculative. Work in a lower tier **must** yield to new higher-tier demand at its next step or I/O checkpoint and return to the queue without reporting failure. Its stored intermediate results remain in its working photo, so a retry repeats little work. Earlier finer orderings, such as prefetching visible photos before invisible thumbnails, may return later as ordering within a tier.
+Higher tiers come first. Summary ranks above Export and Speculative because a summary takes a few milliseconds and the browser cannot sort or filter a photograph without it. Export ranks above Speculative so that, once interaction stops, exports run at roughly command-line speed. Speculative work uses leftover compute. Requested decoding for a job keeps that job's tier. Only run-ahead decoding is Speculative. Work in a lower tier **must** yield to new higher-tier demand at its next step or I/O checkpoint and return to the queue without reporting failure. Its stored intermediate results remain in its working photo, so a retry repeats little work. Earlier finer orderings, such as prefetching visible photos before invisible thumbnails, may return later as ordering within a tier.
 
 ## Working set
 

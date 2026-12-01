@@ -21,6 +21,7 @@ impl Job for Work {
             Priority::Viewport => Purpose::Edit,
             Priority::Auxiliary => Purpose::Auxiliary,
             Priority::Thumbnail => Purpose::Thumbnail,
+            Priority::Summary => unreachable!("no render job reads summaries"),
             Priority::Export => Purpose::Export,
             Priority::Speculative => Purpose::Speculative,
         }
