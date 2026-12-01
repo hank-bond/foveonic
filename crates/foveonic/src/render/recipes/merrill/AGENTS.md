@@ -21,7 +21,7 @@ Monochrome branches after the same sensor corrections, then uses its dedicated m
 - **[layer_noise.rs](./layer_noise.rs)** Prepares native layer noise and shield correction in camera color coordinates.
 - **[monochrome.rs](./monochrome.rs)** Authors sensor-layer monochrome filtering and finishing without the color reconstruction path.
 - **[native_layers.rs](./native_layers.rs)** Composes Merrill native layer corrections before Color and Monochrome diverge.
-- **[photographic.rs](./photographic.rs)** Applies the camera tone curve and saturation after shared linear photographic edits.
+- **[photographic.rs](./photographic.rs)** Hands Merrill's linear RGB to the shared edits with its camera tone table as the response.
 - **[preview.rs](./preview.rs)** Prepares pooled calibrated sensor grids and frames the photograph on its whole cells.
 - **[reconstruction.rs](./reconstruction.rs)** Composes Merrill tiled noise, directional conditioning and texture reconstruction.
 - **[region.rs](./region.rs)** Describes the Merrill image frame, or a requested rectangle of it, as a buffer with a window.

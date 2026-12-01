@@ -17,10 +17,10 @@ use super::{requested, BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
-    nodes::sensor::signed_repair,
+    nodes::{finish::signed_response, sensor::signed_repair},
     profile::Profile,
     render::{Engine, Settings},
-    source::{Result, Source},
+    source::{Metadata, Result, Source},
 };
 use std::sync::Arc;
 
@@ -393,88 +393,27 @@ fn compose(
             rgb_bounds: params.crop,
         };
         recipe.cut(params.crop)?;
-        super::linear_edits::alias(&mut recipe, space, "linear.base")?;
-        if requested(&recipe.graph, names) {
-            return Ok(recipe);
-        }
-        let mut response = None;
-        let dehaze_basis = if super::linear_edits::needs_dehaze(settings, names) {
-            use crate::nodes::finish::dehaze::Basis;
-            Some(if settings.is_monochrome() {
-                Basis::monochrome()
-            } else {
-                Basis::new(
-                    space,
-                    dehaze_matrix.ok_or("missing Classic Dehaze matrix")?,
-                    [0.299, 0.587, 0.114],
-                )?
-            })
-        } else {
-            None
-        };
-        let adaptive = if settings.adaptive_tone_active() {
-            let mut baseline = settings.clone();
-            baseline.exposure = 0.;
-            baseline.tone = Default::default();
-            baseline.saturation = 1.;
-            let response = prepare::prepare_photographic(metadata, &baseline)?;
-            let white = crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT as f32;
-            let curve = super::linear_edits::response_curve(|code| {
-                response.evaluate_linear([code / f64::from(white); 3])[1]
-            });
-            Some(super::linear_edits::Adaptive::new(
-                settings,
-                &recipe,
-                space,
-                white,
-                curve,
-                crate::render::Family::thumb_scale(&Classic),
-            )?)
-        } else {
-            None
-        };
-        let context = super::linear_edits::Context {
-            dehaze_basis,
-            adaptive,
+        let white = signed_response::SIGNAL_CODE_UNIT as f32;
+        let handover = super::handover::Handover {
+            recipe,
             space,
-            white: crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT as f32,
-            guide_white: crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT as f32,
+            white,
+            guide_white: white,
             scale: settings.parameters.working_scale.factor(),
-        };
-        let context_white = context.white;
-        super::linear_edits::build(
-            engine,
-            source,
-            settings,
-            &mut recipe,
-            names,
-            context,
-            |_| {
-                let prepared = prepare::prepare_photographic(metadata, settings)?;
-                let pivot = super::linear_edits::pivot_from_response(context_white, |code| {
-                    prepared.evaluate_linear([code / f64::from(context_white); 3])[1]
-                })?;
-                response = Some(prepared);
-                Ok(pivot)
+            thumb_scale: crate::render::Family::thumb_scale(&Classic),
+            response: SignedResponse {
+                metadata,
+                settings,
+                matrix: dehaze_matrix,
+                prepared: None,
             },
-            profile,
-            execution,
-        )?;
-        if requested(&recipe.graph, names) {
-            return Ok(recipe);
-        }
-        if let Some(grid) = &preview {
-            grid.frame(&mut recipe)?;
-        }
-        let finish = match response {
-            Some(response) => response,
-            None => prepare::prepare_photographic(metadata, settings)?,
+            resize: preview.as_ref().map(preview::Grid::resize),
+            reference_saturation: false,
+            patch_view: false,
         };
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearSignedResponse(Arc::new(finish)),
-            &[recipe.final_id],
-        )?;
-        return Ok(recipe);
+        return super::handover::finish(
+            engine, source, settings, names, handover, profile, execution,
+        );
     }
     let finish = prepare::prepare_photographic(metadata, settings)?;
     final_id = graph.add(
@@ -489,4 +428,59 @@ fn compose(
         rgb_extent: [params.source[0], params.source[1]],
         rgb_bounds: params.crop,
     })
+}
+
+/// Classic's camera response on signed codes, which also holds its saturation.
+struct SignedResponse<'a> {
+    metadata: &'a Metadata,
+    settings: &'a Settings,
+    /// Prepared with the camera's color stage when Dehaze needs it.
+    matrix: Option<[f64; 9]>,
+    prepared: Option<signed_response::Prepared>,
+}
+
+impl super::handover::Response for SignedResponse<'_> {
+    fn camera_matrix(&self) -> Result<[f64; 9]> {
+        self.matrix
+            .ok_or_else(|| "missing Classic Dehaze matrix".into())
+    }
+
+    fn baseline_curve(&self) -> Result<crate::recipe::Shared<f32>> {
+        let mut baseline = self.settings.clone();
+        baseline.exposure = 0.;
+        baseline.tone = Default::default();
+        baseline.saturation = 1.;
+        let response = prepare::prepare_photographic(self.metadata, &baseline)?;
+        let white = signed_response::SIGNAL_CODE_UNIT;
+        Ok(super::linear_edits::response_curve(|code| {
+            response.evaluate_linear([code / white; 3])[1]
+        })
+        .into())
+    }
+
+    fn pivot(&mut self, white: f32, _: &mut Profile) -> Result<f32> {
+        let prepared = prepare::prepare_photographic(self.metadata, self.settings)?;
+        let pivot = super::linear_edits::pivot_from_response(white, |code| {
+            prepared.evaluate_linear([code / f64::from(white); 3])[1]
+        })?;
+        self.prepared = Some(prepared);
+        Ok(pivot)
+    }
+
+    fn append(
+        self,
+        recipe: &mut BuiltRecipe,
+        _: crate::color_space::ColorSpace,
+        _: &mut Profile,
+    ) -> Result<()> {
+        let prepared = match self.prepared {
+            Some(prepared) => prepared,
+            None => prepare::prepare_photographic(self.metadata, self.settings)?,
+        };
+        recipe.final_id = recipe.graph.add(
+            Operation::LinearSignedResponse(Arc::new(prepared)),
+            &[recipe.final_id],
+        )?;
+        Ok(())
+    }
 }

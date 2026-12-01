@@ -1,6 +1,8 @@
 //! Checks working-grid framing, selected reconstruction and immutable native refinement.
 
+use super::super::super::BuiltRecipe;
 use super::*;
+use crate::color_space::ColorSpace;
 
 /// An image frame around the photograph that `encoding` describes.
 const FRAME: [u32; 4] = [48, 32, 4880, 3232];
@@ -38,7 +40,10 @@ fn framed(grid: &Grid) -> BuiltRecipe {
         rgb_extent: [image.encode.source[0], image.encode.source[1]],
         rgb_bounds: image.encode.crop,
     };
-    grid.frame(&mut recipe, ColorSpace::Srgb).unwrap();
+    let resize = grid.resize();
+    recipe
+        .resize(resize.output, resize.window, ColorSpace::Srgb)
+        .unwrap();
     recipe
 }
 

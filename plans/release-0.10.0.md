@@ -49,7 +49,8 @@ Each item below needs a design discussion and owner approval before implementati
 - **Every RGB node supports every family architecturally (owner, 2026-11-28).** A family need not offer every shared step, but nothing after the handover may depend on which family produced the image.
 - **Sensor space is the family's own, with one shared container (owner, 2026-11-28).** Sensor-side nodes may be family-specific. The container that holds sensor samples is shared, and states the full stored area, the masked areas and the photo's area as typed fields, as DNG does with `ActiveArea`, `MaskedAreas` and the default crop. Family nodes may read masked pixels as measurements and are told the bounds through that metadata, not by looking up names.
 - **Reduced previews crop to whole cells (owner, 2026-11-28).** A reduced grid rounds the photo's edges to its own cells. Reduced renders are previews and need not frame exactly as the native export does.
-- **A method says how it lands in a DNG (owner, 2026-11-28).** Every method can apply itself to pixels. Some can also describe themselves as numbers a DNG reader applies later: matrices, tables and a tone curve. A DNG export describes where it can and bakes the rest, so the pipeline has a second boundary, where baking stops and describing starts. Not abstracted in code until a second sensor type needs it. Until then the step table records, per method, whether a DNG bakes it, describes it or does not carry it. The DNG itself stores the photo only, with no sensor areas.
+- **A method says how it lands in a DNG (owner, 2026-11-28).** Every method can apply itself to pixels. Some can also describe themselves as numbers a DNG reader applies later: matrices, tables and a tone curve. A DNG export describes where it can and bakes the rest, so the pipeline has a second boundary, where baking stops and describing starts. The DNG itself stores the photo only, with no sensor areas.
+  - *DNG export stays an X3F feature (owner, 2026-11-30).* Converting X3F to a linear DNG is valuable because few other tools can; mosaic formats such as RAF already convert to DNG elsewhere without linearization. So the bake-or-describe boundary is not generalized for other raw formats. Simplify the current X3F path where it helps, without anticipating others.
 
 ## Findings
 
@@ -83,13 +84,13 @@ FlashRaw findings come from its source at `b833a3c` and were not run:
 Order follows dependency. The probe starts early so that it shapes items 2 to 5.
 
 - [ ] **1. One camera description per photo.** It owns the family, supported controls, defaults, preview scales, exposure range and the stage list. Other code reads it. Carries [one source for the camera family](./coherence-cleanup.md) and [one source of a photograph's defaults](./coherence-cleanup.md).
-- [ ] **2. A recipe with a shared part and a camera part.** Reshaped on 2026-11-27 and 28, see Decided: request parameters leave the recipe, absent means default, and the recipe is organised by step.
+- [ ] **2. A recipe organised by step.** Reshaped on 2026-11-27 and 28, see Decided: request parameters leave the recipe, absent means default, and the recipe is organised by step.
   - [x] The nine request fields are one `RenderParameters` type, still carried by the recipe as a never-saved field. Output size and TIFF color space stop being saved. TIFF renders are byte-identical; DNGs differ only in the embedded recipe text, with identical image data in all eight pairs.
   - [x] `RenderParameters::for_export` states what an export changes. The GUI's comparison helpers stay: they count output size and tone tuning as part of the edits and ignore only scale, quality, region and the estimate request, so they are not simply "everything but the parameters".
   - Not lifting `RenderParameters` out of the recipe type now (owner, 2026-11-28). The engine derives modified recipe and parameter pairs together in about forty places, so a split means either several thousand mechanical lines for an owned request or hand-kept paired clones. It adds a compile-time guarantee and nothing the next camera needs. The step-organised recipe rebuilds the type anyway, so the saved recipe separates from the engine's request then.
   - Original wording: The camera's module owns its fields, validation, activation and defaults. Per-render parameters leave the saved recipe. Carries [split `Settings`](./coherence-cleanup.md). Changes the sidecar format.
-- [ ] **3. Stages with versions, declared in core.** The camera description lists each stage, its versions and its default. Migrate the color stage first, which delivers Linear and Uncorrected. Then tone, saturation and sharpening. Then Merrill noise, banding, speckles and highlights.
-- [ ] **4. One editing panel that walks the declared stages.** Camera-specific stage bodies remain as stage modules.
+- [ ] **3. Steps with methods, declared in core.** The camera description lists each step, its methods and its default, as data. Sensor-side builds stay hand-written in each family (2026-11-30, see [pipeline handover](../docs/specs/pipeline-handover.md#deferred)). Migrate the color step first, which delivers Linear and Uncorrected. Then tone, saturation and sharpening. Then Merrill noise, banding, speckles and highlights.
+- [ ] **4. One editing panel that walks the declared steps.** Camera-specific method bodies remain as modules.
 - [ ] **5. A camera-neutral capture record.** Shared code and the GUI read extent, orientation, capture details and recorded choices from it. Format calibration stays with its own recipe.
 - [ ] **6. One owner for a supported original.** It answers which files are originals and provides the preview, capture properties and decoded source.
 - [ ] **7. A mosaic sample layout.** One plane with a color filter pattern, beside the three-layer layouts. Covers upload, reduced working scales and the decode cache.
@@ -214,7 +215,14 @@ Order agreed 2026-11-28. The decisions are under [Decided](#decided).
   - Checks on 2026-11-30: the full plan of 525 tests passed in 13 min 13 s once one memory-forecast test stopped expecting the removed resample node; the nine native GUI suites passed. Unit tests and lints pass but for the known `child_panic_before_ui_is_visible_after_restart`.
   - The owner checked SD10 previews in the app on 2026-11-30 and saw no difference, as expected for one row or column.
   - The display still draws a reduced overview across the photograph's whole rectangle, so one that gave up part of a cell is scaled by a fraction of a cell on screen. The owner accepts that: it is display scaling, not image data. An image stating the area it covers remains undone and is only needed if a native patch must register on such an overview.
-- [ ] **Reproduce the two suspected DNG faults** under Universal tone and Universal saturation, then fix.
+- [ ] **One handover to shared edits** (owner, 2026-11-30). Each family returns one handover value and one shared function runs everything from white balance to Reference saturation; shared edits re-enter the family through it, DNG methods move to an X3F-only trait, and every family cuts through `BuiltRecipe::cut`. See [pipeline handover](../docs/specs/pipeline-handover.md). Last boundary step before item 5. Two independent reviews on 2026-11-30 narrowed a wider proposal (declared methods for every step, a live plan, a section table) to this and resolved settings.
+  - [x] One shared function, awaiting commit. `recipes/handover.rs` runs the `linear.base` alias, the shared edits, a requested resize, the family's response and Reference saturation. Each family supplies a `Response` (Merrill's tone table, Classic's signed response, Quattro's color mode response) and a `Handover`. The two reduced grids' identical framing became one `Resize`. 16 default renders and DNGs equal `baseline-4.sha`; 48 edited renders and DNGs of the four proof photographs, in color and monochrome, equal the build before (Local Contrast, Tonal Ranges with Reference saturation, Adaptive Tone with exposure, Dehaze, Universal sharpening and saturation). Quattro's Reference saturation node now records the source extent rather than the output extent; execution replaces both with the input's, so only its cache key changes.
+  - [ ] Re-entry through the family: Adaptive Tone's whole photo, the Color Editor's neutral color guide and the DNG bake's reference.
+  - [ ] DNG methods on an X3F-only trait.
+  - [ ] Merrill cuts through `BuiltRecipe::cut`; `calibration::encode` takes the window from the family.
+- [ ] **Reproduce the two suspected DNG faults** under Universal tone and Universal saturation, then fix. Reproduced on 2026-11-30 with the Classic DNG residual test on SD9 (what a DNG reader shows against the TIFF, 0 to 1 of full scale), against mean 0.0001 and maximum 0.0008 under Reference:
+  - [x] **Universal saturation with a saved Reference amount of 0.5:** mean 0.0095, maximum 0.038, 99th percentile 0.031. `dng_settings` reset the method to Reference, which made the inactive Reference amount active in the profile on top of the baked Universal result. It now keeps the amount photographs use (`reference_saturation()`), as `finishing::camera_settings` does; mean 0.0001, maximum 0.0006 after. With the amount at 1 there was no fault.
+  - [ ] **Universal contrast 0.3:** mean 0.0072, maximum 0.016, 99th percentile 0.014. The same reset hands the contrast to the camera's own contrast curve. Universal contrast is a curve on brightness that keeps each pixel's color ratios, applied after the camera response, which a DNG profile's per-channel tone curve cannot state exactly. Awaiting the owner's choice of approach.
 
 ### Deferred from this work
 
@@ -230,7 +238,7 @@ Nothing here is decided against. Each is written down so it is picked up.
 - **DNG framing is asserted for one color photograph.** Monochrome and rotated photographs are not checked.
 - **Margin quality.** Whether the outermost columns and rows of Merrill's margin respond like the photograph has not been measured. Per-column means and noise on even subjects would show it.
 - **The wide filters' boundary condition.** The brightness guide, Local Contrast and monochrome texture restoration reach past the frame and clamp. Judge from corrected output whether the guide should mirror or average only real pixels.
-- **`calibration::encode` reads the photograph's area by name** for Merrill and Quattro, in a node, with 14 callers. It should take the window from the family.
+- **`calibration::encode` reads the photograph's area by name** for Merrill and Quattro, in a node, with 14 callers. It should take the window from the family. Part of the [handover](../docs/specs/pipeline-handover.md#the-handover).
 - **Typed masked areas.** Each family's shield lookups stay with the nodes that measure them until a second reader exists, which FlashRaw's frame description would be.
 - **One type for the three exclusive cases** in Merrill's technical build: a patch, the whole frame and a reduced grid.
 - **`reconstruction.layers` in the inspector.** The output exists but is not listed. Listing it needs help text, a channel classification and catalogue entries.
@@ -241,12 +249,12 @@ Nothing here is decided against. Each is written down so it is picked up.
 - **Mirror for the brightness guide.** Its box means reach up to 976 working pixels and divide by a fixed width, so near an edge the one edge sample is counted many times. Mirror would weight nearby image instead and would change Tonal Ranges and Adaptive Tone near edges, so it needs before and after crops and the owner's judgment.
 - **Merrill's reduced-preview resample clamps only its low side** (`resample.wgsl`), so taps past the right edge read the next row. Not confirmed to affect pixels. Check with the reduced-frames step.
 - **Classic's cut copies the image.** `BuiltRecipe::cut` adds an `ImageRegion` after `LinearCodeRgb`, about 56 MB at native size. `LinearCodeRgb` could convert a rectangle directly, as `Color` does for Merrill.
-- **One cut for every family.** Merrill's two cut sites build the same `ImageRegion` by hand and restate the frame from precomputed values. Move them to `BuiltRecipe::cut`, and share the reduced grids' identical `frame` step, when the handover is generalized.
+- **One cut for every family.** Merrill's two cut sites build the same `ImageRegion` by hand and restate the frame from precomputed values. Move them to `BuiltRecipe::cut`, and share the reduced grids' identical `frame` step, when the handover is generalized. Part of the [handover](../docs/specs/pipeline-handover.md#the-handover).
 - **Classic reduced previews were not compared with the previous build**, only checked by the focused tests.
-- **A specification for the handover.** Only this plan records that RGB receives the frame. Write it once Classic follows and the rule is shared.
+- **A specification for the handover.** Drafted as [pipeline handover](../docs/specs/pipeline-handover.md) on 2026-11-30.
 - **The display and reduced frames.** The display stretches a reduced overview over the photograph's rectangle. Whole-cell reduced framing needs the image to state the area it covers.
-- **The two suspected DNG faults** under Universal tone and Universal saturation, found by reading and not reproduced.
-- **Where baking stops for a DNG** is decided in at least seven places. The step table should record, per method, whether a DNG bakes or describes it.
+- **The two suspected DNG faults** under Universal tone and Universal saturation: both reproduced on 2026-11-30, saturation fixed, contrast awaiting a decision (see the boundary checklist).
+- **Where baking stops for a DNG** is decided in at least seven places. The [resolved settings](../docs/specs/pipeline-handover.md#resolved-settings) give it one owner; a per-method flag is not added, since DNG export stays an X3F feature.
 - **Release comparison against 0.9.3** once the recipe changes shape: keep scenario cases in one neutral form and have the scripts write each version's recipe. Make a fresh 0.9.3 checkout when it is needed.
 - **From the merged Adaptive Tone branch:** the choice between pooling and building a whole photo is made in recipe code by three consumers; scope names steer cache identity; a node's identity is used as a mode flag; `context_rendering` names a rendering for a Merrill-only framing need, where asking for the main render's area would do. Its timings have not been rerun on the merged tree; compare again once the design settles.
 - **Removed worktrees.** Uncommitted changes from 69 removed worktrees are saved as patches in the main checkout's `.local/removed-worktrees-2026-11-28/`. Delete the folder once nothing in it is wanted.
@@ -272,7 +280,7 @@ Follow-ups, none started:
 ## Open decisions
 
 - Whether Uncorrected applies white balance, and which later stages it disables.
-- Whether stages before the shared RGB boundary and stages after it are declared the same way, or as two lists.
+- Whether steps before the shared RGB boundary and steps after it are declared the same way, or as two lists. Settled for building (2026-11-30): sensor-side builds stay hand-written in each family and everything after the handover is one shared function. Still open for the declaration of steps and methods (item 3).
 
 ## Separate from this release
 

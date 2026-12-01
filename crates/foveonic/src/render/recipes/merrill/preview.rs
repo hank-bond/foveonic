@@ -1,8 +1,6 @@
 //! Prepares pooled calibrated sensor grids and frames the photograph on its whole cells.
 
-use super::super::BuiltRecipe;
 use crate::{
-    color_space::ColorSpace,
     graph::{Graph, Operation},
     nodes::sensor::{calibration::EncodeParams, pool},
     render::{Scale, WorkingGrid},
@@ -180,14 +178,17 @@ impl Grid {
         self
     }
 
-    /// Resize the photograph's cells when the request names a size of its
-    /// own. Otherwise the cells are the reduced image.
-    pub fn frame(&self, recipe: &mut BuiltRecipe, space: ColorSpace) -> Result<()> {
+    /// The size a request names for the photograph's cells, in stored
+    /// orientation. When it equals the cells' own size nothing is resized.
+    pub fn resize(&self) -> super::super::handover::Resize {
         let mut output = [self.encode.output[0], self.encode.output[1]];
         if matches!(self.native.source[2], 90 | 270) {
             output.swap(0, 1);
         }
-        recipe.resize(output, self.window, space)
+        super::super::handover::Resize {
+            output,
+            window: self.window,
+        }
     }
 }
 

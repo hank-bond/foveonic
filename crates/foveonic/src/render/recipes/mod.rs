@@ -11,6 +11,7 @@ use crate::{
 
 pub(super) mod classic;
 mod finishing;
+mod handover;
 mod linear_edits;
 pub(super) mod merrill;
 #[cfg(test)]

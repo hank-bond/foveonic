@@ -26,6 +26,7 @@ Rendering mode and export format are separate choices. Photographic recipes appl
 
 - **[classic.rs](./classic.rs)** Composes equal-resolution photographic and editable DNG recipes from signed-code operations.
 - **[finishing.rs](./finishing.rs)** Composes shared photographic edits after each camera's base appearance.
+- **[handover.rs](./handover.rs)** Runs every family's linear RGB through shared edits, framing and the family's camera response.
 - **[linear_edits.rs](./linear_edits.rs)** Composes shared pre-curve edits and DNG baking using camera-supplied signal context.
 - **[merrill.rs](./merrill.rs)** Selects Merrill photographic and editable DNG recipes over their shared technical stages.
 - **[mod.rs](./mod.rs)** Selects authored photographic and DNG-base graphs before shared execution.

@@ -1,6 +1,8 @@
 //! Checks signed sensor pooling, fractional camera framing and reduced Classic session consistency.
 
+use super::super::super::BuiltRecipe;
 use super::*;
+use crate::color_space::ColorSpace;
 
 fn native(rotation: u32) -> EncodeParams {
     EncodeParams {
@@ -84,7 +86,10 @@ fn a_reduced_grid_holds_the_photographs_whole_cells_and_nothing_else() {
             );
             // The cells are the reduced image: nothing resamples them.
             let nodes = recipe.graph.nodes.len();
-            grid.frame(&mut recipe).unwrap();
+            let resize = grid.resize();
+            recipe
+                .resize(resize.output, resize.window, ColorSpace::ProPhotoRgb)
+                .unwrap();
             assert_eq!(recipe.graph.nodes.len(), nodes);
             assert_eq!(recipe.params.source[2], rotation);
             let shown = if matches!(rotation, 90 | 270) {
@@ -120,7 +125,10 @@ fn a_named_output_size_resizes_the_whole_cells() {
         rgb_bounds: grid.encode.crop,
     };
     recipe.cut(grid.encode.crop).unwrap();
-    grid.frame(&mut recipe).unwrap();
+    let resize = grid.resize();
+    recipe
+        .resize(resize.output, resize.window, ColorSpace::ProPhotoRgb)
+        .unwrap();
     let Operation::ResampleRgb { params, .. } =
         &recipe.graph.nodes[recipe.graph.outputs[recipe.final_id].producer].operation
     else {

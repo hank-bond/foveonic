@@ -39,12 +39,18 @@ mod stage3;
 
 use super::{requested, BuiltRecipe, FamilyRecipe};
 use crate::{
+    color_space::ColorSpace,
     graph::{Graph, Operation},
     interactive::Execution,
-    nodes::sensor::{calibration::EncodeParams, phase_extraction},
+    nodes::{
+        finish::{code_response, tone},
+        sensor::{calibration::EncodeParams, phase_extraction},
+    },
+    profile::Profile,
     render::{Engine, Settings},
-    source::{Result, Source, SourceStorage},
+    source::{Metadata, Result, Source, SourceStorage},
 };
+use std::sync::Arc;
 
 // The reference color route leaves optional sparse HP correction disabled.
 // Photographic highlight reconstruction remains a separate operation.
@@ -1016,7 +1022,7 @@ fn compose(
             },
             &[codes],
         )?;
-        let mut recipe = BuiltRecipe {
+        let recipe = BuiltRecipe {
             graph,
             final_id: id,
             params,
@@ -1024,60 +1030,8 @@ fn compose(
             rgb_extent: [params.output[0], params.output[1]],
             rgb_bounds: [0, 0, params.output[0], params.output[1]],
         };
-        super::linear_edits::alias(&mut recipe, space, "linear.base")?;
-        if requested(&recipe.graph, names) {
-            return Ok(recipe);
-        }
-        let prepare_response = || {
-            if settings.is_monochrome() {
-                appearance::prepare_monochrome(f64::from(settings.exposure), settings.tone)
-            } else {
-                appearance::prepare(
-                    metadata,
-                    color_mode,
-                    f64::from(settings.exposure),
-                    settings.tone,
-                )
-            }
-        };
-        let mut response = None;
-        let dehaze_basis = if super::linear_edits::needs_dehaze(settings, names) {
-            use crate::nodes::finish::dehaze::Basis;
-            Some(if settings.is_monochrome() {
-                Basis::monochrome()
-            } else {
-                Basis::new(
-                    space,
-                    calibration::color_matrix(metadata, white_balance, color_mode)?,
-                    [0.299, 0.587, 0.114],
-                )?
-            })
-        } else {
-            None
-        };
-        let adaptive = if settings.adaptive_tone_active() {
-            let response = if settings.is_monochrome() {
-                appearance::prepare_monochrome(0., Default::default())?
-            } else {
-                appearance::prepare(metadata, color_mode, 0., Default::default())?
-            };
-            let curve =
-                super::linear_edits::response_curve(|code| response.evaluate_codes([code; 3])[1]);
-            Some(super::linear_edits::Adaptive::new(
-                settings,
-                &recipe,
-                space,
-                appearance::LINEAR_CODE_WHITE as f32,
-                curve,
-                crate::render::Family::thumb_scale(&Quattro),
-            )?)
-        } else {
-            None
-        };
-        let context = super::linear_edits::Context {
-            dehaze_basis,
-            adaptive,
-
+        let handover = super::handover::Handover {
+            recipe,
             space,
             white: appearance::LINEAR_CODE_WHITE as f32,
             guide_white: appearance::LINEAR_CODE_WHITE as f32,
@@ -1088,65 +1042,29 @@ fn compose(
                 (params.output[0] as f32 / native.output[0] as f32)
                     .min(params.output[1] as f32 / native.output[1] as f32)
             },
-        };
-        let context_white = context.white;
-        super::linear_edits::build(
-            engine,
-            source,
-            settings,
-            &mut recipe,
-            names,
-            context,
-            |_| {
-                let prepared = prepare_response()?;
-                let pivot = super::linear_edits::pivot_from_response(context_white, |code| {
-                    prepared.evaluate_codes([code; 3])[1]
-                })?;
-                response = Some(prepared);
-                Ok(pivot)
+            thumb_scale: crate::render::Family::thumb_scale(&Quattro),
+            response: CodeResponse {
+                metadata,
+                settings,
+                color_mode,
+                white_balance,
+                prepared: None,
             },
-            profile,
-            execution,
-        )?;
-        if requested(&recipe.graph, names) {
-            return Ok(recipe);
-        }
-        let response = match response {
-            Some(response) => response,
-            None => prepare_response()?,
+            resize: None,
+            reference_saturation: true,
+            patch_view: false,
         };
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearCodeResponse {
-                prepared: std::sync::Arc::new(response),
-                space,
-            },
-            &[recipe.final_id],
-        )?;
-        if settings.reference_saturation() != 1. && !settings.is_monochrome() {
-            recipe.final_id = recipe.graph.add(
-                Operation::Saturation {
-                    params: super::saturation(
-                        [params.output[0], params.output[1], 0, 0],
-                        settings.reference_saturation(),
-                        settings.prevent_color_clipping,
-                    ),
-                    space,
-                },
-                &[recipe.final_id],
-            )?;
-        }
-        return Ok(recipe);
+        return super::handover::finish(
+            engine, source, settings, names, handover, profile, execution,
+        );
     }
-    let response = if settings.is_monochrome() {
-        appearance::prepare_monochrome(f64::from(settings.exposure), settings.tone)?
-    } else {
-        appearance::prepare(
-            metadata,
-            color_mode,
-            f64::from(settings.exposure),
-            settings.tone,
-        )?
-    };
+    let response = mode_response(
+        metadata,
+        settings,
+        color_mode,
+        f64::from(settings.exposure),
+        settings.tone,
+    )?;
     let mut final_id = graph.add(
         Operation::CodeResponse {
             prepared: std::sync::Arc::new(response),
@@ -1175,4 +1093,84 @@ fn compose(
         rgb_extent: [params.output[0], params.output[1]],
         rgb_bounds: [0, 0, params.output[0], params.output[1]],
     })
+}
+
+/// Quattro's camera response on linear codes, from its color mode's tone and look.
+struct CodeResponse<'a> {
+    metadata: &'a Metadata,
+    settings: &'a Settings,
+    color_mode: &'a str,
+    white_balance: &'a str,
+    prepared: Option<code_response::Prepared>,
+}
+
+impl CodeResponse<'_> {
+    fn authored(&self) -> Result<code_response::Prepared> {
+        mode_response(
+            self.metadata,
+            self.settings,
+            self.color_mode,
+            f64::from(self.settings.exposure),
+            self.settings.tone,
+        )
+    }
+}
+
+/// The response a color mode gives exposure and tone; monochrome has its own.
+fn mode_response(
+    metadata: &Metadata,
+    settings: &Settings,
+    color_mode: &str,
+    exposure: f64,
+    tone: tone::Controls,
+) -> Result<code_response::Prepared> {
+    if settings.is_monochrome() {
+        appearance::prepare_monochrome(exposure, tone)
+    } else {
+        appearance::prepare(metadata, color_mode, exposure, tone)
+    }
+}
+
+impl super::handover::Response for CodeResponse<'_> {
+    fn camera_matrix(&self) -> Result<[f64; 9]> {
+        calibration::color_matrix(self.metadata, self.white_balance, self.color_mode)
+    }
+
+    fn baseline_curve(&self) -> Result<crate::recipe::Shared<f32>> {
+        let response = mode_response(
+            self.metadata,
+            self.settings,
+            self.color_mode,
+            0.,
+            Default::default(),
+        )?;
+        Ok(
+            super::linear_edits::response_curve(|code| response.evaluate_codes([code; 3])[1])
+                .into(),
+        )
+    }
+
+    fn pivot(&mut self, white: f32, _: &mut Profile) -> Result<f32> {
+        let prepared = self.authored()?;
+        let pivot = super::linear_edits::pivot_from_response(white, |code| {
+            prepared.evaluate_codes([code; 3])[1]
+        })?;
+        self.prepared = Some(prepared);
+        Ok(pivot)
+    }
+
+    fn append(self, recipe: &mut BuiltRecipe, space: ColorSpace, _: &mut Profile) -> Result<()> {
+        let prepared = match self.prepared {
+            Some(prepared) => prepared,
+            None => self.authored()?,
+        };
+        recipe.final_id = recipe.graph.add(
+            Operation::LinearCodeResponse {
+                prepared: Arc::new(prepared),
+                space,
+            },
+            &[recipe.final_id],
+        )?;
+        Ok(())
+    }
 }
