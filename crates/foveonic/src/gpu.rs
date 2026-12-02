@@ -209,21 +209,8 @@ pub fn device_features(supported: wgpu::Features, adapter: &wgpu::AdapterInfo) -
     supported & wanted
 }
 
-/// Percent of the driver's memory budget past which Vulkan and DX12 refuse new
-/// resources. The budget leaves room for other programs, and a refused
-/// resource is an ordinary out-of-memory error the scheduler retries, where
-/// running the driver out of memory can lose the device.
-const RESOURCE_BUDGET_PERCENT: u8 = 95;
-
 /// Keep Windows GUI and headless processing on the packaged DX12 compiler.
 pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
-    let base = wgpu::InstanceDescriptor {
-        memory_budget_thresholds: wgpu::MemoryBudgetThresholds {
-            for_resource_creation: Some(RESOURCE_BUDGET_PERCENT),
-            for_device_loss: None,
-        },
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    };
     #[cfg(target_os = "windows")]
     {
         wgpu::InstanceDescriptor {
@@ -235,12 +222,12 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
                 },
                 ..Default::default()
             },
-            ..base
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        base
+        wgpu::InstanceDescriptor::new_without_display_handle()
     }
 }
 
@@ -286,8 +273,8 @@ pub struct Gpu {
 /// and retries the render once before failing it.
 #[derive(Debug)]
 pub struct OutOfGpuMemory {
-    pub label: String,
-    pub bytes: u64,
+    label: String,
+    bytes: u64,
 }
 impl std::fmt::Display for OutOfGpuMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -321,8 +308,8 @@ impl Gpu {
         if self
             .failing_allocations
             .fetch_update(
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
                 |left| left.checked_sub(1),
             )
             .is_ok()

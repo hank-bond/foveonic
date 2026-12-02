@@ -387,18 +387,15 @@ fn fail_allocations(scheduler: &mut Scheduler<TestJob>, count: u32) {
     engine
         .gpu
         .failing_allocations
-        .store(count, std::sync::atomic::Ordering::Release);
+        .store(count, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
     for (shortages, rendered) in [(1, true), (2, false)] {
+        // The photo is not eviction-protected: the retry must still find it.
         let mut scheduler = scheduler();
-        scheduler.set_eviction_protected([PhotoKey {
-            photo: 1,
-            resolution: Resolution::Native,
-        }]);
         let mut host = RecordingHost {
             failed: Some(Vec::new()),
             ..Default::default()
@@ -416,4 +413,26 @@ fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
             assert!(failed[0].1.contains("not enough GPU memory"), "{failed:?}");
         }
     }
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_retried_after_a_gpu_memory_shortage_runs_alone() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(admitted(&scheduler), ["first", "second"]);
+    fail_allocations(&mut scheduler, 1);
+    while scheduler.tick(&mut host) {
+        if admitted(&scheduler).len() > 1 {
+            assert!(host.starts.len() == 2, "a retried job joined another");
+        }
+    }
+    assert!(scheduler.is_idle());
+    assert_eq!(host.rendered.len(), 2);
+    let (retried, alone) = *host.starts.last().unwrap();
+    assert_eq!(host.starts.len(), 3);
+    assert!(alone, "{retried} retried beside another job");
 }

@@ -798,7 +798,11 @@ impl Engine {
         let start = Instant::now();
         let bytes = u64::from(size[0])
             * u64::from(size[1])
-            * u64::from(format.block_copy_size(None).unwrap_or(16));
+            * u64::from(
+                format
+                    .block_copy_size(None)
+                    .expect("view formats are uncompressed"),
+            );
         let texture = self.gpu.allocate("Floating image view", bytes, |device| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Floating image view"),
