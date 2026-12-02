@@ -49,6 +49,10 @@ Look for a node that copies its whole input and then changes a small part of it.
 
 Look for a fixed border sized for the longest filter in any recipe. Keep the grid phase and derive the smaller border from the operations that actually run. Quattro native box contrast uses a smaller patch margin when Reference sharpening is off. Compare center and edge patches with their Whole crops, then measure first zoom, warm pans and footprint separately. [Quattro patch margin measurements](../plans/graph-node-performance.md#smaller-margins-for-quattro-box-contrast)
 
+### Choose the allocator's block size by measuring the process, not the card
+
+wgpu suballocates buffers from blocks it reserves from the driver. Since wgpu 28 its Vulkan allocator defaults to 128–256 MiB blocks, which leave gaps that only a buffer of the right size can reuse. Across the core GPU tests on a 6 GB RTX 3050, the test process peaked at 3.7 GB against 3.0 GB on wgpu 25, and eight tests ran out of memory. Blocks growing from 32 to 256 MiB still ran out of memory. Fixed 64 MiB blocks matched wgpu 25's peak but made fresh Merrill renders 6–8% slower. wgpu's smallest blocks (8–64 MiB) peaked at 2.5 GB. Alone, they made two quarter-size Merrill edits 1.5–2 ms slower, because each edit returned freed blocks to the driver and asked for them again. With the buffer pool keeping a warm spare between edits, every edit matched wgpu 25 within 3% (0.3 ms) and renders within 4%, with the peak 0.2 GB lower. Sample the process's own memory: the card's total includes other programs, which moved between runs by more than the differences being measured. Metal was unaffected (+8% peak on an M1 Pro).
+
 ## Latency
 
 ### Count the cost of creating large GPU buffers

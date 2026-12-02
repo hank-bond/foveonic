@@ -379,7 +379,10 @@ impl Drop for Previews {
         // The app exits right after this. A readback still in flight would read
         // mapped GPU memory while the driver's exit handlers unmap it, so wait
         // for it. Dropping the receiver releases a worker blocked on sending.
-        drop(std::mem::replace(&mut self.replies, mpsc::sync_channel(0).1));
+        drop(std::mem::replace(
+            &mut self.replies,
+            mpsc::sync_channel(0).1,
+        ));
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

@@ -181,9 +181,9 @@ const DX12_MEMORY_BLOCK_BYTES: u64 = 256 << 20;
 /// larger block holds about 64 MiB more at idle. Vulkan uses wgpu's smallest
 /// blocks: with its default 128-256 MiB blocks the core GPU tests peaked
 /// 0.75 GB higher and ran out of memory on a 6 GB RTX 3050, while the small
-/// blocks peaked below wgpu 25. The buffer pool's warm spare keeps edits from
-/// returning to the allocator, which removes the small blocks' cost to small
-/// edits. Metal has no such allocator.
+/// blocks peaked below wgpu 25. They slow a small edit that returns to the
+/// allocator, so keep spare buffers between edits. Metal has no such
+/// allocator.
 pub fn memory_hints(adapter: &wgpu::AdapterInfo) -> wgpu::MemoryHints {
     match adapter.backend {
         wgpu::Backend::Dx12 => wgpu::MemoryHints::Manual {
