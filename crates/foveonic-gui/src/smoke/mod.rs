@@ -3004,10 +3004,12 @@ impl App {
                     && (smoke.targets != VIEWPORT_SCOPE_TARGETS
                         || smoke.targets[smoke.index] != "viewport-resize"
                         || ctx.viewport_rect().size() == egui::vec2(1200., 800.));
+                // Scopes are requested once the viewport settles after a zoom,
+                // and these checks read the scope request.
                 let ready = ready
                     && (smoke.targets != FAST_PREVIEW_TARGETS
                         || smoke.preview_pending()
-                        || fast_feedback_ready);
+                        || fast_feedback_ready && !self.viewport_moving());
                 let ready = ready
                     && (smoke.targets != screenshot::TARGETS || self.browser.thumbnails_ready());
                 let ready = ready
