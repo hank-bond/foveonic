@@ -13,10 +13,10 @@ use crate::{
     source::Result,
 };
 
-/// Match `@workgroup_size(16, 8)` in uv_repair_convert.wgsl, uv_repair_classify.wgsl,
-/// and raw_color_blend_chroma.wgsl.
-const WORKGROUP_WIDTH: u32 = 16;
-const WORKGROUP_HEIGHT: u32 = 8;
+/// The workgroup declared in uv_repair_convert.wgsl, uv_repair_classify.wgsl,
+/// and raw_color_blend_chroma.wgsl, which a kernel test checks.
+pub(crate) const WORKGROUP_WIDTH: u32 = 16;
+pub(crate) const WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -112,9 +112,10 @@ pub(crate) fn convert(
 }
 
 /// Runs a kernel that ends in the shared conversion, so a caller can fuse its
-/// own per-pixel step before writing the converted codes. Dispatches
-/// `(WORKGROUP_WIDTH, WORKGROUP_HEIGHT)` workgroups into `output_storage`, so
-/// fused kernels must match `@workgroup_size(16, 8)` and overwrite all `0..bytes`.
+/// own per-pixel step before writing the converted codes. The output is
+/// taken without clearing, so a fused kernel must declare this module's
+/// workgroup, which a kernel test checks for each caller, and write every
+/// pixel.
 pub(crate) fn convert_with(
     gpu: &Gpu,
     kernel: Kernel,

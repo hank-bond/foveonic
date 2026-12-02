@@ -271,12 +271,16 @@ fn oracle(
 
 #[test]
 fn row_guard_shader_validates_without_a_device() {
-    let module = wgpu::naga::front::wgsl::parse_str(concat!(
-        include_str!("calibration_common.wgsl"),
-        "\n",
-        include_str!("row_guard.wgsl")
-    ))
-    .unwrap();
+    let code = format!(
+        "{}{}",
+        crate::nodes::sensor::highlight::clipping_wgsl(),
+        concat!(
+            include_str!("calibration_common.wgsl"),
+            "\n",
+            include_str!("row_guard.wgsl")
+        )
+    );
+    let module = wgpu::naga::front::wgsl::parse_str(&code).unwrap();
     wgpu::naga::valid::Validator::new(
         wgpu::naga::valid::ValidationFlags::all(),
         wgpu::naga::valid::Capabilities::all(),

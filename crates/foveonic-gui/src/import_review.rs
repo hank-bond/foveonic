@@ -32,7 +32,12 @@ pub struct Review {
     received_operations: usize,
 }
 impl Review {
-    pub fn new(engine: Engine, cache: Arc<Cache>, context: egui::Context) -> Self {
+    pub fn new(
+        engine: Engine,
+        cache: Arc<Cache>,
+        context: egui::Context,
+        trim: Option<crate::rendering::worker::TrimRequest>,
+    ) -> Self {
         Self {
             calibration: None,
             defaults: Default::default(),
@@ -42,7 +47,7 @@ impl Review {
             sources: HashMap::new(),
             browse_selection: Vec::new(),
             errors: Vec::new(),
-            worker: batch::Worker::new(engine, cache, context),
+            worker: batch::Worker::new(engine, cache, context, trim),
             received_imports: 0,
             submitted_decisions: Vec::new(),
             destination_check: None,

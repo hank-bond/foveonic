@@ -81,3 +81,52 @@ fn the_check_finds_a_signed_remainder() {
     let code = "fn mirror(v: i32) -> i32 { return v % 4; }";
     assert_eq!(signed_remainders(code), ["mirror in the module of []"]);
 }
+
+/// A node that takes storage without clearing it sizes its dispatch from its
+/// shader's workgroup. A size that disagreed would leave pixels unwritten.
+/// The list is kept by hand: a new kernel is checked only once it is added
+/// here. A wrong size in an unlisted kernel shows as stale pixels in the
+/// reused-storage render tests.
+#[test]
+fn nodes_size_dispatches_by_the_workgroup_their_shaders_declare() {
+    use crate::nodes::{
+        color::{rgb_prefilter, uv_repair},
+        finish::resize,
+    };
+    let uv = [uv_repair::WORKGROUP_WIDTH, uv_repair::WORKGROUP_HEIGHT];
+    let sources = kernel_sources();
+    for (kernel, expected) in [
+        (
+            Kernel::OutputResize,
+            [resize::WORKGROUP_WIDTH, resize::WORKGROUP_HEIGHT],
+        ),
+        (
+            Kernel::RgbPrefilterRange,
+            [
+                rgb_prefilter::RANGE_WORKGROUP_WIDTH,
+                rgb_prefilter::RANGE_WORKGROUP_HEIGHT,
+            ],
+        ),
+        (
+            Kernel::SensorWiden,
+            [super::super::SENSOR_WIDEN_WORKGROUP, 1],
+        ),
+        (Kernel::UvConvert, uv),
+        (Kernel::UvClassify, uv),
+        (Kernel::RawColorChroma, uv),
+    ] {
+        let source = &sources[kernel as usize];
+        let module = wgsl::parse_str(&kernel_code(kernel as usize, &source.module)).unwrap();
+        let entry = module
+            .entry_points
+            .iter()
+            .find(|entry| entry.name == source.entry)
+            .unwrap();
+        assert_eq!(
+            entry.workgroup_size,
+            [expected[0], expected[1], 1],
+            "{}",
+            kernel.label()
+        );
+    }
+}

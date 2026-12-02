@@ -349,6 +349,15 @@ impl Engine {
     pub fn wait_for_submitted_work(&self) -> Result<()> {
         self.gpu.wait_for_submitted_work()
     }
+    /// Resident storage the device keeps only to make later work cheaper:
+    /// spare buffers and cached read-only uploads, shared by every executor.
+    pub fn reuse_storage_bytes(&self) -> u64 {
+        self.gpu.kept_for_reuse_bytes()
+    }
+    /// Free all of that storage. For when no photo is open, so nothing would reuse it.
+    pub fn release_reuse_storage(&self) {
+        self.gpu.trim_kept_for_reuse(0);
+    }
     /// Cumulative engine-owned submissions/transfers/allocations, excluding other queue users.
     pub fn gpu_activity(&self) -> crate::profile::GpuActivity {
         self.gpu.activity()

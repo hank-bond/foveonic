@@ -22,3 +22,5 @@ The renderer accepts a generic ColorTransform containing two RGB matrices and a 
 An optional native paint observer reports the existing host intervals around surface acquisition, queue submission and presentation, with viewport and egui pass identity. The application can connect these intervals to its diagnostic recorder without a backend dependency on photographic processing. The observer defaults to absent and must remain nonblocking. These timings do not measure GPU execution or physical screen presentation.
 
 An optional setup observer reports host intervals for instance, adapter, device, UI renderer and surface preparation. It has no photographic dependency and defaults to absent. The client can retain early observations while its asynchronous recorder starts. Observations include backend waits and do not measure physical window visibility.
+
+After presenting a frame the painter polls the device once without waiting. That retires the frame's finished resources as they complete. Without it they accumulate until a render worker next polls, and that poll then stalls queue submission while it frees hundreds of frames at once.

@@ -17,9 +17,9 @@ mod tests;
 const PHASES: usize = 16;
 const TAPS: usize = 4;
 const ANGLE: f64 = f64::from_bits(0x4009_21f9_f01b_866e);
-/// Match `@workgroup_size(16, 8)` in resize.wgsl.
-const WORKGROUP_WIDTH: u32 = 16;
-const WORKGROUP_HEIGHT: u32 = 8;
+/// The workgroup declared in resize.wgsl, which a kernel test checks.
+pub(crate) const WORKGROUP_WIDTH: u32 = 16;
+pub(crate) const WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

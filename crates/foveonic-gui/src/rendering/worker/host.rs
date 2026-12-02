@@ -126,11 +126,17 @@ pub(super) struct WorkerHost {
     pub(super) disconnected: bool,
     /// A job finished since the last trim, so memory may need restoring to the target.
     finished_since_trim: bool,
+    /// The last synced plan held a photo.
+    photo_open: bool,
+    /// The plan stopped holding any photo since the last trim.
+    emptied: bool,
     /// The working photo each target last rendered from, kept while it is loaded.
     rendered_from: HashMap<crate::rendering::coordinator::Target, PhotoKey>,
     image_cache: foveonic::render::ImageCache,
     #[cfg(test)]
     pub(super) observations: Arc<super::Checks>,
+    #[cfg(test)]
+    asked_to_trim: bool,
 }
 
 impl WorkerHost {
@@ -170,9 +176,13 @@ impl WorkerHost {
             observed: Default::default(),
             disconnected: false,
             finished_since_trim: false,
+            photo_open: false,
+            emptied: false,
             image_cache,
             #[cfg(test)]
             observations,
+            #[cfg(test)]
+            asked_to_trim: false,
         }
     }
 
@@ -194,6 +204,8 @@ impl WorkerHost {
     pub(super) fn sync(&mut self, scheduler: &mut Scheduler<WorkJob>) {
         let state = self.slot.0.lock().unwrap();
         let plan = state.plan.clone();
+        self.emptied |= self.photo_open && !plan.open;
+        self.photo_open = plan.open;
         let photos = &self.photos;
         self.rendered_from
             .retain(|target, _| photos.id(&target.path).is_some());
@@ -287,16 +299,10 @@ impl WorkerHost {
                 });
             }
         }
-        if let Some(config) = state.preparation.clone() {
-            let window = self.cache.preparation_window();
-            let exhausted = self
-                .preparation_exhausted
-                .as_ref()
-                .is_some_and(|done| done.covers(&config, &window));
-            if !exhausted
-                && !scheduler
-                    .queued()
-                    .any(|job| job.target == JobTarget::Prepare)
+        if let Some(config) = self.preparation_wanted(&state) {
+            if !scheduler
+                .queued()
+                .any(|job| job.target == JobTarget::Prepare)
             {
                 scheduler.submit(WorkJob {
                     target: JobTarget::Prepare,
@@ -338,6 +344,28 @@ impl WorkerHost {
         );
     }
 
+    /// The run-ahead preparation still to do, if any.
+    fn preparation_wanted(&self, state: &Pending) -> Option<Arc<super::PreparationConfig>> {
+        let config = state.preparation.clone()?;
+        let window = self.cache.preparation_window();
+        let exhausted = self
+            .preparation_exhausted
+            .as_ref()
+            .is_some_and(|done| done.covers(&config, &window));
+        (!exhausted).then_some(config)
+    }
+
+    /// Whether a trim is owed though no job finished: another thread asked
+    /// for one, as an export does when it ends, or the last photo closed.
+    pub(super) fn take_trim_request(&mut self) -> bool {
+        let asked = std::mem::take(&mut self.slot.0.lock().unwrap().trim);
+        #[cfg(test)]
+        {
+            self.asked_to_trim |= asked;
+        }
+        std::mem::take(&mut self.emptied) || asked
+    }
+
     /// Trim to the target and publish memory status after a job finishes or while
     /// nothing is admitted. Protection is refreshed first, so a photo loaded during
     /// this tick is already protected.
@@ -361,6 +389,20 @@ impl WorkerHost {
             memory_snapshot("before_trim", resources, target, working);
         }
         let (_, trim) = scheduler.release_cache(inventory.reservation(), target);
+        // Spare storage and cached uploads serve the next render. With no
+        // photo shown or loading and nothing left to run, nothing would reuse
+        // them. Run-ahead preparation submits one job at a time, so it counts
+        // as work left while any of it remains.
+        let preparing = self
+            .preparation_wanted(&self.slot.0.lock().unwrap())
+            .is_some();
+        if !plan.open
+            && !preparing
+            && scheduler.admitted().next().is_none()
+            && scheduler.queued().next().is_none()
+        {
+            scheduler.engine().release_reuse_storage();
+        }
         let (_, working) = scheduler.engine_and_working();
         self.photos.prune(working);
         memory_snapshot("after_trim", trim.resources, target, working);
@@ -378,6 +420,14 @@ impl WorkerHost {
         };
         if freed {
             scheduler.memory_changed();
+        }
+        // A trim that another thread asked for began after the request, so
+        // it saw everything published before the request.
+        #[cfg(test)]
+        if std::mem::take(&mut self.asked_to_trim) {
+            self.observations
+                .trims
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
         if changed {
             if crate::timing::enabled() {

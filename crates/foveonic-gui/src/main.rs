@@ -18,6 +18,7 @@ mod crop_tool;
 mod diagnostics;
 mod display;
 mod display_image;
+mod display_motion;
 mod editor;
 mod export;
 mod folder_loader;
@@ -124,7 +125,7 @@ struct App {
     scope_snapshot: Option<worker::ScopeSnapshot>,
     scope_key: Option<worker::ScopeKey>,
     viewports: photo_views::PhotoViews,
-    viewport_motion_until: Option<std::time::Instant>,
+    display_motion: display_motion::DisplayMotion,
     navigator: navigator::Navigator,
     previews: previews::Previews,
     busy: bool,
@@ -329,8 +330,12 @@ impl App {
         let worker = worker::Worker::new(engine, context.clone());
         let navigator =
             navigator::Navigator::new(rs.clone(), context.clone(), worker.cache.clone());
-        let import =
-            import_review::Review::new(batch_engine, worker.cache.clone(), context.clone());
+        let import = import_review::Review::new(
+            batch_engine,
+            worker.cache.clone(),
+            context.clone(),
+            Some(worker.trim_request()),
+        );
         let previews = previews::Previews::new(rs.clone(), context.clone(), worker.cache.clone());
         let browser =
             browser::Browser::with_cache(context.clone(), Some(worker.cache.clone()), rs.clone());
@@ -339,6 +344,7 @@ impl App {
             worker.cache.clone(),
             context.clone(),
             &mut preferences.value.noise_profile,
+            worker.trim_request(),
         );
         worker.cache.configure_noise_calibration(
             noise_calibration
@@ -388,7 +394,7 @@ impl App {
             scope_snapshot: None,
             scope_key: None,
             viewports: Default::default(),
-            viewport_motion_until: None,
+            display_motion: Default::default(),
             navigator,
             busy: false,
             memory_key: Vec::new(),
@@ -789,31 +795,30 @@ impl App {
             }
         }
     }
-    pub(crate) fn viewport_moving(&self) -> bool {
-        self.viewport_motion_until.is_some()
+    /// Any part of the display is moving.
+    pub(crate) fn display_moving(&self) -> bool {
+        self.display_motion.any()
     }
 
-    fn update_viewport_motion(&mut self, ctx: &egui::Context) {
-        let moved = self.viewports.take_interacted()
-            | self.loupe.take_moved()
-            | self.browser.take_scrolled();
+    fn update_display_motion(&mut self, ctx: &egui::Context) {
+        let moved = display_motion::Moved {
+            viewport: self.viewports.take_interacted(),
+            loupe: self.loupe.take_moved(),
+            browser_scrolled: self.browser.take_scrolled(),
+        };
         let now = std::time::Instant::now();
-        if moved {
-            self.viewport_motion_until = Some(now + rendering::view_plan::SETTLE);
+        self.display_motion.observe(moved, now);
+        if let Some(rest) = self.display_motion.next_rest() {
+            ctx.request_repaint_after(rest.saturating_duration_since(now));
         }
-        let moving = self.viewport_motion_until.is_some_and(|until| now < until);
-        if let Some(until) = self.viewport_motion_until {
-            if moving {
-                ctx.request_repaint_after(until.saturating_duration_since(now));
-            } else {
-                self.viewport_motion_until = None;
-            }
+        for motion in foveonic::priority::Motion::ALL {
+            self.worker
+                .motion_until(motion, self.display_motion.until(motion));
         }
-        self.worker.set_viewport_moving(moving);
     }
 
     fn update_scopes(&mut self) {
-        if self.viewport_motion_until.is_some() {
+        if self.display_motion.holds(Priority::Auxiliary) {
             return;
         }
         if self.multi_edit.multiple() {
@@ -1921,7 +1926,7 @@ impl eframe::App for App {
         if changed && !selection_applied && !tile_selected && !tile_clicked {
             self.exit_before();
         }
-        self.update_viewport_motion(ctx);
+        self.update_display_motion(ctx);
         self.submit_photos();
         if let Some(paths) = self.browser.take_prefetch_order(self.selected.as_deref()) {
             self.worker
@@ -1982,11 +1987,16 @@ impl eframe::App for App {
         let frame = active
             .as_ref()
             .and_then(|(key, origin)| self.view_images.whole(key, origin.as_ref()));
-        let pause_auxiliary = self.busy || self.viewport_moving();
-        self.previews.update(frame, pause_auxiliary, ctx);
+        // Previews and the navigator render on the display's own device,
+        // which the render thread's pause does not reach, so they ask the
+        // same policy here: previews run ahead of need, the navigator is
+        // auxiliary.
+        let held = |tier| self.busy || self.display_motion.holds(tier);
+        self.previews
+            .update(frame, held(Priority::Speculative), ctx);
         let navigator_source = frame.filter(|_| !self.multi_edit.multiple());
         self.navigator
-            .update(navigator_source, mapping, pause_auxiliary, ctx);
+            .update(navigator_source, mapping, held(Priority::Auxiliary), ctx);
         self.update_memory();
         self.sidecars.commit(editing);
     }

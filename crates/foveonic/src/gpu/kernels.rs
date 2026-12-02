@@ -730,6 +730,8 @@ impl Gpu {
             recycler: Default::default(),
             uploads: Default::default(),
             submission_pause: Default::default(),
+            #[cfg(test)]
+            observed: Default::default(),
         }
     }
 
@@ -1806,6 +1808,19 @@ fn kernel_sources() -> Vec<KernelSource> {
 
 /// The module's code with the shared helpers this kernel's group needs.
 fn kernel_code(index: usize, code: &str) -> String {
+    with_clipping_layout(grouped_code(index, code))
+}
+
+/// A module that reads a packed clipping map is compiled with its layout.
+pub(super) fn with_clipping_layout(code: String) -> String {
+    if code.contains("clipping_flags(") {
+        format!("{}{code}", crate::nodes::sensor::highlight::clipping_wgsl())
+    } else {
+        code
+    }
+}
+
+fn grouped_code(index: usize, code: &str) -> String {
     let camera_repair = [
         Kernel::CameraRepair as usize,
         Kernel::CameraDetect as usize,
@@ -1856,6 +1871,22 @@ fn kernel_code(index: usize, code: &str) -> String {
     } else {
         code.to_owned()
     }
+}
+
+/// Invocations per workgroup, as the kernel's shader declares.
+#[cfg(test)]
+pub(super) fn group_size(source: &KernelSource, index: usize) -> u64 {
+    let module = wgpu::naga::front::wgsl::parse_str(&kernel_code(index, &source.module))
+        .expect("valid kernel");
+    module
+        .entry_points
+        .iter()
+        .find(|entry| entry.name == source.entry)
+        .expect("kernel entry point")
+        .workgroup_size
+        .iter()
+        .map(|&side| u64::from(side))
+        .product()
 }
 
 /// A second handwritten write list could repeat the same mistake.

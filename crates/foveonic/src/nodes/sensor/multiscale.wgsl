@@ -19,8 +19,8 @@ struct Params {
 @group(0) @binding(10) var<uniform> calibration: CalibrationParams;
 @group(0) @binding(11) var<storage, read> grid_values: array<f32>;
 @group(0) @binding(12) var<storage, read> clipping: array<u32>;
-// Clipping flags pack four bits per pixel, eight pixels per word.
-fn clipped_at(pixel: u32) -> u32 { return (clipping[pixel >> 3u] >> ((pixel & 7u) * 4u)) & 7u; }
+// `clipping_flags` and `clipping_word` come from the layout in highlight.rs.
+fn clipped_at(pixel: u32) -> u32 { return clipping_flags(clipping[clipping_word(pixel)], pixel); }
 
 const LAYERS: u32 = 3u;
 const CLIPPED_CODE: f32 = 3900.;

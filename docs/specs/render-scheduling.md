@@ -69,9 +69,13 @@ Memory serves the photos being edited. The rules below follow from seven stateme
 
 - A working photo created only for an export **must** be released when the export finishes unless other use retains it.
 - There is no single active photo. Recency, guards and one trimming order **must** give one photo and several photos the same protection.
-- Trimming **must** return memory to the target through one ordering. It drops cached images, optional checkpoints, and preparation no retained photo owns first. Then one recency pass drops whichever was used longest ago: an edit's restart inputs or a whole working photo that is not eviction protected. A photo's own restart inputs go before the photo, so its sensor data, which needs a decode to rebuild, is dropped last.
+- Trimming **must** return memory to the target through one ordering. Spare storage and cached uploads go first: whatever of them does not fit the target beside everything retained is freed, the oldest first, and the rest stays for the next render. Then it drops cached images, the optional checkpoints of photos that are not eviction protected, and preparation no retained photo owns. Then one recency pass drops whichever was used longest ago: an edit's restart inputs or a whole working photo that is not eviction protected. The optional checkpoints of an eviction-protected photo go last, only if the target is still exceeded. Keeping them means another photo's restart inputs or working photo can be dropped while the editing target still holds stages its latest edit does not restart from. Rebuilding those costs a decode and a graph rebuild when that other photo is next used, and it is accepted so that the photo being edited does not recompute a stage on its next change of control. A photo's own restart inputs go before the photo, so its sensor data, which needs a decode to rebuild, is dropped last.
 - A render that completes **must** release every version that no image's latest render planned, so earlier values of a control are never kept. An edit **must** also record the stages its image restarts from, and each image keeps its own. A working photo can produce several images: a detail patch, the whole image, and a render that is not an edit such as a Before image. Each restarts from its own stages, because a patch computes them over its region alone and a Before image uses other settings. Each image therefore holds a stage in one version, and none replaces another's. Only an edit decides which stages the photo restarts from, so a Before image cannot displace the current edit's inputs. A photo's restart inputs carry the use of its latest edit, which orders them against other photos' inputs and working photos. In multi-edit, one change's inputs get adjacent recency across photos, so they leave close together. Valid stages the latest edit does not restart from, such as noise stages after a tone edit, are optional checkpoints and are dropped before any restart input.
 - A working photo keeps its sensor data until it is evicted.
+- Storage a finished render released **may** stay allocated as spare, and small read-only uploads **may** stay cached, so the next render reuses them. Both are resident memory. They are counted against the target when memory is trimmed, and the part over the target is the first thing released. Admission does not count them, because the next render allocates out of them.
+- The render thread **must** be the one owner of trimming. An export and a calibration training each render on their own thread and leave spare on the device all share, so when one ends it asks the render thread to trim, which it does even when idle. No second trimming rule exists.
+- Spare storage and cached uploads **must** be kept while a photo is open. A photo is open while it is shown or loading, whether or not it has work: a shown photo whose images are finished is open, and so is a photo just switched to whose settings are still being read. The app states this when it reconciles its photos, and the work plan carries it. It is not inferred from the plan's tasks. When no photo is open and nothing is left to run, run-ahead preparation included, the render thread frees all of them, since nothing would reuse them. There is no idle timeout while a photo is open.
+- Every trim and release runs on the render thread, which checks for a moving photo view before it takes up any request, a clear and a new memory target included, and before the trim that follows a tick. Nothing is freed in a frame or while a photo view is moving. During a browser scroll the render thread keeps rendering the photo view, and trims after it as usual.
 - Eviction-protected working photos **must not** be evicted, and each keeps the restart inputs of its latest edit. A working photo is eviction protected while the latest plan has unfinished work from it, or its photo is in the editing selection. No photo is protected for being viewed or selected most recently. Any other photo shown only with finished images, or kept as history, may lose its working photo whenever the editing targets need the room, and its next render reloads it. Protection is per working photo, so a Native photo left over from zooming in ages out normally. When eviction-protected photos alone exceed the target, the overage is reported instead of rebuilding them after every render.
 
 ## Cached images
@@ -94,12 +98,49 @@ Memory serves the photos being edited. The rules below follow from seven stateme
 ## Execution
 
 - Every render **must** use one execution path. A job steps through its graph: traversal skips cached nodes and runs the next uncached node. Each tick, every admitted job takes one step, followed by one GPU wait. A single job is a tick of one.
-- A tick with one job **must** wait for the previous tick's work, so one step stays in flight and the GPU does not idle while the next step is prepared. This bounds unfinished GPU work, and the storage it holds, to one step. A tick with several jobs, a job's last step and an error **must** wait for all submitted work: several jobs keep the GPU busy by themselves, and their steps would otherwise all stay in flight. A newer or higher-priority job can therefore start behind at most one step of a job that was running alone.
+- A tick with one job **must** wait for the previous tick's work, so one step stays in flight and the GPU does not idle while the next step is prepared. This bounds unfinished GPU work, and the storage it holds, to one step. A tick with several jobs **must** keep its work in flight the same way while every job has steps left. A tick in which a job finishes, and an error, **must** wait for all submitted work, so a finished job's results are complete before they are delivered.
+- Work below the Viewport tier **must** pace each submission: after it submits, it waits for the submission before that one. It therefore never has more than two submissions unfinished, whatever the tick holds, and a newer or higher-priority job starts behind at most those.
 - Export **must** be an ordinary job: the same graph, stepped by ticks like any other, with file writing in place of display output when it finishes. The CLI **must** submit export jobs to a Scheduler with a target it chooses. Neither keeps its own execution path.
 - Progress **must** be reported after the tick's GPU wait, so a step's progress can show one tick before its work has finished.
 - Failure or cancellation of one job **must** retire its submitted work before releasing its guard. Peers continue and settle independently.
 - Output **must** be identical at every width. Every camera family **must** be eligible to run with others.
 - GPU profiling **must** work at any width.
+
+## Motion
+
+- Motion has two kinds, and each holds back the GPU work of the tiers named for it. One table in `priority.rs` is the whole policy:
+
+  | Motion | Proceeds | Waits |
+  | --- | --- | --- |
+  | A photo view moving: a pan, a zoom or a loupe sweep | Nothing | Every tier, Viewport included |
+  | The browser scrolling | Viewport and Auxiliary | Thumbnail, Summary, Export and Speculative |
+
+- A running dispatch cannot be interrupted for a frame. While a photo view moves, the frame being drawn is the photo, so the only way a frame never queues behind a dispatch is for none to start.
+- While the browser scrolls, the photo beside it **must** keep rendering. A photo that stopped rendering whenever the grid moved read as a fault. The cost is that a viewport render in flight can delay a scroll frame by up to one submission, which is at most one operation over the photo. The owner accepted that cost, and the release smoothness comparison measures it.
+- With both kinds in force, a tier waits if either holds it.
+- The render thread runs its jobs without a tier of their own, so the pause sees all of them as Viewport work. It therefore decides by tick: while a motion holds the tier of the next tick, that tick does not run, and the thread sleeps no longer than until that motion rests. A step of such a job already in flight when a scroll starts finishes that step.
+- Run-ahead preparation is the exception on the render thread: it runs at the Speculative tier, so a scroll that starts during one of its steps holds it at the pause. Work that higher-tier demand can cancel **must** give way at the pause as at any other checkpoint. When the photo view asks for work during the scroll, the held step stops waiting and is cancelled as it would be without the pause, so the render thread is free for the view. The submission it was holding may still go through.
+- Rendered previews and the navigator are drawn on the display's own device, which the pause does not reach. The app holds them by the same table: previews as Speculative work, the navigator and scopes as Auxiliary work.
+- Browser thumbnails are read on the CPU from cached previews and embedded images. They are not GPU work, and no motion holds them. The Thumbnail row governs GPU work at that tier, of which the app has none today.
+- Each motion **must** state when it ends, 120 ms after the last movement. The pause lifts at that time by itself, so a frame that never arrives (a hidden or minimised window, a modal dialog) cannot leave rendering and export stopped.
+- The pause is one value shared by every executor of a device. It is separate from the priority gate, which orders work between tiers and never holds Viewport work.
+- A frame **must not** wait on render work. The app talks to the render thread through calls that return at once.
+
+### What tests prove and what is measured
+
+Tests in the ordinary plan prove structure and never compare a time against a limit:
+
+- Nothing is submitted while a photo view is moving, for Viewport, Thumbnail and Export work, and the work proceeds when the motion is lifted or reaches its end.
+- During a browser scroll, Viewport and Auxiliary work submits and finishes while Thumbnail and Export work submits nothing until the scroll is lifted or reaches its end. With both motions in force, a tier waits if either holds it.
+- During a browser scroll the render thread renders the photo view and leaves run-ahead work until the scroll rests.
+- A browser scroll arms only the browser's motion, and a pan, zoom or loupe move arms only the photo view's. A browser scroll holds previews and not the navigator or scopes, and a moving photo view holds all three.
+- Each motion holds exactly the tiers its row names, checked tier by tier.
+- Run-ahead work held at the pause during a browser scroll gives way when the photo view asks for work.
+- Paced work has at most two submissions unfinished.
+- One submission of an edited render makes at most four shader invocations for each stored sample of the photo, for one original of each family. The largest is the widening of the sensor codes, one invocation for each of a sample's three layers. So a submission is at most one operation over every layer of the photo, and never several operations queued together. This is a bound on work, not on time. Such a submission is far more than a slice of a frame, which is why motion stops submissions instead of relying on their size.
+- The calls a frame makes on the render worker return while the render thread is held with work pending.
+
+How long frames take is measured, not asserted. The smoothness harness records the median, p95, p99, p99.9 and maximum frame gap and the frames over budget for each interaction. Those numbers belong to the [release performance comparison](../releases.md#compare-performance-before-publication).
 
 ## Validation
 

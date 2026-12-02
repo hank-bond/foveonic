@@ -71,7 +71,7 @@ fn destination_probe_tracks_disconnect_reconnect_and_changed_paths_off_thread() 
     let context = eframe::egui::Context::default();
     let engine = foveonic::render::Engine::new().unwrap();
     let cache = std::sync::Arc::new(foveonic::decode_cache::Cache::new());
-    let mut review = super::Review::new(engine, cache, context.clone());
+    let mut review = super::Review::new(engine, cache, context.clone(), None);
     let wait = |review: &mut super::Review, path: &std::path::Path, unavailable| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while review.destination_unavailable(&context, Some(path)) != unavailable {
@@ -126,7 +126,7 @@ fn import_history_hides_files_while_rendering_holds_settings_back() {
     history.save(destination.path()).unwrap();
     let context = egui::Context::default();
     let cache = Arc::new(Cache::new());
-    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone());
+    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone(), None);
     let mut browser = Browser::new(context);
     browser.import_mode = true;
     browser.files = paths.clone();
@@ -172,7 +172,7 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
     let fresh = tempfile::tempdir().unwrap();
     let context = egui::Context::default();
     let cache = Arc::new(Cache::new());
-    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone());
+    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone(), None);
     let mut browser = Browser::new(context);
     browser.import_mode = true;
     browser.files = vec![path.clone()];
@@ -236,7 +236,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     let engine = Engine::new().unwrap();
     let cache = Arc::new(Cache::new());
     cache.configure(Default::default());
-    let mut review = Review::new(engine.executor(), cache.clone(), context.clone());
+    let mut review = Review::new(engine.executor(), cache.clone(), context.clone(), None);
     let mut browser = Browser::new(context.clone());
     browser.files = paths.clone();
     browser.reindex_files();

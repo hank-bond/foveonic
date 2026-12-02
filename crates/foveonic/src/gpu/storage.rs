@@ -29,11 +29,12 @@ fn fits(capacity: u64, size: u64) -> bool {
 const MAX_SPARE_BYTES: u64 = 512 << 20;
 /// Bounded warm spare kept between consecutive renders so repeated interactive
 /// edits recycle large output buffers (including Half-scale Merrill and Quattro
-/// working buffers) without fresh VM allocation or zero-faulting. Released
-/// immediately by `drop_spare` under memory pressure.
+/// working buffers) without fresh VM allocation or zero-faulting. Trimming
+/// memory frees whatever of it does not fit the target.
 const MAX_IDLE_SPARE_BYTES: u64 = 192 << 20;
 /// Bounded cache of small immutable GPU lookup tables (tone curves, code response
-/// tables, resize phase weights) reused across consecutive edits. Cleared on `drop_spare`.
+/// tables, resize phase weights) reused across consecutive edits. Freed when
+/// memory is trimmed.
 const MAX_CACHED_UPLOADS: usize = 12;
 
 pub(super) enum UploadKey {
@@ -73,6 +74,22 @@ struct CachedUpload {
 #[derive(Default)]
 pub(super) struct UploadCache(Mutex<VecDeque<CachedUpload>>);
 
+/// Move the entries `stale` names into `dropped`, which the caller frees
+/// after it has released the cache's lock.
+fn remove_where(
+    entries: &mut VecDeque<CachedUpload>,
+    dropped: &mut Vec<CachedUpload>,
+    stale: impl Fn(&CachedUpload) -> bool,
+) {
+    for entry in std::mem::take(entries) {
+        if stale(&entry) {
+            dropped.push(entry);
+        } else {
+            entries.push_back(entry);
+        }
+    }
+}
+
 impl UploadCache {
     fn entries(&self) -> std::sync::MutexGuard<'_, VecDeque<CachedUpload>> {
         self.0
@@ -84,16 +101,7 @@ impl UploadCache {
         let mut dropped = Vec::new();
         let found = {
             let mut entries = self.entries();
-            let mut i = 0;
-            while i < entries.len() {
-                if !entries[i].key.is_live() {
-                    if let Some(dead) = entries.remove(i) {
-                        dropped.push(dead);
-                    }
-                } else {
-                    i += 1;
-                }
-            }
+            remove_where(&mut entries, &mut dropped, |entry| !entry.key.is_live());
             entries
                 .iter()
                 .position(|entry| entry.key.matches(key))
@@ -112,16 +120,9 @@ impl UploadCache {
         let mut dropped = Vec::new();
         {
             let mut entries = self.entries();
-            let mut i = 0;
-            while i < entries.len() {
-                if !entries[i].key.is_live() || entries[i].key.matches(&key) {
-                    if let Some(stale) = entries.remove(i) {
-                        dropped.push(stale);
-                    }
-                } else {
-                    i += 1;
-                }
-            }
+            remove_where(&mut entries, &mut dropped, |entry| {
+                !entry.key.is_live() || entry.key.matches(&key)
+            });
             entries.push_back(CachedUpload { key, buffer });
             while entries.len() > MAX_CACHED_UPLOADS {
                 if let Some(evicted) = entries.pop_front() {
@@ -132,9 +133,34 @@ impl UploadCache {
         drop(dropped);
     }
 
+    #[cfg(test)]
     pub(super) fn clear(&self) {
         let drained = std::mem::take(&mut *self.entries());
         drop(drained);
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.entries()
+            .iter()
+            .map(|entry| entry.buffer.capacity())
+            .sum()
+    }
+
+    /// Drop the uploads used longest ago until at most `keep` bytes remain.
+    pub(super) fn trim_to(&self, keep: u64) {
+        let mut dropped = Vec::new();
+        {
+            let mut entries = self.entries();
+            let mut bytes: u64 = entries.iter().map(|entry| entry.buffer.capacity()).sum();
+            while bytes > keep {
+                let Some(oldest) = entries.pop_front() else {
+                    break;
+                };
+                bytes -= oldest.buffer.capacity();
+                dropped.push(oldest);
+            }
+        }
+        drop(dropped);
     }
 }
 
@@ -255,13 +281,24 @@ impl Recycler {
         ReuseScope(self.clone())
     }
 
+    #[cfg(test)]
     pub(super) fn drop_spare(&self) {
         let mut spare = self.state();
         spare.buffers.clear();
         spare.bytes = 0;
     }
 
-    #[cfg(test)]
+    /// Free the spare released longest ago until at most `keep` bytes remain.
+    pub(super) fn trim_to(&self, keep: u64) {
+        let mut spare = self.state();
+        while spare.bytes > keep {
+            let Some(oldest) = spare.buffers.pop_front() else {
+                break;
+            };
+            spare.bytes -= oldest.size();
+        }
+    }
+
     pub(super) fn spare_bytes(&self) -> u64 {
         self.state().bytes
     }

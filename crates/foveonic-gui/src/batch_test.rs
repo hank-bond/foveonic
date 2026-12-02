@@ -284,7 +284,12 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let source_sidecar = fs::read(foveonic::sidecar::path(&path)).ok();
     let engine = Engine::new().unwrap();
     let cache = Arc::new(Cache::new());
-    let worker = Worker::new(engine.executor(), cache.clone(), egui::Context::default());
+    let worker = Worker::new(
+        engine.executor(),
+        cache.clone(),
+        egui::Context::default(),
+        None,
+    );
     let active = cache.priority().demand(Priority::Viewport);
     let mut requested = Settings::new("Sunlight", "Standard");
     requested.exposure = 0.35;
@@ -544,4 +549,52 @@ fn progress_summary_tracks_status_without_history() {
             completed: 3
         }
     );
+}
+
+/// An export renders on its own thread and leaves spare storage on the
+/// device the render thread shares. When it ends it asks that thread, which
+/// is idle and owns trimming, to trim. A failure is a hang.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+fn a_finished_export_has_the_render_thread_trim_what_it_left() {
+    let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("blue-parking-sign.x3f");
+    let destination = tempfile::tempdir().unwrap();
+    let engine = Engine::new().unwrap();
+    let render = crate::rendering::worker::Worker::new(engine.executor(), egui::Context::default());
+    // A target nothing fits, so every byte kept for reuse is over it.
+    render.set_memory_target(1, Default::default());
+    let worker = Worker::new(
+        engine.executor(),
+        Arc::new(Cache::new()),
+        egui::Context::default(),
+        Some(render.trim_request()),
+    );
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.parameters.output_size = Some([600, 400]);
+    assert!(worker.submit(Batch {
+        calibration: None,
+        destination: destination.path().to_owned(),
+        photos: vec![Photo {
+            rating: Default::default(),
+            identity: Identity::read(&path).unwrap(),
+            path,
+            settings,
+        }],
+        operation: Operation::Browse,
+        output: Output {
+            formats: vec![ExportFormat::Tiff],
+            tiff_color_space: None,
+            encoding: Default::default(),
+            sections: Default::default(),
+            conflict: ConflictPolicy::Rename,
+        },
+    }));
+    while worker.summary().running {
+        std::thread::yield_now();
+    }
+    assert_eq!(worker.summary().completed, 1);
+    while engine.reuse_storage_bytes() != 0 {
+        std::thread::yield_now();
+    }
 }

@@ -599,7 +599,9 @@
         "render::scheduler::tests::admission_keeps_cache_that_could_not_make_room",
         "render::scheduler::tests::speculative_peer_never_drops_cached_images",
         "render::scheduler::tests::multi_job_tick_keeps_work_in_flight_and_settles_on_retirement",
-        "source::tests::the_summary_read_describes_every_fixture_as_full_decoding_does"
+        "source::tests::the_summary_read_describes_every_fixture_as_full_decoding_does",
+        "render::interactive_tests::a_render_on_reused_storage_matches_one_on_new_storage",
+        "render::interactive_tests::one_submission_is_at_most_one_operation_over_the_photo"
       ]
     },
     {
@@ -641,6 +643,8 @@
         "nodes::color::uv_repair::tests::tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare",
         "nodes::finish::resize::tests::tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle",
         "render::memory::tests::protected_photo_keeps_optional_checkpoints_until_unprotected_photos_leave",
+        "render::memory::tests::trimming_frees_only_the_spare_over_the_target",
+        "gpu::storage::tests::cached_uploads_are_counted_and_trimmed_oldest_first_after_spare",
         "gpu::storage::tests::spare_stays_within_the_jobs_own_high_water_mark",
         "gpu::storage::tests::random_storage_traffic_follows_the_recycling_rules",
         "render::memory::tests::trimming_over_target_drops_spare_and_within_target_keeps_it",
@@ -884,7 +888,11 @@
         "render::execute::observation_tests::packed_lab_preserves_the_requested_intermediate_and_reuses_the_last_read",
         "render::execute::observation_tests::each_tick_waits_once_and_preserves_samples_and_progress",
         "render::execute::observation_tests::resumed_graph_preserves_signed_samples_progress_and_trailing_observations",
-        "render::execute::observation_tests::cancellation_between_advancements_does_not_execute_the_next_operation"
+        "render::execute::observation_tests::cancellation_between_advancements_does_not_execute_the_next_operation",
+        "gpu::scheduling_tests::nothing_is_submitted_while_a_photo_view_is_moving",
+        "gpu::scheduling_tests::a_browser_scroll_holds_thumbnails_and_exports_but_not_the_photo_view",
+        "gpu::scheduling_tests::with_both_motions_in_force_a_tier_waits_if_either_holds_it",
+        "gpu::scheduling_tests::paced_work_keeps_at_most_two_submissions_unfinished"
       ]
     },
     {
@@ -948,7 +956,13 @@
         "rendering::worker::processing::tests::newly_prepared_cancelled_sensor_data_remains_accounted_and_retries_without_reloading",
         "rendering::worker::tests::before_render_keeps_the_current_edit_warm",
         "rendering::worker::tests::speculative_whole_image_waits_for_free_memory_and_keeps_the_edited_region_warm",
-        "rendering::worker::tests::every_family_renders_identically_at_every_width"
+        "rendering::worker::tests::every_family_renders_identically_at_every_width",
+        "rendering::worker::tests::the_frame_path_returns_while_rendering_is_held",
+        "rendering::worker::tests::storage_an_export_leaves_is_trimmed_when_it_ends",
+        "rendering::worker::tests::a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view",
+        "rendering::worker::tests::a_trim_asked_for_during_motion_waits_for_it_to_end",
+        "rendering::worker::tests::kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is",
+        "batch::tests::a_finished_export_has_the_render_thread_trim_what_it_left"
       ]
     },
     {

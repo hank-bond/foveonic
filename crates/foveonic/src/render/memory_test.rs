@@ -238,15 +238,17 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
         exclusive_bytes: 10,
         ..Default::default()
     };
-    let total = engine.memory_resources(&working, &held).total_bytes;
+    // Spare is resident, so the target has to hold it beside what is retained.
+    let total = engine.memory_resources(&working, &held).total_bytes + 4 * MIB;
     engine.trim_memory(&mut working, total, &held);
     assert_eq!(
         engine.gpu.spare_bytes(),
         4 * MIB,
         "at the target, spare stays"
     );
-    engine.trim_memory(&mut working, total - 1, &held);
+    let trim = engine.trim_memory(&mut working, total - 1, &held);
     assert_eq!(engine.gpu.spare_bytes(), 0);
+    assert_eq!(trim.over_target_bytes, 0);
     drop(job);
 
     // Same contract when idle (no active ReuseScope): warm idle spare stays
@@ -480,4 +482,38 @@ fn protected_photo_keeps_optional_checkpoints_until_unprotected_photos_leave() {
     assert!(trim.over_target_bytes > 0);
     assert!(working.contains(protected_key));
     assert_eq!(working.native(1).unwrap().cache.optional_bytes(), 0);
+}
+
+/// After browsing, what is retained usually sits within the spare's size of
+/// the target. Trimming then frees only the bytes over the target, oldest
+/// first, so the next render still reuses storage.
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn trimming_frees_only_the_spare_over_the_target() {
+    const BUFFER: u64 = 8 << 20;
+    let engine = Engine::new().unwrap();
+    let mut working = WorkingSet::new();
+    let reservation = MemoryReservation::default();
+    let retained = engine.memory_resources(&working, &reservation).total_bytes;
+    {
+        let _job = engine.gpu.reuse_scope();
+        let buffers: Vec<_> = (0..4)
+            .map(|_| {
+                engine
+                    .gpu
+                    .output_storage("released by the job", BUFFER)
+                    .unwrap()
+            })
+            .collect();
+        drop(buffers);
+    }
+    assert_eq!(engine.gpu.spare_bytes(), 4 * BUFFER);
+    // Room for two and a half of the four spare buffers.
+    let target = retained + 2 * BUFFER + BUFFER / 2;
+    let trim = engine.trim_memory(&mut working, target, &reservation);
+    assert_eq!(trim.over_target_bytes, 0);
+    assert_eq!(engine.gpu.spare_bytes(), 2 * BUFFER);
+    let reused = engine.gpu.activity().reused_bytes;
+    drop(engine.gpu.output_storage("next render", BUFFER).unwrap());
+    assert_eq!(engine.gpu.activity().reused_bytes, reused + BUFFER);
 }

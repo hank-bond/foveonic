@@ -54,7 +54,7 @@ def summarize_distribution(values):
     clean = sorted(v for v in values if type(v) in (int, float) and math.isfinite(v) and v >= 0)
     if not clean:
         return {'count': 0, 'min_ms': None, 'median_ms': None, 'p75_ms': None,
-                'p95_ms': None, 'p99_ms': None, 'max_ms': None, 'iqr_ms': None,
+                'p95_ms': None, 'p99_ms': None, 'p99_9_ms': None, 'max_ms': None, 'iqr_ms': None,
                 'stddev_ms': None, 'p95_to_median': None, 'max_to_median': None,
                 'within_120hz_pct': None, 'within_60hz_pct': None}
     med = _median(clean)
@@ -73,6 +73,7 @@ def summarize_distribution(values):
         'p75_ms': p75,
         'p95_ms': p95,
         'p99_ms': p99,
+        'p99_9_ms': _percentile(clean, 0.999),
         'max_ms': clean[-1],
         'iqr_ms': p75 - p25,
         'stddev_ms': math.sqrt(variance),

@@ -158,8 +158,16 @@ pub struct Browser {
     thumbnail_bytes: u64,
     resource_revision: u64,
     reveal_selection: bool,
-    scroll_state: Option<(egui::Vec2, egui::Vec2, egui::Vec2)>,
+    scroll_state: Option<ScrollState>,
     scrolled: bool,
+}
+/// Where the grid was scrolled to in the last frame, and the sizes that
+/// offset was measured against.
+#[derive(Clone, Copy)]
+struct ScrollState {
+    offset: egui::Vec2,
+    content: egui::Vec2,
+    view: egui::Vec2,
 }
 impl Drop for Browser {
     fn drop(&mut self) {
@@ -1141,20 +1149,18 @@ impl Browser {
                 );
             }
         });
-        let current_scroll = (
-            output.state.offset,
-            output.content_size,
-            output.inner_rect.size(),
-        );
+        let current_scroll = ScrollState {
+            offset: output.state.offset,
+            content: output.content_size,
+            view: output.inner_rect.size(),
+        };
         if !reveal_selection
             && reveal.is_none()
-            && self
-                .scroll_state
-                .is_some_and(|(prev_offset, prev_content, prev_inner)| {
-                    prev_content == current_scroll.1
-                        && prev_inner == current_scroll.2
-                        && (current_scroll.0 - prev_offset).length_sq() > 0.
-                })
+            && self.scroll_state.is_some_and(|previous| {
+                previous.content == current_scroll.content
+                    && previous.view == current_scroll.view
+                    && previous.offset != current_scroll.offset
+            })
         {
             self.scrolled = true;
         }

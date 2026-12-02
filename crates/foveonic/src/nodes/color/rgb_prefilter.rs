@@ -15,9 +15,9 @@ use crate::{
 // UV classification and the blend that protects the original RGB values.
 const GUIDE_BLEND_START: f32 = 200.;
 const GUIDE_BLEND_WIDTH: f32 = 25.;
-/// Match `@workgroup_size(16, 8)` in rgb_prefilter_range.wgsl.
-const RANGE_WORKGROUP_WIDTH: u32 = 16;
-const RANGE_WORKGROUP_HEIGHT: u32 = 8;
+/// The workgroup declared in rgb_prefilter_range.wgsl, which a kernel test checks.
+pub(crate) const RANGE_WORKGROUP_WIDTH: u32 = 16;
+pub(crate) const RANGE_WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]

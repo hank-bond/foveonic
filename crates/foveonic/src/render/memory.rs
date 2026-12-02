@@ -186,11 +186,12 @@ impl Engine {
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
         let mut resources = self.memory_resources_with(working, reservation, &account);
-        let over_target = resources.total_bytes > target_bytes;
-        if over_target {
-            // Spare is uncounted resident memory, so it goes before anything retained.
-            self.gpu.drop_spare();
-        }
+        // Spare and cached uploads are resident too. They only make later work
+        // cheaper, so whatever of them does not fit beside what is retained
+        // goes before anything retained. Admission does not count them,
+        // because the next render allocates out of them.
+        self.gpu
+            .trim_kept_for_reuse(target_bytes.saturating_sub(resources.total_bytes));
         while resources.total_bytes > target_bytes && working.trim_optional_unprotected() {
             resources = self.memory_resources_with(working, reservation, &account);
         }
@@ -227,10 +228,9 @@ impl Engine {
         while resources.total_bytes > target_bytes && working.trim_optional_protected() {
             resources = self.memory_resources_with(working, reservation, &account);
         }
-        if over_target {
-            // Released storage returns to spare (active or idle); drop it under pressure.
-            self.gpu.drop_spare();
-        }
+        // Storage released above returns as spare.
+        self.gpu
+            .trim_kept_for_reuse(target_bytes.saturating_sub(resources.total_bytes));
         crate::diagnostics::counter(
             crate::diagnostics::Category::Memory,
             "memory.retained_bytes",

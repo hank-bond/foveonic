@@ -52,6 +52,8 @@ struct Checks {
     widest: std::sync::atomic::AtomicU64,
     /// The worker thread has dropped its scheduler and engine.
     engine_released: std::sync::atomic::AtomicBool,
+    /// Trims the render thread has completed at another thread's request.
+    trims: std::sync::atomic::AtomicU64,
 }
 #[cfg(test)]
 thread_local! { static CHECKS: std::cell::RefCell<Option<Arc<Checks>>> = const { std::cell::RefCell::new(None) }; }
@@ -316,6 +318,8 @@ pub(super) struct Pending {
     pub(super) auxiliary_activity: Option<foveonic::priority::Demand>,
     pub(super) thumbnail_activity: Option<foveonic::priority::Demand>,
     pub(super) stop: bool,
+    /// Another thread left storage on the shared device and asks for a trim.
+    pub(super) trim: bool,
     pub(super) clear: bool,
     pub(super) clear_all: bool,
     pub(super) retained: Arc<[Arc<presentation::Snapshot>]>,
@@ -354,6 +358,22 @@ pub struct Worker {
     // which releases a render thread blocked on sending it a result.
     render: RenderThread,
 }
+/// Asks the render thread to trim memory to its target. An export runs on
+/// its own thread and leaves spare storage on the device the render thread
+/// shares, and the render thread is the one that trims.
+#[derive(Clone)]
+pub struct TrimRequest(std::sync::Weak<(Mutex<Pending>, Condvar)>);
+impl TrimRequest {
+    /// Does nothing once the render thread's owner is gone. The handle is
+    /// weak so that a thread holding it keeps none of that thread's pending
+    /// work, and the images it refers to, alive.
+    pub fn send(&self) {
+        if let Some(pending) = self.0.upgrade() {
+            pending.0.lock().unwrap().trim = true;
+            pending.1.notify_all();
+        }
+    }
+}
 /// The render thread owns the engine's GPU objects. Dropping waits for it to
 /// release them, or the process can exit and unload the graphics driver
 /// while the thread still calls into it.
@@ -369,9 +389,10 @@ impl Drop for RenderThread {
             lock.lock().unwrap().stop = true;
             wake.notify_all();
         }
-        // Unpause only after `stop` is visible so a paused worker exits immediately
-        // instead of starting one more scheduler tick during shutdown.
-        self.submission_pause.set_paused(false);
+        // A worker held for motion sees `stop` only once the pause lifts.
+        // Lift it after `stop` is visible, so the worker leaves at once and
+        // does not start another tick.
+        self.submission_pause.resume_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -459,6 +480,7 @@ impl Worker {
                 auxiliary_activity: None,
                 thumbnail_activity: None,
                 stop: false,
+                trim: false,
                 clear: false,
                 clear_all: false,
                 retained: Default::default(),
@@ -506,7 +528,17 @@ impl Worker {
                 #[cfg(test)]
                 observations,
             );
+            // A trim follows the next check for motion, so one owed after a
+            // tick waits for a photo view that began moving during the tick.
+            let mut trim_due = false;
             loop {
+                // Nothing is rendered, trimmed or freed while a photo view is
+                // moving, so this comes before any request is taken up. A
+                // stop lifts the pause first.
+                worker_pause.wait();
+                if std::mem::take(&mut trim_due) {
+                    host.trim(&mut scheduler);
+                }
                 let (stop, clear, memory) = {
                     let mut state = slot.0.lock().unwrap();
                     #[cfg(test)]
@@ -517,6 +549,12 @@ impl Worker {
                 };
                 if stop {
                     break;
+                }
+                // A target taken with a clear applies before the clear's trim.
+                let retargeted = memory.is_some();
+                if let Some(target) = memory {
+                    scheduler.set_target(target.bytes);
+                    host.target = target;
                 }
                 if let Some(all) = clear {
                     scheduler.drop_jobs();
@@ -531,16 +569,17 @@ impl Worker {
                     host.trim(&mut scheduler);
                     continue;
                 }
-                if let Some(target) = memory {
-                    scheduler.set_target(target.bytes);
-                    host.target = target;
+                if retargeted {
                     host.trim(&mut scheduler);
                 }
-                if worker_pause.wait() {
-                    continue;
-                }
                 host.sync(&mut scheduler);
-                let worked = scheduler.tick(&mut host);
+                // A browser scroll holds the tiers below the photo view. The
+                // render thread still runs viewport work then, so the tier
+                // of the next tick decides whether it runs.
+                let held = scheduler
+                    .best_tier()
+                    .and_then(|tier| worker_pause.held_until(tier));
+                let worked = held.is_none() && scheduler.tick(&mut host);
                 #[cfg(test)]
                 host.observations.widest.fetch_max(
                     scheduler.widest() as u64,
@@ -549,8 +588,8 @@ impl Worker {
                 if host.disconnected {
                     break;
                 }
-                if worked {
-                    host.trim(&mut scheduler);
+                if worked || host.take_trim_request() {
+                    trim_due = true;
                     continue;
                 }
                 if host.diagnostic_work.pending_capture() {
@@ -565,13 +604,20 @@ impl Worker {
                 state.activity = None;
                 if state.stop
                     || state.clear
+                    || state.trim
                     || state.memory.is_some()
                     || host.plan_changed(&state)
                     || host.diagnostic_work.pending_capture()
                 {
                     continue;
                 }
-                drop(wake.wait_timeout(state, IDLE_RECHECK).unwrap());
+                // Held work resumes when its motion rests. Lifting a motion
+                // early notifies this wait.
+                let idle = held.map_or(IDLE_RECHECK, |rest| {
+                    rest.saturating_duration_since(std::time::Instant::now())
+                        .min(IDLE_RECHECK)
+                });
+                drop(wake.wait_timeout(state, idle).unwrap());
             }
             scheduler.drop_jobs();
             // Release the GPU objects before the test observation below.
@@ -610,9 +656,27 @@ impl Worker {
         }
     }
 
-    /// Pause GPU work submissions across shared executors during active viewport or browser motion.
-    pub fn set_viewport_moving(&self, moving: bool) {
-        self.render.submission_pause.set_paused(moving);
+    /// A handle another thread uses to have the render thread trim memory.
+    pub fn trim_request(&self) -> TrimRequest {
+        TrimRequest(Arc::downgrade(&self.render.pending))
+    }
+
+    /// Hold back the GPU work this kind of motion names, across shared
+    /// executors, until it rests at `until`. With none, the motion has rested.
+    pub fn motion_until(
+        &self,
+        motion: foveonic::priority::Motion,
+        until: Option<std::time::Instant>,
+    ) {
+        let pause = &self.render.submission_pause;
+        let sooner = match until {
+            Some(until) => pause.pause_until(motion, until),
+            None => pause.resume(motion),
+        };
+        // The render thread sleeps to the rest it last saw for held work.
+        if sooner {
+            self.render.pending.1.notify_all();
+        }
     }
 
     /// Diagnostic readback of an immutable frame after the measured interaction.
@@ -891,6 +955,7 @@ fn analyze_scopes(
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::rendering::request::RequestId;
+    use foveonic::priority::Motion;
     use foveonic::render::{ProcessingQuality, Scale};
     /// A worker driven like the app: every image a test wants is published
     /// together as one plan, so tests and the app share the planning path.
@@ -1009,6 +1074,221 @@ pub(crate) mod tests {
         assert!(checks
             .engine_released
             .load(std::sync::atomic::Ordering::Acquire));
+    }
+    /// Wait for the render thread to bring kept storage to `expected`. A
+    /// failure is a hang, never a missed time limit.
+    fn kept_becomes(engine: &foveonic::render::Engine, expected: impl Fn(u64) -> bool) {
+        while !expected(engine.reuse_storage_bytes()) {
+            std::thread::yield_now();
+        }
+    }
+    fn whole_image(path: &std::path::Path, revision: u64) -> super::RenderRequest {
+        super::RenderRequest {
+            detail: false,
+            framing_preview: false,
+            calibration: None,
+            rendition: Default::default(),
+            preview_scale: Scale::NATIVE,
+            processing_quality: ProcessingQuality::Quality,
+            id: RequestId(revision),
+            path: path.to_owned(),
+            settings: foveonic::render::Settings::new("", ""),
+            output: "final".into(),
+            comparison: false,
+        }
+    }
+    /// An export runs on its own thread and executor, and leaves spare
+    /// storage on the device the render thread shares. The render thread is
+    /// idle then, so only the export's request makes it trim.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn storage_an_export_leaves_is_trimmed_when_it_ends() {
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let export = engine.executor();
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        // A target nothing fits, so every byte kept for reuse is over it.
+        worker.set_memory_target(1, Default::default());
+        worker.submit(whole_image(&path, 1));
+        receive(&worker).result.unwrap_rendered();
+        kept_becomes(&export, |bytes| bytes == 0);
+        let source = foveonic::source::Source::open(&path).unwrap();
+        export
+            .render(
+                &source,
+                &foveonic::render::Settings::new("Sunlight", "Standard"),
+                &mut Default::default(),
+            )
+            .unwrap();
+        assert!(export.reuse_storage_bytes() > 0, "the export left nothing");
+        worker.trim_request().send();
+        kept_becomes(&export, |bytes| bytes == 0);
+    }
+    /// Ask the render thread for a trim and wait until it has run one. A
+    /// failure is a hang, never a missed time limit.
+    fn trimmed(worker: &super::Worker) {
+        let trims = || {
+            worker
+                .checks
+                .trims
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+        let before = trims();
+        worker.trim_request().send();
+        while trims() == before {
+            std::thread::yield_now();
+        }
+    }
+    /// Storage kept from earlier renders serves the next render of an open
+    /// photo. It stays through a trim while one is shown or loading, with or
+    /// without work, and goes when none is.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is() {
+        use crate::rendering::coordinator::Photos;
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let next = path.with_file_name("glossy-leaves-and-buds.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let observer = engine.executor();
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        worker.submit(whole_image(&path, 1));
+        receive(&worker).result.unwrap_rendered();
+        trimmed(&worker);
+        let kept = observer.reuse_storage_bytes();
+        assert!(kept > 0, "the render kept nothing for reuse");
+        let plan = |photos: Photos| {
+            worker.plan(photos, Vec::new(), std::time::Instant::now());
+            // The plan reaches the render thread through the coordinator.
+            while worker.busy() {
+                std::thread::yield_now();
+            }
+            trimmed(&worker);
+            observer.reuse_storage_bytes()
+        };
+        // Shown with its images finished and outside the editing selection.
+        let shown = plan(Photos {
+            planned: vec![path.clone()],
+            ..Default::default()
+        });
+        assert_eq!(shown, kept, "freed under a shown photo");
+        // Switched to a photo whose settings are still being read.
+        let loading = plan(Photos {
+            loading: vec![next],
+            ..Default::default()
+        });
+        assert_eq!(loading, kept, "freed before the next photo's first render");
+        assert_eq!(plan(Photos::default()), 0, "kept with no photo open");
+    }
+    /// Nothing is freed while the display is moving. A memory target that
+    /// would free the pool, and a clear, both wait for the motion to end.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn a_trim_asked_for_during_motion_waits_for_it_to_end() {
+        const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        for clear in [false, true] {
+            let engine = foveonic::render::Engine::new().unwrap();
+            let observer = engine.executor();
+            let pause = engine.submission_pause();
+            let worker = TestWorker::new(engine, eframe::egui::Context::default());
+            worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+            worker.submit(whole_image(&path, 1));
+            receive(&worker).result.unwrap_rendered();
+            trimmed(&worker);
+            let kept = observer.reuse_storage_bytes();
+            assert!(kept > 0, "the render kept nothing for reuse");
+            worker.motion_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
+            if clear {
+                worker.clear_all();
+            }
+            worker.set_memory_target(1, Default::default());
+            // The render thread woke for the request and is held by the motion.
+            while pause.waiting() == 0 {
+                std::thread::yield_now();
+            }
+            assert_eq!(observer.reuse_storage_bytes(), kept, "freed during motion");
+            worker.motion_until(Motion::PhotoView, None);
+            kept_becomes(&observer, |bytes| bytes == 0);
+        }
+    }
+    /// While the browser scrolls, the render thread renders the photo view
+    /// and leaves run-ahead work until the scroll rests. Here the view is a
+    /// zoomed region and the run-ahead work is the rest of that photo.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view() {
+        const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        let mut whole = whole_image(&path, 2);
+        whole.settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        let mut region = whole.clone();
+        region.id = RequestId(1);
+        region.detail = true;
+        region.settings.parameters.preview_region = Some([100, 100, 512, 512]);
+        worker.motion_until(Motion::BrowserScroll, Some(std::time::Instant::now() + FAR));
+        worker.plan_images(vec![(region, false), (whole, true)]);
+        assert_eq!(receive(&worker).request.id, RequestId(1));
+        // The render thread has passed over the run-ahead work at least once.
+        trimmed(&worker);
+        assert!(
+            worker.replies.try_recv().is_err(),
+            "run-ahead work rendered during the scroll"
+        );
+        worker.motion_until(Motion::BrowserScroll, None);
+        assert_eq!(receive(&worker).request.id, RequestId(2));
+    }
+    /// A frame talks to the worker through these calls alone. Each returns
+    /// while the render thread is held with work pending, however long that
+    /// lasts, so a frame never waits on rendering. Completing is the proof:
+    /// a call that waited would hang the test.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn the_frame_path_returns_while_rendering_is_held() {
+        const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let pause = engine.submission_pause();
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        let request = |revision| super::RenderRequest {
+            detail: false,
+            framing_preview: false,
+            calibration: None,
+            rendition: Default::default(),
+            preview_scale: Scale::NATIVE,
+            processing_quality: ProcessingQuality::Quality,
+            id: RequestId(revision),
+            path: path.clone(),
+            settings: foveonic::render::Settings::new("", ""),
+            output: "sensor.layers".into(),
+            comparison: false,
+        };
+        worker.motion_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
+        worker.submit(request(1));
+        while pause.waiting() == 0 {
+            std::thread::yield_now();
+        }
+        worker.submit(request(2));
+        worker.motion_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
+        let _ = worker.busy();
+        let _ = worker.memory_status();
+        let _ = worker.planned_patch(&path);
+        assert!(
+            worker.replies.try_recv().is_err(),
+            "rendered while the view was moving"
+        );
+        worker.motion_until(Motion::PhotoView, None);
+        receive(&worker).result.unwrap_rendered();
     }
     #[test]
     #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]

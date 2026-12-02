@@ -20,8 +20,8 @@
 @group(0) @binding(22) var<storage,read> repaired:array<f32>;
 @group(0) @binding(19) var<storage,read_write> row_blocks:array<u32>;
 @group(0) @binding(21) var<storage,read> original_clipping:array<u32>;
-// Clipping flags pack four bits per pixel, eight pixels per word.
-fn clipped_at(pixel: u32) -> u32 { return (original_clipping[pixel >> 3u] >> ((pixel & 7u) * 4u)) & 7u; }
+// `clipping_flags` and `clipping_word` come from the layout in highlight.rs.
+fn clipped_at(pixel: u32) -> u32 { return clipping_flags(original_clipping[clipping_word(pixel)], pixel); }
 fn clipped_reliability(p:u32,q:vec3<u32>)->vec3<u32> {
     if params.white.w==0.0{return q;}
     let f=clipped_at(p);

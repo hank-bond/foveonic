@@ -373,6 +373,11 @@ pub(crate) fn build_guide(
             &mut trace,
         );
         let residual = guide.at_scale(reduced, radius, residual_radius, 1, largest);
+        let coefficients = guide.at_scale(reduced, radius, residual_radius, 2, largest);
+        // `a` and `b` were taken without clearing and are larger than a
+        // coarse stage. Cells past its extent keep older values, which no pass
+        // reads because every pass of a stage covers the same extent. A unit
+        // test holds `at_scale` to that.
         gpu.dispatch(
             Kernel::ToneMaskHorizontal,
             &mut [
@@ -393,7 +398,6 @@ pub(crate) fn build_guide(
             groups,
             &mut trace,
         );
-        let coefficients = guide.at_scale(reduced, radius, residual_radius, 2, largest);
         gpu.dispatch(
             Kernel::ToneMaskHorizontal,
             &mut [

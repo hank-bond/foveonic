@@ -977,3 +977,115 @@ fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
         &retained_pixels,
     );
 }
+
+/// One original of each family.
+const FAMILY_ORIGINALS: [&str; 3] = ["blue-parking-sign", "dp1", "dp2-quattro"];
+
+/// An edit that reaches the tone equalizer, sharpening, local contrast,
+/// dehaze, adaptive tone and the resize, shifted by `exposure`.
+fn edited_for_display(source: &Source, exposure: f32) -> Settings {
+    let record = &source.metadata.record;
+    crate::render::fitted_settings(record, |settings, _| {
+        settings.exposure = exposure;
+        settings.tone.contrast = 0.25;
+        settings.tone.shadows = 0.1;
+        settings.tone.highlights = -0.2;
+        settings.saturation = 1.2;
+        settings.tonal_ranges.shadows = 0.5;
+        settings.tonal_ranges.highlights = -0.3;
+        settings.photographic.base_response = crate::render::BaseResponse::Natural;
+        settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+        settings.photographic.local_contrast = 0.5;
+        settings.photographic.sharpening.amount = 0.6;
+        settings.dehaze.amount = 0.4;
+        settings.dehaze.shadow = Some([0.3; 3]);
+        settings.parameters.output_size = Some(if record.extent.orientation % 180 == 90 {
+            [800, 1200]
+        } else {
+            [1200, 800]
+        });
+    })
+    .unwrap()
+}
+
+/// Outputs that every pixel is written to are taken from the pool without
+/// being cleared. A render that reuses storage another render left full must
+/// equal one whose storage is all new.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn a_render_on_reused_storage_matches_one_on_new_storage() {
+    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    for name in FAMILY_ORIGINALS {
+        let source = Source::open(dir.join(format!("{name}.x3f"))).unwrap();
+        let settings = edited_for_display(&source, 0.4);
+        let render = |engine: &Engine, settings: &Settings| {
+            let image = engine
+                .render(&source, settings, &mut Profile::default())
+                .unwrap();
+            engine.readback_image(&image).unwrap()
+        };
+        let expected = render(&Engine::new().unwrap(), &settings);
+        let engine = Engine::new().unwrap();
+        // Another edit of the same photo leaves storage of the same sizes
+        // holding a different image.
+        render(&engine, &edited_for_display(&source, -1.5));
+        let reused = engine.gpu.activity().reused_bytes;
+        let actual = render(&engine, &settings);
+        assert!(
+            engine.gpu.activity().reused_bytes > reused,
+            "{name} reused no storage"
+        );
+        assert_same_pixels(name, &actual, &expected);
+    }
+}
+
+/// The most shader invocations one submission may make for each stored
+/// sample of the photo. The largest today widens the sensor codes: one
+/// invocation for each of a sample's three layers, rounded up to whole
+/// workgroups. So a submission is at most one operation over every layer of
+/// the photo, never several operations queued together. This bounds the work
+/// a frame can queue behind. It does not bound time, and one such submission
+/// is far more than a slice of a frame.
+const MOST_INVOCATIONS_PER_STORED_SAMPLE_IN_ONE_SUBMISSION: u64 = 4;
+
+/// Kernels an edited render of any family dispatches. Seeing them shows the
+/// observation recorded the render.
+const EXPECTED_KERNELS: [&str; 4] = [
+    "widen sensor codes",
+    "photographic tone",
+    "apply Dehaze",
+    "local apply",
+];
+
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn one_submission_is_at_most_one_operation_over_the_photo() {
+    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    for name in FAMILY_ORIGINALS {
+        let engine = Engine::new().unwrap();
+        let source = Source::open(dir.join(format!("{name}.x3f"))).unwrap();
+        engine
+            .render(
+                &source,
+                &edited_for_display(&source, 0.4),
+                &mut Profile::default(),
+            )
+            .unwrap();
+        let observed = engine.gpu.observed();
+        let kernels = observed.kernels();
+        for expected in EXPECTED_KERNELS {
+            assert!(
+                kernels.contains(expected),
+                "{name} did not record {expected}"
+            );
+        }
+        let [width, height] = source.metadata.record.extent.stored;
+        let samples = u64::from(width) * u64::from(height);
+        let largest = observed.largest_submission();
+        assert!(largest.invocations > 0, "{name} recorded no submission");
+        assert!(
+            largest.invocations <= MOST_INVOCATIONS_PER_STORED_SAMPLE_IN_ONE_SUBMISSION * samples,
+            "{name}: {largest:?} over {samples} stored samples"
+        );
+    }
+}

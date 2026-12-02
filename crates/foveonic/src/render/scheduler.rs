@@ -150,7 +150,6 @@ impl<J: Job> Scheduler<J> {
         retained: &MemoryReservation,
         limit: u64,
     ) -> (MemoryReservation, MemoryTrim) {
-        let mut dropped = false;
         let held = loop {
             let held = self.with_cached_images(retained.clone());
             let total = self
@@ -160,12 +159,8 @@ impl<J: Job> Scheduler<J> {
             if total <= limit || !self.image_cache.drop_oldest() {
                 break held;
             }
-            dropped = true;
         };
-        if dropped {
-            // Dropped image storage returns to spare (active or idle); drop it under pressure.
-            self.engine.gpu.drop_spare();
-        }
+        // Dropped image storage returns as spare, which the trim counts.
         let trim = self.engine.trim_memory(&mut self.working, limit, &held);
         (held, trim)
     }
@@ -287,8 +282,8 @@ impl<J: Job> Scheduler<J> {
         changed
     }
 
-    /// The highest tier with queued or admitted work.
-    fn best_tier(&self) -> Option<Priority> {
+    /// The highest tier with queued or admitted work, which the next tick runs.
+    pub fn best_tier(&self) -> Option<Priority> {
         self.queue
             .best_tier()
             .into_iter()

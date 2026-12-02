@@ -84,6 +84,9 @@ pub struct State {
     engine: Engine,
     cache: Arc<foveonic::decode_cache::Cache>,
     context: egui::Context,
+    /// Training renders on its own thread and asks the render thread to
+    /// trim the storage it leaves.
+    trim: crate::rendering::worker::TrimRequest,
     directory: Option<PathBuf>,
     dataset: Dataset,
     availability: Availability,
@@ -101,6 +104,7 @@ impl State {
         cache: Arc<foveonic::decode_cache::Cache>,
         context: egui::Context,
         slot: &mut Slot,
+        trim: crate::rendering::worker::TrimRequest,
     ) -> Self {
         let directory = crate::preferences::storage_directory();
         let mut error = None;
@@ -140,6 +144,7 @@ impl State {
             engine,
             cache,
             context,
+            trim,
             directory,
             dataset,
             availability: Availability::default(),
@@ -271,6 +276,7 @@ impl State {
         let captures = self.dataset.captures.clone();
         let cache = self.cache.clone();
         let ctx = self.context.clone();
+        let trim = self.trim.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancellation = cancel.clone();
         let (tx, rx) = mpsc::channel();
@@ -323,6 +329,7 @@ impl State {
                     }
                     e.to_string()
                 });
+            trim.send();
             if result.is_ok() {
                 foveonic::support::event(
                     foveonic::support::Level::Info,

@@ -531,3 +531,42 @@ fn upload_cache_prunes_dead_owners_respects_lru_labels_errors_and_drop_spare() {
     gpu.drop_spare();
     assert_eq!(gpu.recycler.spare_bytes(), 0);
 }
+
+/// Cached uploads are resident, so they are counted with spare, and trimming
+/// frees the ones used longest ago first and spare before any of them.
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
+    const VALUES: usize = 1024;
+    let gpu = Gpu::new().unwrap();
+    let table = |fill: f32| -> crate::recipe::Shared<f32> { vec![fill; VALUES].into() };
+    let (old, new) = (table(1.), table(2.));
+    let first = gpu.upload_shared("older table", &old).unwrap();
+    let upload = first.capacity();
+    let old_identity = first.identity().0;
+    drop(first);
+    let new_identity = gpu.upload_shared("newer table", &new).unwrap().identity().0;
+    assert_eq!(gpu.kept_for_reuse_bytes(), 2 * upload);
+    {
+        let _scope = gpu.reuse_scope();
+        drop(gpu.output_storage("spare", MIB).unwrap());
+    }
+    assert_eq!(gpu.kept_for_reuse_bytes(), 2 * upload + MIB);
+
+    gpu.trim_kept_for_reuse(2 * upload);
+    assert_eq!(gpu.recycler.spare_bytes(), 0, "spare goes first");
+    assert_eq!(gpu.kept_for_reuse_bytes(), 2 * upload);
+
+    gpu.trim_kept_for_reuse(upload);
+    assert_eq!(gpu.kept_for_reuse_bytes(), upload);
+    assert_eq!(
+        gpu.upload_shared("newer table", &new).unwrap().identity().0,
+        new_identity,
+        "the newer upload stays"
+    );
+    assert_ne!(
+        gpu.upload_shared("older table", &old).unwrap().identity().0,
+        old_identity,
+        "the older upload was freed"
+    );
+}

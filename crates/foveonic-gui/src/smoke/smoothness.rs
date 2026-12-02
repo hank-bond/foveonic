@@ -348,7 +348,7 @@ impl Driver {
                 self.phase = Phase::PanComputeSetup;
             }
             Phase::PanComputeSetup => {
-                if app.view_busy() || app.viewport_moving() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || app.display_moving() || !app.multi_edit.editable_ready() {
                     return Ok(false);
                 }
                 self.anchor = Self::photo_center(app, target)?;
@@ -405,7 +405,7 @@ impl Driver {
                 self.phase = Phase::ZoomComputeSetup;
             }
             Phase::ZoomComputeSetup => {
-                if app.view_busy() || app.viewport_moving() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || app.display_moving() || !app.multi_edit.editable_ready() {
                     return Ok(false);
                 }
                 self.anchor = Self::photo_center(app, target)?;
@@ -466,7 +466,7 @@ impl Driver {
                 }
             }
             Phase::LoupeSetup => {
-                if app.view_busy() || app.viewport_moving() {
+                if app.view_busy() || app.display_moving() {
                     return Ok(false);
                 }
                 let view = app.viewports.view(Some(target));
@@ -478,7 +478,7 @@ impl Driver {
                 self.phase = Phase::LoupeWaitDetail;
             }
             Phase::LoupeWaitDetail => {
-                if app.view_busy() || app.viewport_moving() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || app.display_moving() || !app.multi_edit.editable_ready() {
                     return Ok(false);
                 }
                 self.trigger_edit(app);

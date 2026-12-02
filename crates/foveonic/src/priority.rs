@@ -31,6 +31,51 @@ pub enum Priority {
 }
 const TIERS: usize = Priority::Speculative as usize + 1;
 
+/// What on screen is moving. While it moves, the tiers its row of
+/// `PROCEEDS_DURING_MOTION` holds give the GPU no work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    /// A pan or zoom of a photo, or a sweep of the loupe.
+    PhotoView,
+    /// A scroll of the browser's grid.
+    BrowserScroll,
+}
+impl Motion {
+    pub const ALL: [Self; 2] = [Self::PhotoView, Self::BrowserScroll];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Whether work of this tier waits while this is moving.
+    pub fn holds(self, tier: Priority) -> bool {
+        !PROCEEDS_DURING_MOTION[self.index()][tier.index()]
+    }
+}
+
+/// The one policy for motion: which tiers may still give the GPU work while
+/// each kind of motion lasts. Columns follow `Priority`: Viewport, Auxiliary,
+/// Thumbnail, Summary, Export, Speculative.
+///
+/// A running dispatch cannot be interrupted for a frame. While a photo view
+/// moves, the frame being drawn is the photo, so nothing proceeds.
+///
+/// While the browser scrolls, the photo beside it keeps rendering: a photo
+/// that stopped rendering whenever the grid moved read as a fault. The cost
+/// is that a viewport render in flight can delay a scroll frame by up to one
+/// submission, which a test bounds to one operation over the photo. The
+/// owner accepted that, and the release smoothness comparison measures it.
+/// New thumbnails and everything below them wait for the scroll to rest.
+const PROCEEDS_DURING_MOTION: [[bool; TIERS]; Motion::ALL.len()] = [
+    [false, false, false, false, false, false],
+    [true, true, false, false, false, false],
+];
+
+/// The tier of the calling thread's work. Work without a context is Viewport work.
+pub(crate) fn tier() -> Priority {
+    context().map_or(Priority::Viewport, |context| context.priority)
+}
+
 impl Priority {
     fn index(self) -> usize {
         self as usize
@@ -215,6 +260,10 @@ pub(crate) struct Context {
     priority: Priority,
 }
 impl Context {
+    /// Higher-tier demand can cancel this work, where other work only pauses.
+    pub(crate) fn interruptible(&self) -> bool {
+        self.interrupt_epoch.is_some() || self.attempt_epoch.is_some()
+    }
     pub(crate) fn interrupted(&self) -> bool {
         self.interrupt_epoch.is_some_and(|epoch| {
             !self.gate.ready(Priority::Thumbnail)

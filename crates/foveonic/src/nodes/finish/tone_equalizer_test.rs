@@ -977,3 +977,27 @@ fn guide_workspace_keeps_one_scalar_base_and_three_moment_images() {
     }
     assert!(Guide::new([1, 1], 0, ColorSpace::Srgb).is_err());
 }
+
+/// The filter's two work buffers are taken without clearing and reused by
+/// every stage. A coarse stage writes only its own extent, so its passes must
+/// all cover that same extent, or one would read cells another never wrote.
+#[test]
+fn every_pass_of_a_stage_covers_the_same_extent() {
+    for extent in [[640, 480], [1203, 801], [37, 5000]] {
+        let guide = Guide::new(extent, 8, ColorSpace::Srgb).unwrap();
+        let stages = guide.stages();
+        for (index, &(radius, residual)) in stages.iter().enumerate() {
+            let largest = index + 1 == stages.len();
+            for coarse in [false, true] {
+                let covered = |phase| {
+                    guide
+                        .at_scale(coarse, radius, residual, phase, largest)
+                        .sampling[..2]
+                        .to_vec()
+                };
+                assert_eq!(covered(1), covered(0));
+                assert_eq!(covered(2), covered(0));
+            }
+        }
+    }
+}

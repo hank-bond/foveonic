@@ -306,6 +306,8 @@ def aggregate_hitching_trials(trials):
             'frame_gap_ms': {
                 'median_ms': median_metric('frame_gap_ms', 'median_ms'),
                 'p95_ms': worst_metric('frame_gap_ms', 'p95_ms'),
+                'p99_ms': worst_metric('frame_gap_ms', 'p99_ms'),
+                'p99_9_ms': worst_metric('frame_gap_ms', 'p99_9_ms'),
                 'max_ms': worst_metric('frame_gap_ms', 'max_ms'),
             },
             'surface_acquire_ms': {
@@ -343,7 +345,7 @@ def format_report(report):
     hitching = report.get('hitching') or {}
     if hitching:
         lines.append('## UI Hitching (Portable PaintTiming)')
-        lines.append('| Case | Window | Kind | Frames | Gap med / p95 / max (ms) | Acquire p95 / max (ms) | Submit max (ms) | Present max (ms) | CPU max (ms) | Edits / Admitted | Dropped | Hitches |')
+        lines.append('| Case | Window | Kind | Frames | Gap med / p95 / p99 / p99.9 / max (ms) | Acquire p95 / max (ms) | Submit max (ms) | Present max (ms) | CPU max (ms) | Edits / Admitted | Dropped | Hitches |')
         lines.append('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
         for label, entry in hitching.items():
             ph = entry.get('paint_hitches') or {}
@@ -355,7 +357,8 @@ def format_report(report):
                 c = win['ui_cpu_ms']
                 lines.append(
                     f"| {label} | {wname} | {win.get('kind')} | {win.get('frame_count', 0)} | "
-                    f"{_fmt(g['median_ms'])} / {_fmt(g['p95_ms'])} / {_fmt(g['max_ms'])} | "
+                    f"{_fmt(g['median_ms'])} / {_fmt(g['p95_ms'])} / {_fmt(g.get('p99_ms'))} / "
+                    f"{_fmt(g.get('p99_9_ms'))} / {_fmt(g['max_ms'])} | "
                     f"{_fmt(a['p95_ms'])} / {_fmt(a['max_ms'])} | "
                     f"{_fmt(s['max_ms'])} | {_fmt(p['max_ms'])} | {_fmt(c['max_ms'])} | "
                     f"{win.get('edits_triggered', 0)} / {win.get('renders_admitted', 0)} | "

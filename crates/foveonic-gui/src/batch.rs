@@ -131,7 +131,15 @@ pub struct Worker {
     directory: Arc<Mutex<Option<(PathBuf, bool)>>>,
 }
 impl Worker {
-    pub fn new(engine: Engine, cache: Arc<Cache>, context: egui::Context) -> Self {
+    /// An export leaves spare storage on the device the render thread
+    /// shares. `trim` asks that thread, which trims memory, to do so when an
+    /// export ends. Tests that run no render thread pass none.
+    pub fn new(
+        engine: Engine,
+        cache: Arc<Cache>,
+        context: egui::Context,
+        trim: Option<crate::rendering::worker::TrimRequest>,
+    ) -> Self {
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let progress = Arc::new(Mutex::new(Progress::default()));
         let slot = pending.clone();
@@ -279,6 +287,9 @@ impl Worker {
                     });
                     engine.clear_preparation();
                     engine.set_noise_calibration(None);
+                    if let Some(trim) = &trim {
+                        trim.send();
+                    }
                     status.lock().unwrap().running = false;
                 }
                 context.request_repaint();
