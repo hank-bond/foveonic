@@ -597,6 +597,7 @@
         "render::scheduler::tests::admission_releases_working_photos_nothing_needs_to_render_together",
         "render::scheduler::tests::admission_keeps_cache_that_could_not_make_room",
         "render::scheduler::tests::speculative_peer_never_drops_cached_images",
+        "render::scheduler::tests::a_job_out_of_gpu_memory_retries_once_and_then_fails",
         "source::tests::capture_read_describes_every_fixture_as_full_decoding_does"
       ]
     },

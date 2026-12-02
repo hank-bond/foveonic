@@ -100,6 +100,7 @@ struct Admitted<J> {
     execution: RenderExecution,
     profile: Profile,
     outcome: Option<Result<()>>,
+    out_of_memory: bool,
 }
 
 pub struct Scheduler<J: Job> {
@@ -382,6 +383,10 @@ impl<J: Job> Scheduler<J> {
                 self.settle_cancelled(queued, host);
                 return true;
             }
+            Err(error) if error.is::<crate::gpu::OutOfGpuMemory>() && !queued.out_of_memory => {
+                self.retry_out_of_memory(queued, host);
+                return false;
+            }
             Err(error) => {
                 host.finish(&mut self.engine, queued.job, Outcome::Failed(error));
                 return true;
@@ -409,6 +414,7 @@ impl<J: Job> Scheduler<J> {
             execution,
             profile: render.profile,
             outcome: None,
+            out_of_memory: queued.out_of_memory,
         });
         true
     }
@@ -568,9 +574,15 @@ impl<J: Job> Scheduler<J> {
             }
             let mut admitted = self.admitted.remove(index);
             let outcome = admitted.outcome.take().unwrap();
+            let out_of_memory = outcome
+                .as_ref()
+                .is_err_and(|error| error.is::<crate::gpu::OutOfGpuMemory>());
             if outcome.is_err() && host.interruption(&admitted.job) == Interruption::Yield {
                 host.yielded(&admitted.job);
                 self.requeue(admitted, false);
+            } else if out_of_memory && !admitted.out_of_memory {
+                let queued = self.release(admitted);
+                self.retry_out_of_memory(queued, host);
             } else {
                 self.finish(admitted, outcome, host);
             }
@@ -624,11 +636,19 @@ impl<J: Job> Scheduler<J> {
 
     /// Return a started job to the queue. Its released memory may let deferred jobs fit.
     fn requeue(&mut self, admitted: Admitted<J>, deferred: bool) {
+        let mut queued = self.release(admitted);
+        queued.deferred = deferred;
+        self.queue.put_back(queued);
+    }
+
+    /// End a started job's execution without committing it.
+    fn release(&mut self, admitted: Admitted<J>) -> Queued<J> {
         let Admitted {
             job,
             order,
             execution,
             mut profile,
+            out_of_memory,
             ..
         } = admitted;
         let _ = execution.finish(
@@ -638,12 +658,23 @@ impl<J: Job> Scheduler<J> {
             &mut profile,
         );
         self.memory_changed();
-        self.queue.put_back(Queued {
+        Queued {
             job,
             order,
             waiting: false,
-            deferred,
-        });
+            deferred: false,
+            out_of_memory,
+        }
+    }
+
+    /// Free every cache the remaining jobs do not hold and retry the job once.
+    /// With other jobs running, it waits until one finishes.
+    fn retry_out_of_memory(&mut self, mut queued: Queued<J>, host: &mut impl Host<J>) {
+        queued.out_of_memory = true;
+        queued.deferred = !self.admitted.is_empty();
+        self.queue.put_back(queued);
+        let retained = host.retained();
+        self.release_cache(&retained, 0);
     }
 
     fn retire_all(&mut self) {

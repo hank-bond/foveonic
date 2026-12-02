@@ -333,6 +333,7 @@ pub(super) fn report_failure(
     if error.is::<SourceRequired>()
         || error.is::<crate::interactive::Superseded>()
         || error.is::<crate::priority::Interrupted>()
+        || error.is::<crate::gpu::OutOfGpuMemory>()
     {
         return error;
     }

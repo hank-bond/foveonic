@@ -12,6 +12,8 @@ pub(super) struct Queued<J> {
     /// Did not fit or could not start. It retries after a job finishes or retires,
     /// memory is freed, or the limit changes.
     pub deferred: bool,
+    /// Already retried after GPU memory ran out. Another shortage fails it.
+    pub out_of_memory: bool,
 }
 
 pub(super) struct Queue<J> {
@@ -47,6 +49,7 @@ impl<J: Job> Queue<J> {
             queued.job = job;
             queued.waiting = false;
             queued.deferred = false;
+            queued.out_of_memory = false;
             return;
         }
         self.next_order += 1;
@@ -55,6 +58,7 @@ impl<J: Job> Queue<J> {
             order: self.next_order,
             waiting: false,
             deferred: false,
+            out_of_memory: false,
         });
     }
 

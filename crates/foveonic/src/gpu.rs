@@ -209,8 +209,21 @@ pub fn device_features(supported: wgpu::Features, adapter: &wgpu::AdapterInfo) -
     supported & wanted
 }
 
+/// Percent of the driver's memory budget past which Vulkan and DX12 refuse new
+/// resources. The budget leaves room for other programs, and a refused
+/// resource is an ordinary out-of-memory error the scheduler retries, where
+/// running the driver out of memory can lose the device.
+const RESOURCE_BUDGET_PERCENT: u8 = 95;
+
 /// Keep Windows GUI and headless processing on the packaged DX12 compiler.
 pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
+    let base = wgpu::InstanceDescriptor {
+        memory_budget_thresholds: wgpu::MemoryBudgetThresholds {
+            for_resource_creation: Some(RESOURCE_BUDGET_PERCENT),
+            for_device_loss: None,
+        },
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    };
     #[cfg(target_os = "windows")]
     {
         wgpu::InstanceDescriptor {
@@ -222,12 +235,12 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
                 },
                 ..Default::default()
             },
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+            ..base
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        wgpu::InstanceDescriptor::new_without_display_handle()
+        base
     }
 }
 
@@ -264,9 +277,66 @@ pub struct Gpu {
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
     recycler: std::sync::Arc<storage::Recycler>,
     submission_pause: std::sync::Arc<SubmissionPause>,
+    /// Tests make this many allocations fail as if GPU memory were full.
+    #[cfg(test)]
+    pub(crate) failing_allocations: std::sync::atomic::AtomicU32,
 }
 
+/// GPU memory was full when creating a resource. The scheduler frees cache
+/// and retries the render once before failing it.
+#[derive(Debug)]
+pub struct OutOfGpuMemory {
+    pub label: String,
+    pub bytes: u64,
+}
+impl std::fmt::Display for OutOfGpuMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "not enough GPU memory for {} ({} MiB)",
+            self.label,
+            self.bytes.div_ceil(1 << 20)
+        )
+    }
+}
+impl std::error::Error for OutOfGpuMemory {}
+
 impl Gpu {
+    /// Create a resource, returning `OutOfGpuMemory` instead of reaching the
+    /// device's uncaptured-error handler when GPU memory is full. wgpu 28 and
+    /// later never place GPU-only resources in system memory on Vulkan.
+    pub(crate) fn allocate<T>(
+        &self,
+        label: &str,
+        bytes: u64,
+        create: impl FnOnce(&wgpu::Device) -> T,
+    ) -> Result<T> {
+        let out_of_memory = || -> Result<T> {
+            Err(Box::new(OutOfGpuMemory {
+                label: label.into(),
+                bytes,
+            }))
+        };
+        #[cfg(test)]
+        if self
+            .failing_allocations
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
+        {
+            return out_of_memory();
+        }
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let resource = create(&self.device);
+        match pollster::block_on(scope.pop()) {
+            None => Ok(resource),
+            Some(_) => out_of_memory(),
+        }
+    }
+
     /// Shared gate that pauses GPU submissions during active viewport or browser motion.
     pub fn submission_pause(&self) -> std::sync::Arc<SubmissionPause> {
         self.submission_pause.clone()
@@ -318,6 +388,8 @@ impl Gpu {
             diagnostics: self.diagnostics.clone(),
             recycler: self.recycler.clone(),
             submission_pause: self.submission_pause.clone(),
+            #[cfg(test)]
+            failing_allocations: Default::default(),
         }
     }
     pub fn new() -> Result<Self> {
@@ -490,16 +562,28 @@ impl Gpu {
             activity.allocations += 1;
         }
         let contents: &[u8] = bytemuck::cast_slice(values);
-        // wgpu cannot map an empty range.
-        if self.maps_uploads() && !contents.is_empty() {
-            // Mapping needs the copy alignment. The padding stays zero.
-            let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        // Mapping needs the copy alignment. The padding stays zero. Without
+        // mappable storage, wgpu stages the mapped range and copies it on the
+        // GPU. `create_buffer_init` would do the same but panics when GPU
+        // memory is full.
+        let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+        let maps = self.maps_uploads();
+        let usage = if maps {
+            STORAGE_USAGE | wgpu::BufferUsages::MAP_WRITE
+        } else {
+            // The same usage as `storage`, so a later request can recycle it.
+            STORAGE_USAGE
+        };
+        let buffer = self.allocate(label, size, |device| {
+            device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size,
-                usage: STORAGE_USAGE | wgpu::BufferUsages::MAP_WRITE,
-                mapped_at_creation: true,
-            });
+                usage,
+                // wgpu cannot map an empty range.
+                mapped_at_creation: !contents.is_empty(),
+            })
+        })?;
+        if !contents.is_empty() {
             buffer
                 .slice(..)
                 .get_mapped_range_mut()
@@ -507,18 +591,12 @@ impl Gpu {
                 .slice(..contents.len())
                 .copy_from_slice(contents);
             buffer.unmap();
-            return Ok(ReadGuard::new(buffer, label));
         }
-        let buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                // The same usage as `storage`, so a later request can recycle it.
-                usage: STORAGE_USAGE,
-            });
-        let size = buffer.size();
-        Ok(ReadGuard::recyclable(buffer, size, &self.recycler, label))
+        Ok(if maps {
+            ReadGuard::new(buffer, label)
+        } else {
+            ReadGuard::recyclable(buffer, size, &self.recycler, label)
+        })
     }
 
     pub(crate) fn upload_sensor(
@@ -560,16 +638,19 @@ impl Gpu {
             activity.upload_bytes += packed_bytes;
             activity.allocations += 1;
         }
-        let codes = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(PACKED_SENSOR_LABEL),
-            size: packed_bytes,
-            usage: if self.maps_uploads() {
-                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_WRITE
-            } else {
-                wgpu::BufferUsages::STORAGE
-            },
-            mapped_at_creation: true,
-        });
+        let usage = if self.maps_uploads() {
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_WRITE
+        } else {
+            wgpu::BufferUsages::STORAGE
+        };
+        let codes = self.allocate(PACKED_SENSOR_LABEL, packed_bytes, |device| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(PACKED_SENSOR_LABEL),
+                size: packed_bytes,
+                usage,
+                mapped_at_creation: true,
+            })
+        })?;
         let result = (|| -> Result<()> {
             let mut mapped = codes.slice(..).get_mapped_range_mut().expect("mapped");
             let mut offset = 0;
@@ -674,12 +755,14 @@ impl Gpu {
                 self.submit(encoder);
                 buffer
             }
-            None => self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: STORAGE_USAGE,
-                mapped_at_creation: false,
-            }),
+            None => self.allocate(label, size, |device| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage: STORAGE_USAGE,
+                    mapped_at_creation: false,
+                })
+            })?,
         };
         Ok(ReadGuard::recyclable(buffer, size, &self.recycler, label))
     }

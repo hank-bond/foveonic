@@ -40,6 +40,7 @@ Keep plans self-contained. Referenced filesystem paths must be checked in; do no
 - **[exif-export](./exif-export.md)** Audit and preserve X3F capture metadata across all supported export formats.
 - **[first-conversion](./first-conversion.md)** Establish the shortest Merrill X3F conversion path through the shader graph to DNG and TIFF. _Read when beginning or resuming the first end-to-end conversion._
 - **[full-option-scaled-pipeline](./full-option-scaled-pipeline.md)** Replace recipe-wide scale exceptions with numeric working grids, graph-owned dependency cuts and complete downstream option support.
+- **[gpu-memory-limits](./gpu-memory-limits.md)** Keep discrete GPUs inside their memory: catch and retry out-of-memory, give GPU memory its own limit, and let the owner choose the GPU.
 - **[gpu-output-mismatch](./gpu-output-mismatch.md)** Intermittent GPU output differences remain unresolved, with strict regression checks and retained investigation evidence.
 - **[graph-node-performance](./graph-node-performance.md)** Measured graph and shader experiments track rendering latency, memory use and output equivalence across Merrill and Quattro.
 - **[gui-and-batch](./gui-and-batch.md)** Expose the working conversion engine through a minimal GUI and batch CLI using shared settings.
