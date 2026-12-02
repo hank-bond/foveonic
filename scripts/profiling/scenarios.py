@@ -16,7 +16,7 @@ from trace_analysis import analyze_capture, distribution
 from watch_workloads import require_quiet, concurrent_workloads
 from file_hash import digest
 from results import PROCESSING_QUALITIES, include_assertions, render_result
-from interaction_latency import matched_workload, summarize_ui_ticks
+from interaction_latency import matched_workload, summarize_ui_ticks, summarize_paint_hitches
 from inputs import stage_inputs
 from scenario_checks import checked_scenario_images, pointer_value, same_numeric, validate_choice_recipes, check_cache_workflow
 from image_replay import replay_images
@@ -24,7 +24,8 @@ from cache_workflow import associate_trace, retention_assertion
 from process_memory import MemoryGuardExceeded, wait_guarded
 from correctness_cohort import CohortStopped
 
-NAMES = ('initial', 'warm-disk', 'prefetched-selection', 'warm-edit', 'cached-switch', 'rapid-supersession', 'memory-pressure', 'slider-drag', 'selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'collection-journey', 'choice-journey', 'source-loading', 'cache-workflow')
+NAMES = ('initial', 'warm-disk', 'prefetched-selection', 'warm-edit', 'cached-switch', 'rapid-supersession', 'memory-pressure', 'slider-drag', 'selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'collection-journey', 'choice-journey', 'source-loading', 'cache-workflow', 'smoothness')
+EDIT_KINDS = ('exposure', 'shadows', 'highlights', 'saturation', 'clarity', 'sharpen', 'wb', 'noise')
 
 
 def selected_cases(cases, count, quality, scenario):
@@ -328,6 +329,8 @@ def prepare_trial(args, selected, directory, source_hash):
     if args.scenario == 'slider-drag':
         manifest['scenario'].update(control_pointer=args.control_pointer, drag_steps=args.drag_steps,
                                     drag_fraction=args.drag_fraction, drag_pattern=args.drag_pattern, light_theme=args.theme=='light', mixed_values=args.initial_values=='mixed', editing_section=args.editing_section)
+    if args.scenario == 'warm-edit' and getattr(args, 'edit_kind', 'exposure') != 'exposure':
+        manifest['scenario']['edit_kind'] = args.edit_kind
     launch = directory / 'launch.json'
     launch.write_text(json.dumps(manifest, indent=2) + '\n')
     return {'directory':directory, 'home':home, 'evidence':evidence,
@@ -412,6 +415,15 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
     ui_latency = summarize_ui_ticks(native_result.get('ui_samples', []), getattr(args, 'max_ui_gap_ms', None))
     if ui_latency['assertion'] is not None:
         include_assertions(test_result, [ui_latency['assertion']])
+    paint_hitches = summarize_paint_hitches(
+        native_result.get('paint_stages', []),
+        native_result.get('smoothness'),
+        native_result.get('ui_samples', []),
+        getattr(args, 'max_hitch_ms', None),
+        getattr(args, 'max_surface_acquire_ms', None),
+    )
+    if paint_hitches['assertions']:
+        include_assertions(test_result, paint_hitches['assertions'])
     if args.scenario == 'cache-workflow':
         try:
             result['cache_workflow'] = check_cache_workflow(
@@ -465,6 +477,7 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
     result['passed'] = result['passed'] and test_result['outcome']=='passed' and workload_key['descriptor']['cache_policy_matches']
     result['test_result'] = test_result
     result['ui_latency'] = ui_latency
+    result['paint_hitches'] = paint_hitches
     if session is not None:
         result['measurement_kind'] = 'reused-session-correctness'
         result['session_reuse'] = session
@@ -509,6 +522,8 @@ def validated_inputs(args):
     args.count = len(cases) if args.count is None else args.count
     if getattr(args, 'native_photo_count', None) is not None and args.scenario != 'cache-workflow':
         raise ValueError('--native-photo-count is only available for cache-workflow')
+    if getattr(args, 'edit_kind', 'exposure') != 'exposure' and args.scenario != 'warm-edit':
+        raise ValueError('--edit-kind is only available for warm-edit')
     if args.scenario == 'cache-workflow' and getattr(args, 'native_photo_count', None) is None:
         args.native_photo_count = 1
     if args.scenario == 'cache-workflow' and not 1 <= args.native_photo_count <= args.count:
@@ -557,6 +572,9 @@ def validated_inputs(args):
         args.compare_images = args.compare_images.resolve(strict=True)
     if getattr(args, 'max_ui_gap_ms', None) is not None:
         summarize_ui_ticks([], args.max_ui_gap_ms)
+    if getattr(args, 'max_hitch_ms', None) is not None or getattr(args, 'max_surface_acquire_ms', None) is not None:
+        summarize_paint_hitches([], max_hitch_ms=getattr(args, 'max_hitch_ms', None),
+                                max_surface_acquire_ms=getattr(args, 'max_surface_acquire_ms', None))
     args.generated_cache_namespace = not args.cache_namespace
     args.cache_namespace = args.cache_namespace or 'scenario-'+uuid.uuid4().hex
     if re.fullmatch(r'[A-Za-z0-9_-]{1,64}',args.cache_namespace) is None:
@@ -665,6 +683,9 @@ def argument_parser():
     parser.add_argument('--batch-image-verification', action='store_true', help='verify all photos of a correctness case with one independent device and fresh graphs')
     parser.add_argument('--compare-images',type=Path,metavar='RENDERER',help='compare final slider or journey frames with fresh renders from this profile_pipeline binary')
     parser.add_argument('--max-ui-gap-ms',type=float,help='optional caller-selected maximum UI update gap during measured scenario actions')
+    parser.add_argument('--max-hitch-ms',type=float,help='optional caller-selected maximum UI frame-to-frame gap during measured smoothness compute windows')
+    parser.add_argument('--max-surface-acquire-ms',type=float,help='optional caller-selected maximum SurfaceAcquire stall during measured smoothness compute windows')
+    parser.add_argument('--edit-kind',choices=EDIT_KINDS,default='exposure',help='control edited during warm-edit repeats')
     parser.add_argument('--pressure-mib',type=int,default=128)
     parser.add_argument('--step-timeout',type=int,default=60)
     parser.add_argument('--timeout',type=int,default=600)

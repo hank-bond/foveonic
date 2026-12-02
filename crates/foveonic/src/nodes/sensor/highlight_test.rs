@@ -122,7 +122,7 @@ fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
             donor_step: 0,
             donor_columns: 0,
         },
-        flags: Some(flags.into()),
+        flags: Some(pack_clipping(&flags).into()),
         grid: None,
         donor_limit: None,
     };
@@ -176,7 +176,7 @@ fn gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input() {
         },
         // No valid blue donors: the correction table stays empty, making the
         // expected brightness blend independent of the donor implementation.
-        flags: Some(vec![7; count as usize].into()),
+        flags: Some(pack_clipping(&vec![7; count as usize]).into()),
     };
     let mut reference_density = None;
     {
@@ -529,7 +529,7 @@ fn gpu_highlight_restoration_matches_native_saturation_and_density() {
                 .unwrap(),
             value: [5500., 1., 0., 0.],
         },
-        flags: Some(flags.into()),
+        flags: Some(pack_clipping(&flags).into()),
     };
     let gpu = Gpu::test_executor();
     {
@@ -638,7 +638,7 @@ fn preview_original_clipping_survives_averaging() {
                     area: [2, 2, 61, 61],
                     value: [20000., 0., 0., 0.],
                 },
-                flags: Some(flags.into()),
+                flags: Some(pack_clipping(&flags).into()),
                 grid: Some(grid),
                 donor_limit: None,
             };
@@ -712,7 +712,9 @@ fn original_clipping_projects_runs_points_partial_cells_and_halos() {
             .unwrap()
             .with_halo(4)
             .unwrap();
-        let actual = clipping(&m, Some(grid)).unwrap();
+        let packed = clipping(&m, Some(grid)).unwrap();
+        let cells = (grid.extent[0] * grid.extent[1]) as usize;
+        let actual: Vec<u32> = (0..cells).map(|cell| clipping_at(&packed, cell)).collect();
         let mut expected = vec![0u32; actual.len()];
         for (y, row) in native.chunks(m.width()).enumerate() {
             for (x, &flag) in row.iter().enumerate() {

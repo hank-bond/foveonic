@@ -163,7 +163,7 @@ impl<J: Job> Scheduler<J> {
             dropped = true;
         };
         if dropped {
-            // While a job runs, a dropped image's storage would stay resident as spare.
+            // Dropped image storage returns to spare (active or idle); drop it under pressure.
             self.engine.gpu.drop_spare();
         }
         let trim = self.engine.trim_memory(&mut self.working, limit, &held);
@@ -540,13 +540,11 @@ impl<J: Job> Scheduler<J> {
             }
         }
         // A finished job's results must be complete before they are delivered.
-        // Several jobs keep the GPU busy by themselves, so only a job running
-        // alone leaves its step in flight.
-        let settle = self.admitted.len() > 1
-            || self
-                .admitted
-                .iter()
-                .any(|admitted| admitted.outcome.is_some());
+        // Ongoing multi-photo steps stay pipelined across ticks via `pace_in_flight`.
+        let settle = self
+            .admitted
+            .iter()
+            .any(|admitted| admitted.outcome.is_some());
         let waited = tick.complete(settle);
         for admitted in &mut self.admitted {
             match &waited {

@@ -118,9 +118,54 @@ fn unsigned(v: f64) -> Result<u32> {
         Ok(v as u32)
     }
 }
+/// One word per pixel, for tests that compare maps directly.
 #[cfg(test)]
 fn saturation(metadata: &Metadata) -> Result<Vec<u32>> {
-    clipping(metadata, None)
+    let packed = clipping(metadata, None)?;
+    Ok((0..metadata.width() * metadata.height())
+        .map(|pixel| clipping_at(&packed, pixel))
+        .collect())
+}
+
+/// Clipping flags hold four bits per pixel, eight pixels per word with the
+/// first pixel in the low bits. Red, green and blue clipping are the values
+/// 4, 2 and 1. A word per pixel made a Merrill map 64 MB, and uploading it
+/// cost 10–18 ms per full-size render.
+const CLIPPING_PIXELS_PER_WORD: usize = 8;
+const CLIPPING_BITS: usize = 4;
+const CLIPPED_CHANNELS: u32 = 7;
+const CLIPPING_FIELD: u32 = 15;
+
+/// The words of a packed clipping map over this many pixels.
+pub(crate) fn clipping_words(pixels: usize) -> usize {
+    pixels.div_ceil(CLIPPING_PIXELS_PER_WORD)
+}
+/// The bytes of a packed clipping map over this many pixels.
+pub(crate) fn clipping_bytes(pixels: u64) -> u64 {
+    clipping_words(pixels as usize) as u64 * 4
+}
+/// The clipped channels of one pixel in a packed clipping map.
+pub(crate) fn clipping_at(flags: &[u32], pixel: usize) -> u32 {
+    let shift = pixel % CLIPPING_PIXELS_PER_WORD * CLIPPING_BITS;
+    (flags[pixel / CLIPPING_PIXELS_PER_WORD] >> shift) & CLIPPED_CHANNELS
+}
+/// Replaces one pixel's clipped channels in a packed clipping map.
+fn set_clipping(flags: &mut [u32], pixel: usize, channels: u32) {
+    let shift = pixel % CLIPPING_PIXELS_PER_WORD * CLIPPING_BITS;
+    let word = &mut flags[pixel / CLIPPING_PIXELS_PER_WORD];
+    *word = *word & !(CLIPPING_FIELD << shift) | (channels & CLIPPED_CHANNELS) << shift;
+}
+fn mark_clipping(flags: &mut [u32], pixel: usize, channel: u32) {
+    set_clipping(flags, pixel, clipping_at(flags, pixel) | channel);
+}
+/// Packs one word per pixel, for tests that write clipping by hand.
+#[cfg(test)]
+pub(crate) fn pack_clipping(dense: &[u32]) -> Vec<u32> {
+    let mut flags = vec![0; clipping_words(dense.len())];
+    for (pixel, &channels) in dense.iter().enumerate() {
+        set_clipping(&mut flags, pixel, channels);
+    }
+    flags
 }
 
 /// Clipping is immutable camera metadata. Decode runs directly onto their
@@ -134,7 +179,8 @@ pub(crate) fn clipping(
         .checked_mul(metadata.height())
         .ok_or("saturation geometry overflow")?;
     let extent = grid.map_or(metadata.record.extent.stored, |g| g.extent);
-    let mut flags = vec![0_u32; extent[0] as usize * extent[1] as usize];
+    let cells = extent[0] as usize * extent[1] as usize;
+    let mut flags = vec![0_u32; clipping_words(cells)];
     let mut mark = |mut begin: usize, end: usize, bit: u32| {
         if let Some(grid) = grid {
             let d = grid.scale.divisor() as usize;
@@ -146,14 +192,14 @@ pub(crate) fn clipping(
                 let first = begin % width / d + grid.origin[0] as usize;
                 let last = (stop - 1) % width / d + grid.origin[0] as usize + 1;
                 let offset = y * extent[0] as usize;
-                for flag in &mut flags[offset + first..offset + last] {
-                    *flag |= bit;
+                for cell in offset + first..offset + last {
+                    mark_clipping(&mut flags, cell, bit);
                 }
                 begin = stop;
             }
         } else {
-            for flag in &mut flags[begin..end] {
-                *flag |= bit;
+            for pixel in begin..end {
+                mark_clipping(&mut flags, pixel, bit);
             }
         }
     };
@@ -206,7 +252,8 @@ pub(crate) fn clipping(
             for x in 0..extent[0] {
                 let sx = x.saturating_sub(grid.origin[0]).min(grid.logical[0] - 1) + grid.origin[0];
                 let sy = y.saturating_sub(grid.origin[1]).min(grid.logical[1] - 1) + grid.origin[1];
-                flags[(y * extent[0] + x) as usize] = flags[(sy * extent[0] + sx) as usize];
+                let channels = clipping_at(&flags, (sy * extent[0] + sx) as usize);
+                set_clipping(&mut flags, (y * extent[0] + x) as usize, channels);
             }
         }
     }
@@ -262,7 +309,10 @@ fn prepare_description(
     if metadata.width() < 5 || metadata.height() < 5 || count > u32::MAX as usize / 3 {
         return Err("unsupported highlight geometry".into());
     }
-    if flags.as_ref().is_some_and(|flags| flags.len() != count) {
+    if flags
+        .as_ref()
+        .is_some_and(|flags| flags.len() != clipping_words(count))
+    {
         return Err("original saturation map has the wrong sensor extent".into());
     }
     let mut area = super::merrill_areas::frame(metadata)?;
@@ -326,7 +376,7 @@ pub(crate) fn materialize(
         None => clipping(metadata, description.grid)?.into(),
     };
     let [width, height] = description.extent();
-    if flags.len() != width as usize * height as usize {
+    if flags.len() != clipping_words(width as usize * height as usize) {
         return Err("original saturation map has the wrong sensor extent".into());
     }
     Ok(Prepared {

@@ -352,20 +352,26 @@ pub struct Worker {
     source_control: super::source_loader::Control,
     // Fields drop in order. Dropping `runtime` first stops the coordinator,
     // which releases a render thread blocked on sending it a result.
-    _render: RenderThread,
+    render: RenderThread,
 }
 /// The render thread owns the engine's GPU objects. Dropping waits for it to
 /// release them, or the process can exit and unload the graphics driver
 /// while the thread still calls into it.
 struct RenderThread {
     pending: Arc<(Mutex<Pending>, Condvar)>,
+    submission_pause: Arc<foveonic::render::SubmissionPause>,
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Drop for RenderThread {
     fn drop(&mut self) {
-        let (lock, wake) = &*self.pending;
-        lock.lock().unwrap().stop = true;
-        wake.notify_all();
+        {
+            let (lock, wake) = &*self.pending;
+            lock.lock().unwrap().stop = true;
+            wake.notify_all();
+        }
+        // Unpause only after `stop` is visible so a paused worker exits immediately
+        // instead of starting one more scheduler tick during shutdown.
+        self.submission_pause.set_paused(false);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -473,6 +479,8 @@ impl Worker {
         let memory_updates = memory.clone();
         let image_cache = foveonic::render::ImageCache::default();
         let worker_cache = image_cache.clone();
+        let submission_pause = engine.submission_pause();
+        let worker_pause = submission_pause.clone();
         #[cfg(test)]
         let checks = Arc::new(Checks::default());
         #[cfg(test)]
@@ -527,6 +535,9 @@ impl Worker {
                     scheduler.set_target(target.bytes);
                     host.target = target;
                     host.trim(&mut scheduler);
+                }
+                if worker_pause.wait() {
+                    continue;
                 }
                 host.sync(&mut scheduler);
                 let worked = scheduler.tick(&mut host);
@@ -591,11 +602,17 @@ impl Worker {
             observed_memory: Default::default(),
             diagnostics,
             source_control,
-            _render: RenderThread {
+            render: RenderThread {
                 pending,
+                submission_pause,
                 thread: Some(thread),
             },
         }
+    }
+
+    /// Pause GPU work submissions across shared executors during active viewport or browser motion.
+    pub fn set_viewport_moving(&self, moving: bool) {
+        self.render.submission_pause.set_paused(moving);
     }
 
     /// Diagnostic readback of an immutable frame after the measured interaction.
@@ -903,7 +920,7 @@ pub(crate) mod tests {
         }
         /// Cap how many jobs run together. Set it before submitting work.
         pub fn set_width_cap(&self, cap: usize) {
-            self.worker._render.pending.0.lock().unwrap().width_cap = Some(cap);
+            self.worker.render.pending.0.lock().unwrap().width_cap = Some(cap);
         }
         /// Want this image too, replacing the image wanted for the same target.
         pub fn submit(&self, request: super::RenderRequest) {
@@ -1501,7 +1518,7 @@ pub(crate) mod tests {
         request_scopes(&worker, &frame, Some([0, 0, 64, 32]));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while worker
-            ._render
+            .render
             .pending
             .0
             .lock()
@@ -1877,7 +1894,7 @@ pub(crate) mod tests {
         worker.submit(foreground);
         let deadline = Instant::now() + Duration::from_secs(30);
         while !worker
-            ._render
+            .render
             .pending
             .0
             .lock()

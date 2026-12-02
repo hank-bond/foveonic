@@ -10,7 +10,7 @@ use crate::{
     nodes::color::color_mode,
     profile::Profile,
     recipe::Shared,
-    render::{Engine, Settings},
+    render::{Engine, Keep, Settings},
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -80,11 +80,13 @@ struct ToneResponse<'a> {
 impl ToneResponse<'_> {
     fn curve(&self, profile: &mut Profile) -> Result<Shared<f32>> {
         profile.measure("prepare tone curve", || {
-            self.engine.prepare_tone(
+            super::appearance::cached_curve(
+                self.engine,
                 self.metadata,
                 &self.mode,
                 self.settings.tone,
                 self.settings.is_monochrome(),
+                Keep::Recent,
             )
         })
     }
@@ -102,11 +104,13 @@ impl Response for ToneResponse<'_> {
     }
 
     fn baseline_curve(&self) -> Result<Shared<f32>> {
-        self.engine.prepare_tone(
+        super::appearance::cached_curve(
+            self.engine,
             self.metadata,
             &self.mode,
             Default::default(),
             self.settings.is_monochrome(),
+            Keep::ForPhoto,
         )
     }
 

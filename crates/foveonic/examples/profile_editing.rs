@@ -26,6 +26,19 @@ use std::{
     time::Instant,
 };
 
+const SUPPORTED_EDITS: &[&str] = &[
+    "exposure",
+    "noise",
+    "luma-noise",
+    "shadows",
+    "highlights",
+    "saturation",
+    "clarity",
+    "sharpen",
+    "wb",
+    "dehaze",
+];
+
 struct Run {
     destination: PathBuf,
     sources: Vec<PathBuf>,
@@ -141,8 +154,8 @@ impl Run {
         if run.sources.iter().collect::<HashSet<_>>().len() != run.sources.len() {
             return Err("use distinct originals, not repeated paths to one photograph".into());
         }
-        if !["exposure", "noise"].contains(&run.edit.as_str()) {
-            return Err("edit must be exposure or noise".into());
+        if !SUPPORTED_EDITS.contains(&run.edit.as_str()) {
+            return Err(format!("edit must be one of: {}", SUPPORTED_EDITS.join(", ")).into());
         }
         if run.reduced && run.workers != 1 {
             return Err("shared reduced working-set measurements require one worker".into());
@@ -192,7 +205,8 @@ impl Session {
     }
     fn cached_preparation_bytes(&self) -> usize {
         match self {
-            Self::Native(s) => s.cached_preparation_bytes(),
+            // Native preparation belongs to the engine's store.
+            Self::Native(_) => 0,
             Self::Reduced { id, working, .. } => working
                 .lock()
                 .unwrap()
@@ -403,23 +417,105 @@ fn render(
         "activity":photo.engine.gpu_activity().since(before), "profile":profile,
     }))
 }
+fn prepare_edit_base(base: &mut Settings, kind: &str) {
+    use foveonic::render::PhotographicMethod;
+    match kind {
+        "noise" => {
+            base.reconstruction
+                .get_or_insert_with(Default::default)
+                .chroma = 0;
+        }
+        "luma-noise" => {
+            base.reconstruction
+                .get_or_insert_with(Default::default)
+                .luminance = 0;
+        }
+        "shadows" | "highlights" | "clarity" => {
+            base.tone_enabled = true;
+            base.photographic.tone_method = PhotographicMethod::Universal;
+        }
+        "saturation" => {
+            base.photographic.saturation_method = PhotographicMethod::Universal;
+        }
+        "sharpen" => {
+            base.sharpening_enabled = true;
+            base.photographic.sharpening.method = PhotographicMethod::Universal;
+        }
+        "dehaze" if base.dehaze.amount == 0. => {
+            base.dehaze.amount = 10.;
+        }
+        _ => {}
+    }
+}
+
 fn edit(base: &Settings, kind: &str, index: usize, sweep: bool) -> Settings {
     let mut settings = base.clone();
-    if kind == "exposure" {
-        settings.exposure_auto = false;
-        settings.exposure += if sweep {
-            // Every round changes the response rather than revisiting two cached tables.
-            0.01 * (index + 1) as f32
+    let step = |amplitude: f32, sweep_step: f32| {
+        if sweep {
+            sweep_step * (index + 1) as f32
         } else if index.is_multiple_of(2) {
-            0.25
+            amplitude
         } else {
-            -0.25
-        };
-    } else {
-        settings
-            .reconstruction
-            .get_or_insert_with(Default::default)
-            .chroma = if index.is_multiple_of(2) { 1 } else { 2 };
+            -amplitude
+        }
+    };
+    match kind {
+        "exposure" => {
+            settings.exposure_auto = false;
+            settings.exposure = (settings.exposure + step(0.25, 0.01)).clamp(-4., 4.);
+        }
+        "noise" => {
+            settings
+                .reconstruction
+                .get_or_insert_with(Default::default)
+                .chroma = if index.is_multiple_of(2) { 1 } else { 2 };
+        }
+        "luma-noise" => {
+            settings
+                .reconstruction
+                .get_or_insert_with(Default::default)
+                .luminance = if index.is_multiple_of(2) { 1 } else { 2 };
+        }
+        "shadows" => {
+            settings.tonal_ranges.shadows =
+                (settings.tonal_ranges.shadows + step(0.25, 0.02)).clamp(-2., 2.);
+        }
+        "highlights" => {
+            settings.tonal_ranges.highlights =
+                (settings.tonal_ranges.highlights + step(0.25, 0.02)).clamp(-2., 2.);
+        }
+        "saturation" => {
+            settings.photographic.perceptual.saturation =
+                (settings.photographic.perceptual.saturation + step(0.15, 0.015)).clamp(-1., 1.);
+        }
+        "clarity" => {
+            settings.photographic.local_contrast =
+                (settings.photographic.local_contrast + step(0.15, 0.015)).clamp(-1., 1.);
+        }
+        "sharpen" => {
+            settings.sharpening_enabled = true;
+            settings.photographic.sharpening.amount = if sweep {
+                (0.2 + 0.02 * (index + 1) as f32).clamp(0., 2.)
+            } else if index.is_multiple_of(2) {
+                0.75
+            } else {
+                0.25
+            };
+        }
+        "wb" => {
+            settings.white_balance_bias.warmth =
+                (settings.white_balance_bias.warmth + step(0.15, 0.015)).clamp(-1., 1.);
+        }
+        "dehaze" => {
+            settings.dehaze.amount = if sweep {
+                (5. + 1.5 * (index + 1) as f32).clamp(0., 100.)
+            } else if index.is_multiple_of(2) {
+                35.
+            } else {
+                20.
+            };
+        }
+        _ => unreachable!("validated edit kind"),
     }
     settings
 }
@@ -490,11 +586,7 @@ fn main() -> Result<()> {
             if !paths.is_empty() || control_mode != Mode::Off {
                 return Err("render options must contain only photographic controls. Select profiling with the runner's --mode".into());
             }
-            if run.edit == "noise" {
-                base.reconstruction
-                    .get_or_insert_with(Default::default)
-                    .chroma = 0;
-            }
+            prepare_edit_base(&mut base, &run.edit);
             base.parameters.working_scale = if run.thumb {
                 family.thumb_scale()
             } else {
@@ -902,5 +994,35 @@ mod tests {
             .map(|i| edit(&base, "exposure", i, true).exposure.to_bits())
             .collect();
         assert_eq!(values.len(), 100);
+        for kind in SUPPORTED_EDITS {
+            let mut prepared = base.clone();
+            prepare_edit_base(&mut prepared, kind);
+            let a = edit(&prepared, kind, 0, false);
+            let b = edit(&prepared, kind, 1, false);
+            assert_ne!(a, b, "{kind} edit did not alternate");
+            match *kind {
+                "shadows" | "highlights" | "clarity" => {
+                    assert!(a.tone_enabled);
+                    assert_eq!(
+                        a.photographic.tone_method,
+                        foveonic::render::PhotographicMethod::Universal
+                    );
+                }
+                "saturation" => {
+                    assert!(a.universal_saturation());
+                }
+                "sharpen" => {
+                    assert!(a.sharpening_enabled);
+                    assert_eq!(
+                        a.photographic.sharpening.method,
+                        foveonic::render::PhotographicMethod::Universal
+                    );
+                }
+                "dehaze" => {
+                    assert!(a.dehaze_active() && b.dehaze_active());
+                }
+                _ => {}
+            }
+        }
     }
 }

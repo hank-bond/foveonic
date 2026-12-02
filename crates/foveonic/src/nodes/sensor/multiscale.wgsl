@@ -19,6 +19,8 @@ struct Params {
 @group(0) @binding(10) var<uniform> calibration: CalibrationParams;
 @group(0) @binding(11) var<storage, read> grid_values: array<f32>;
 @group(0) @binding(12) var<storage, read> clipping: array<u32>;
+// Clipping flags pack four bits per pixel, eight pixels per word.
+fn clipped_at(pixel: u32) -> u32 { return (clipping[pixel >> 3u] >> ((pixel & 7u) * 4u)) & 7u; }
 
 const LAYERS: u32 = 3u;
 const CLIPPED_CODE: f32 = 3900.;
@@ -254,7 +256,7 @@ fn multiscale_finish_calibrated(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = id.y * p.source.x + id.x;
     let value = vec3(original[pixel * LAYERS], original[pixel * LAYERS + 1u], original[pixel * LAYERS + 2u]);
     var corrected = value;
-    if all(id.xy >= p.area.xy) && all(id.xy < p.area.zw) && clipping[pixel] == 0u {
+    if all(id.xy >= p.area.xy) && all(id.xy < p.area.zw) && clipped_at(pixel) == 0u {
         let point = id.xy - p.area.xy;
         let gain = working_calibration_gain(id.xy, p.sampling.x, p.sampling.yz);
         corrected += (load_source(point.y * p.source.z + point.x) - value / gain) * gain;

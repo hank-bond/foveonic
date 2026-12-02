@@ -13,13 +13,21 @@ pub(crate) use super::highlight::prepare as prepare_highlight;
 
 use crate::nodes::sensor::fixed_point::{Correction, Transform};
 
+#[derive(Clone)]
 pub struct Prepared {
     pub correction: Correction,
     pub final_gain: [f64; 3],
     pub color: ColorInput,
 }
 
+impl crate::render::Preparation for Prepared {
+    fn account(&self, retained: &mut crate::recipe::RetainedBytes) {
+        self.correction.knots.account(retained);
+    }
+}
+
 /// White-balance-derived inputs retained until the recipe reaches camera color.
+#[derive(Clone)]
 pub struct ColorInput {
     pub(super) monochrome: bool,
     pub(super) camera: [f64; 9],
@@ -138,7 +146,8 @@ mod color;
 mod reconstruction;
 
 pub(crate) use appearance::{
-    prepare_dng_appearance, prepare_photographic, prepare_root, prepare_root_on_grid,
+    cached_adaptive_basis, cached_photographic, prepare_dng_appearance, prepare_root,
+    prepare_root_on_grid,
 };
 pub(crate) use calibration::{
     geometry, prepare, prepare_despeckle, prepare_red_detail, prepare_with_white_balance, window,

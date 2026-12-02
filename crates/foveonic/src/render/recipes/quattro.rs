@@ -43,11 +43,12 @@ use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
     nodes::{
-        finish::{code_response, tone},
+        finish::code_response,
         sensor::{calibration::EncodeParams, phase_extraction},
     },
     profile::Profile,
-    render::{Engine, Settings},
+    recipe::Key,
+    render::{Engine, Keep, Settings},
     source::{Metadata, Result, Source, SourceStorage},
 };
 use std::sync::Arc;
@@ -336,9 +337,12 @@ fn compose(
     }
     finish!(raw);
 
-    let calibrated_input = if let Some(prepared) = calibration::column_gain(metadata)? {
+    let column_gain = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+        calibration::column_gain(metadata)
+    })?;
+    let calibrated_input = if let Some(prepared) = column_gain.as_ref() {
         graph.add(
-            Operation::ColumnGain(std::sync::Arc::new(prepared)),
+            Operation::ColumnGain(std::sync::Arc::new(prepared.clone())),
             &[input],
         )?
     } else {
@@ -357,11 +361,15 @@ fn compose(
     let is_interchangeable = calibration::is_interchangeable(metadata);
     let (sparse, sparse_blue) = if is_interchangeable {
         let rgb = graph.add(
-            Operation::Fppd(std::sync::Arc::new(if is_tiger {
-                tiger::chroma(metadata)?
-            } else {
-                sd::chroma(metadata)?
-            })),
+            Operation::Fppd(
+                engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+                    if is_tiger {
+                        tiger::chroma(metadata)
+                    } else {
+                        sd::chroma(metadata)
+                    }
+                })?,
+            ),
             &[extracted],
         )?;
         finish!(rgb);
@@ -371,9 +379,11 @@ fn compose(
         let (refreshed, corrected_blue) = if low {
             (extracted, blue)
         } else {
-            let gain = calibration::phase_gain(metadata, engine.calibration_resources.as_deref())?;
-            let corrected_blue =
-                graph.add(Operation::PhaseGain(std::sync::Arc::new(gain)), &[blue])?;
+            // Changing the engine's calibration resources clears the store.
+            let gain = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+                calibration::phase_gain(metadata, engine.calibration_resources.as_deref())
+            })?;
+            let corrected_blue = graph.add(Operation::PhaseGain(gain), &[blue])?;
             finish!(corrected_blue);
 
             let refreshed = graph.add(
@@ -386,9 +396,11 @@ fn compose(
             (refreshed, corrected_blue)
         };
 
-        let prepared = hlp::prepare(metadata)?;
+        let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+            hlp::prepare(metadata)
+        })?;
         let calibrated = graph.add(
-            Operation::HlpCalibration(std::sync::Arc::new(prepared)),
+            Operation::HlpCalibration(prepared),
             &[refreshed, corrected_blue],
         )?;
         let blue = graph.named_output(calibrated, "hlp.blue")?;
@@ -430,7 +442,9 @@ fn compose(
         &[general, mask],
     )?;
     finish!(despeckled);
-    let cluster_controls = std::sync::Arc::new(defects::prepare_clusters(metadata)?);
+    let cluster_controls = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+        defects::prepare_clusters(metadata)
+    })?;
     let chroma = graph.add(
         Operation::ChromaClusters(cluster_controls.clone()),
         &[despeckled, mask],
@@ -521,9 +535,12 @@ fn compose(
         )?;
         finish!(filtered);
         let clusters = graph.add(
-            Operation::LumaClusters(std::sync::Arc::new(luma_repair::prepare_clusters(
+            Operation::LumaClusters(engine.prepared(
                 metadata,
-            )?)),
+                Key::default(),
+                Keep::ForPhoto,
+                || luma_repair::prepare_clusters(metadata),
+            )?),
             &[filtered],
         )?;
         finish!(clusters);
@@ -960,25 +977,32 @@ fn compose(
     };
     let regional_origin = region.as_ref().map(|r| [r.physical[0], r.physical[1]]);
     let crop = if let Some(region) = region {
-        region.crop
-    } else if let Some(cells) = whole_cells {
-        crate::nodes::finish::code_crop::Prepared::new(
-            output_geometry.extent,
-            cells,
-            [params.output[0], params.output[1]],
-            metadata.record.extent.orientation,
-            true,
-        )?
+        std::sync::Arc::new(region.crop)
     } else {
-        // The recorded right and bottom are exclusive in the reference
-        // operation. Nominal output dimensions still include that final pixel.
-        crate::nodes::finish::code_crop::Prepared::new(
-            physical_extent,
-            calibration::recorded_window(metadata)?,
-            [params.output[0], params.output[1]],
-            metadata.record.extent.orientation,
-            true,
-        )?
+        let output = [params.output[0], params.output[1]];
+        // Everything else the crop reads follows from the metadata and the grid.
+        let key = Key::pod(&[output[0], output[1], grid.divisor()]);
+        engine.prepared(metadata, key, Keep::Recent, || {
+            if let Some(cells) = whole_cells {
+                crate::nodes::finish::code_crop::Prepared::new(
+                    output_geometry.extent,
+                    cells,
+                    output,
+                    metadata.record.extent.orientation,
+                    true,
+                )
+            } else {
+                // The recorded right and bottom are exclusive in the reference
+                // operation. Nominal output dimensions still include that final pixel.
+                crate::nodes::finish::code_crop::Prepared::new(
+                    physical_extent,
+                    calibration::recorded_window(metadata)?,
+                    output,
+                    metadata.record.extent.orientation,
+                    true,
+                )
+            }
+        })?
     };
     let mut rgb_to_native = crop.input_mapping();
     for axis in 0..2 {
@@ -993,7 +1017,7 @@ fn compose(
             rgb_to_native[axis][2] -= 0.5;
         }
     }
-    let cropped = graph.add(Operation::CodeCrop(std::sync::Arc::new(crop)), &[sharpened])?;
+    let cropped = graph.add(Operation::CodeCrop(crop), &[sharpened])?;
     finish!(cropped);
     validate_photographic(settings)?;
     let response_input = if settings.is_monochrome() {
@@ -1060,11 +1084,11 @@ fn compose(
             },
             thumb_scale: crate::render::Family::thumb_scale(&Quattro),
             response: CodeResponse {
+                engine,
                 metadata,
                 settings,
                 color_mode,
                 white_balance,
-                prepared: None,
             },
             resize: None,
             reference_saturation: true,
@@ -1074,16 +1098,16 @@ fn compose(
             engine, source, settings, names, handover, profile, execution,
         );
     }
-    let response = mode_response(
+    let response = appearance::response(
+        engine,
         metadata,
-        settings,
-        color_mode,
+        (!settings.is_monochrome()).then_some(color_mode),
         f64::from(settings.exposure),
         settings.tone,
     )?;
     let mut final_id = graph.add(
         Operation::CodeResponse {
-            prepared: std::sync::Arc::new(response),
+            prepared: response,
             space: crate::color_space::ColorSpace::Srgb,
         },
         &[response_input],
@@ -1113,37 +1137,28 @@ fn compose(
 
 /// Quattro's camera response on linear codes, from its color mode's tone and look.
 struct CodeResponse<'a> {
-    metadata: &'a Metadata,
+    engine: &'a Engine,
+    metadata: &'a Arc<Metadata>,
     settings: &'a Settings,
     color_mode: &'a str,
     white_balance: &'a str,
-    prepared: Option<code_response::Prepared>,
 }
 
 impl CodeResponse<'_> {
-    fn authored(&self) -> Result<code_response::Prepared> {
-        mode_response(
+    /// No color mode selects the monochrome response.
+    fn mode(&self) -> Option<&str> {
+        (!self.settings.is_monochrome()).then_some(self.color_mode)
+    }
+
+    /// The response for the authored exposure and tone, from the engine's store.
+    fn authored(&self) -> Result<Arc<code_response::Prepared>> {
+        appearance::response(
+            self.engine,
             self.metadata,
-            self.settings,
-            self.color_mode,
+            self.mode(),
             f64::from(self.settings.exposure),
             self.settings.tone,
         )
-    }
-}
-
-/// The response a color mode gives exposure and tone; monochrome has its own.
-fn mode_response(
-    metadata: &Metadata,
-    settings: &Settings,
-    color_mode: &str,
-    exposure: f64,
-    tone: tone::Controls,
-) -> Result<code_response::Prepared> {
-    if settings.is_monochrome() {
-        appearance::prepare_monochrome(exposure, tone)
-    } else {
-        appearance::prepare(metadata, color_mode, exposure, tone)
     }
 }
 
@@ -1153,36 +1168,21 @@ impl super::handover::Response for CodeResponse<'_> {
     }
 
     fn baseline_curve(&self) -> Result<crate::recipe::Shared<f32>> {
-        let response = mode_response(
-            self.metadata,
-            self.settings,
-            self.color_mode,
-            0.,
-            Default::default(),
-        )?;
-        Ok(
-            super::linear_edits::response_curve(|code| response.evaluate_codes([code; 3])[1])
-                .into(),
-        )
+        appearance::adaptive_basis(self.engine, self.metadata, self.mode())
     }
 
     fn pivot(&mut self, white: f32, _: &mut Profile) -> Result<f32> {
         let prepared = self.authored()?;
-        let pivot = super::linear_edits::pivot_from_response(white, |code| {
+        super::linear_edits::pivot_from_response(white, |code| {
             prepared.evaluate_codes([code; 3])[1]
-        })?;
-        self.prepared = Some(prepared);
-        Ok(pivot)
+        })
     }
 
     fn append(self, recipe: &mut BuiltRecipe, space: ColorSpace, _: &mut Profile) -> Result<()> {
-        let prepared = match self.prepared {
-            Some(prepared) => prepared,
-            None => self.authored()?,
-        };
+        // The store returns the response `pivot` prepared.
         recipe.final_id = recipe.graph.add(
             Operation::LinearCodeResponse {
-                prepared: Arc::new(prepared),
+                prepared: self.authored()?,
                 space,
             },
             &[recipe.final_id],

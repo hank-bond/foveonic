@@ -248,6 +248,20 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
     engine.trim_memory(&mut working, total - 1, &held);
     assert_eq!(engine.gpu.spare_bytes(), 0);
     drop(job);
+
+    // Same contract when idle (no active ReuseScope): warm idle spare stays
+    // within target and drops immediately when over target.
+    drop(
+        engine
+            .gpu
+            .output_storage("warm idle spare", 4 * MIB)
+            .unwrap(),
+    );
+    assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
+    engine.trim_memory(&mut working, total, &held);
+    assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
+    engine.trim_memory(&mut working, total - 1, &held);
+    assert_eq!(engine.gpu.spare_bytes(), 0);
 }
 
 #[test]
@@ -282,7 +296,6 @@ fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
             .any(|buffer| buffer.capacity() >= MIB),
         "the fixture must hold storage large enough to recycle"
     );
-    assert_eq!(engine.gpu.spare_bytes(), 0, "spare ends with its render");
     // Another photo's job is still running when memory is trimmed.
     let running = engine.gpu.reuse_scope();
     let reservation = MemoryReservation::default();
@@ -371,4 +384,100 @@ fn native_fine_edits_keep_their_restart_frontier_under_memory_pressure() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn protected_photo_keeps_optional_checkpoints_until_unprotected_photos_leave() {
+    const CHECKPOINT_BYTES: usize = 4096;
+    let engine = Engine::test_executor();
+    let make_source = || {
+        Arc::new(Source {
+            origin: Default::default(),
+            metadata: Arc::new(crate::source::Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [1, 1],
+                Default::default(),
+            )),
+            pixels: vec![1., 2., 3.].into(),
+            storage: crate::source::SourceStorage::InterleavedRgb,
+            camf: vec![],
+            timings: vec![],
+        })
+    };
+    let mut working = WorkingSet::new();
+    let mut active = NativePhoto::new(make_source());
+    active.cache = crate::interactive::cache_tests::optional_entries(
+        &engine.gpu,
+        &engine.owner,
+        &["old", "newer"],
+        CHECKPOINT_BYTES,
+    );
+    let mut background = NativePhoto::new(make_source());
+    background.cache = crate::interactive::cache_tests::optional_entries(
+        &engine.gpu,
+        &engine.owner,
+        &["old"],
+        CHECKPOINT_BYTES,
+    );
+    working
+        .insert_native(1, active, &engine, Purpose::Edit)
+        .unwrap();
+    working
+        .insert_native(2, background, &engine, Purpose::View)
+        .unwrap();
+    let protected_key = PhotoKey {
+        photo: 1,
+        resolution: Resolution::Native,
+    };
+    let unprotected_key = PhotoKey {
+        photo: 2,
+        resolution: Resolution::Native,
+    };
+    working.set_eviction_protected([protected_key]);
+    let reservation = MemoryReservation::default();
+    let before = engine.memory_resources(&working, &reservation);
+
+    // 1. Pressure small enough to be absorbed by the unprotected photo's optional checkpoint
+    //    leaves both photos resident and the protected photo's optional checkpoints intact.
+    let target_after_unprotected_opt = before.total_bytes - CHECKPOINT_BYTES as u64;
+    let trim = engine.trim_memory(&mut working, target_after_unprotected_opt, &reservation);
+    assert!(trim.evicted_photos.is_empty());
+    assert_eq!(working.native(2).unwrap().cache.optional_bytes(), 0);
+    assert_eq!(
+        working.native(1).unwrap().cache.optional_bytes(),
+        2 * CHECKPOINT_BYTES as u64,
+        "protected photo keeps its optional checkpoints while unprotected optional checkpoints exist"
+    );
+
+    // 2. Deeper pressure evicts the unprotected photo before touching the protected photo's
+    //    optional checkpoints.
+    let after_first = engine.memory_resources(&working, &reservation);
+    let trim = engine.trim_memory(&mut working, after_first.total_bytes - 1, &reservation);
+    assert_eq!(trim.evicted_photos, vec![unprotected_key]);
+    assert!(!working.contains(unprotected_key));
+    assert_eq!(
+        working.native(1).unwrap().cache.optional_bytes(),
+        2 * CHECKPOINT_BYTES as u64,
+        "unprotected photo must leave before protected photo loses optional checkpoints"
+    );
+
+    // 3. A guarded, eviction-protected photo keeps its optional checkpoints even at
+    //    target 0; once idle, protected optional checkpoints trim as a last resort.
+    let guard = working.guard(protected_key).unwrap();
+    let trim = engine.trim_memory(&mut working, 0, &reservation);
+    assert!(trim.evicted_photos.is_empty());
+    assert!(trim.over_target_bytes > 0);
+    assert_eq!(
+        working.native(1).unwrap().cache.optional_bytes(),
+        2 * CHECKPOINT_BYTES as u64,
+        "guarded protected photo must keep its optional checkpoints while executing"
+    );
+    drop(guard);
+
+    let trim = engine.trim_memory(&mut working, 0, &reservation);
+    assert!(trim.evicted_photos.is_empty());
+    assert!(trim.over_target_bytes > 0);
+    assert!(working.contains(protected_key));
+    assert_eq!(working.native(1).unwrap().cache.optional_bytes(), 0);
 }

@@ -30,7 +30,7 @@ fn write_converted(i: u32, color: vec3<f32>) {
         destination[i + channel] = fma(1.0, result.x, result.y);
     }
 }
-@compute @workgroup_size(8, 8)
+@compute @workgroup_size(16, 8)
 fn uv_convert(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= params.shape.x || id.y >= params.shape.y { return; }
     let i = (id.y * params.shape.x + id.x) * 3u;

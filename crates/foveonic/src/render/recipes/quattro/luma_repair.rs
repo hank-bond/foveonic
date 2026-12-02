@@ -3,7 +3,8 @@
 use crate::{
     nodes::sensor::{blue_despeckle, luma_cluster, ordered_blue_repair},
     profile::Profile,
-    render::Engine,
+    recipe::Key,
+    render::{Engine, Keep},
     source::{MatrixEncoding, Metadata, Result},
 };
 use std::sync::Arc;
@@ -24,7 +25,7 @@ pub(super) fn prepare_records(
     stage: ordered_blue_repair::Stage,
     profile: &mut Profile,
 ) -> Result<Arc<ordered_blue_repair::Prepared>> {
-    engine.prepare_blue_repair(metadata, stage, || {
+    engine.prepared(metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
         profile.measure("prepare ordered blue repair", || records(metadata, stage))
     })
 }

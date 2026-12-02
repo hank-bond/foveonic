@@ -167,7 +167,7 @@ fn gpu_finalizer_applies_matrix_before_nonlinear_correction() {
             .map(|(v, w)| v * w)
             .sum::<f32>();
         let filtered = lum * 0.8;
-        ratios.extend([filtered, 0., 0., 0.]);
+        ratios.push(filtered);
         let value: [f64; 3] = std::array::from_fn(|row| {
             c.matrix[row * 3 + 2].mul_add(
                 f64::from(rgb[2]),
@@ -313,4 +313,61 @@ fn gpu_reduction_matches_recovered_finite_support() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
+    let gpu = Gpu::new().unwrap();
+    let extent = [320_u32, 240_u32];
+    let mut c = controls();
+    c.downsample = 2;
+    c.local_iterations = 2;
+    c.diffusion_iterations = 3;
+    c.constant_iterations = 2;
+    c.residual_strength = 0.6;
+    c.channel_noise = [35., 45., 30.];
+    let p = Prepared::new(extent, c).unwrap();
+    let pixels: Vec<f32> = (0..(extent[0] * extent[1]) as usize)
+        .flat_map(|i| {
+            let x = (i % extent[0] as usize) as f32;
+            let y = (i / extent[0] as usize) as f32;
+            [
+                800. + (x * 0.07).sin() * 400. + (y * 0.05).cos() * 200.,
+                900. + ((x + y) * 0.04).cos() * 350.,
+                700. + (x * 0.09 - y * 0.03).sin() * 300.,
+            ]
+        })
+        .collect();
+    let input = gpu
+        .upload("spatially varying range input", &pixels)
+        .unwrap();
+
+    // Fresh run with empty spare pool.
+    gpu.drop_spare();
+    let fresh = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let fresh_bytes = gpu.readback(&fresh).unwrap();
+
+    // Pre-seed the spare pool with non-zero >= 1 MiB buffers matching the full-res
+    // and output sizes so recycled output_storage buffers must fully overwrite them.
+    let full = u64::from(extent[0]) * u64::from(extent[1]) * 16;
+    let out_bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
+    let poison_full = gpu
+        .upload("poison full", &vec![12345.0_f32; (full / 4) as usize])
+        .unwrap();
+    let poison_out = gpu
+        .upload("poison out", &vec![-9999.0_f32; (out_bytes / 4) as usize])
+        .unwrap();
+    let mut s1 = gpu.output_storage("seed full", full).unwrap();
+    gpu.copy(&poison_full, s1.write(), full);
+    let mut s2 = gpu.output_storage("seed out", out_bytes).unwrap();
+    gpu.copy(&poison_out, s2.write(), out_bytes);
+    drop((s1, s2));
+
+    let recycled = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let recycled_bytes = gpu.readback(&recycled).unwrap();
+    assert_eq!(
+        recycled_bytes, fresh_bytes,
+        "output_storage reuse must be bit-identical to a fresh zeroed run"
+    );
 }

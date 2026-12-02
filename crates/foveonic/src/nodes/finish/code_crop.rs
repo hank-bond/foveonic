@@ -5,7 +5,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -30,7 +30,7 @@ struct Params {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    kernel: Vec<f32>,
+    kernel: Shared<f32>,
 }
 impl Prepared {
     /// Crop right/bottom are exclusive. Output dimensions include rotation.
@@ -92,7 +92,8 @@ impl Prepared {
                 vec![0.]
             } else {
                 interpolation_kernel(sx, sy)
-            },
+            }
+            .into(),
         })
     }
     /// Output sample centers on the input lattice, including Q16 step truncation.
@@ -176,7 +177,10 @@ impl Prepared {
         [self.params.shape[2], self.params.shape[3]]
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.kernel)
+        Key::pod(&self.params).join(self.kernel.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.kernel.account(retained);
     }
 }
 
@@ -247,7 +251,7 @@ pub(crate) fn apply(
     let [ow, oh] = prepared.extent();
     let uniform = gpu.uniform(&prepared.params);
     let weights = gpu.upload("Code interpolation phases", &prepared.kernel)?;
-    let mut output = gpu.storage(
+    let mut output = gpu.output_storage(
         "Cropped integral RGB codes",
         u64::from(ow) * u64::from(oh) * 12,
     )?;

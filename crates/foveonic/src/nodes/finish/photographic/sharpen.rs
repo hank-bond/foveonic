@@ -21,10 +21,10 @@ pub(crate) fn apply(
     p.shape[..2].copy_from_slice(&extent);
     let count = u64::from(extent[0]) * u64::from(extent[1]);
     let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8)];
-    let mut output = gpu.storage("Universal sharpening", count * 12)?;
+    let mut output = gpu.output_storage("Universal sharpening", count * 12)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 4);
 
-    let mut signal = gpu.storage("Sharpen brightness", count * 4)?;
+    let mut signal = gpu.output_storage("Sharpen brightness", count * 4)?;
     let uniform = gpu.uniform(&p);
     gpu.dispatch(
         Kernel::UniversalSharpExtract,
@@ -36,8 +36,8 @@ pub(crate) fn apply(
         groups,
         &mut trace,
     );
-    let mut horizontal = gpu.storage("Sharpen horizontal base", count * 4)?;
-    let mut base = gpu.storage("Sharpen base", count * 4)?;
+    let mut horizontal = gpu.output_storage("Sharpen horizontal base", count * 4)?;
+    let mut base = gpu.output_storage("Sharpen base", count * 4)?;
     let mut blur = p;
     blur.shape[2] = (GAUSSIAN_SUPPORT_SIGMAS * p.values[3]).ceil() as u32;
     blur.values[0] = p.values[3];

@@ -1,12 +1,13 @@
 //! Prevents a later GPU write from changing an image that still has readers, and
-//! recycles released storage for later requests while a render is running.
+//! recycles released storage within active renders and across consecutive renders.
 
 use std::{
+    any::Any,
     collections::VecDeque,
     fmt,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
 };
 
@@ -26,9 +27,119 @@ fn fits(capacity: u64, size: u64) -> bool {
 }
 /// Spare is resident memory. More than this gained little in measured renders.
 const MAX_SPARE_BYTES: u64 = 512 << 20;
+/// Bounded warm spare kept between consecutive renders so repeated interactive
+/// edits recycle large output buffers (including Half-scale Merrill and Quattro
+/// working buffers) without fresh VM allocation or zero-faulting. Released
+/// immediately by `drop_spare` under memory pressure.
+const MAX_IDLE_SPARE_BYTES: u64 = 192 << 20;
+/// Bounded cache of small immutable GPU lookup tables (tone curves, code response
+/// tables, resize phase weights) reused across consecutive edits. Cleared on `drop_spare`.
+const MAX_CACHED_UPLOADS: usize = 12;
 
-/// Storage released while a render job runs, kept for later requests. One
-/// recycler serves every executor of a device, so the spare limit is app-wide.
+pub(super) enum UploadKey {
+    Shared(Weak<dyn Any + Send + Sync>),
+    Keyed(&'static str, [u64; 2]),
+}
+
+impl UploadKey {
+    fn is_live(&self) -> bool {
+        match self {
+            Self::Shared(owner) => owner.strong_count() > 0,
+            Self::Keyed(_, _) => true,
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Shared(existing), Self::Shared(target)) => {
+                existing.strong_count() > 0 && Weak::ptr_eq(existing, target)
+            }
+            (Self::Keyed(existing_label, existing_key), Self::Keyed(label, key)) => {
+                existing_label == label && existing_key == key
+            }
+            _ => false,
+        }
+    }
+}
+
+struct CachedUpload {
+    key: UploadKey,
+    buffer: ReadGuard,
+}
+
+/// Caches immutable uploaded LUTs across consecutive edits on one device.
+/// Shared-table entries hold a `Weak` to the CPU `Shared<T>` owner so dead tables
+/// never alias freshly allocated tables at the same address.
+#[derive(Default)]
+pub(super) struct UploadCache(Mutex<VecDeque<CachedUpload>>);
+
+impl UploadCache {
+    fn entries(&self) -> std::sync::MutexGuard<'_, VecDeque<CachedUpload>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn get(&self, key: &UploadKey) -> Option<ReadGuard> {
+        let mut dropped = Vec::new();
+        let found = {
+            let mut entries = self.entries();
+            let mut i = 0;
+            while i < entries.len() {
+                if !entries[i].key.is_live() {
+                    if let Some(dead) = entries.remove(i) {
+                        dropped.push(dead);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            entries
+                .iter()
+                .position(|entry| entry.key.matches(key))
+                .and_then(|index| entries.remove(index))
+                .map(|entry| {
+                    let buffer = entry.buffer.clone();
+                    entries.push_back(entry);
+                    buffer
+                })
+        };
+        drop(dropped);
+        found
+    }
+
+    pub(super) fn insert(&self, key: UploadKey, buffer: ReadGuard) {
+        let mut dropped = Vec::new();
+        {
+            let mut entries = self.entries();
+            let mut i = 0;
+            while i < entries.len() {
+                if !entries[i].key.is_live() || entries[i].key.matches(&key) {
+                    if let Some(stale) = entries.remove(i) {
+                        dropped.push(stale);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            entries.push_back(CachedUpload { key, buffer });
+            while entries.len() > MAX_CACHED_UPLOADS {
+                if let Some(evicted) = entries.pop_front() {
+                    dropped.push(evicted);
+                }
+            }
+        }
+        drop(dropped);
+    }
+
+    pub(super) fn clear(&self) {
+        let drained = std::mem::take(&mut *self.entries());
+        drop(drained);
+    }
+}
+
+/// Storage released by completed or ongoing renders, kept for later requests. One
+/// recycler serves every executor of a device, so the spare limits are app-wide.
 #[derive(Default)]
 pub(super) struct Recycler(Mutex<State>);
 
@@ -39,19 +150,42 @@ struct State {
     bytes: u64,
     /// Recyclable storage held by guards.
     live: u64,
-    /// The largest `live` since the first running job began.
+    /// Peak `live` (plus any warm idle spare carried in) since the first running job began.
     high: u64,
     jobs: usize,
 }
 
-/// Released storage is kept as spare while one of these exists. The last one
-/// to drop frees the spare, so none outlives the renders that produced it.
+/// Active renders may retain up to `MAX_SPARE_BYTES` within their high-water
+/// mark. When the last scope drops, spare trims to `MAX_IDLE_SPARE_BYTES` so
+/// consecutive edits can still reuse warm storage.
 pub(crate) struct ReuseScope(Arc<Recycler>);
 
 impl State {
-    /// Spare never lifts held storage above what the jobs needed on their own.
+    fn spare_limit(&self) -> u64 {
+        if self.jobs > 0 {
+            MAX_SPARE_BYTES
+        } else {
+            MAX_IDLE_SPARE_BYTES
+        }
+    }
+
+    /// Active jobs cap spare at `MAX_SPARE_BYTES` and never lift held storage
+    /// above their own high-water mark. Between jobs, spare stays within
+    /// `MAX_IDLE_SPARE_BYTES`.
     fn trim(&mut self) {
-        while self.bytes > MAX_SPARE_BYTES || self.live + self.bytes > self.high {
+        let limit = self.spare_limit();
+        // Drop buffers that individually exceed the current limit before FIFO
+        // eviction so an oversized native buffer at the tail does not wipe out
+        // smaller warm buffers ahead of it when transitioning to idle.
+        self.buffers.retain(|buffer| {
+            if buffer.size() <= limit {
+                true
+            } else {
+                self.bytes -= buffer.size();
+                false
+            }
+        });
+        while self.bytes > limit || (self.jobs > 0 && self.live + self.bytes > self.high) {
             let Some(oldest) = self.buffers.pop_front() else {
                 break;
             };
@@ -73,7 +207,8 @@ impl Recycler {
     }
 
     /// The smallest spare buffer that holds `size` within the fit limit. Its
-    /// previous contents remain, so the caller clears the part it binds.
+    /// previous contents remain; `Gpu::storage` clears `0..size`, while
+    /// `Gpu::output_storage` requires callers to overwrite `0..size` before reading.
     pub(super) fn take(&self, size: u64) -> Option<wgpu::Buffer> {
         // Clearing a range needs the copy alignment.
         if !Self::recycles(size) || !size.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) {
@@ -102,7 +237,8 @@ impl Recycler {
     fn release(&self, buffer: wgpu::Buffer) {
         let mut spare = self.state();
         spare.live -= buffer.size();
-        if spare.jobs > 0 && buffer.size() <= MAX_SPARE_BYTES {
+        let limit = spare.spare_limit();
+        if buffer.size() <= limit {
             spare.bytes += buffer.size();
             spare.buffers.push_back(buffer);
             spare.trim();
@@ -112,7 +248,8 @@ impl Recycler {
     pub(super) fn scope(self: &Arc<Self>) -> ReuseScope {
         let mut spare = self.state();
         if spare.jobs == 0 {
-            spare.high = spare.live;
+            // Preserve warm idle buffers inside the new job's high-water mark.
+            spare.high = spare.live + spare.bytes;
         }
         spare.jobs += 1;
         ReuseScope(self.clone())
@@ -134,10 +271,8 @@ impl Drop for ReuseScope {
     fn drop(&mut self) {
         let mut spare = self.0.state();
         spare.jobs -= 1;
-        let last = spare.jobs == 0;
-        drop(spare);
-        if last {
-            self.0.drop_spare();
+        if spare.jobs == 0 {
+            spare.trim();
         }
     }
 }

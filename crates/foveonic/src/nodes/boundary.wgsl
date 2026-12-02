@@ -8,7 +8,9 @@ fn boundary_axis(coordinate: i32, extent: u32, condition: u32) -> u32 {
     let last = i32(extent) - 1;
     if condition == BOUNDARY_MIRROR {
         let period = max(2 * last, 1);
-        let folded = ((coordinate % period) + period) % period;
+        // Mirroring is symmetric, so fold the sign away first. Signed % of a
+        // negative value is undefined on Vulkan and gave wrong edge reads there.
+        let folded = i32(u32(abs(coordinate)) % u32(period));
         return u32(min(folded, period - folded));
     }
     return u32(clamp(coordinate, 0, last));

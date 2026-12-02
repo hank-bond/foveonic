@@ -73,6 +73,14 @@ impl PhotoViews {
             view.detach_layout();
         }
     }
+
+    pub fn take_interacted(&mut self) -> bool {
+        let mut moved = self.empty.take_interacted();
+        for view in self.photos.values_mut() {
+            moved |= view.take_interacted();
+        }
+        moved
+    }
 }
 
 #[cfg(test)]

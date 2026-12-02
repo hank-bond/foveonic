@@ -161,10 +161,12 @@ impl Engine {
         working.releasable_bytes() + self.cached_preparation_bytes() as u64
     }
 
-    /// Trim optional checkpoints, then preparation no retained photo
-    /// owns. Then drop whatever was used longest ago: one edit's restart inputs or a
-    /// whole working photo. Eviction-protected and guarded photos are never evicted. When they
-    /// alone exceed the target, the overage is reported instead of rebuilding them
+    /// Trim optional checkpoints on unprotected photos, then preparation no
+    /// retained photo owns, then whatever unprotected item was used longest ago
+    /// (one edit's restart inputs or a whole working photo). Optional checkpoints
+    /// on eviction-protected photos go only if the target is still exceeded.
+    /// Eviction-protected and guarded photos are never evicted. When they alone
+    /// exceed the target, the overage is reported instead of rebuilding them
     /// after every render.
     pub fn trim_memory(
         &self,
@@ -189,7 +191,7 @@ impl Engine {
             // Spare is uncounted resident memory, so it goes before anything retained.
             self.gpu.drop_spare();
         }
-        while resources.total_bytes > target_bytes && working.trim_optional() {
+        while resources.total_bytes > target_bytes && working.trim_optional_unprotected() {
             resources = self.memory_resources_with(working, reservation, &account);
         }
         let mut evicted_photos = Vec::new();
@@ -222,8 +224,11 @@ impl Engine {
             }
             resources = self.memory_resources_with(working, reservation, &account);
         }
+        while resources.total_bytes > target_bytes && working.trim_optional_protected() {
+            resources = self.memory_resources_with(working, reservation, &account);
+        }
         if over_target {
-            // While another job runs, the storage just released became spare.
+            // Released storage returns to spare (active or idle); drop it under pressure.
             self.gpu.drop_spare();
         }
         crate::diagnostics::counter(

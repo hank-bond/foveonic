@@ -3,7 +3,8 @@
 use crate::{
     nodes::sensor::chroma_repair::Prepared,
     profile::Profile,
-    render::Engine,
+    recipe::Key,
+    render::{Engine, Keep},
     source::{MatrixEncoding, Metadata, Result},
 };
 use std::sync::Arc;
@@ -40,7 +41,7 @@ pub(super) fn prepare(
     metadata: &Arc<Metadata>,
     profile: &mut Profile,
 ) -> Result<Arc<Prepared>> {
-    engine.prepare_chroma_repair(metadata, || {
+    engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
         profile.measure("prepare ordered chroma repair", || records(metadata))
     })
 }

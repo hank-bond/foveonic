@@ -411,7 +411,7 @@ pub(crate) fn prepare_with_white_balance(
             ],
             ..Default::default()
         },
-        knots,
+        knots: knots.into(),
     };
     super::super::correction::prepare_metadata(metadata, &mut correction)?;
     Ok(Prepared {

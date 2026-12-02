@@ -313,6 +313,8 @@ pub(crate) struct Observations {
     pending: Mutex<Vec<Observation>>,
     presented: AtomicBool,
     attached: AtomicBool,
+    recording_paint: AtomicBool,
+    paint_samples: Mutex<Vec<egui_wgpu::PaintTiming>>,
 }
 impl Observations {
     pub fn new(began: Instant) -> Arc<Self> {
@@ -322,7 +324,23 @@ impl Observations {
             pending: Mutex::new(Vec::new()),
             presented: AtomicBool::new(false),
             attached: AtomicBool::new(false),
+            recording_paint: AtomicBool::new(false),
+            paint_samples: Mutex::new(Vec::new()),
         })
+    }
+    pub(crate) fn start_paint_recording(&self) {
+        self.paint_samples.lock().unwrap().clear();
+        self.recording_paint.store(true, Ordering::Release);
+    }
+    pub(crate) fn drain_paint_timings(&self) -> Vec<egui_wgpu::PaintTiming> {
+        if !self.recording_paint.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        std::mem::take(&mut *self.paint_samples.lock().unwrap())
+    }
+    pub(crate) fn stop_paint_recording(&self) -> Vec<egui_wgpu::PaintTiming> {
+        self.recording_paint.store(false, Ordering::Release);
+        std::mem::take(&mut *self.paint_samples.lock().unwrap())
     }
     pub(super) fn record(&self, name: &'static str, started: Instant, finished: Instant) {
         if self.requested && !self.attached.load(Ordering::Acquire) {
@@ -347,6 +365,9 @@ impl Observations {
     }
     pub fn paint(&self, value: egui_wgpu::PaintTiming) {
         timing::paint_stage(value);
+        if self.recording_paint.load(Ordering::Acquire) {
+            self.paint_samples.lock().unwrap().push(value);
+        }
         if matches!(value.stage, egui_wgpu::PaintStage::Present)
             && value.viewport == egui::ViewportId::ROOT
             && !self.presented.swap(true, Ordering::AcqRel)
@@ -576,6 +597,7 @@ impl eframe::App for Startup {
                         // Control observations are thread-local and must start on the UI thread.
                         app.enable_smoke_automation();
                         app.diagnostics = self.capture.take();
+                        app.attach_smoke_observations(self.observations.clone());
                         app.startup_ready = Some(Instant::now());
                         self.window.restore(context);
                         self.app = Some(app);

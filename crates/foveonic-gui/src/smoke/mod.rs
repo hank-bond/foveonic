@@ -28,6 +28,7 @@ mod selection;
 mod source_loading;
 pub use screenshot::{screenshot_active, screenshot_recipe};
 mod slider;
+mod smoothness;
 mod transitions;
 
 /// Check display demand from observed geometry, independently of the application's resolver.
@@ -464,6 +465,7 @@ pub struct Smoke {
     scope_capture: Option<(crate::rendering::worker::ScopeKey, [usize; 2])>,
     direct_events: std::collections::VecDeque<Vec<egui::Event>>,
     pointer_motion: Option<motion::Motion>,
+    paint_observations: Option<std::sync::Arc<crate::startup::Observations>>,
     close_at: Option<std::time::Instant>,
     settled_frames: u8,
     fast_region: Option<crate::viewport::PixelRegion>,
@@ -608,6 +610,7 @@ impl Smoke {
             scope_capture: None,
             direct_events: Default::default(),
             pointer_motion: None,
+            paint_observations: None,
             close_at: None,
             settled_frames: 0,
             fast_region: None,
@@ -778,7 +781,15 @@ impl App {
         change(&mut recipe);
         self.edit_selected(crate::multi_edit_runtime::Change::Replace(Box::new(recipe)));
     }
-    pub(super) fn smoke_tick(&mut self, ctx: &egui::Context) {
+    pub(crate) fn attach_smoke_observations(
+        &mut self,
+        observations: std::sync::Arc<crate::startup::Observations>,
+    ) {
+        if let Some(smoke) = &mut self.smoke {
+            smoke.paint_observations = Some(observations);
+        }
+    }
+    pub(super) fn smoke_tick(&mut self, ctx: &egui::Context, previous_cpu_seconds: Option<f32>) {
         self.smoke_check_deadline();
         if self
             .smoke
@@ -803,7 +814,12 @@ impl App {
         {
             let mut smoke = self.smoke.take().unwrap();
             let mut scenario = smoke.scenario.take().unwrap();
-            scenario.tick(self, ctx, &mut smoke);
+            scenario.tick(
+                self,
+                ctx,
+                &mut smoke,
+                previous_cpu_seconds.map(|seconds| f64::from(seconds) * 1000.),
+            );
             smoke.scenario = Some(scenario);
             self.smoke = Some(smoke);
             return;

@@ -1,4 +1,4 @@
-//! Reuses active-edit GPU inputs and bounded repair preparation while preserving earlier images.
+//! Reuses active-edit GPU inputs while preserving earlier images.
 
 use crate::{
     diagnostics::{self, Category},
@@ -45,7 +45,8 @@ impl NativePhoto {
             cache_gpu_bytes: self.cached_bytes(),
             cache_structure_bytes: (containers + retained.bytes() - payloads) as u64,
             parameter_payload_bytes: payloads as u64,
-            preparation_bytes: self.cached_preparation_bytes() as u64,
+            // Native preparation belongs to the engine's store.
+            preparation_bytes: 0,
             output_parameters: self.cache.parameter_resources(),
         }
     }
@@ -55,7 +56,6 @@ impl NativePhoto {
         self.source.retained_source_bytes()
             + self.source.metadata.retained_bytes()
             + self.owner_bytes()
-            + self.cached_preparation_bytes() as u64
             + containers as u64
             + retained.bytes() as u64
     }
@@ -74,9 +74,6 @@ impl NativePhoto {
             self.source.metadata.clone(),
             self.source.metadata.retained_bytes() as usize,
         );
-        if let Some(repair) = &self.cache.repair {
-            retained.owner(repair.prepared.clone(), repair.bytes);
-        }
         self.owner_bytes() + self.cache.account_keys(retained) as u64
     }
     pub fn new(source: impl Into<Arc<Source>>) -> Self {
@@ -105,10 +102,6 @@ impl NativePhoto {
     }
     pub fn cached_bytes(&self) -> u64 {
         self.cache.bytes()
-    }
-    /// Logical CPU bytes retained for prepared repair, excluding allocator overhead.
-    pub fn cached_preparation_bytes(&self) -> usize {
-        self.cache.repair.as_ref().map_or(0, |entry| entry.bytes)
     }
     /// These identities help replace pending requests. Processing stages still
     /// decide which parameter changes invalidate their own results.
@@ -341,11 +334,6 @@ struct Entry {
     value: Value,
     used: u64,
 }
-struct RepairSlot {
-    threshold: crate::nodes::sensor::repair::Threshold,
-    prepared: Arc<crate::nodes::sensor::camera_repair::Prepared>,
-    bytes: usize,
-}
 
 /// One of the images a working photo produces. Each restarts from its own
 /// stages: a detail patch computes its own at full size, and renders
@@ -385,7 +373,6 @@ pub(crate) struct Cache {
     diagnostic_id: std::sync::OnceLock<u64>,
     owner: Option<Arc<()>>,
     source: Option<crate::source::SourceOrigin>,
-    repair: Option<RepairSlot>,
     planned: PlannedRecipe,
     identities: HashMap<u64, Vec<Weak<Version>>>,
     counter: u64,
@@ -492,25 +479,6 @@ impl Cache {
                 }
             })
             .collect()
-    }
-    const REPAIR_LIMIT: usize = 4 * 1024 * 1024;
-
-    fn retain_repair(
-        &mut self,
-        threshold: crate::nodes::sensor::repair::Threshold,
-        prepared: &Arc<crate::nodes::sensor::camera_repair::Prepared>,
-    ) {
-        let bytes = prepared
-            .retained_bytes()
-            .and_then(|n| n.checked_add(2 * std::mem::size_of::<usize>()))
-            .and_then(|n| n.checked_add(std::mem::size_of::<Option<RepairSlot>>()));
-        self.repair = bytes
-            .filter(|&n| n <= Self::REPAIR_LIMIT)
-            .map(|bytes| RepairSlot {
-                threshold,
-                prepared: prepared.clone(),
-                bytes,
-            });
     }
     pub(crate) fn bind(&mut self, owner: &Arc<()>) {
         if self
@@ -1161,7 +1129,6 @@ impl Cache {
     /// inputs, while the initial empty owner carries no speculative native frames.
     pub(crate) fn finish_sensor_data(&mut self) -> bool {
         let required = std::mem::take(&mut self.planned.sensor_data);
-        self.repair = None;
         self.planned = PlannedRecipe::default();
         self.finish();
         let retained = required.iter().all(|generation| {
@@ -1193,27 +1160,6 @@ pub(crate) struct Execution<'a> {
     pub progress: Option<&'a dyn Fn(crate::render::RenderProgress)>,
 }
 impl Execution<'_> {
-    pub(crate) fn prepare_repair(
-        &mut self,
-        metadata: &crate::source::Metadata,
-        threshold: crate::nodes::sensor::repair::Threshold,
-    ) -> crate::source::Result<Arc<crate::nodes::sensor::camera_repair::Prepared>> {
-        self.check()?;
-        if let Some(entry) = self.cache.as_ref().and_then(|cache| cache.repair.as_ref()) {
-            if entry.threshold == threshold {
-                return Ok(entry.prepared.clone());
-            }
-        }
-        let prepared = Arc::new(crate::nodes::sensor::camera_repair::prepare(
-            metadata, threshold,
-        )?);
-        self.check()?;
-        if let Some(cache) = &mut self.cache {
-            cache.retain_repair(threshold, &prepared);
-        }
-        Ok(prepared)
-    }
-
     pub fn check(&self) -> crate::source::Result<()> {
         if self.cancel.is_some_and(|cancel| cancel()) {
             Err(Box::new(Superseded))
@@ -1374,85 +1320,6 @@ mod tests {
         cache.plan(&changed, &[root]).unwrap();
         assert_ne!(cache.planned.versions["sensor.layers"].generation, original);
     }
-    #[test]
-    fn repair_slot_is_bounded_and_reset_for_another_engine() {
-        use crate::nodes::sensor::{camera_repair::Prepared, repair::Threshold};
-        let mut cache = Cache::default();
-        let first_owner = Arc::new(());
-        let second_owner = Arc::new(());
-        cache.bind(&first_owner);
-        let small = Arc::new(Prepared::default());
-        cache.retain_repair(Threshold::Camera, &small);
-        let slot = cache.repair.as_ref().unwrap();
-        assert!(Arc::ptr_eq(&slot.prepared, &small));
-        assert!(slot.bytes <= Cache::REPAIR_LIMIT);
-        cache.bind(&first_owner);
-        assert!(Arc::ptr_eq(
-            &cache.repair.as_ref().unwrap().prepared,
-            &small
-        ));
-        let oversized = Arc::new(Prepared::oversized_for_test());
-        cache.retain_repair(Threshold::Manual(0), &oversized);
-        assert!(cache.repair.is_none());
-        assert_eq!(Arc::strong_count(&oversized), 1);
-        cache.retain_repair(Threshold::Camera, &small);
-        cache.bind(&second_owner);
-        assert!(cache.repair.is_none());
-    }
-
-    #[test]
-    fn repair_slot_error_and_cancel_preserve_valid_entry() {
-        use crate::nodes::sensor::{camera_repair::Prepared, repair::Threshold};
-        let mut cache = Cache::default();
-        let saved = Arc::new(Prepared::default());
-        cache.retain_repair(Threshold::Camera, &saved);
-        let metadata = crate::source::Metadata::synthetic(
-            crate::source::ProcessingFamily::Merrill,
-            [1, 1],
-            Default::default(),
-        );
-        let mut execution = Execution {
-            cache: Some(&mut cache),
-            ..Execution::default()
-        };
-        let hit = execution
-            .prepare_repair(&metadata, Threshold::Camera)
-            .unwrap();
-        assert!(Arc::ptr_eq(&hit, &saved));
-        let error = execution
-            .prepare_repair(&metadata, Threshold::Manual(16))
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("badness"));
-        assert!(Arc::ptr_eq(
-            &execution
-                .cache
-                .as_ref()
-                .unwrap()
-                .repair
-                .as_ref()
-                .unwrap()
-                .prepared,
-            &saved
-        ));
-        let cancel = || true;
-        execution.cancel = Some(&cancel);
-        assert!(execution
-            .prepare_repair(&metadata, Threshold::Camera)
-            .is_err());
-        assert!(Arc::ptr_eq(
-            &execution
-                .cache
-                .as_ref()
-                .unwrap()
-                .repair
-                .as_ref()
-                .unwrap()
-                .prepared,
-            &saved
-        ));
-    }
-
     fn graph_for_detail(amount: f32) -> (Graph, usize) {
         use crate::{graph::Operation as O, noise::Parameters};
         use bytemuck::Zeroable;

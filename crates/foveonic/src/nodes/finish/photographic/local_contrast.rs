@@ -26,12 +26,12 @@ pub(crate) fn apply(
     p.shape[..2].copy_from_slice(&extent);
     let count = u64::from(extent[0]) * u64::from(extent[1]);
     let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8)];
-    let mut output = gpu.storage("Local Contrast", count * 12)?;
+    let mut output = gpu.output_storage("Local Contrast", count * 12)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2 * LEVELS + 2);
 
-    let mut state = gpu.storage("Local contrast brightness", count * STATE_BYTES)?;
+    let mut state = gpu.output_storage("Local contrast brightness", count * STATE_BYTES)?;
     let mut horizontal =
-        gpu.storage("Local contrast horizontal", count * size_of::<f32>() as u64)?;
+        gpu.output_storage("Local contrast horizontal", count * size_of::<f32>() as u64)?;
     let uniform = gpu.uniform(&p);
     gpu.dispatch(
         Kernel::LocalContrastExtract,

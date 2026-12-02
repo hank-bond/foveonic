@@ -13,6 +13,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
+    recipe::{RetainedBytes, Shared},
     source::Result,
 };
 // Log signal uses a recovered quantized inverse-exponential table. Keep its
@@ -45,7 +46,7 @@ pub struct Prepared {
     /// 7: normalized edge-map power. 8: color matrix green-row gain.
     /// 9: digital gain. The last two determine Q12 reconstruction strength.
     pub(crate) controls: [f32; 10],
-    tables: Vec<f32>,
+    tables: Shared<f32>,
     range: u32,
 }
 impl Prepared {
@@ -74,7 +75,7 @@ impl Prepared {
             native_extent: extent,
             scale: crate::render::Scale::NATIVE,
             controls,
-            tables,
+            tables: tables.into(),
             range,
         })
     }
@@ -93,7 +94,10 @@ impl Prepared {
             .with(&self.native_extent)
             .with(&self.scale.divisor())
             .slice(&self.controls)
-            .slice(&self.tables)
+            .join(self.tables.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.tables.account(retained);
     }
     fn params(
         &self,

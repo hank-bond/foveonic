@@ -159,7 +159,7 @@ impl Prepared {
         match &self.working {
             Some((_, calibration)) => key
                 .with(&calibration.params)
-                .slice(&calibration.grid_values),
+                .join(calibration.grid_values.key()),
             None => key,
         }
     }
@@ -196,7 +196,9 @@ pub(crate) fn apply(
             prepared.working.is_none() && original.size() == bytes && black.size() == LAYER_BYTES
         }
         Evidence::Calibrated { clipping } => {
-            prepared.working.is_some() && clipping.size() == bytes / 3
+            prepared.working.is_some()
+                && clipping.size()
+                    == super::highlight::clipping_bytes(u64::from(width) * u64::from(height))
         }
     };
     if input.size() != bytes || !valid {

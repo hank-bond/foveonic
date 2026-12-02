@@ -139,7 +139,8 @@ pub(crate) fn apply(gpu: &Gpu, input: &ReadGuard, prepared: &Prepared) -> Result
     }
     let [width, height] = prepared.extent();
     let row_bytes = u64::from(width) * pixel_bytes;
-    let mut output = gpu.storage("Regional numerical signal", row_bytes * u64::from(height))?;
+    let mut output =
+        gpu.output_storage("Regional numerical signal", row_bytes * u64::from(height))?;
     gpu.copy_ranges(
         input,
         output.write(),

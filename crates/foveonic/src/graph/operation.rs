@@ -310,10 +310,15 @@ impl Operation {
     pub(super) fn account(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
         match self {
             Self::Calibrate(prepared) => {
-                retained.add_bytes(prepared.grid_values.capacity() * std::mem::size_of::<f32>());
+                prepared.grid_values.account(retained);
             }
             Self::Repair(prepared) => {
-                retained.owner(prepared.clone(), prepared.retained_bytes()?);
+                if retained.owner(
+                    prepared.clone(),
+                    std::mem::size_of::<camera_repair::Prepared>(),
+                ) {
+                    prepared.account(retained);
+                }
             }
             Self::Highlights(prepared) | Self::HighlightDensity(prepared) => {
                 if retained.owner(prepared.clone(), std::mem::size_of::<highlight::Prepared>()) {

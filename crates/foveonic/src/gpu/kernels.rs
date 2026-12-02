@@ -728,6 +728,8 @@ impl Gpu {
             in_flight: Default::default(),
             diagnostics: Default::default(),
             recycler: Default::default(),
+            uploads: Default::default(),
+            submission_pause: Default::default(),
         }
     }
 
@@ -1885,3 +1887,7 @@ fn shader_writes(code: &str, entry: &str) -> u32 {
     }
     writes
 }
+
+#[cfg(test)]
+#[path = "kernels_test.rs"]
+mod tests;

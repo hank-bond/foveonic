@@ -82,8 +82,11 @@ fn field_masks_with_clipping(
         (22, repair_pair.map_or(input, |pair| pair.1).clone()),
         (
             21,
-            gpu.upload("mask test original clipping", clipping.unwrap_or(&[0]))
-                .unwrap(),
+            gpu.upload(
+                "mask test original clipping",
+                &clipping.map_or(vec![0], crate::nodes::sensor::highlight::pack_clipping),
+            )
+            .unwrap(),
         ),
     ];
     dispatch(

@@ -516,7 +516,7 @@ pub(crate) fn apply(
         return Err("Dehaze correction geometry mismatch".into());
     }
     let uniform = gpu.uniform(&p);
-    let mut output = gpu.storage("Dehaze corrected RGB", bytes)?;
+    let mut output = gpu.output_storage("Dehaze corrected RGB", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::DehazeApply,

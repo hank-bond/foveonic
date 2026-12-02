@@ -13,6 +13,11 @@ use crate::{
     source::Result,
 };
 
+/// Match `@workgroup_size(16, 8)` in uv_repair_convert.wgsl, uv_repair_classify.wgsl,
+/// and raw_color_blend_chroma.wgsl.
+const WORKGROUP_WIDTH: u32 = 16;
+const WORKGROUP_HEIGHT: u32 = 8;
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
@@ -107,7 +112,9 @@ pub(crate) fn convert(
 }
 
 /// Runs a kernel that ends in the shared conversion, so a caller can fuse its
-/// own per-pixel step before writing the converted codes.
+/// own per-pixel step before writing the converted codes. Dispatches
+/// `(WORKGROUP_WIDTH, WORKGROUP_HEIGHT)` workgroups into `output_storage`, so
+/// fused kernels must match `@workgroup_size(16, 8)` and overwrite all `0..bytes`.
 pub(crate) fn convert_with(
     gpu: &Gpu,
     kernel: Kernel,
@@ -127,7 +134,7 @@ pub(crate) fn convert_with(
         controls: [0.; 4],
         dark: [0.; 4],
     });
-    let mut output = gpu.storage("RGB/YUV conversion", bytes)?;
+    let mut output = gpu.output_storage("RGB/YUV conversion", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         kernel,
@@ -137,7 +144,10 @@ pub(crate) fn convert_with(
             (2, Read(&matrix)),
             (3, Write(output.write())),
         ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+        [
+            extent[0].div_ceil(WORKGROUP_WIDTH),
+            extent[1].div_ceil(WORKGROUP_HEIGHT),
+        ],
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;
@@ -162,9 +172,9 @@ pub(crate) fn apply(
     let model = gpu.upload("UV quadratic model", &prepared.model)?;
     let intensity = gpu.upload("UV intensity conditioning", &prepared.intensity)?;
     let mut result = Classification {
-        yuv: gpu.storage("Classified YUV", pixels * 12)?,
-        guide: gpu.storage("UV signed guide", pixels * 4)?,
-        mask: gpu.storage("UV classes", pixels * 4)?,
+        yuv: gpu.output_storage("Classified YUV", pixels * 12)?,
+        guide: gpu.output_storage("UV signed guide", pixels * 4)?,
+        mask: gpu.output_storage("UV classes", pixels * 4)?,
     };
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
@@ -179,7 +189,10 @@ pub(crate) fn apply(
             (6, Write(result.guide.write())),
             (7, Write(result.mask.write())),
         ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+        [
+            extent[0].div_ceil(WORKGROUP_WIDTH),
+            extent[1].div_ceil(WORKGROUP_HEIGHT),
+        ],
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;

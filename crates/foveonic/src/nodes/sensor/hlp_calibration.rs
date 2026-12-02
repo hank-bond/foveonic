@@ -6,7 +6,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::{Key, Shared},
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -109,6 +109,10 @@ impl Prepared {
         Key::pod(&self.params)
             .join(self.lut.key())
             .join(self.gains.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.lut.account(retained);
+        self.gains.account(retained);
     }
 }
 pub(crate) struct Output {

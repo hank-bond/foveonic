@@ -39,8 +39,10 @@ struct RecordingHost {
     /// Each start attempt with whether the job would run alone.
     starts: Vec<(&'static str, bool)>,
     rendered: Vec<&'static str>,
+    cancelled: Vec<&'static str>,
     yielded: Vec<&'static str>,
     waiting: Option<&'static str>,
+    cancel: Option<&'static str>,
 }
 
 impl Host<TestJob> for RecordingHost {
@@ -70,20 +72,25 @@ impl Host<TestJob> for RecordingHost {
             profile: Profile::default(),
         }))
     }
-    fn interruption(&self, _: &TestJob) -> Interruption {
-        Interruption::Continue
+    fn interruption(&self, job: &TestJob) -> Interruption {
+        if self.cancel == Some(job.target) {
+            Interruption::Cancel
+        } else {
+            Interruption::Continue
+        }
     }
     fn progress(&self, _: &TestJob, _: RenderProgress) {}
     fn yielded(&mut self, job: &TestJob) {
         self.yielded.push(job.target);
     }
     fn finish(&mut self, _: &mut Engine, job: TestJob, outcome: Outcome) {
-        assert!(
-            matches!(outcome, Outcome::Rendered(_)),
-            "{} failed",
-            job.target
-        );
-        self.rendered.push(job.target);
+        match outcome {
+            Outcome::Rendered(_) => self.rendered.push(job.target),
+            Outcome::Cancelled if self.cancel == Some(job.target) => {
+                self.cancelled.push(job.target);
+            }
+            _ => panic!("{} failed", job.target),
+        }
     }
     fn retained(&mut self) -> MemoryReservation {
         MemoryReservation::default()
@@ -379,4 +386,37 @@ fn speculative_peer_never_drops_cached_images() {
             assert_eq!(cached, CACHED_BYTES);
         }
     }
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn multi_job_tick_keeps_work_in_flight_and_settles_on_retirement() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+
+    let mut observed_in_flight = false;
+    while scheduler.tick(&mut host) {
+        if admitted(&scheduler) == ["first", "second"]
+            && scheduler.engine().gpu.has_work_in_flight()
+        {
+            observed_in_flight = true;
+            // Cancelling one peer while multi-job work is in flight must settle
+            // retired work cleanly and let the surviving peer finish.
+            host.cancel = Some("second");
+            break;
+        }
+    }
+    assert!(
+        observed_in_flight,
+        "ongoing multi-job ticks must leave GPU work in flight rather than draining every step"
+    );
+
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(host.cancelled, ["second"]);
+    assert_eq!(admitted(&scheduler), ["first"]);
+    while scheduler.tick(&mut host) {}
+    assert!(!scheduler.engine().gpu.has_work_in_flight());
+    assert_eq!(host.rendered, ["first"]);
 }

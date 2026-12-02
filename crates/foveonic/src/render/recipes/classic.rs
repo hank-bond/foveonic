@@ -19,7 +19,8 @@ use crate::{
     interactive::Execution,
     nodes::{finish::signed_response, sensor::signed_repair},
     profile::Profile,
-    render::{Engine, Settings},
+    recipe::Key,
+    render::{Engine, Keep, Settings, WhiteBalanceStats},
     source::{Metadata, Result, Source},
 };
 use std::sync::Arc;
@@ -122,6 +123,15 @@ impl FamilyRecipe for Classic {
     }
 }
 
+/// Names every input of a calibration besides the photograph.
+fn calibration_key(white_balance: &str, statistics: WhiteBalanceStats) -> Key {
+    let present = |value: Option<[f64; 3]>| u32::from(value.is_some());
+    Key::pod(&[present(statistics.neutral), present(statistics.mean)])
+        .with(&statistics.neutral.unwrap_or_default())
+        .with(&statistics.mean.unwrap_or_default())
+        .slice(white_balance.as_bytes())
+}
+
 fn compose(
     engine: &Engine,
     source: RecipeInput<'_>,
@@ -165,9 +175,15 @@ fn compose(
     let route = route::Route::new(metadata, settings);
     let white_balance = route.white_balance(settings);
     let neutral = white_balance::estimate(engine, source, white_balance, profile)?;
-    let mut prepared = profile.measure("prepare fixed-point camera recipe", || {
-        prepare::prepare_with_white_balance(metadata, white_balance, neutral)
+    let key = calibration_key(white_balance, neutral);
+    let prepared = engine.prepared(metadata, key, Keep::Recent, || {
+        profile.measure("prepare fixed-point camera recipe", || {
+            prepare::prepare_with_white_balance(metadata, white_balance, neutral)
+        })
     })?;
+    // A reduced preview resizes the colour extent, so take a copy. The knots
+    // are shared, so it is small.
+    let mut prepared = (*prepared).clone();
     let gains = prepared.final_gain;
     final_id = graph.add(
         Operation::FixedPointCalibration(Arc::new(prepared.correction)),
@@ -287,11 +303,15 @@ fn compose(
         )?;
         finish!();
         if route.logarithmic()? {
-            if let Some(fir) = prepare::prepare_reconstruction(
-                metadata,
-                color.matrix_green_sum,
-                color.digital_gain,
-            )? {
+            let key = Key::pod(&[color.matrix_green_sum, color.digital_gain]);
+            let fir = engine.prepared(metadata, key, Keep::Recent, || {
+                prepare::prepare_reconstruction(
+                    metadata,
+                    color.matrix_green_sum,
+                    color.digital_gain,
+                )
+            })?;
+            if let Some(fir) = (*fir).clone() {
                 let fir = if let Some(grid) = &preview {
                     fir.on_grid(grid.grid)?
                 } else {
@@ -410,10 +430,10 @@ fn compose(
             scale: settings.parameters.working_scale.factor(),
             thumb_scale: crate::render::Family::thumb_scale(&Classic),
             response: SignedResponse {
+                engine,
                 metadata,
                 settings,
                 matrix: dehaze_matrix,
-                prepared: None,
             },
             resize: preview.as_ref().map(preview::Grid::resize),
             reference_saturation: false,
@@ -423,11 +443,8 @@ fn compose(
             engine, source, settings, names, handover, profile, execution,
         );
     }
-    let finish = prepare::prepare_photographic(metadata, settings)?;
-    final_id = graph.add(
-        Operation::SignedPhotographic(Arc::new(finish)),
-        &[final_id, detail],
-    )?;
+    let finish = prepare::cached_photographic(engine, metadata, settings)?;
+    final_id = graph.add(Operation::SignedPhotographic(finish), &[final_id, detail])?;
     Ok(BuiltRecipe {
         graph,
         final_id,
@@ -440,11 +457,11 @@ fn compose(
 
 /// Classic's camera response on signed codes, which also holds its saturation.
 struct SignedResponse<'a> {
-    metadata: &'a Metadata,
+    engine: &'a Engine,
+    metadata: &'a Arc<Metadata>,
     settings: &'a Settings,
     /// Prepared with the camera's color stage when Dehaze needs it.
     matrix: Option<[f64; 9]>,
-    prepared: Option<signed_response::Prepared>,
 }
 
 impl super::handover::Response for SignedResponse<'_> {
@@ -454,25 +471,14 @@ impl super::handover::Response for SignedResponse<'_> {
     }
 
     fn baseline_curve(&self) -> Result<crate::recipe::Shared<f32>> {
-        let mut baseline = self.settings.clone();
-        baseline.exposure = 0.;
-        baseline.tone = Default::default();
-        baseline.saturation = 1.;
-        let response = prepare::prepare_photographic(self.metadata, &baseline)?;
-        let white = signed_response::SIGNAL_CODE_UNIT;
-        Ok(super::linear_edits::response_curve(|code| {
-            response.evaluate_linear([code / white; 3])[1]
-        })
-        .into())
+        prepare::cached_adaptive_basis(self.engine, self.metadata, self.settings)
     }
 
     fn pivot(&mut self, white: f32, _: &mut Profile) -> Result<f32> {
-        let prepared = prepare::prepare_photographic(self.metadata, self.settings)?;
-        let pivot = super::linear_edits::pivot_from_response(white, |code| {
+        let prepared = prepare::cached_photographic(self.engine, self.metadata, self.settings)?;
+        super::linear_edits::pivot_from_response(white, |code| {
             prepared.evaluate_linear([code / f64::from(white); 3])[1]
-        })?;
-        self.prepared = Some(prepared);
-        Ok(pivot)
+        })
     }
 
     fn append(
@@ -481,12 +487,10 @@ impl super::handover::Response for SignedResponse<'_> {
         _: crate::color_space::ColorSpace,
         _: &mut Profile,
     ) -> Result<()> {
-        let prepared = match self.prepared {
-            Some(prepared) => prepared,
-            None => prepare::prepare_photographic(self.metadata, self.settings)?,
-        };
+        // The store returns the response `pivot` prepared.
+        let prepared = prepare::cached_photographic(self.engine, self.metadata, self.settings)?;
         recipe.final_id = recipe.graph.add(
-            Operation::LinearSignedResponse(Arc::new(prepared)),
+            Operation::LinearSignedResponse(prepared),
             &[recipe.final_id],
         )?;
         Ok(())

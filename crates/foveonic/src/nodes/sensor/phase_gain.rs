@@ -6,7 +6,7 @@ use crate::{
         Gpu, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -27,8 +27,8 @@ struct Axis {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    map: Vec<f32>,
-    axes: Vec<Axis>,
+    map: Shared<f32>,
+    axes: Shared<Axis>,
 }
 
 impl Prepared {
@@ -56,8 +56,8 @@ impl Prepared {
                 shape: [extent[0], extent[1], map_extent[0], map_extent[1]],
                 controls: [threshold, 0., 0., 0.],
             },
-            map,
-            axes,
+            map: map.into(),
+            axes: axes.into(),
         })
     }
 
@@ -66,7 +66,13 @@ impl Prepared {
     }
 
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.map).slice(&self.axes)
+        Key::pod(&self.params)
+            .join(self.map.key())
+            .join(self.axes.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.map.account(retained);
+        self.axes.account(retained);
     }
 }
 
