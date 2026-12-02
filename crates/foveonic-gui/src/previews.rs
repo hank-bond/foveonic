@@ -143,67 +143,74 @@ impl Previews {
                             .u64("presentation_revision", job.revision)
                             .u64("epoch", job.epoch);
                     });
-                let result = cache.background(|| {
-                    let permitted = cache
-                        .permits_preview_storage(&job.settings, &job.metadata)
-                        .map_err(|error| {
-                            preview_warning("preview.storage_policy", error.as_ref(), &job)
-                        })
-                        .ok()?;
-                    if !permitted {
-                        return None;
-                    }
-                    // A newer frame can replace this job while it waits for foreground work.
-                    {
-                        let state = worker.0.lock().unwrap();
-                        if state.stop
-                            || state
-                                .job
-                                .as_ref()
-                                .is_some_and(|j| j.revision > job.revision)
-                        {
-                            trace::event(
-                                trace::Category::Coordinator,
-                                "preview.superseded",
-                                |_| {},
-                            );
+                // Closing the app cancels a job still waiting behind an export.
+                let stopping = || worker.0.lock().unwrap().stop;
+                let result = cache
+                    .background_unless(&stopping, || {
+                        let permitted = cache
+                            .permits_preview_storage(&job.settings, &job.metadata)
+                            .map_err(|error| {
+                                preview_warning("preview.storage_policy", error.as_ref(), &job)
+                            })
+                            .ok()?;
+                        if !permitted {
                             return None;
                         }
-                    }
-                    let _generate = trace::scope(trace::Category::Cpu, "preview.generate");
-                    let preview = downsample(&rs, &job.source)
-                        .map_err(|error| preview_warning("preview.readback", error.as_ref(), &job))
-                        .ok()?;
-                    let prepared = PreparedPreview::from_linear(
-                        preview
-                            .linear_image()
+                        // A newer frame can replace this job while it waits for foreground work.
+                        {
+                            let state = worker.0.lock().unwrap();
+                            if state.stop
+                                || state
+                                    .job
+                                    .as_ref()
+                                    .is_some_and(|j| j.revision > job.revision)
+                            {
+                                trace::event(
+                                    trace::Category::Coordinator,
+                                    "preview.superseded",
+                                    |_| {},
+                                );
+                                return None;
+                            }
+                        }
+                        let _generate = trace::scope(trace::Category::Cpu, "preview.generate");
+                        let preview = downsample(&rs, &job.source)
                             .map_err(|error| {
-                                preview_warning("preview.decode", error.as_ref(), &job)
+                                preview_warning("preview.readback", error.as_ref(), &job)
                             })
-                            .ok()?,
-                        preview.color_space,
-                        job.native_extent,
-                        true,
-                    );
-                    let _persist = trace::scope(trace::Category::Cache, "preview.persist_request");
-                    let persisted = cache.save_preview(
-                        &job.path,
-                        &job.settings,
-                        &job.metadata,
-                        Preview {
-                            native_extent: job.native_extent,
-                            ..preview
-                        },
-                        job.calibration_signature.as_deref(),
-                    );
-                    if let Err(error) = &persisted {
-                        preview_warning("preview.persist", error.as_ref(), &job);
-                    }
-                    trace::event(trace::Category::Cache, "preview.persist_result", |fields| {
-                        fields.bool("api_ok", persisted.is_ok());
-                    });
-                    Some(prepared)
-                });
+                            .ok()?;
+                        let prepared = PreparedPreview::from_linear(
+                            preview
+                                .linear_image()
+                                .map_err(|error| {
+                                    preview_warning("preview.decode", error.as_ref(), &job)
+                                })
+                                .ok()?,
+                            preview.color_space,
+                            job.native_extent,
+                            true,
+                        );
+                        let _persist =
+                            trace::scope(trace::Category::Cache, "preview.persist_request");
+                        let persisted = cache.save_preview(
+                            &job.path,
+                            &job.settings,
+                            &job.metadata,
+                            Preview {
+                                native_extent: job.native_extent,
+                                ..preview
+                            },
+                            job.calibration_signature.as_deref(),
+                        );
+                        if let Err(error) = &persisted {
+                            preview_warning("preview.persist", error.as_ref(), &job);
+                        }
+                        trace::event(trace::Category::Cache, "preview.persist_result", |fields| {
+                            fields.bool("api_ok", persisted.is_ok());
+                        });
+                        Some(prepared)
+                    })
+                    .flatten();
                 trace::event(trace::Category::Presentation, "preview.result", |fields| {
                     fields.bool("ready", result.is_some());
                 });
@@ -376,9 +383,10 @@ impl Drop for Previews {
             state.job = None;
             self.pending.1.notify_one();
         }
-        // The app exits right after this. A job still running could read mapped
-        // GPU memory while the driver's exit handlers unmap it, so wait for it.
-        // Dropping the receiver releases a worker blocked on sending.
+        // The app exits right after this. A running job could read mapped GPU
+        // memory while the driver's exit handlers unmap it, so wait for it. A
+        // job still waiting for its turn gives up on stop. Dropping the
+        // receiver releases a worker blocked on sending.
         drop(std::mem::replace(
             &mut self.replies,
             mpsc::sync_channel(0).1,

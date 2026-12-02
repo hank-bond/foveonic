@@ -5,6 +5,26 @@ use super::*;
 use std::time::{Duration, UNIX_EPOCH};
 
 #[test]
+fn background_work_waiting_behind_an_export_gives_up_when_cancelled() {
+    let fixture = Fixture::new();
+    let cache = Arc::new(Cache::at(fixture.root.join("cancel")));
+    let export = cache.priority().demand(crate::priority::Priority::Export);
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waiting = {
+        let (cache, cancelled) = (cache.clone(), cancelled.clone());
+        std::thread::spawn(move || {
+            cache.background_unless(&|| cancelled.load(Ordering::Acquire), || {
+                panic!("work must not start behind the export")
+            })
+        })
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    cancelled.store(true, Ordering::Release);
+    assert!(waiting.join().unwrap().is_none());
+    drop(export);
+}
+
+#[test]
 fn speculative_executor_never_waits_for_foreground_on_its_own_thread() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("speculation"));

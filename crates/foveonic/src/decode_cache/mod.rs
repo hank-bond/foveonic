@@ -353,6 +353,15 @@ impl Cache {
         crate::priority::lower_priority();
         self.gate.run(Priority::Speculative, work)
     }
+    /// Like `background`, but give up while waiting for higher tiers once `cancel` is true.
+    pub fn background_unless<T>(
+        &self,
+        cancel: &dyn Fn() -> bool,
+        work: impl FnOnce() -> T,
+    ) -> Option<T> {
+        crate::priority::lower_priority();
+        self.gate.when_ready(Priority::Speculative, cancel, work)
+    }
     /// Background-verified ready paths in the current bounded prefetch order.
     /// This snapshot never reads or stats an original file.
     pub fn preparation_window(&self) -> (u64, Vec<PathBuf>) {
