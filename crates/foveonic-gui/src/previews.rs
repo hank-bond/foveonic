@@ -93,6 +93,7 @@ pub struct Previews {
     sent: Option<(PathBuf, u64)>,
     staging: crate::display_image::Staging,
     resource_revision: u64,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 impl Previews {
     pub fn invalidate(&mut self) {
@@ -240,7 +241,7 @@ impl Previews {
                 state.revision = state.revision.wrapping_add(1);
             }
         });
-        spawned.expect("start rendered-previews thread");
+        let worker = Some(spawned.expect("start rendered-previews thread"));
         Self {
             render_state,
             cache: policy,
@@ -252,6 +253,7 @@ impl Previews {
             sent: None,
             staging,
             resource_revision: 0,
+            worker,
         }
     }
     pub fn resource_revision(&self) -> u64 {
@@ -368,10 +370,19 @@ impl Previews {
 }
 impl Drop for Previews {
     fn drop(&mut self) {
-        let mut state = self.pending.0.lock().unwrap();
-        state.stop = true;
-        state.job = None;
-        self.pending.1.notify_one();
+        {
+            let mut state = self.pending.0.lock().unwrap();
+            state.stop = true;
+            state.job = None;
+            self.pending.1.notify_one();
+        }
+        // The app exits right after this. A readback still in flight would read
+        // mapped GPU memory while the driver's exit handlers unmap it, so wait
+        // for it. Dropping the receiver releases a worker blocked on sending.
+        drop(std::mem::replace(&mut self.replies, mpsc::sync_channel(0).1));
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
