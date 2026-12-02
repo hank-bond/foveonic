@@ -29,12 +29,14 @@ fn only_dx12_gets_the_larger_upload_block() {
     // wgpu halves this for host-visible memory, which must hold a Merrill
     // sensor's 16-bit codes: 4,800 by 3,200 pixels in three layers.
     assert!(block.start / 2 >= 4800 * 3200 * 3 * 2);
-    for backend in [wgpu::Backend::Metal, wgpu::Backend::Vulkan] {
-        assert!(matches!(
-            memory_hints(&adapter(backend)),
-            wgpu::MemoryHints::Performance
-        ));
-    }
+    assert!(matches!(
+        memory_hints(&adapter(wgpu::Backend::Vulkan)),
+        wgpu::MemoryHints::MemoryUsage
+    ));
+    assert!(matches!(
+        memory_hints(&adapter(wgpu::Backend::Metal)),
+        wgpu::MemoryHints::Performance
+    ));
 }
 
 #[test]
