@@ -9,6 +9,9 @@ use core::num::NonZeroU32;
 use egui::{Context, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::sync::Arc;
 
+/// Attempts at configuring a surface, the last of which reports its error.
+const SURFACE_CONFIGURE_ATTEMPTS: usize = 4;
+
 struct SurfaceState {
     surface: wgpu::Surface<'static>,
     alpha_mode: wgpu::CompositeAlphaMode,
@@ -151,6 +154,31 @@ impl Painter {
         }
 
         let _setup = configuration.setup_timer(crate::SetupStage::SurfaceConfiguration);
+        // wgpu waits for the device to go idle before reconfiguring, and fails the
+        // configuration when another thread submits during that wait. A worker that
+        // shares the device can do so at any time, so try again.
+        for _ in 1..SURFACE_CONFIGURE_ATTEMPTS {
+            let scope = render_state
+                .device
+                .push_error_scope(wgpu::ErrorFilter::Validation);
+            surface_state
+                .surface
+                .configure(&render_state.device, &surf_config);
+            // On native the scope's result is ready when it is popped.
+            let mut popped = std::pin::pin!(scope.pop());
+            let waker = std::task::Waker::noop();
+            match popped
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(waker))
+            {
+                std::task::Poll::Ready(None) => return,
+                std::task::Poll::Ready(Some(error)) => {
+                    log::debug!("Retrying surface configuration: {error}");
+                }
+                std::task::Poll::Pending => return,
+            }
+        }
+        // The last attempt reports to the device's error handler as usual.
         surface_state
             .surface
             .configure(&render_state.device, &surf_config);
