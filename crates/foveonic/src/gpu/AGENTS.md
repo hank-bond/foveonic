@@ -19,6 +19,6 @@ Keep raw buffers inside the GPU/storage layer. Reads borrow tracked ownership an
 - **[field.rs](./field.rs)** Compiles optional color-field kernels lazily and reflects their exact guarded resource access.
 - **[kernels.rs](./kernels.rs)** Registers compute kernels and builds pipelines from the owning node shaders.
 - **[scheduling.rs](./scheduling.rs)** Groups submitted graph steps into ticks. Each tick waits for the tick before it, so one tick of work stays in flight and the GPU does not idle while the next step is prepared.
-- **[storage.rs](./storage.rs)** Prevents a later GPU write from changing an image that still has readers, and recycles released storage for later requests while a render is running.
+- **[storage.rs](./storage.rs)** Prevents a later GPU write from changing an image that still has readers, and recycles released storage within active renders and across consecutive renders.
 
 <!-- INDEX:END -->
