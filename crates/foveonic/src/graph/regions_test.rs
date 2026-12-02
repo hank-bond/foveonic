@@ -20,18 +20,19 @@ fn graph() -> (Graph, usize, usize) {
         dimensions: vec![4],
         values,
     };
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [512, 384],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [
             ("ActiveImageArea".into(), rect(vec![8., 8., 503., 375.])),
             ("KeepImageArea".into(), rect(vec![0., 0., 511., 383.])),
         ]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Merrill,
-            [512, 384],
-            Default::default(),
-        )
-    };
+        ..Default::default()
+    });
     let mut graph = Graph::default();
     let source = graph
         .add(

@@ -43,10 +43,14 @@ pub trait Family {
     fn default_rendering(&self, record: &MetadataSummary) -> Result<Rendering>;
 
     /// The white balance As Shot resolves to.
-    fn default_white_balance(&self, metadata: &Metadata) -> Result<String>;
+    fn default_white_balance(&self, metadata: &Metadata) -> Result<String> {
+        Ok(metadata.record.choices.white_balance.value()?.clone())
+    }
 
     /// The color mode As Shot resolves to.
-    fn default_color_mode(&self, metadata: &Metadata) -> Result<String>;
+    fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
+        Ok(metadata.record.choices.color_mode.value()?.clone())
+    }
 
     /// Initialize a new photo before applying saved edits or explicit overrides.
     /// Existing editing settings must not be passed to this initializer.

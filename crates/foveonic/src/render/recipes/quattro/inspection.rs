@@ -344,7 +344,12 @@ mod tests {
                 ("sensor.blue", Channels::Scalar)
             ]
         );
-        let mut metadata = Metadata {
+        let mut metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            Default::default(),
+        )
+        .calibrated(crate::source::Calibration {
             processing_version: Some([3, 1, 2, 0]),
             matrices: [(
                 "CAMERAID".into(),
@@ -356,12 +361,8 @@ mod tests {
                 },
             )]
             .into(),
-            ..Metadata::synthetic(
-                crate::source::ProcessingFamily::Quattro,
-                [5888, 3672],
-                Default::default(),
-            )
-        };
+            ..Default::default()
+        });
         let full = outputs(Some(&metadata));
         assert_eq!(
             full.iter().map(|o| o.name).collect::<Vec<_>>(),
@@ -384,9 +385,9 @@ mod tests {
                 }
             );
         }
-        metadata.matrices.remove("CAMERAID");
+        metadata.calibration.matrices.remove("CAMERAID");
         assert_eq!(outputs(Some(&metadata)).len(), 4);
-        metadata.processing_version = Some([4, 0, 1, 0]);
+        metadata.calibration.processing_version = Some([4, 0, 1, 0]);
         assert_eq!(outputs(Some(&metadata)).len(), 2);
     }
 }

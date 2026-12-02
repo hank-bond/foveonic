@@ -180,7 +180,7 @@ fn camera_noise_parameters_match_reference() {
         assert!(prepare(&small, "Sunlight", Controls::default()).is_err());
         assert_eq!(p.column_area, [0; 4]);
         let column = column_parameters(&source.metadata, p).unwrap();
-        let active = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
+        let active = source.metadata.record.extent.window;
         assert_eq!(column.column_area[1], active[1]);
         assert_eq!(column.column_area[3], active[3]);
         assert_eq!(
@@ -225,7 +225,7 @@ fn camera_noise_parameters_match_reference() {
             );
         }
         let mut incomplete = (*source.metadata).clone();
-        incomplete.matrices.remove("DarkShieldTop");
+        incomplete.calibration.matrices.remove("DarkShieldTop");
         assert!(prepare(&incomplete, "Sunlight", Controls::default()).is_ok());
         assert!(column_parameters(&incomplete, p).is_err());
     }

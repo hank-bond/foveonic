@@ -9,6 +9,23 @@ use crate::{
     source::{Metadata, MetadataSummary, ProcessingFamily, Result},
 };
 
+/// Classic's part of a record.
+pub(super) fn describe(
+    properties: &std::collections::BTreeMap<String, String>,
+    calibration: &crate::source::Calibration,
+    window: crate::source::Recorded<[u32; 4]>,
+) -> crate::source::FamilyRecord {
+    let recorded = |key: &str| properties.get(key).map(String::as_str);
+    crate::source::FamilyRecord {
+        window,
+        white_balance: calibration
+            .recorded_white_balance(ProcessingFamily::Classic, recorded("WB_DESC")),
+        color_mode: calibration.recorded_color_mode(ProcessingFamily::Classic, recorded("CM_DESC")),
+        monochrome: Ok(false),
+        adjustments: Ok(Default::default()),
+    }
+}
+
 impl Family for Classic {
     fn id(&self) -> ProcessingFamily {
         ProcessingFamily::Classic
@@ -49,14 +66,6 @@ impl Family for Classic {
 
     fn default_rendering(&self, _record: &MetadataSummary) -> Result<Rendering> {
         Ok(Rendering::Color)
-    }
-
-    fn default_white_balance(&self, metadata: &Metadata) -> Result<String> {
-        metadata.recorded_white_balance()
-    }
-
-    fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
-        metadata.recorded_color_mode()
     }
 
     fn apply_capture_defaults(

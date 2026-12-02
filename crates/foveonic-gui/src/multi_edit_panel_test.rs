@@ -36,6 +36,7 @@ fn metadata(compensation: &str) -> Metadata {
     ] {
         let entries = names.map(|name| (name.to_owned(), name.to_lowercase()));
         metadata
+            .calibration
             .lists
             .insert(list.into(), PropertyList::new(entries.to_vec()).unwrap());
     }

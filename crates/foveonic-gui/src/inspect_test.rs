@@ -19,7 +19,12 @@ fn undocumented_inspection_disclosures_remain_available() {
 #[test]
 fn quattro_layer_popup_opens_without_requiring_hover_help() {
     use foveonic::source::{Matrix, MatrixEncoding};
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+    )
+    .calibrated(foveonic::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
         matrices: [(
             "CAMERAID".into(),
@@ -31,12 +36,8 @@ fn quattro_layer_popup_opens_without_requiring_hover_help() {
             },
         )]
         .into(),
-        ..Metadata::synthetic(
-            foveonic::source::ProcessingFamily::Quattro,
-            [5888, 3672],
-            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     let context = egui::Context::default();
     let settings = Settings::default();
     let mut output = "sensor.rgb".to_owned();
@@ -591,7 +592,16 @@ fn component_selection_reuses_the_root_and_scalar_views_have_no_layers() {
 
 #[test]
 fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
-    let mut metadata = Metadata {
+    let mut metadata = Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Classic,
+        [2688, 1792],
+        [
+            ("CAMMODEL".into(), "SIGMA SD15".into()),
+            ("ISO".into(), "100".into()),
+        ]
+        .into(),
+    )
+    .calibrated(foveonic::source::Calibration {
         matrices: [(
             "ChromaBlur".into(),
             foveonic::source::Matrix {
@@ -602,16 +612,8 @@ fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
             },
         )]
         .into(),
-        ..Metadata::synthetic(
-            foveonic::source::ProcessingFamily::Classic,
-            [2688, 1792],
-            [
-                ("CAMMODEL".into(), "SIGMA SD15".into()),
-                ("ISO".into(), "100".into()),
-            ]
-            .into(),
-        )
-    };
+        ..Default::default()
+    });
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
     let mut output = "noise.layers".into();
@@ -649,14 +651,15 @@ fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
 
 #[test]
 fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_components() {
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+    )
+    .calibrated(foveonic::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
-        ..Metadata::synthetic(
-            foveonic::source::ProcessingFamily::Quattro,
-            [5888, 3672],
-            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     let settings = Settings::new("Sunlight", "Standard");
     let outputs = inspection::image_outputs(&settings, metadata.record.family, Some(&metadata));
     assert!(!outputs.iter().any(|o| o.name == "final"));

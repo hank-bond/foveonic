@@ -64,7 +64,12 @@ mod tests {
             dimensions: vec![values.len()],
             values,
         };
-        let mut metadata = Metadata {
+        let mut metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            Default::default(),
+        )
+        .calibrated(crate::source::Calibration {
             processing_version: Some([3, 1, 2, 0]),
             matrices: [
                 ("CAMERAID".into(), matrix(vec![81.])),
@@ -82,16 +87,17 @@ mod tests {
                 ),
             ]
             .into(),
-            ..Metadata::synthetic(
-                crate::source::ProcessingFamily::Quattro,
-                [5888, 3672],
-                Default::default(),
-            )
-        };
+            ..Default::default()
+        });
         let unit = prepare_restoration(&metadata).unwrap();
         assert!(prepare_blue(&metadata).is_ok());
         for sensor_iso in [50., 200.] {
-            metadata.matrices.get_mut("SensorISO").unwrap().values[0] = sensor_iso;
+            metadata
+                .calibration
+                .matrices
+                .get_mut("SensorISO")
+                .unwrap()
+                .values[0] = sensor_iso;
             assert!(prepare_restoration(&metadata).unwrap().key() != unit.key());
             assert!(prepare_blue(&metadata).is_err());
         }

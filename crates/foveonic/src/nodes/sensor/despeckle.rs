@@ -180,13 +180,14 @@ pub(crate) fn prepare(
         adjustment = std::array::from_fn(|c| m.values[c] as f32 as f64);
     }
     adjustment = adjustment.map(|v| v * f64::from(noise_scale));
-    let active = super::merrill_areas::window(metadata)?;
-    let keep = super::areas::rectangle(metadata, "KeepImageArea")?;
-    if keep != [0, 0, metadata.width() as u32, metadata.height() as u32] {
+    let active = metadata.record.extent.window;
+    let stored = metadata.record.extent.stored;
+    let keep = super::areas::rectangle(metadata, stored, "KeepImageArea")?;
+    if keep != [0, 0, stored[0], stored[1]] {
         return Err("despeckle requires full-sensor keep geometry".into());
     }
     Ok(Prepared {
-        params: parameters(metadata.width() as u32, metadata.height() as u32, active)?,
+        params: parameters(stored[0], stored[1], active)?,
         tables: tables(gains, adjustment)?,
     })
 }

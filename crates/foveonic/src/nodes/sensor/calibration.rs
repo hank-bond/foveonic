@@ -75,7 +75,7 @@ pub(crate) fn raw_white(metadata: &Metadata) -> Result<[f32; 3]> {
 }
 
 pub fn black(metadata: &Metadata) -> Result<CalibrationParams> {
-    let dark = rectangle(metadata, "DarkShieldTop")?;
+    let dark = rectangle(metadata, metadata.record.extent.stored, "DarkShieldTop")?;
     let dark_count = (dark[2] - dark[0]) * (dark[3] - dark[1]);
     // Histogram sums use u32 and raw Merrill samples are twelve-bit integers.
     if !(3..=u32::MAX / 4095).contains(&dark_count) {

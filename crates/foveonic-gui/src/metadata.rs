@@ -1,8 +1,7 @@
 //! Formats available X3F metadata as photographic readouts.
 
 use eframe::egui;
-use foveonic::source::{CaptureFacts, Metadata};
-use std::collections::BTreeMap;
+use foveonic::source::{CaptureFacts, Choice, Metadata, MetadataSummary, RecordedChoices};
 
 fn compact(value: f64) -> String {
     let text = format!("{value:.1}");
@@ -43,19 +42,18 @@ fn bias(ev: f64) -> f64 {
         ev
     }
 }
-/// Capture details come from `CaptureFacts`, which also feeds exported EXIF and
+type Rows = Vec<(&'static str, String)>;
+
+fn present<const N: usize>(rows: [(&'static str, Option<String>); N]) -> Rows {
+    rows.into_iter()
+        .filter_map(|(label, value)| Some((label, value?)))
+        .collect()
+}
+
+/// How the photograph was exposed, then what identifies the capture. Capture
+/// details come from `CaptureFacts`, which also feeds exported EXIF and
 /// Spotlight. This only words them for the panel.
-pub fn property_rows(
-    facts: &CaptureFacts,
-    properties: &BTreeMap<String, String>,
-) -> Vec<(&'static str, String)> {
-    let raw = |key: &str| {
-        properties
-            .get(key)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
+fn detail_rows(facts: &CaptureFacts) -> (Rows, Rows) {
     let program = facts.exposure_program.map(|code| {
         match code {
             1 => "Manual",
@@ -75,29 +73,51 @@ pub fn property_rows(
         }
         .to_owned()
     });
-    [
-        ("Camera", facts.model.clone()),
-        ("Lens", facts.lens.clone()),
-        ("Focal length", facts.focal_length.map(focal_length)),
-        ("Aperture", facts.f_number.map(aperture)),
-        ("Shutter", facts.exposure_seconds.map(shutter)),
-        ("ISO", facts.iso.map(|v| v.to_string())),
-        (
-            "Exposure comp.",
-            facts.exposure_bias.map(|v| compact(bias(v))),
-        ),
-        ("Program", program),
-        ("Metering", metering),
-        ("White balance", raw("WB_DESC")),
-        ("Color mode", raw("CM_DESC")),
-        ("Color space", raw("COLORSPACE")),
-        ("Captured", facts.taken.as_deref().map(captured)),
-        ("Software", facts.firmware.clone()),
-        ("Serial", facts.serial.clone()),
-    ]
-    .into_iter()
-    .filter_map(|(label, value)| Some((label, value?)))
-    .collect()
+    (
+        present([
+            ("Camera", facts.model.clone()),
+            ("Lens", facts.lens.clone()),
+            ("Focal length", facts.focal_length.map(focal_length)),
+            ("Aperture", facts.f_number.map(aperture)),
+            ("Shutter", facts.exposure_seconds.map(shutter)),
+            ("ISO", facts.iso.map(|v| v.to_string())),
+            (
+                "Exposure comp.",
+                facts.exposure_bias.map(|v| compact(bias(v))),
+            ),
+            ("Program", program),
+            ("Metering", metering),
+        ]),
+        present([
+            ("Captured", facts.taken.as_deref().map(captured)),
+            ("Software", facts.firmware.clone()),
+            ("Serial", facts.serial.clone()),
+        ]),
+    )
+}
+
+/// The capture details alone.
+pub fn capture_rows(facts: &CaptureFacts) -> Rows {
+    let (exposure, identity) = detail_rows(facts);
+    [exposure, identity].concat()
+}
+
+/// What the camera was set to: the name each choice is listed by, or else
+/// the file's own wording.
+fn choice_rows(choices: &RecordedChoices) -> Rows {
+    let shown = |choice: &Choice<String>| choice.shown().map(str::to_owned);
+    present([
+        ("White balance", shown(&choices.white_balance)),
+        ("Color mode", shown(&choices.color_mode)),
+        // A color space is recorded by the name it is known by.
+        ("Color space", choices.color_space.recorded.clone()),
+    ])
+}
+
+/// A photograph's capture details with its recorded choices among them.
+pub fn record_rows(record: &MetadataSummary) -> Rows {
+    let (exposure, identity) = detail_rows(&record.capture);
+    [exposure, choice_rows(&record.choices), identity].concat()
 }
 
 /// The short exposure readout under the viewport and in browser tooltips.
@@ -114,9 +134,9 @@ pub fn capture_values(facts: &CaptureFacts) -> Vec<String> {
     .collect()
 }
 
-pub fn rows(metadata: &Metadata) -> Vec<(&'static str, String)> {
+pub fn rows(metadata: &Metadata) -> Rows {
     let record = &metadata.record;
-    let mut rows = property_rows(&record.capture, &record.properties);
+    let mut rows = record_rows(record);
     let [left, top, right, bottom] = record.extent.window;
     rows.insert(
         rows.len().min(12),
@@ -148,30 +168,84 @@ pub(crate) fn test_metadata(
 ) -> foveonic::source::Metadata {
     foveonic::source::Metadata {
         record: foveonic::source::MetadataSummary::new(properties, Default::default()).unwrap(),
-        processing_version: None,
-        matrices: Default::default(),
-        lists: Default::default(),
+        calibration: Default::default(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn facts(pairs: &[(&str, &str)]) -> (CaptureFacts, BTreeMap<String, String>) {
+    use std::collections::BTreeMap;
+    fn facts(pairs: &[(&str, &str)]) -> CaptureFacts {
         let properties: BTreeMap<String, String> = pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        (CaptureFacts::from_properties(&properties), properties)
+        CaptureFacts::from_properties(&properties)
     }
     #[test]
     fn camera_shutter_description_is_shared_by_table_and_viewport() {
-        let (facts, properties) = facts(&[("SHUTTER", "0.01563"), ("SH_DESC", "1/60")]);
-        assert_eq!(
-            property_rows(&facts, &properties),
-            [("Shutter", "1/60".into())]
-        );
+        let facts = facts(&[("SHUTTER", "0.01563"), ("SH_DESC", "1/60")]);
+        assert_eq!(capture_rows(&facts), [("Shutter", "1/60".into())]);
         assert_eq!(capture_values(&facts), ["1/60"]);
+    }
+    #[test]
+    fn a_recorded_choice_shows_its_listed_name_or_else_the_files_wording() {
+        use foveonic::source::{Calibration, ProcessingFamily, PropertyList};
+        let list = |names: &[&str]| {
+            PropertyList::new(
+                names
+                    .iter()
+                    .map(|name| ((*name).into(), "".into()))
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let rows = |pairs: &[(&str, &str)]| {
+            let properties = pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            let metadata = Metadata::synthetic(ProcessingFamily::Merrill, [1, 1], properties)
+                .calibrated(Calibration {
+                    lists: [
+                        ("WhiteBalanceGains".into(), list(&["Sunlight", "Shade"])),
+                        (
+                            "ColorModeCompensations".into(),
+                            list(&["Standard", "Vivid"]),
+                        ),
+                    ]
+                    .into(),
+                    ..Default::default()
+                });
+            record_rows(&metadata.record)
+        };
+        assert_eq!(
+            rows(&[
+                ("WB_DESC", "Daylight"),
+                ("CM_DESC", "vivid"),
+                ("COLORSPACE", "AdobeRGB"),
+            ]),
+            [
+                ("White balance", "Sunlight".into()),
+                ("Color mode", "Vivid".into()),
+                ("Color space", "AdobeRGB".into()),
+            ]
+        );
+        // The camera's monochrome mode and anything else its lists do not name.
+        assert_eq!(
+            rows(&[
+                ("WB_DESC", " Mystery "),
+                ("CM_DESC", "Monochrome"),
+                ("COLORSPACE", "WideGamut"),
+            ]),
+            [
+                ("White balance", "Mystery".into()),
+                ("Color mode", "Monochrome".into()),
+                ("Color space", "WideGamut".into()),
+            ]
+        );
+        assert!(rows(&[]).is_empty());
     }
     #[test]
     fn photographic_not_measured_formatting() {
@@ -184,7 +258,7 @@ mod tests {
     }
     #[test]
     fn capture_readout_uses_net_compensation_for_bracketed_shots() {
-        let (facts, _) = facts(&[
+        let facts = facts(&[
             ("EXPCOMP", "+0.00"),
             ("EXPNET", "+1.00"),
             ("BRACKET", "3 of 3"),

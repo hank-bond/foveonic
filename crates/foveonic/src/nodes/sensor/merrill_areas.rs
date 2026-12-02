@@ -1,7 +1,7 @@
 //! States where a Merrill photograph and its image frame lie on the stored sensor.
 
 use super::areas::{coordinate, rectangle};
-use crate::source::{Metadata, Result};
+use crate::source::{Calibration, Metadata, Result};
 
 /// Rows the Reference working rectangle keeps above and below the photograph.
 const MARGIN_ROWS: u32 = 32;
@@ -11,8 +11,9 @@ const LEFT_INSET: u32 = 6;
 const RIGHT_INSET: u32 = 8;
 
 /// The photograph, half-open. Recorded coordinates are read as stored ones.
-pub(crate) fn window(metadata: &Metadata) -> Result<[u32; 4]> {
-    rectangle(metadata, "ActiveImageArea")
+/// A record states this as its window.
+pub(crate) fn window(calibration: &Calibration, stored: [u32; 2]) -> Result<[u32; 4]> {
+    rectangle(calibration, stored, "ActiveImageArea")
 }
 
 /// The pixels treated as image, half-open: the Reference working rectangle,
@@ -29,7 +30,7 @@ pub(crate) fn frame(metadata: &Metadata) -> Result<[u32; 4]> {
 
 /// The frame before its row margin is limited to the stored rows.
 pub(crate) fn frame_with_whole_margin(metadata: &Metadata) -> Result<[i64; 4]> {
-    let window = window(metadata)?;
+    let window = metadata.record.extent.window;
     let columns = metadata.fixed::<4>("DarkShieldColRange")?;
     let (Ok(left), Ok(right)) = (coordinate(columns[1]), coordinate(columns[2])) else {
         return Err("invalid dark-shield columns".into());

@@ -79,9 +79,7 @@ pub fn numeric_settings(
         numeric.monochrome_smoothness = Some(defaults.monochrome_smoothness.unwrap_or(0.5));
     }
     if settings.exposure_auto {
-        let capture = crate::source::CaptureExposureCompensation::from_properties(
-            &metadata.record.properties,
-        );
+        let capture = metadata.record.choices.exposure_compensation;
         numeric.exposure = settings
             .exposure_auto_compensation
             .inverse(capture)

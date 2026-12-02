@@ -856,7 +856,7 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
         // Reconstruction's outputs lie on the image frame and show the
         // photograph from its place inside it.
         let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
-        let window = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
+        let window = source.metadata.record.extent.window;
         assert_eq!(
             image.description.extent,
             [frame[2] - frame[0], frame[3] - frame[1]]

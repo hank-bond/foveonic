@@ -28,9 +28,9 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-// Bump when decoder semantics, the stored source representation or a family's
-// extent change.
-const FORMAT_VERSION: u32 = 6;
+// Bump when decoder semantics, the stored source representation, a family's
+// extent or how a family names a recorded choice change.
+const FORMAT_VERSION: u32 = 7;
 const NAMESPACE: &str = "foveonic-decoded-v1";
 pub const DEFAULT_BUDGET: u64 = 10_000_000_000;
 const DEFAULT_PREFETCH_BEHIND: usize = 3;
@@ -828,9 +828,11 @@ fn load(
         origin: SourceOrigin::File(identity.clone()),
         metadata: Arc::new(Metadata {
             record: header.record,
-            processing_version: header.processing_version,
-            matrices,
-            lists,
+            calibration: crate::source::Calibration {
+                processing_version: header.processing_version,
+                matrices,
+                lists,
+            },
         }),
         pixels,
         storage: if header.packed_phases {

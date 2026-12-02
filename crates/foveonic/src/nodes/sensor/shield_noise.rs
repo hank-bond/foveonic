@@ -19,14 +19,15 @@ pub(crate) struct Regions {
 }
 impl Regions {
     pub(crate) fn from_metadata(metadata: &Metadata) -> Result<Self> {
-        let active = super::merrill_areas::window(metadata)?;
-        let shield = super::areas::rectangle(metadata, "DarkShieldTop")?;
+        let active = metadata.record.extent.window;
+        let shield =
+            super::areas::rectangle(metadata, metadata.record.extent.stored, "DarkShieldTop")?;
         // DP Merrill stores this region below the active image. SD1 uses the
         // literal top edge, so select its separate lower shield for columns.
         let bottom = if shield[1] >= active[3] {
             shield
         } else {
-            super::areas::rectangle(metadata, "DarkShieldBottom")?
+            super::areas::rectangle(metadata, metadata.record.extent.stored, "DarkShieldBottom")?
         };
         let ranges = metadata.fixed::<4>("DarkShieldColRange")?;
         if ranges

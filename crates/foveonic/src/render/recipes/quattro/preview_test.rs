@@ -120,7 +120,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         "DarkShieldBottom",
         "DarkShieldColRange",
     ] {
-        if let Some(matrix) = metadata.matrices.get_mut(name) {
+        if let Some(matrix) = metadata.calibration.matrices.get_mut(name) {
             for value in &mut matrix.values {
                 *value = (*value / 2.).floor();
             }
@@ -755,7 +755,12 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
     ] {
         for low in [false, true] {
             let sensor = native.map(|v| if low { v / 2 } else { v });
-            let metadata = Metadata {
+            let metadata = Metadata::synthetic(
+                crate::source::ProcessingFamily::from_camera_model(model).unwrap(),
+                sensor.map(|side| side as u32),
+                [("CAMMODEL".into(), model.into())].into(),
+            )
+            .calibrated(crate::source::Calibration {
                 processing_version: Some([major, 0, 0, 0]),
                 matrices: [(
                     "CAMERAID".into(),
@@ -767,12 +772,8 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
                     },
                 )]
                 .into(),
-                ..Metadata::synthetic(
-                    crate::source::ProcessingFamily::from_camera_model(model).unwrap(),
-                    sensor.map(|side| side as u32),
-                    [("CAMMODEL".into(), model.into())].into(),
-                )
-            };
+                ..Default::default()
+            });
             assert_eq!(metadata.is_quattro_low(), low);
             let native_color = calibration::color_extent(&metadata).unwrap();
             for exponent in 0..=31 {

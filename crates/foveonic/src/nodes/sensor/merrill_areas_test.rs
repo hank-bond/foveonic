@@ -15,7 +15,7 @@ fn a_dp2_merrill_frame_lies_between_its_shields_and_keeps_the_row_margin() {
             ("DarkShieldColRange", [9., 10., 4824., 4923.]),
         ],
     );
-    assert_eq!(window(&dp2).unwrap(), [64, 36, 4768, 3172]);
+    assert_eq!(window(&dp2, [4928, 3264]).unwrap(), [64, 36, 4768, 3172]);
     assert_eq!(frame(&dp2).unwrap(), [16, 4, 4816, 3204]);
     assert_eq!(frame_with_whole_margin(&dp2).unwrap(), [16, 4, 4816, 3204]);
 }
@@ -29,7 +29,7 @@ fn the_frame_stops_at_the_stored_rows_where_the_whole_margin_passes_them() {
             ("DarkShieldColRange", [0., 1., 58., 63.]),
         ],
     );
-    assert_eq!(window(&small).unwrap(), [8, 10, 49, 111]);
+    assert_eq!(window(&small, [64, 128]).unwrap(), [8, 10, 49, 111]);
     assert_eq!(frame(&small).unwrap(), [7, 0, 50, 128]);
     assert_eq!(frame_with_whole_margin(&small).unwrap(), [7, -22, 50, 143]);
 }
@@ -37,7 +37,7 @@ fn the_frame_stops_at_the_stored_rows_where_the_whole_margin_passes_them() {
 #[test]
 fn a_window_needs_no_shield_columns() {
     let metadata = metadata([64, 128], &[("ActiveImageArea", ACTIVE)]);
-    assert_eq!(window(&metadata).unwrap(), [8, 10, 49, 111]);
+    assert_eq!(window(&metadata, [64, 128]).unwrap(), [8, 10, 49, 111]);
     assert!(frame(&metadata).is_err());
 }
 

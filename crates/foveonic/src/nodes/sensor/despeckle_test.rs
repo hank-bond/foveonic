@@ -34,7 +34,7 @@ fn metadata() -> Metadata {
         ("ActiveImageArea", vec![8., 8., 55., 55.]),
         ("KeepImageArea", vec![0., 0., 63., 63.]),
     ] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             name.into(),
             crate::source::Matrix {
                 encoding: MatrixEncoding::Uint16,
@@ -44,6 +44,7 @@ fn metadata() -> Metadata {
             },
         );
     }
+    metadata.redescribe();
     metadata
 }
 
@@ -60,7 +61,7 @@ fn preparation_uses_actual_calibration_factors_with_explicit_noise_dose() {
     );
     let prepared = prepare(&metadata, gains, 1.).unwrap();
     assert_eq!(prepared.tables, expected);
-    metadata.matrices.insert(
+    metadata.calibration.matrices.insert(
         "DespAdjust".into(),
         crate::source::Matrix {
             encoding: MatrixEncoding::Int16,
@@ -70,7 +71,7 @@ fn preparation_uses_actual_calibration_factors_with_explicit_noise_dose() {
         },
     );
     assert_eq!(prepare(&metadata, gains, 1.).unwrap().tables, expected);
-    let adjustment = metadata.matrices.get_mut("DespAdjust").unwrap();
+    let adjustment = metadata.calibration.matrices.get_mut("DespAdjust").unwrap();
     adjustment.encoding = MatrixEncoding::Float32;
     adjustment.values = vec![10.1, 7.3, 2.8];
     assert_eq!(
@@ -88,7 +89,12 @@ fn preparation_uses_actual_calibration_factors_with_explicit_noise_dose() {
         assert!(prepare(&metadata, [invalid, gains[1], gains[2]], 1.).is_err());
         assert!(prepare(&metadata, gains, invalid).is_err());
     }
-    metadata.matrices.get_mut("DespAdjust").unwrap().values[0] = f64::NAN;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("DespAdjust")
+        .unwrap()
+        .values[0] = f64::NAN;
     assert!(prepare(&metadata, gains, 1.).is_err());
 }
 

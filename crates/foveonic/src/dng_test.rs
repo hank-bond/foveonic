@@ -60,7 +60,7 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     // A Merrill base stores its image frame, not the whole sensor, and shows
     // the photograph from its place inside the frame.
     let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
-    let window = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
+    let window = source.metadata.record.extent.window;
     assert_eq!(
         base.description().extent,
         [frame[2] - frame[0], frame[3] - frame[1]]

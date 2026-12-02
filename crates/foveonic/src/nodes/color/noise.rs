@@ -209,7 +209,7 @@ impl Parameters {
 
 pub(crate) fn column_parameters(metadata: &Metadata, mut p: Parameters) -> Result<Parameters> {
     let dark = metadata.fixed::<4>("DarkShieldTop")?;
-    let active = crate::nodes::sensor::merrill_areas::window(metadata)?;
+    let active = metadata.record.extent.window;
     if [dark[0], dark[2]]
         .iter()
         .any(|v| !v.is_finite() || v.fract() != 0. || !(0. ..u32::MAX as f64).contains(v))
@@ -241,7 +241,7 @@ pub(crate) fn banding_parameters(
     // the extent check in column_parameters, not a processing allocation.
     full.tile[..2].copy_from_slice(&native);
     let column = column_parameters(metadata, full)?.column_area;
-    let mut active = crate::nodes::sensor::merrill_areas::window(metadata)?;
+    let mut active = metadata.record.extent.window;
     if let Some(grid) = grid {
         active = grid.filter_bounds(active);
         p.column_area = grid.filter_bounds(column);

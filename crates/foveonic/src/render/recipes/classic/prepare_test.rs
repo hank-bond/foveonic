@@ -190,8 +190,9 @@ fn original_decoded_samples_and_presets_match_reference() {
         crate::render::read_summary(path).unwrap(),
         source.metadata.record
     );
-    let wb = source.metadata.recorded_white_balance().unwrap();
-    let mode = source.metadata.recorded_color_mode().unwrap();
+    let choices = &source.metadata.record.choices;
+    let wb = choices.white_balance.value.clone().unwrap();
+    let mode = choices.color_mode.value.clone().unwrap();
     let prepared = prepare(&source.metadata, &wb).unwrap();
     prepare_color(&source.metadata, &prepared.color, &mode).unwrap();
 }
@@ -202,9 +203,13 @@ fn calibration_preparation_defers_color_metadata() {
     let source = reference_source();
     let original = prepare(&source.metadata, "Sunlight").unwrap();
     let mut metadata = (*source.metadata).clone();
-    metadata.lists.remove("ColorModeCompensations");
-    metadata.lists.remove("ColorModeContrastCompensations");
+    metadata.calibration.lists.remove("ColorModeCompensations");
     metadata
+        .calibration
+        .lists
+        .remove("ColorModeContrastCompensations");
+    metadata
+        .calibration
         .matrices
         .get_mut("ColorDQCamRGB")
         .unwrap()
@@ -252,7 +257,12 @@ fn camera_calibration_matches_reference_matrix() {
 #[test]
 fn kept_sensor_origin_and_rotation_define_visible_extent() {
     use crate::source::{Matrix, MatrixEncoding, Metadata};
-    let mut metadata = Metadata {
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [2304, 1531],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [
             ("KeepImageArea", [0., 4., 2303., 1534.]),
             ("ActiveImageArea", [18., 12., 2285., 1523.]),
@@ -270,12 +280,8 @@ fn kept_sensor_origin_and_rotation_define_visible_extent() {
             )
         })
         .collect(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Classic,
-            [2304, 1531],
-            Default::default(),
-        )
-    }
+        ..Default::default()
+    })
     .reread(None)
     .unwrap();
     let output = geometry(&metadata).unwrap();
@@ -287,7 +293,12 @@ fn kept_sensor_origin_and_rotation_define_visible_extent() {
     let output = geometry(&metadata).unwrap();
     assert_eq!(output.crop, [18, 8, 2286, 1520]);
     assert_eq!(&output.output[..2], &[1008, 1512]);
-    metadata.matrices.get_mut("ActiveImageArea").unwrap().values[3] = 1540.;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("ActiveImageArea")
+        .unwrap()
+        .values[3] = 1540.;
     assert!(metadata.reread(None).is_err());
 }
 
@@ -300,20 +311,22 @@ fn sd10_matched_green_filter_is_reduced_before_quadratic_fallback() {
         dimensions: vec![values.len()],
         values,
     };
-    let mut metadata = Metadata {
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [2304, 1531],
+        [("CAMMODEL".into(), "SIGMA SD10".into())].into(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [("ColumnFilter".into(), matrix(vec![0.8]))].into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Classic,
-            [2304, 1531],
-            [("CAMMODEL".into(), "SIGMA SD10".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     let expected = [0.8, 0.8 * 0.94, 0.8];
     assert_eq!(
         prepare_column_filters(&metadata).unwrap(),
         (expected, expected)
     );
     metadata
+        .calibration
         .matrices
         .insert("ColumnFilterRGB".into(), matrix(vec![0.8, 0.7, 0.6]));
     assert_eq!(
@@ -321,9 +334,11 @@ fn sd10_matched_green_filter_is_reduced_before_quadratic_fallback() {
         ([0.8, 0.7, 0.6], [0.8, 0.7, 0.6])
     );
     metadata
+        .calibration
         .matrices
         .insert("ColumnFilterRGB".into(), matrix(vec![0.8; 3]));
     metadata
+        .calibration
         .matrices
         .insert("ColumnFilterSquareRGB".into(), matrix(vec![0.1; 3]));
     assert_eq!(
@@ -349,7 +364,12 @@ fn despeckle_compares_recorded_exposure_in_microseconds() {
         ("SIGMA SD14", 1_000_000.),
     ] {
         for (seconds, old) in [(0.15, false), (0.2, true)] {
-            let mut metadata = Metadata {
+            let mut metadata = Metadata::synthetic(
+                crate::source::ProcessingFamily::from_camera_model(model).unwrap(),
+                [16, 16],
+                [("CAMMODEL".into(), model.into())].into(),
+            )
+            .calibrated(crate::source::Calibration {
                 matrices: [(
                     "CaptureShutter".into(),
                     Matrix {
@@ -360,12 +380,8 @@ fn despeckle_compares_recorded_exposure_in_microseconds() {
                     },
                 )]
                 .into(),
-                ..Metadata::synthetic(
-                    crate::source::ProcessingFamily::from_camera_model(model).unwrap(),
-                    [16, 16],
-                    [("CAMMODEL".into(), model.into())].into(),
-                )
-            };
+                ..Default::default()
+            });
             let expected = signed_repair::Despeckle::new([16, 16], old);
             assert!(
                 prepare_despeckle(&metadata).unwrap().key() == expected.key(),
@@ -432,7 +448,7 @@ fn disabled_fir_keeps_native_coefficients_and_marks_direct_output() {
         alternate_matrix: None,
     };
     let reconstructed = prepare_unselected_color(&metadata, &input).unwrap();
-    metadata.matrices.insert(
+    metadata.calibration.matrices.insert(
         "FIR_DisableStep".into(),
         Matrix {
             encoding: MatrixEncoding::Int32,
@@ -460,7 +476,12 @@ fn disabled_fir_keeps_native_coefficients_and_marks_direct_output() {
 fn monochrome_fallback_builds_rank_one_flash_mixture() {
     use crate::source::{Matrix, MatrixEncoding};
     let flash = [0.7, 0.1, 0.2, 0.2, 0.8, 0.1, 0.1, 0.2, 0.9];
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [32, 32],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [(
             "CamToXYZ_Flash".into(),
             Matrix {
@@ -471,12 +492,8 @@ fn monochrome_fallback_builds_rank_one_flash_mixture() {
             },
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Classic,
-            [32, 32],
-            Default::default(),
-        )
-    };
+        ..Default::default()
+    });
     let camera = monochrome_camera(&metadata).unwrap();
     assert_eq!(&camera[..3], &camera[3..6]);
     assert_eq!(&camera[..3], &camera[6..]);
@@ -510,7 +527,12 @@ fn monochrome_color_mode_changes_sensor_mixture_like_reference() {
 #[test]
 fn monochrome_chroma_keeps_only_doubled_small_support() {
     use crate::source::{Matrix, MatrixEncoding};
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [32, 32],
+        [("ISO".into(), "100".into())].into(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [
             ("CCMatrix_Flag", vec![1.]),
             ("ChromaBlur", vec![1.]),
@@ -529,12 +551,8 @@ fn monochrome_chroma_keeps_only_doubled_small_support() {
             )
         })
         .collect(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Classic,
-            [32, 32],
-            [("ISO".into(), "100".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     let color = prepare_chroma(&metadata, [1.; 3], false, crate::render::Scale::NATIVE).unwrap();
     let mono = prepare_chroma(&metadata, [1.; 3], true, crate::render::Scale::NATIVE).unwrap();
     assert_eq!(color.len(), 2);
@@ -548,6 +566,7 @@ fn monochrome_chroma_keeps_only_doubled_small_support() {
     assert_eq!(mono[0].tables, expected.tables);
     let mut recursive_metadata = metadata.clone();
     recursive_metadata
+        .calibration
         .matrices
         .get_mut("ChromaBlur")
         .unwrap()
@@ -589,7 +608,12 @@ fn monochrome_chroma_keeps_only_doubled_small_support() {
 #[test]
 fn selected_mode_contrast_uses_shared_photographic_response() {
     use crate::source::{Matrix, MatrixEncoding, PropertyList};
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [32, 32],
+        [("ISO".into(), "100".into())].into(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [(
             "VividContrast".into(),
             Matrix {
@@ -605,12 +629,8 @@ fn selected_mode_contrast_uses_shared_photographic_response() {
             PropertyList::new(vec![("Vivid".into(), "VividContrast".into())]).unwrap(),
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Classic,
-            [32, 32],
-            [("ISO".into(), "100".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     for rendering in [
         crate::render::Rendering::Color,
         crate::render::Rendering::Monochrome,

@@ -21,8 +21,11 @@ pub(super) fn recorded_window(metadata: &Metadata) -> Result<[u32; 4]> {
 }
 
 /// The photograph on the stored samples, half-open.
-pub(super) fn window(metadata: &Metadata) -> Result<[u32; 4]> {
-    crate::nodes::sensor::areas::rectangle(metadata, "ActiveImageArea")
+pub(super) fn window(
+    calibration: &crate::source::Calibration,
+    stored: [u32; 2],
+) -> Result<[u32; 4]> {
+    crate::nodes::sensor::areas::rectangle(calibration, stored, "ActiveImageArea")
 }
 
 /// Encoding parameters that show Quattro's `window` as the photograph.

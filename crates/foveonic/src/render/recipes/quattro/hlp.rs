@@ -455,8 +455,12 @@ mod tests {
             serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap())
                 .unwrap();
         for case in manifest["cases"].as_array().unwrap() {
-            metadata.matrices.get_mut("SensorISO").unwrap().values[0] =
-                case["normalization"].as_f64().unwrap() * 100.;
+            metadata
+                .calibration
+                .matrices
+                .get_mut("SensorISO")
+                .unwrap()
+                .values[0] = case["normalization"].as_f64().unwrap() * 100.;
             let actual = correction_lut(&metadata).unwrap();
             let expected = std::fs::read(directory.join(case["file"].as_str().unwrap())).unwrap();
             assert!(actual.into_iter().eq(expected
@@ -470,8 +474,12 @@ mod tests {
                 .unwrap();
         let gpu = crate::gpu::Gpu::new().unwrap();
         for case in manifest["cases"].as_array().unwrap() {
-            metadata.matrices.get_mut("SensorISO").unwrap().values[0] =
-                case["normalization"].as_f64().unwrap() * 100.;
+            metadata
+                .calibration
+                .matrices
+                .get_mut("SensorISO")
+                .unwrap()
+                .values[0] = case["normalization"].as_f64().unwrap() * 100.;
             let floats = |kind: &str| {
                 let bytes = std::fs::read(directory.join(case[kind].as_str().unwrap())).unwrap();
                 bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()

@@ -741,7 +741,12 @@ mod quattro_tests {
             early.iter().map(|o| o.name).collect::<Vec<_>>(),
             ["sensor.rgb", "sensor.blue"]
         );
-        let mut metadata = Metadata {
+        let mut metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+        )
+        .calibrated(crate::source::Calibration {
             processing_version: Some([3, 1, 2, 0]),
             matrices: [(
                 "CAMERAID".into(),
@@ -753,12 +758,8 @@ mod quattro_tests {
                 },
             )]
             .into(),
-            ..Metadata::synthetic(
-                crate::source::ProcessingFamily::Quattro,
-                [5888, 3672],
-                [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-            )
-        };
+            ..Default::default()
+        });
         let full = image_outputs(&settings, ProcessingFamily::Quattro, Some(&metadata));
         for image in full {
             let expected = if image.name.ends_with(".blue") {

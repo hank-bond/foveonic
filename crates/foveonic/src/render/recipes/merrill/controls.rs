@@ -6,11 +6,23 @@ use crate::{
     source::{Metadata, MetadataSummary, ProcessingFamily, Result},
 };
 
-fn recorded_monochrome(record: &MetadataSummary) -> bool {
-    record
-        .properties
-        .get("CM_DESC")
-        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("Monochrome"))
+/// Merrill's part of a record. Monochrome is one of the camera's color modes
+/// and has no entry among the color calibrations.
+pub(super) fn describe(
+    properties: &std::collections::BTreeMap<String, String>,
+    calibration: &crate::source::Calibration,
+    window: crate::source::Recorded<[u32; 4]>,
+) -> crate::source::FamilyRecord {
+    let recorded = |key: &str| properties.get(key).map(String::as_str);
+    let mode = recorded("CM_DESC");
+    crate::source::FamilyRecord {
+        window,
+        white_balance: calibration
+            .recorded_white_balance(ProcessingFamily::Merrill, recorded("WB_DESC")),
+        color_mode: calibration.recorded_color_mode(ProcessingFamily::Merrill, mode),
+        monochrome: Ok(mode.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("Monochrome"))),
+        adjustments: Ok(Default::default()),
+    }
 }
 
 impl Family for Merrill {
@@ -51,22 +63,19 @@ impl Family for Merrill {
     }
 
     fn default_rendering(&self, record: &MetadataSummary) -> Result<Rendering> {
-        Ok(if recorded_monochrome(record) {
+        Ok(if record.choices.monochrome.clone()? {
             Rendering::Monochrome
         } else {
             Rendering::Color
         })
     }
 
-    fn default_white_balance(&self, metadata: &Metadata) -> Result<String> {
-        metadata.recorded_white_balance()
-    }
-
     fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
-        if recorded_monochrome(&metadata.record) {
+        let choices = &metadata.record.choices;
+        if choices.monochrome.clone()? {
             Ok("Standard".into())
         } else {
-            metadata.recorded_color_mode()
+            Ok(choices.color_mode.value()?.clone())
         }
     }
 

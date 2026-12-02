@@ -27,8 +27,17 @@ use std::sync::Arc;
 pub(super) struct Classic;
 
 impl FamilyRecipe for Classic {
-    fn window(&self, metadata: &crate::source::Metadata) -> Result<[u32; 4]> {
-        prepare::window(metadata)
+    fn describe(
+        &self,
+        properties: &std::collections::BTreeMap<String, String>,
+        calibration: &crate::source::Calibration,
+        stored: [u32; 2],
+    ) -> crate::source::FamilyRecord {
+        controls::describe(
+            properties,
+            calibration,
+            prepare::window(calibration, stored).map_err(|error| error.to_string()),
+        )
     }
 
     fn build(

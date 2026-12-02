@@ -313,7 +313,14 @@ fn metadata() -> Metadata {
         row[12] = [0.5, 0.75, 1., 1.25, 1.5][r];
         row
     });
-    Metadata {
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [1, 1],
+        [("ISO", "200"), ("APERTURE", "8"), ("SHUTTER", "0.01")]
+            .map(|(k, v)| (k.into(), v.into()))
+            .into(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [
             ("WB", matrix(vec![3], vec![1.; 3])),
             ("ISONoiseSettings", matrix(vec![2, 13], rows.concat())),
@@ -344,14 +351,8 @@ fn metadata() -> Metadata {
             PropertyList::new(vec![("Sunlight".into(), "WB".into())]).unwrap(),
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Merrill,
-            [1, 1],
-            [("ISO", "200"), ("APERTURE", "8"), ("SHUTTER", "0.01")]
-                .map(|(k, v)| (k.into(), v.into()))
-                .into(),
-        )
-    }
+        ..Default::default()
+    })
 }
 
 #[test]
@@ -362,7 +363,8 @@ fn classic_auto_sharpening_matches_recipe_default_without_merrill_descriptors() 
         .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA SD14".into());
-    metadata.matrices.clear();
+    metadata.redescribe();
+    metadata.calibration.matrices.clear();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.sharpen_amount = None;
     assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), 1.);
@@ -384,6 +386,7 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
         .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
+    metadata.redescribe();
     let mut settings = Settings::new("Sunlight", "Standard");
     assert_eq!(settings.sharpen_amount, None);
     let camera_base = |settings: &Settings, metadata: &Metadata| {
@@ -423,7 +426,11 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
     assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), 0.75);
     settings.sharpen_amount = None;
     let mut zero = metadata.clone();
-    let table = zero.matrices.get_mut("ISONoiseSettings").unwrap();
+    let table = zero
+        .calibration
+        .matrices
+        .get_mut("ISONoiseSettings")
+        .unwrap();
     table.values[12] = -1.;
     table.values[25] = -2.;
     assert_eq!(settings.effective_sharpen_amount(&zero).unwrap(), 0.);
@@ -439,7 +446,7 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
         Some("monochrome.rgb")
     );
     settings.rendering = Rendering::Color;
-    metadata.matrices.remove("Histogram");
+    metadata.calibration.matrices.remove("Histogram");
     assert!(settings.effective_sharpen_amount(&metadata).is_err());
 }
 
@@ -535,6 +542,7 @@ fn camera_validation_accepts_recorded_as_shot_and_ignores_inactive_choices() {
         .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
+    metadata.redescribe();
     assert!(
         settings.validate_for_camera(&metadata).is_err(),
         "Merrill mono uses WB, and this file recorded none"
@@ -842,6 +850,7 @@ fn auto_exposure_defaults_resolve_each_photos_compensation_without_saving_the_re
                 .record
                 .properties
                 .insert("EXPCOMP".into(), compensation.into());
+            metadata.redescribe();
             let effective = recipe.resolved_exposure(&metadata);
             assert_eq!(effective.exposure, expected);
             assert!(!effective.exposure_auto);
@@ -869,6 +878,7 @@ fn auto_exposure_uses_finite_capture_compensation_and_neutral_missing_metadata()
     settings.exposure = 2.;
     for value in ["", "bad", "NaN", "inf", "1000", "-1000"] {
         m.record.properties.insert("EXPCOMP".into(), value.into());
+        m.redescribe();
         assert_eq!(
             crate::source::AutoExposureCompensation::Both.inverse(
                 crate::source::CaptureExposureCompensation::from_properties(&m.record.properties)
@@ -880,9 +890,12 @@ fn auto_exposure_uses_finite_capture_compensation_and_neutral_missing_metadata()
     m.record
         .properties
         .insert("EXIF_EXPOSURE_BIAS".into(), " 0.5 ".into());
+    m.redescribe();
     assert_eq!(settings.resolved_exposure(&m).exposure, -0.5);
     m.record.properties.insert("EXPCOMP".into(), "0".into());
+    m.redescribe();
     m.record.properties.insert("EXPNET".into(), "+1.00".into());
+    m.redescribe();
     assert_eq!(
         settings.resolved_exposure(&m).exposure,
         -1.,
@@ -905,7 +918,8 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
         ("EXPNET".into(), "+1.50".into()),
         ("BRACKET".into(), "3 of 3".into()),
     ]);
-    let values = CaptureExposureCompensation::from_properties(&metadata.record.properties);
+    metadata.redescribe();
+    let values = metadata.record.choices.exposure_compensation;
     assert_eq!(
         values,
         CaptureExposureCompensation {
@@ -936,11 +950,13 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
         assert_eq!(applied.exposure, 1.75);
     }
     metadata.record.properties.remove("EXPNET");
+    metadata.redescribe();
     let unknown = CaptureExposureCompensation::from_properties(&metadata.record.properties);
     assert_eq!(Dial.inverse(unknown), Some(-0.5));
     assert_eq!(Bracket.inverse(unknown), None);
     assert_eq!(Both.inverse(unknown), None);
     metadata.record.properties.remove("BRACKET");
+    metadata.redescribe();
     let unbracketed = CaptureExposureCompensation::from_properties(&metadata.record.properties);
     assert_eq!(Bracket.inverse(unbracketed), Some(0.));
     assert_eq!(Both.inverse(unbracketed), Some(-0.5));
@@ -999,24 +1015,25 @@ fn corrections_bypass_is_saved_scoped_and_preserves_noise_and_authored_values() 
 #[test]
 fn quattro_as_shot_waits_for_recorded_white_balance_and_keeps_explicit_choices() {
     use crate::source::PropertyList;
-    let mut metadata = Metadata {
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        [
+            ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+            ("WB_DESC".into(), "Auto".into()),
+            ("CM_DESC".into(), "Standard".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
         lists: [(
             "ColorModeCompensations".into(),
             PropertyList::new(vec![("Standard".into(), "standard".into())]).unwrap(),
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Quattro,
-            [5888, 3672],
-            [
-                ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
-                ("WB_DESC".into(), "Auto".into()),
-                ("CM_DESC".into(), "Standard".into()),
-            ]
-            .into(),
-        )
-    };
+        ..Default::default()
+    });
     let family = crate::render::family_of(&metadata).unwrap();
     let mut settings = Settings::new(crate::render::AS_SHOT, crate::render::AS_SHOT);
     family.normalize(&mut settings);
@@ -1027,10 +1044,11 @@ fn quattro_as_shot_waits_for_recorded_white_balance_and_keeps_explicit_choices()
         crate::render::AS_SHOT
     );
     assert!(settings.validate_for_camera(&metadata).is_err());
-    metadata.lists.insert(
+    metadata.calibration.lists.insert(
         "WhiteBalanceGains".into(),
         PropertyList::new(vec![("Auto".into(), "auto_gain".into())]).unwrap(),
     );
+    metadata.redescribe();
     let resolved = settings.with_camera_choices(&metadata);
     assert_eq!(resolved.white_balance, "Auto");
     assert_eq!(resolved.color_mode, "Standard");

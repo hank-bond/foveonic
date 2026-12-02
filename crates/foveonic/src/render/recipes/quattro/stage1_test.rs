@@ -10,7 +10,16 @@ fn metadata() -> Metadata {
         dimensions: vec![values.len()],
         values,
     };
-    Metadata {
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        [
+            ("APERTURE".into(), "2.8".into()),
+            ("SHUTTER".into(), (1. / 60.).to_string()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
         matrices: [
             ("CAMERAID".into(), matrix(vec![81.])),
@@ -33,16 +42,7 @@ fn metadata() -> Metadata {
             PropertyList::new(vec![("Sunlight".into(), "SunlightWBGain".into())]).unwrap(),
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Quattro,
-            [5888, 3672],
-            [
-                ("APERTURE".into(), "2.8".into()),
-                ("SHUTTER".into(), (1. / 60.).to_string()),
-            ]
-            .into(),
-        )
-    }
+    })
 }
 
 #[test]
@@ -74,14 +74,18 @@ fn chroma_steps_select_each_reference_strength_pair() {
 fn rejects_unproved_routes_and_missing_photographic_inputs() {
     let chroma_step = 2;
     let mut m = metadata();
-    m.processing_version = Some([4, 0, 1, 0]);
+    m.calibration.processing_version = Some([4, 0, 1, 0]);
     assert!(prepare(&m, chroma_step).is_err());
     let mut m = metadata();
     m.record.properties.remove("SHUTTER");
     assert!(prepare(&m, chroma_step).is_err());
     assert!(prepare(&metadata(), 5).is_err());
     let mut m = metadata();
-    m.matrices.get_mut("CaptureShutter").unwrap().values[0] = 1e9;
+    m.calibration
+        .matrices
+        .get_mut("CaptureShutter")
+        .unwrap()
+        .values[0] = 1e9;
     let controls = prepare(&m, chroma_step).unwrap();
     assert!(controls.long_exposure);
     assert_eq!(controls.bilateral_strengths, [0.05, 0.007]);
@@ -128,8 +132,18 @@ fn ordinary_dp_models_use_their_own_white_balance_with_shared_noise_controls() {
     let chroma_step = 2;
     for camera in 80..=83 {
         let mut metadata = metadata();
-        metadata.matrices.get_mut("CAMERAID").unwrap().values[0] = f64::from(camera);
-        metadata.matrices.get_mut("SunlightWBGain").unwrap().values[0] = f64::from(camera) / 40.;
+        metadata
+            .calibration
+            .matrices
+            .get_mut("CAMERAID")
+            .unwrap()
+            .values[0] = f64::from(camera);
+        metadata
+            .calibration
+            .matrices
+            .get_mut("SunlightWBGain")
+            .unwrap()
+            .values[0] = f64::from(camera) / 40.;
         let controls = prepare(&metadata, chroma_step).unwrap();
         assert_eq!(controls.extent, [2944, 1836]);
         assert_eq!(
@@ -143,9 +157,19 @@ fn ordinary_dp_models_use_their_own_white_balance_with_shared_noise_controls() {
 #[test]
 fn sd_ambient_map_uses_integer_sample_positions_and_versioned_sources() {
     let mut metadata = metadata();
-    metadata.matrices.get_mut("CAMERAID").unwrap().values[0] = 40.;
-    metadata.matrices.get_mut("CamsysVersion").unwrap().values = vec![1., 0., 1.];
-    metadata.matrices.insert(
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CAMERAID")
+        .unwrap()
+        .values[0] = 40.;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CamsysVersion")
+        .unwrap()
+        .values = vec![1., 0., 1.];
+    metadata.calibration.matrices.insert(
         "AESensorValueAmbient256".into(),
         Matrix {
             encoding: MatrixEncoding::Uint8,
@@ -156,10 +180,20 @@ fn sd_ambient_map_uses_integer_sample_positions_and_versioned_sources() {
     );
     // Independent native fixed-map probe uses this ramp to exercise every row.
     assert_eq!(ambient_mean(&metadata).unwrap(), 2495. / 77.);
-    metadata.matrices.get_mut("CamsysVersion").unwrap().values = vec![0., 9., 9.];
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CamsysVersion")
+        .unwrap()
+        .values = vec![0., 9., 9.];
     assert_eq!(ambient_mean(&metadata).unwrap(), 120.);
-    metadata.matrices.get_mut("CamsysVersion").unwrap().values = vec![1., 0., 0.];
-    metadata.matrices.insert(
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CamsysVersion")
+        .unwrap()
+        .values = vec![1., 0., 0.];
+    metadata.calibration.matrices.insert(
         "AESensorValueAmbient".into(),
         Matrix {
             encoding: MatrixEncoding::Int16,
@@ -176,8 +210,11 @@ fn selected_balance_adjusts_gains_without_changing_recorded_balance() {
     let mut metadata = metadata();
     let mut shade = metadata.matrices["SunlightWBGain"].clone();
     shade.values = vec![2., 2., 4.];
-    metadata.matrices.insert("ShadeWBGain".into(), shade);
-    metadata.lists.insert(
+    metadata
+        .calibration
+        .matrices
+        .insert("ShadeWBGain".into(), shade);
+    metadata.calibration.lists.insert(
         "WhiteBalanceGains".into(),
         PropertyList::new(vec![
             ("Sunlight".into(), "SunlightWBGain".into()),

@@ -152,7 +152,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
     let mut source = source::Source::open(path).unwrap();
-    let area = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
+    let area = source.metadata.record.extent.window;
     let x = area[0] + 50;
     let y = area[1] + 50;
     let width = source.metadata.width();

@@ -116,7 +116,7 @@ fn cached_selection_compares_gain_weighted_matrices() {
         Default::default(),
     );
     let mut insert = |name: String, values: Vec<f64>| {
-        m.matrices.insert(
+        m.calibration.matrices.insert(
             name,
             Matrix {
                 encoding: MatrixEncoding::Float32,
@@ -147,6 +147,10 @@ fn cached_selection_compares_gain_weighted_matrices() {
         Some("SpatialGain_Overcast")
     );
     assert_eq!(nearest(&m, "Sunlight", 1.).unwrap(), None);
-    m.matrices.get_mut("CCMatrix_Flag").unwrap().values[0] = 0.;
+    m.calibration
+        .matrices
+        .get_mut("CCMatrix_Flag")
+        .unwrap()
+        .values[0] = 0.;
     assert_eq!(nearest(&m, "Auto", 1.).unwrap(), None);
 }

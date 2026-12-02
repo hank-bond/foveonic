@@ -98,7 +98,12 @@ mod tests {
     };
 
     fn metadata(entries: &[(&str, &[f64])]) -> Metadata {
-        Metadata {
+        Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [1, 1],
+            [("ISO".into(), "100".into())].into(),
+        )
+        .calibrated(crate::source::Calibration {
             matrices: entries
                 .iter()
                 .map(|(name, values)| {
@@ -113,12 +118,8 @@ mod tests {
                     )
                 })
                 .collect(),
-            ..Metadata::synthetic(
-                crate::source::ProcessingFamily::Classic,
-                [1, 1],
-                [("ISO".into(), "100".into())].into(),
-            )
-        }
+            ..Default::default()
+        })
     }
 
     #[test]

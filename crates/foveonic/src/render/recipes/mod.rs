@@ -80,10 +80,15 @@ pub(super) enum Recipe<'a> {
 /// process a region alone. Shared recipe code selects a family once and never
 /// names one.
 pub(super) trait FamilyRecipe: super::Family {
-    /// The photograph on the stored samples, half-open. This runs while the
-    /// record is being built, so it reads only the calibration and the stored
-    /// size: the record's window and size are not yet set.
-    fn window(&self, metadata: &crate::source::Metadata) -> Result<[u32; 4]>;
+    /// The family's part of a photograph's record: where the photograph lies
+    /// on the stored samples and what the camera was set to. It is read from
+    /// what the file's reader found, before the record exists.
+    fn describe(
+        &self,
+        properties: &std::collections::BTreeMap<String, String>,
+        calibration: &crate::source::Calibration,
+        stored: [u32; 2],
+    ) -> crate::source::FamilyRecord;
 
     /// The photographic graph up to the shared RGB boundary.
     fn build(
@@ -166,10 +171,6 @@ pub(super) fn family_recipe_of(
     metadata: &crate::source::Metadata,
 ) -> Result<&'static dyn FamilyRecipe> {
     Ok(family_recipe(metadata.record.family))
-}
-
-pub(super) fn window(metadata: &crate::source::Metadata) -> Result<[u32; 4]> {
-    family_recipe_of(metadata)?.window(metadata)
 }
 
 pub(super) struct BuiltRecipe {

@@ -104,9 +104,7 @@ impl Browser {
                 .records
                 .get(path)
                 .and_then(|entry| entry.summary.as_ref())
-                .map(|summary| {
-                    crate::metadata::property_rows(&summary.capture, &summary.properties)
-                })
+                .map(|summary| crate::metadata::record_rows(summary))
                 .unwrap_or_default();
             for (index, field) in COLUMNS.into_iter().enumerate() {
                 if field != Field::Rating {
@@ -313,7 +311,7 @@ impl Browser {
             .records
             .get(path)
             .and_then(|entry| entry.summary.as_ref())
-            .map(|summary| crate::metadata::property_rows(&summary.capture, &summary.properties))
+            .map(|summary| crate::metadata::record_rows(summary))
             .unwrap_or_default();
         let mut left = rect.left() + LIST_LEAD;
         for (field, width) in columns.columns() {

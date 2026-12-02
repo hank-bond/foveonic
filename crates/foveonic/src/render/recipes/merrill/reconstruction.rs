@@ -182,7 +182,7 @@ pub(super) fn append(
         None
     };
     let (color, mode) = prepare_color(profile)?;
-    let mut active = crate::nodes::sensor::merrill_areas::window(request.source.metadata())?;
+    let mut active = request.source.metadata().record.extent.window;
     if let Some(grid) = request.preview {
         active = grid.grid.bounds(active);
     }

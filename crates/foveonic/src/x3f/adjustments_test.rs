@@ -88,7 +88,7 @@ fn original_header_choices_match_full_and_capture_readers() {
     let properties = crate::x3f::capture::read(&mut file).unwrap();
     let capture = CaptureAdjustments::from_properties(&properties).unwrap();
     let source = crate::source::Source::open(path).unwrap();
-    let decoded = source.metadata.capture_adjustments().unwrap();
+    let decoded = source.metadata.record.choices.adjustments().unwrap();
     assert_eq!(
         properties["X3F_MARK_BITS"],
         source.metadata.record.properties["X3F_MARK_BITS"]

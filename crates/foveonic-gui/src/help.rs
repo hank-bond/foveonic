@@ -587,7 +587,21 @@ mod tests {
         }
         let mut seen = std::collections::HashSet::new();
         for camera in [80., 81., 82., 83., 40., 41.] {
-            let metadata = Metadata {
+            let metadata = Metadata::synthetic(
+                foveonic::source::ProcessingFamily::Quattro,
+                [
+                    if camera == 41. { 6656 } else { 5888 },
+                    if camera == 41. {
+                        4480
+                    } else if camera == 40. {
+                        3776
+                    } else {
+                        3672
+                    },
+                ],
+                [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+            )
+            .calibrated(foveonic::source::Calibration {
                 processing_version: Some(if camera == 41. {
                     [4, 0, 1, 0]
                 } else {
@@ -613,21 +627,7 @@ mod tests {
                 })
                 .collect(),
                 lists: [("ColorShadingGainRatio".into(), Default::default())].into(),
-                ..Metadata::synthetic(
-                    foveonic::source::ProcessingFamily::Quattro,
-                    [
-                        if camera == 41. { 6656 } else { 5888 },
-                        if camera == 41. {
-                            4480
-                        } else if camera == 40. {
-                            3776
-                        } else {
-                            3672
-                        },
-                    ],
-                    [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-                )
-            };
+            });
             for output in foveonic::inspection::image_outputs(
                 &settings,
                 metadata.record.family,
@@ -727,7 +727,16 @@ mod tests {
 #[test]
 fn classic_inspection_stages_have_help_and_layer_components() {
     use foveonic::source::{Matrix, MatrixEncoding, Metadata};
-    let mut metadata = Metadata {
+    let mut metadata = Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Classic,
+        [2304, 1531],
+        [
+            ("CAMMODEL".into(), "SIGMA SD10".into()),
+            ("ISO".into(), "100".into()),
+        ]
+        .into(),
+    )
+    .calibrated(foveonic::source::Calibration {
         matrices: [(
             "ChromaBlur".into(),
             Matrix {
@@ -738,16 +747,8 @@ fn classic_inspection_stages_have_help_and_layer_components() {
             },
         )]
         .into(),
-        ..Metadata::synthetic(
-            foveonic::source::ProcessingFamily::Classic,
-            [2304, 1531],
-            [
-                ("CAMMODEL".into(), "SIGMA SD10".into()),
-                ("ISO".into(), "100".into()),
-            ]
-            .into(),
-        )
-    };
+        ..Default::default()
+    });
     let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
     for iso in ["100", "400"] {

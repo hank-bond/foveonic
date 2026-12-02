@@ -122,8 +122,17 @@ pub(in crate::render) fn fast_available(metadata: &crate::source::Metadata) -> b
 pub(super) struct Quattro;
 
 impl FamilyRecipe for Quattro {
-    fn window(&self, metadata: &crate::source::Metadata) -> Result<[u32; 4]> {
-        calibration::window(metadata)
+    fn describe(
+        &self,
+        properties: &std::collections::BTreeMap<String, String>,
+        calibration: &crate::source::Calibration,
+        stored: [u32; 2],
+    ) -> crate::source::FamilyRecord {
+        controls::describe(
+            properties,
+            calibration,
+            calibration::window(calibration, stored).map_err(|error| error.to_string()),
+        )
     }
 
     fn build(
@@ -573,7 +582,9 @@ fn compose(
         controls.luminance = settings.monochrome.noise;
         controls.detail = settings.monochrome_smoothness.unwrap_or(
             metadata
-                .capture_adjustments()?
+                .record
+                .choices
+                .adjustments()?
                 .mono_smoothness
                 .unwrap_or(0.5),
         );
@@ -710,7 +721,9 @@ fn compose(
     let calibrated = graph.named_output(noise, "noise.source-after")?;
     let highlight_amount = settings.highlight_amount.unwrap_or(
         metadata
-            .capture_adjustments()?
+            .record
+            .choices
+            .adjustments()?
             .highlight_correction
             .unwrap_or(1.),
     );

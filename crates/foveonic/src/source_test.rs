@@ -119,7 +119,16 @@ fn metadata_preserves_matrix_encoding_and_property_order() {
 
 #[test]
 fn recorded_camera_choices_resolve_aliases_and_reject_unknown_presets() {
-    let mut metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [1, 1],
+        [
+            ("WB_DESC".into(), " Daylight ".into()),
+            ("CM_DESC".into(), "vivid".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration {
         lists: [
             (
                 "WhiteBalanceGains".into(),
@@ -140,37 +149,41 @@ fn recorded_camera_choices_resolve_aliases_and_reject_unknown_presets() {
             ),
         ]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Merrill,
-            [1, 1],
-            [
-                ("WB_DESC".into(), " Daylight ".into()),
-                ("CM_DESC".into(), "vivid".into()),
-            ]
-            .into(),
-        )
-    };
-    assert_eq!(metadata.recorded_white_balance().unwrap(), "Sunlight");
-    assert_eq!(metadata.recorded_color_mode().unwrap(), "Vivid");
+        ..Default::default()
+    });
+    let choices = &metadata.record.choices;
+    assert_eq!(choices.white_balance.value.as_deref(), Ok("Sunlight"));
+    assert_eq!(choices.color_mode.value.as_deref(), Ok("Vivid"));
+    assert_eq!(choices.monochrome, Ok(false));
+    let merrill = ProcessingFamily::Merrill;
     for name in ["Auto", "Custom"] {
-        metadata
-            .record
-            .properties
-            .insert("WB_DESC".into(), name.into());
-        assert_eq!(metadata.recorded_white_balance().unwrap(), name);
+        assert_eq!(
+            metadata
+                .recorded_white_balance(merrill, Some(name))
+                .value
+                .unwrap(),
+            name
+        );
     }
-    metadata
-        .record
-        .properties
-        .insert("WB_DESC".into(), "Unknown".into());
-    assert!(metadata.recorded_white_balance().is_err());
-    metadata.record.properties.remove("CM_DESC");
-    assert!(metadata.recorded_color_mode().is_err());
+    assert!(metadata
+        .recorded_white_balance(merrill, Some("Unknown"))
+        .value
+        .is_err());
+    assert!(metadata
+        .recorded_white_balance(merrill, None)
+        .value
+        .is_err());
+    assert!(metadata.recorded_color_mode(merrill, None).value.is_err());
 }
 
 #[test]
 fn matrix_lookup_preserves_names_and_ignores_ascii_case() {
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [0, 0],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [(
             "SensorISO".into(),
             Matrix {
@@ -181,12 +194,8 @@ fn matrix_lookup_preserves_names_and_ignores_ascii_case() {
             },
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Merrill,
-            [0, 0],
-            Default::default(),
-        )
-    };
+        ..Default::default()
+    });
     assert_eq!(metadata.scalar("sensoriso").unwrap(), 100.);
     assert!(metadata.matrices.contains_key("SensorISO"));
     assert!(metadata.fixed::<3>("SensorISO").is_err());
@@ -275,57 +284,79 @@ fn classic_selection_stays_at_input_boundary() {
         family(Some("SIGMA dp2 Quattro")),
         Some(ProcessingFamily::Quattro)
     );
-    let mut metadata = Metadata::synthetic(
-        crate::source::ProcessingFamily::Classic,
+    let classic = crate::source::ProcessingFamily::Classic;
+    let metadata = Metadata::synthetic(
+        classic,
         [2688, 1792],
         [("CAMMODEL".into(), "SIGMA DP1S".into())].into(),
     );
-    assert_eq!(metadata.recorded_color_mode().unwrap(), "Standard");
-    metadata
-        .record
-        .properties
-        .insert("WB_DESC".into(), "Daylight".into());
-    metadata.lists.insert(
-        "DP1_WhiteBalanceGains".into(),
-        PropertyList::new(vec![("Sunlight".into(), "DayGain".into())]).unwrap(),
+    assert_eq!(
+        metadata.record.choices.color_mode.value.as_deref(),
+        Ok("Standard")
     );
-    assert_eq!(metadata.recorded_white_balance().unwrap(), "Sunlight");
-    metadata
-        .record
-        .properties
-        .insert("CM_DESC".into(), "Vivid ".into());
-    metadata.lists.insert(
-        "ColorModeCompensations".into(),
-        PropertyList::new(vec![("Vivid ".into(), "VividMatrix".into())]).unwrap(),
-    );
-    assert_eq!(metadata.recorded_color_mode().unwrap(), "Vivid ");
+    let metadata = Metadata::synthetic(
+        classic,
+        [2688, 1792],
+        [
+            ("CAMMODEL".into(), "SIGMA DP1S".into()),
+            ("WB_DESC".into(), "Daylight".into()),
+            ("CM_DESC".into(), "Vivid ".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration {
+        lists: [
+            (
+                "DP1_WhiteBalanceGains".into(),
+                PropertyList::new(vec![("Sunlight".into(), "DayGain".into())]).unwrap(),
+            ),
+            (
+                "ColorModeCompensations".into(),
+                PropertyList::new(vec![("Vivid ".into(), "VividMatrix".into())]).unwrap(),
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    let choices = &metadata.record.choices;
+    assert_eq!(choices.white_balance.value.as_deref(), Ok("Sunlight"));
+    assert_eq!(choices.color_mode.value.as_deref(), Ok("Vivid "));
 }
 
 #[test]
 fn legacy_white_balance_catalogue_resolves_recorded_preset() {
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [2304, 1531],
+        [
+            ("CAMMODEL".into(), "SIGMA SD9".into()),
+            ("WB_DESC".into(), "Daylight".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration {
         lists: [(
             "WhiteBalanceCorrections".into(),
             PropertyList::new(vec![("Sunlight".into(), "CorrectionDaylight".into())]).unwrap(),
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Classic,
-            [2304, 1531],
-            [
-                ("CAMMODEL".into(), "SIGMA SD9".into()),
-                ("WB_DESC".into(), "Daylight".into()),
-            ]
-            .into(),
-        )
-    };
+        ..Default::default()
+    });
     assert_eq!(metadata.white_balance_presets(), ["Sunlight"]);
-    assert_eq!(metadata.recorded_white_balance().unwrap(), "Sunlight");
+    assert_eq!(
+        metadata.record.choices.white_balance.value.as_deref(),
+        Ok("Sunlight")
+    );
 }
 
 #[test]
 fn classic_white_balance_choices_exclude_monochrome_rendering() {
-    let mut metadata = Metadata {
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [1, 1],
+        [("CAMMODEL".into(), "SIGMA DP2".into())].into(),
+    )
+    .calibrated(crate::source::Calibration {
         lists: [(
             "WhiteBalanceGains".into(),
             PropertyList::new(vec![
@@ -336,12 +367,8 @@ fn classic_white_balance_choices_exclude_monochrome_rendering() {
             .unwrap(),
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Classic,
-            [1, 1],
-            [("CAMMODEL".into(), "SIGMA DP2".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     assert_eq!(metadata.white_balance_presets(), ["Sunlight", "Shade"]);
     metadata.record.family = ProcessingFamily::Merrill;
     metadata
@@ -580,19 +607,20 @@ fn an_extent_takes_the_declared_size_or_the_windows_and_rejects_odd_orientations
         stored: [10, 8],
         rotation,
         declared,
-        processing_version: None,
         properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-        matrices: [(
-            "ActiveImageArea".into(),
-            Matrix {
-                encoding: MatrixEncoding::Uint32,
-                representation: "native",
-                dimensions: vec![4],
-                values: vec![1., 2., 8., 6.],
-            },
-        )]
-        .into(),
-        lists: Default::default(),
+        calibration: crate::source::Calibration {
+            matrices: [(
+                "ActiveImageArea".into(),
+                Matrix {
+                    encoding: MatrixEncoding::Uint32,
+                    representation: "native",
+                    dimensions: vec![4],
+                    values: vec![1., 2., 8., 6.],
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
     };
     let extent = Metadata::new(parts(450, None)).unwrap().record.extent;
     assert_eq!((extent.orientation, extent.size), (90, [8, 5]));
@@ -653,4 +681,51 @@ fn a_summary_needs_a_supported_camera_family() {
     );
     assert!(summary("Unknown camera").is_err());
     assert!(MetadataSummary::new(Default::default(), Default::default()).is_err());
+}
+
+#[test]
+fn a_file_with_an_unnamed_white_balance_is_readable_and_as_shot_gives_the_reason() {
+    let metadata = Metadata::new(MetadataParts {
+        stored: [10, 8],
+        rotation: 0,
+        declared: None,
+        properties: [
+            ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+            ("WB_DESC".into(), " Mystery ".into()),
+        ]
+        .into(),
+        calibration: crate::source::Calibration {
+            matrices: [(
+                "ActiveImageArea".into(),
+                Matrix {
+                    encoding: MatrixEncoding::Uint32,
+                    representation: "native",
+                    dimensions: vec![4],
+                    values: vec![1., 2., 8., 6.],
+                },
+            )]
+            .into(),
+            lists: [(
+                "WhiteBalanceGains".into(),
+                PropertyList::new(vec![("Sunlight".into(), "sun".into())]).unwrap(),
+            )]
+            .into(),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    let reason = "unavailable recorded white balance: Mystery";
+    let as_shot = crate::render::family_of(&metadata)
+        .unwrap()
+        .default_white_balance(&metadata);
+    assert_eq!(as_shot.unwrap_err().to_string(), reason);
+    // Both cache files keep the record as JSON.
+    let kept: crate::source::MetadataSummary =
+        serde_json::from_slice(&serde_json::to_vec(&metadata.record).unwrap()).unwrap();
+    assert_eq!(kept, metadata.record);
+    assert_eq!(
+        kept.choices.white_balance.recorded.as_deref(),
+        Some("Mystery")
+    );
+    assert_eq!(kept.choices.white_balance.value, Err(reason.to_owned()));
 }

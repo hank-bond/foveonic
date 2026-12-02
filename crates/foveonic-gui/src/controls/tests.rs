@@ -756,7 +756,12 @@ fn advanced_disclosures_are_independent_and_preserve_corrections() {
 #[test]
 fn classic_choices_use_profile_catalogues_and_fixed_standard_mode() {
     use foveonic::source::PropertyList;
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Classic,
+        [2688, 1792],
+        [("CAMMODEL".into(), "SIGMA DP1S".into())].into(),
+    )
+    .calibrated(foveonic::source::Calibration {
         lists: [(
             "DP1_WhiteBalanceGains".into(),
             PropertyList::new(vec![
@@ -766,12 +771,8 @@ fn classic_choices_use_profile_catalogues_and_fixed_standard_mode() {
             .unwrap(),
         )]
         .into(),
-        ..Metadata::synthetic(
-            foveonic::source::ProcessingFamily::Classic,
-            [2688, 1792],
-            [("CAMMODEL".into(), "SIGMA DP1S".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     assert_eq!(metadata.white_balance_presets(), vec!["Sunlight", "Shade"]);
     assert_eq!(metadata.color_mode_presets(), vec!["Standard"]);
     let ctx = egui::Context::default();
@@ -825,7 +826,13 @@ fn classic_metadata_restores_intrinsic_correction_contract() {
 #[test]
 fn camera_choices_keep_loading_layout_and_saved_values_until_metadata_arrives() {
     use foveonic::source::PropertyList;
-    let metadata = Metadata {
+    // A render's metadata names the camera.
+    let metadata = Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Merrill,
+        [1, 1],
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    )
+    .calibrated(foveonic::source::Calibration {
         lists: [
             (
                 "WhiteBalanceGains".into(),
@@ -846,15 +853,9 @@ fn camera_choices_keep_loading_layout_and_saved_values_until_metadata_arrives() 
         ]
         .into_iter()
         .collect(),
-        // A render's metadata names the camera.
-        ..Metadata::synthetic(
-            foveonic::source::ProcessingFamily::Merrill,
-            [1, 1],
-            [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-        )
-    };
-    let mut empty_metadata = metadata.clone();
-    empty_metadata.lists.clear();
+        ..Default::default()
+    });
+    let empty_metadata = metadata.clone().calibrated(Default::default());
     for initial in [
         Settings::new("", ""),
         Settings::new("Sunlight", "Standard"),
@@ -2910,6 +2911,12 @@ fn double_click_resets_the_slider_and_value_remains_editable() {
     assert_eq!(value, 1.25);
 }
 
+/// The metadata as its family describes it, after a test completed its calibration.
+fn described(metadata: Metadata) -> Metadata {
+    let calibration = metadata.calibration.clone();
+    metadata.calibrated(calibration)
+}
+
 fn family_metadata(model: &str) -> Metadata {
     Metadata::synthetic(
         foveonic::source::ProcessingFamily::from_camera_model(model).unwrap(),
@@ -3131,7 +3138,7 @@ fn a_read_summary_selects_the_family_panel_and_anything_else_gives_a_notice() {
 fn classic_monochrome_keeps_color_modes_and_preserves_disabled_preferences() {
     use foveonic::source::PropertyList;
     let mut metadata = family_metadata("SIGMA DP2");
-    metadata.lists.insert(
+    metadata.calibration.lists.insert(
         "WhiteBalanceGains".into(),
         PropertyList::new(vec![
             ("Sunlight".into(), "sun".into()),
@@ -3139,7 +3146,7 @@ fn classic_monochrome_keeps_color_modes_and_preserves_disabled_preferences() {
         ])
         .unwrap(),
     );
-    metadata.lists.insert(
+    metadata.calibration.lists.insert(
         "ColorModeCompensations".into(),
         PropertyList::new(vec![
             ("Standard".into(), "standard".into()),
@@ -3147,6 +3154,7 @@ fn classic_monochrome_keeps_color_modes_and_preserves_disabled_preferences() {
         ])
         .unwrap(),
     );
+    let metadata = described(metadata);
     let ctx = egui::Context::default();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.rendering = Rendering::Monochrome;
@@ -3216,14 +3224,15 @@ fn unsupported_tiger_geometry_keeps_inspection_without_photographic_controls() {
     let expected = settings.clone();
     let capture: std::collections::BTreeMap<String, String> =
         [("CAMMODEL".into(), "SIGMA sd Quattro H".into())].into();
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Quattro,
+        [0, 0],
+        capture.clone(),
+    )
+    .calibrated(foveonic::source::Calibration {
         processing_version: Some([4, 0, 1, 0]),
-        ..Metadata::synthetic(
-            foveonic::source::ProcessingFamily::Quattro,
-            [0, 0],
-            capture.clone(),
-        )
-    };
+        ..Default::default()
+    });
     let output = ctx.run(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             assert!(!unedited(ui, &settings, Some(&metadata), |ui, settings| {
@@ -3349,11 +3358,11 @@ fn ordinary_quattro_controls_arrive_with_capture_before_processing_metadata() {
 fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
     use foveonic::source::{Matrix, MatrixEncoding, PropertyList};
     let mut metadata = family_metadata("SIGMA sd Quattro");
-    metadata.processing_version = Some([3, 1, 2, 0]);
+    metadata.calibration.processing_version = Some([3, 1, 2, 0]);
     metadata.record.extent.stored[0] = 5888;
     metadata.record.extent.stored[1] = 3776;
     for (name, value) in [("CAMERAID", 40.), ("CaptureISO", 100.)] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             name.into(),
             Matrix {
                 encoding: MatrixEncoding::Float32,
@@ -3363,7 +3372,7 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
             },
         );
     }
-    metadata.lists.insert(
+    metadata.calibration.lists.insert(
         "WhiteBalanceGains".into(),
         PropertyList::new(vec![
             ("Sunlight".into(), "sun".into()),
@@ -3371,6 +3380,7 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
         ])
         .unwrap(),
     );
+    let metadata = described(metadata);
     let ctx = egui::Context::default();
     let mut settings = Settings::new("Shade", "Standard");
     settings.exposure = 0.7;
@@ -3505,11 +3515,11 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
     .map(|(key, value)| (key.into(), value.into()))
     .collect();
     let mut metadata = crate::metadata::test_metadata(capture.clone());
-    metadata.processing_version = Some([3, 1, 2, 0]);
+    metadata.calibration.processing_version = Some([3, 1, 2, 0]);
     metadata.record.extent.stored[0] = 5888;
     metadata.record.extent.stored[1] = 3776;
     for (name, value) in [("CAMERAID", 40.), ("CaptureISO", 100.)] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             name.into(),
             Matrix {
                 encoding: MatrixEncoding::Float32,
@@ -3519,6 +3529,7 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
             },
         );
     }
+    let metadata = described(metadata);
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.rendering = rendering;

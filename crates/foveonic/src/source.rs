@@ -18,7 +18,7 @@ pub use crate::capture_metadata::CaptureFacts;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Capture compensation components. Net includes the dial and any bracket offset.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, serde::Deserialize)]
 pub struct CaptureExposureCompensation {
     pub dial: Option<f64>,
     pub bracket: Option<f64>,
@@ -191,14 +191,30 @@ impl PropertyList {
     }
 }
 
-/// A decoded photograph's record and its camera's calibration.
-#[derive(Clone, Debug)]
-pub struct Metadata {
-    pub record: MetadataSummary,
+/// A camera's calibration as its file records it.
+#[derive(Clone, Debug, Default)]
+pub struct Calibration {
     /// Version-4 processing words, distinct from camera identity and compression.
     pub processing_version: Option<[u16; 4]>,
     pub matrices: BTreeMap<String, Matrix>,
     pub lists: BTreeMap<String, PropertyList>,
+}
+
+/// A decoded photograph's record and its camera's calibration.
+#[derive(Clone, Debug)]
+pub struct Metadata {
+    pub record: MetadataSummary,
+    pub calibration: Calibration,
+}
+
+/// Processing reads calibration entries far more often than the record, so
+/// they are reached through the metadata directly.
+impl std::ops::Deref for Metadata {
+    type Target = Calibration;
+
+    fn deref(&self) -> &Calibration {
+        &self.calibration
+    }
 }
 
 /// What a format's reader hands over for one photograph.
@@ -208,10 +224,77 @@ pub(crate) struct MetadataParts {
     pub rotation: u32,
     /// The photograph size the file declares, before orientation and independent of sensor sampling.
     pub declared: Option<[u32; 2]>,
-    pub processing_version: Option<[u16; 4]>,
     pub properties: BTreeMap<String, String>,
-    pub matrices: BTreeMap<String, Matrix>,
-    pub lists: BTreeMap<String, PropertyList>,
+    pub calibration: Calibration,
+}
+
+/// What a file records, or why it gives none.
+pub type Recorded<T> = std::result::Result<T, String>;
+
+/// One choice a file records: its own wording, and what that is read as.
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct Choice<T> {
+    /// The text the file wrote, trimmed. A choice saved as a code has none.
+    pub recorded: Option<String>,
+    pub value: Recorded<T>,
+}
+
+impl<T> Choice<T> {
+    pub(crate) fn new(recorded: Option<&str>, value: Recorded<T>) -> Self {
+        Self {
+            recorded: recorded
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
+            value,
+        }
+    }
+
+    pub fn value(&self) -> Result<&T> {
+        self.value.as_ref().map_err(|error| error.clone().into())
+    }
+}
+
+impl Choice<String> {
+    /// The name the choice is listed by, or else the file's own wording.
+    pub fn shown(&self) -> Option<&str> {
+        self.value.as_deref().ok().or(self.recorded.as_deref())
+    }
+}
+
+/// What the camera was set to when it took the photograph, and what its file
+/// saves over that.
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct RecordedChoices {
+    /// Read as the name the family's white balance choices list it by.
+    pub white_balance: Choice<String>,
+    /// Read as the name the family's color mode choices list it by.
+    pub color_mode: Choice<String>,
+    pub monochrome: Recorded<bool>,
+    pub exposure_compensation: CaptureExposureCompensation,
+    /// The color space the camera's own output was set to.
+    pub color_space: Choice<crate::color_space::ColorSpace>,
+    /// The adjustments the file saves, which a family's default settings start from.
+    pub adjustments: Recorded<CaptureAdjustments>,
+}
+
+impl RecordedChoices {
+    pub fn adjustments(&self) -> Result<&CaptureAdjustments> {
+        self.adjustments
+            .as_ref()
+            .map_err(|error| error.clone().into())
+    }
+}
+
+/// A camera family's part of a photograph's record, read from what the
+/// file's reader found before the record exists.
+pub(crate) struct FamilyRecord {
+    /// The photograph on the stored samples, half-open.
+    pub window: Recorded<[u32; 4]>,
+    pub white_balance: Choice<String>,
+    pub color_mode: Choice<String>,
+    pub monochrome: Recorded<bool>,
+    pub adjustments: Recorded<CaptureAdjustments>,
 }
 
 /// `foveonic inspect` prints these fields. The photograph size is the declared
@@ -238,7 +321,7 @@ impl Serialize for Metadata {
 
 /// Optional photographic choices recorded in the version-4 file header.
 /// Noise and smoothness values retain the normalized reference control scale.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize)]
 pub struct CaptureAdjustments {
     pub white_balance: Option<u16>,
     pub color_mode: Option<u16>,
@@ -356,31 +439,21 @@ impl Metadata {
             return Err("unsupported image orientation".into());
         }
         let stored = parts.stored.map(|side| side as u32);
-        // The family reads its window from the calibration and the stored
-        // size, so it is asked with the whole stored area standing in.
-        let mut metadata = Self {
-            record: MetadataSummary {
-                family,
-                extent: Extent {
-                    stored,
-                    window: [0, 0, stored[0], stored[1]],
-                    size: stored,
-                    orientation,
-                },
-                capture: CaptureFacts::from_properties(&parts.properties),
-                properties: parts.properties,
-            },
-            processing_version: parts.processing_version,
-            matrices: parts.matrices,
-            lists: parts.lists,
+        let described =
+            crate::render::describe(family, &parts.properties, &parts.calibration, stored);
+        let window = described.window.clone()?;
+        let extent = Extent {
+            stored,
+            window,
+            size: parts
+                .declared
+                .unwrap_or([window[2] - window[0], window[3] - window[1]]),
+            orientation,
         };
-        let window = crate::render::window(&metadata)?;
-        let extent = &mut metadata.record.extent;
-        extent.window = window;
-        extent.size = parts
-            .declared
-            .unwrap_or([window[2] - window[0], window[3] - window[1]]);
-        Ok(metadata)
+        Ok(Self {
+            record: MetadataSummary::assemble(family, extent, parts.properties, described),
+            calibration: parts.calibration,
+        })
     }
 
     /// Made-up metadata for tests and examples: no calibration, and the whole
@@ -390,26 +463,59 @@ impl Metadata {
         stored: [u32; 2],
         properties: BTreeMap<String, String>,
     ) -> Self {
+        let extent = Extent {
+            stored,
+            window: [0, 0, stored[0], stored[1]],
+            size: stored,
+            orientation: 0,
+        };
         Self {
-            record: MetadataSummary {
-                family,
-                extent: Extent {
-                    stored,
-                    window: [0, 0, stored[0], stored[1]],
-                    size: stored,
-                    orientation: 0,
-                },
-                capture: CaptureFacts::from_properties(&properties),
-                properties,
-            },
-            processing_version: None,
-            matrices: BTreeMap::new(),
-            lists: BTreeMap::new(),
+            record: MetadataSummary::made_up(family, extent, properties),
+            calibration: Calibration::default(),
         }
     }
 
-    /// Build this metadata again after a test changed its stored size,
-    /// calibration or orientation, with the size the file would declare.
+    /// Made-up metadata with this calibration, described as its family
+    /// describes a file. Calibration that states no photograph area leaves
+    /// the extent as it was, which is the whole stored area unless a test set
+    /// another.
+    ///
+    /// # Panics
+    ///
+    /// When the calibration states a photograph area its family cannot read
+    /// as a window.
+    pub fn calibrated(self, calibration: Calibration) -> Self {
+        let MetadataSummary {
+            family,
+            mut extent,
+            properties,
+            ..
+        } = self.record;
+        let described = crate::render::describe(family, &properties, &calibration, extent.stored);
+        if calibration.matrix("ActiveImageArea").is_some() {
+            let window = described
+                .window
+                .clone()
+                .expect("made-up calibration states a usable photograph area");
+            extent.window = window;
+            extent.size = [window[2] - window[0], window[3] - window[1]];
+        }
+        Self {
+            record: MetadataSummary::assemble(family, extent, properties, described),
+            calibration,
+        }
+    }
+
+    /// Describe this metadata again after a test changed its properties or
+    /// calibration.
+    #[cfg(test)]
+    pub(crate) fn redescribe(&mut self) {
+        let calibration = std::mem::take(&mut self.calibration);
+        *self = self.clone().calibrated(calibration);
+    }
+
+    /// Build this metadata again after a test changed its properties, stored
+    /// size, calibration or orientation, with the size the file would declare.
     #[cfg(test)]
     pub(crate) fn reread(&self, declared: Option<[u32; 2]>) -> Result<Self> {
         Self::of_family(
@@ -418,10 +524,8 @@ impl Metadata {
                 stored: [self.width(), self.height()],
                 rotation: self.record.extent.orientation,
                 declared,
-                processing_version: self.processing_version,
                 properties: self.record.properties.clone(),
-                matrices: self.matrices.clone(),
-                lists: self.lists.clone(),
+                calibration: self.calibration.clone(),
             },
         )
     }
@@ -478,15 +582,21 @@ impl Metadata {
             )
     }
 
-    /// Read saved numeric choices without substituting family defaults.
-    pub fn capture_adjustments(&self) -> Result<CaptureAdjustments> {
-        CaptureAdjustments::from_properties(&self.record.properties)
-    }
-
     /// Camera-ordered illuminants. Classic monochrome is a separate rendering choice.
     pub fn white_balance_presets(&self) -> Vec<&str> {
-        let classic = self.record.family == ProcessingFamily::Classic;
-        self.white_balance_catalogue()
+        self.calibration.white_balance_names(self.record.family)
+    }
+
+    /// Camera-ordered modes, including the fixed Standard mode of early cached profiles.
+    pub fn color_mode_presets(&self) -> Vec<&str> {
+        self.calibration.color_mode_names(self.record.family)
+    }
+}
+
+impl Calibration {
+    pub(crate) fn white_balance_names(&self, family: ProcessingFamily) -> Vec<&str> {
+        let classic = family == ProcessingFamily::Classic;
+        self.white_balance_catalogue(family)
             .map(|list| {
                 list.names()
                     .filter(|name| !classic || *name != "Monochrome")
@@ -495,80 +605,83 @@ impl Metadata {
             .unwrap_or_default()
     }
 
-    /// Camera-ordered modes, including the fixed Standard mode of early cached profiles.
-    pub fn color_mode_presets(&self) -> Vec<&str> {
+    pub(crate) fn color_mode_names(&self, family: ProcessingFamily) -> Vec<&str> {
         if let Some(list) = self.lists.get("ColorModeCompensations") {
             list.names().collect()
-        } else if self.record.family == ProcessingFamily::Classic {
+        } else if family == ProcessingFamily::Classic {
             vec!["Standard"]
         } else {
             Vec::new()
         }
     }
 
-    fn white_balance_catalogue(&self) -> Option<&PropertyList> {
-        let name = if self.record.family == ProcessingFamily::Classic
-            && self.lists.contains_key("DP1_WhiteBalanceGains")
-        {
+    fn white_balance_catalogue(&self, family: ProcessingFamily) -> Option<&PropertyList> {
+        let classic = family == ProcessingFamily::Classic;
+        let name = if classic && self.lists.contains_key("DP1_WhiteBalanceGains") {
             "DP1_WhiteBalanceGains"
         } else {
             "WhiteBalanceGains"
         };
         self.lists.get(name).or_else(|| {
-            (self.record.family == ProcessingFamily::Classic)
+            classic
                 .then(|| self.lists.get("WhiteBalanceCorrections"))
                 .flatten()
         })
     }
 
-    /// Resolve the recorded WB label to this file's canonical CAMF preset name.
-    pub(crate) fn recorded_white_balance(&self) -> Result<String> {
-        let recorded = self
-            .record
-            .properties
-            .get("WB_DESC")
-            .ok_or("missing recorded white balance (WB_DESC)")?
-            .trim();
-        // Merrill property labels call the CAMF Sunlight preset Daylight.
-        let name = if recorded.eq_ignore_ascii_case("Daylight") {
-            "Sunlight"
-        } else {
-            recorded
-        };
-        self.white_balance_catalogue()
-            .and_then(|list| {
-                list.names()
-                    .find(|key| key.trim().eq_ignore_ascii_case(name))
-            })
-            .map(str::to_owned)
-            .ok_or_else(|| format!("unavailable recorded white balance: {name}").into())
+    /// Read the white balance label a file records (`WB_DESC`) as the name
+    /// this file's white balance list gives that preset.
+    pub(crate) fn recorded_white_balance(
+        &self,
+        family: ProcessingFamily,
+        recorded: Option<&str>,
+    ) -> Choice<String> {
+        let value = (|| {
+            let recorded = recorded
+                .ok_or("missing recorded white balance (WB_DESC)")?
+                .trim();
+            // Property labels call the Sunlight preset Daylight, in every family.
+            let name = if recorded.eq_ignore_ascii_case("Daylight") {
+                "Sunlight"
+            } else {
+                recorded
+            };
+            self.white_balance_catalogue(family)
+                .and_then(|list| {
+                    list.names()
+                        .find(|key| key.trim().eq_ignore_ascii_case(name))
+                })
+                .map(str::to_owned)
+                .ok_or_else(|| format!("unavailable recorded white balance: {name}"))
+        })();
+        Choice::new(recorded, value)
     }
 
-    pub(crate) fn recorded_color_mode(&self) -> Result<String> {
-        if self.record.family == ProcessingFamily::Classic
-            && !self.record.properties.contains_key("CM_DESC")
-            && !self.lists.contains_key("ColorModeCompensations")
-        {
-            return Ok("Standard".into());
-        }
-        let recorded = self
-            .record
-            .properties
-            .get("CM_DESC")
-            .ok_or("missing recorded color mode (CM_DESC)")?
-            .trim();
-        self.recorded_preset("ColorModeCompensations", recorded, "color mode")
-    }
-
-    fn recorded_preset(&self, list: &str, name: &str, kind: &str) -> Result<String> {
-        self.lists
-            .get(list)
-            .and_then(|list| {
-                list.names()
-                    .find(|key| key.trim().eq_ignore_ascii_case(name))
-            })
-            .map(str::to_owned)
-            .ok_or_else(|| format!("unavailable recorded {kind}: {name}").into())
+    /// Read the color mode label a file records (`CM_DESC`) as the name this
+    /// file's color mode list gives it. A Classic file with neither a label
+    /// nor a list has the one fixed mode.
+    pub(crate) fn recorded_color_mode(
+        &self,
+        family: ProcessingFamily,
+        recorded: Option<&str>,
+    ) -> Choice<String> {
+        let modes = self.lists.get("ColorModeCompensations");
+        let value = (|| {
+            if family == ProcessingFamily::Classic && recorded.is_none() && modes.is_none() {
+                return Ok("Standard".into());
+            }
+            let name = recorded
+                .ok_or("missing recorded color mode (CM_DESC)")?
+                .trim();
+            modes
+                .and_then(|list| {
+                    list.names()
+                        .find(|key| key.trim().eq_ignore_ascii_case(name))
+                })
+                .map(str::to_owned)
+                .ok_or_else(|| format!("unavailable recorded color mode: {name}"))
+        })();
+        Choice::new(recorded, value)
     }
 
     /// Camera matrix names are case-insensitive. Stored spelling stays intact.
@@ -631,7 +744,9 @@ impl Extent {
 pub struct MetadataSummary {
     pub family: ProcessingFamily,
     pub extent: Extent,
-    /// Every recorded property, for display and recipe defaults.
+    pub choices: RecordedChoices,
+    /// Every property the reader found. Capture details are resolved from
+    /// it, and families read their own keys for processing.
     pub properties: BTreeMap<String, String>,
     /// Capture details resolved once from the properties.
     #[serde(skip_serializing)]
@@ -639,11 +754,13 @@ pub struct MetadataSummary {
 }
 
 /// A summary as the decode cache keeps it. The capture details are resolved
-/// again from the properties when it is read.
+/// again from the properties when it is read. The choices are kept, because
+/// naming them took the calibration.
 #[derive(serde::Deserialize)]
 struct StoredSummary {
     family: ProcessingFamily,
     extent: Extent,
+    choices: RecordedChoices,
     properties: BTreeMap<String, String>,
 }
 
@@ -652,6 +769,7 @@ impl From<StoredSummary> for MetadataSummary {
         Self {
             family: stored.family,
             extent: stored.extent,
+            choices: stored.choices,
             capture: CaptureFacts::from_properties(&stored.properties),
             properties: stored.properties,
         }
@@ -659,14 +777,47 @@ impl From<StoredSummary> for MetadataSummary {
 }
 
 impl MetadataSummary {
-    /// Properties of a camera without a processing family have no summary.
+    /// A made-up summary of a camera the properties name, with no calibration
+    /// to name its recorded choices by.
     pub fn new(properties: BTreeMap<String, String>, extent: Extent) -> Result<Self> {
-        Ok(Self {
-            family: ProcessingFamily::from_properties(&properties)?,
+        Ok(Self::made_up(
+            ProcessingFamily::from_properties(&properties)?,
             extent,
+            properties,
+        ))
+    }
+
+    fn made_up(
+        family: ProcessingFamily,
+        extent: Extent,
+        properties: BTreeMap<String, String>,
+    ) -> Self {
+        let described =
+            crate::render::describe(family, &properties, &Calibration::default(), extent.stored);
+        Self::assemble(family, extent, properties, described)
+    }
+
+    /// The reader's facts and the family's, as one record.
+    fn assemble(
+        family: ProcessingFamily,
+        extent: Extent,
+        properties: BTreeMap<String, String>,
+        described: FamilyRecord,
+    ) -> Self {
+        Self {
+            family,
+            extent,
+            choices: RecordedChoices {
+                white_balance: described.white_balance,
+                color_mode: described.color_mode,
+                monochrome: described.monochrome,
+                exposure_compensation: CaptureExposureCompensation::from_properties(&properties),
+                color_space: crate::color_space::ColorSpace::recorded(&properties),
+                adjustments: described.adjustments,
+            },
             capture: CaptureFacts::from_properties(&properties),
             properties,
-        })
+        }
     }
 }
 

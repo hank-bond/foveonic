@@ -93,7 +93,16 @@ mod tests {
     use crate::source::{Matrix, MatrixEncoding};
 
     fn metadata(iso: f64, blur: f64, fir_disabled: f64) -> Metadata {
-        Metadata {
+        Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [2304, 1531],
+            [
+                ("CAMMODEL".into(), "SIGMA SD10".into()),
+                ("ISO".into(), iso.to_string()),
+            ]
+            .into(),
+        )
+        .calibrated(crate::source::Calibration {
             matrices: [
                 ("ChromaBlur", blur),
                 ("FIR_DisableStep", fir_disabled),
@@ -112,16 +121,8 @@ mod tests {
                 )
             })
             .collect(),
-            ..Metadata::synthetic(
-                crate::source::ProcessingFamily::Classic,
-                [2304, 1531],
-                [
-                    ("CAMMODEL".into(), "SIGMA SD10".into()),
-                    ("ISO".into(), iso.to_string()),
-                ]
-                .into(),
-            )
-        }
+            ..Default::default()
+        })
     }
 
     #[test]

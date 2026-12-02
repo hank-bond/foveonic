@@ -11,7 +11,12 @@ fn metadata(w: usize, h: usize) -> Metadata {
         dimensions: vec![values.len()],
         values,
     };
-    Metadata {
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [w as u32, h as u32],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [
             (
                 "ActiveImageArea".into(),
@@ -23,12 +28,8 @@ fn metadata(w: usize, h: usize) -> Metadata {
             ),
         ]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Merrill,
-            [w as u32, h as u32],
-            Default::default(),
-        )
-    }
+        ..Default::default()
+    })
 }
 #[test]
 fn geometric_weights_match_native_svd_for_all_selected_polynomial_bases() {

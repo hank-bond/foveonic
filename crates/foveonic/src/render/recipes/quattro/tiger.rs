@@ -219,6 +219,7 @@ mod tests {
         source.origin = Default::default();
         // Isolate phase-detection sites from unrelated factory defects in a flat field.
         Arc::make_mut(&mut source.metadata)
+            .calibration
             .matrices
             .remove("BadPixelsLumaF23");
         let offset = source.metadata.scalar("RawOffset").unwrap() as f32;

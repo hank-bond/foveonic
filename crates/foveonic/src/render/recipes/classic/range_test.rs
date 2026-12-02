@@ -20,7 +20,7 @@ fn metadata(iso: f64) -> Metadata {
         ("IntensityNoiseModel", vec![8., 0.02, 0.004]),
         ("ColorDQCamRGB", vec![1., 2., 3.]),
     ] {
-        m.matrices.insert(
+        m.calibration.matrices.insert(
             name.into(),
             Matrix {
                 encoding: MatrixEncoding::Float32,
@@ -120,7 +120,7 @@ fn iso_and_incandescent_defaults_keep_diffusion_families_distinct() {
 #[test]
 fn metadata_overrides_constant_iterations_without_replacing_noise_iteration() {
     let mut m = metadata(400.);
-    m.matrices.insert(
+    m.calibration.matrices.insert(
         "ResidualAnisoDiffIters2".into(),
         Matrix {
             encoding: MatrixEncoding::Float32,

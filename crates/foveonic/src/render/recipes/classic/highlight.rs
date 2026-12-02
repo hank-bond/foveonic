@@ -166,7 +166,7 @@ fn selected_sd15_metadata_reproduces_native_threshold_triples() {
         ("CaptureShutter", vec![3010.]),
         ("SaturationLevel", vec![7477., 7063., 6742.]),
     ] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             name.into(),
             Matrix {
                 encoding: MatrixEncoding::Float32,
@@ -187,8 +187,18 @@ fn selected_sd15_metadata_reproduces_native_threshold_triples() {
     assert_eq!(p.apriori, [4907; 3]);
     assert_eq!(p.scaled, [1365; 3]);
     assert!(!p.bulb);
-    metadata.matrices.get_mut("CaptureISO").unwrap().values[0] = 0.;
-    metadata.matrices.get_mut("CaptureShutter").unwrap().values[0] = 0.;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CaptureISO")
+        .unwrap()
+        .values[0] = 0.;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CaptureShutter")
+        .unwrap()
+        .values[0] = 0.;
     metadata
         .record
         .properties
@@ -206,7 +216,16 @@ fn selected_sd15_metadata_reproduces_native_threshold_triples() {
 #[test]
 fn early_cameras_keep_capture_shutter_in_seconds() {
     use crate::source::{Matrix, MatrixEncoding};
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [2304, 1531],
+        [
+            ("CAMMODEL".into(), "SIGMA SD10".into()),
+            ("ISO".into(), "100".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [
             ("CaptureShutter", vec![4.]),
             ("SaturationLevel", vec![6400., 3200., 9600.]),
@@ -224,16 +243,8 @@ fn early_cameras_keep_capture_shutter_in_seconds() {
             )
         })
         .collect(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Classic,
-            [2304, 1531],
-            [
-                ("CAMMODEL".into(), "SIGMA SD10".into()),
-                ("ISO".into(), "100".into()),
-            ]
-            .into(),
-        )
-    };
+        ..Default::default()
+    });
     let actual = prepare(&metadata, [1.; 3]).unwrap().unwrap();
     let expected = Prepared::new([2304, 1531], [1.; 3], [3545, 3780, 4015], 4., 1., false).unwrap();
     assert_eq!(actual.fix, expected.fix);

@@ -268,7 +268,12 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
 #[test]
 fn native_regions_support_color_monochrome_and_camera_rotations() {
     use crate::source::{Matrix, MatrixEncoding, Metadata};
-    let mut metadata = Metadata {
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [4928, 3264],
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [(
             "ActiveImageArea".into(),
             Matrix {
@@ -279,12 +284,8 @@ fn native_regions_support_color_monochrome_and_camera_rotations() {
             },
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Merrill,
-            [4928, 3264],
-            [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     let mut settings = crate::render::Settings::default();
     for rotation in [0, 90, 180, 270] {
         metadata.record.extent.orientation = rotation;
@@ -669,6 +670,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
             let mut rows = [row, row];
             rows[1][0] = 12800.;
             std::sync::Arc::make_mut(&mut source.metadata)
+                .calibration
                 .matrices
                 .insert(
                     "ISONoiseSettings".into(),

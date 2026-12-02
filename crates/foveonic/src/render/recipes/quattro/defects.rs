@@ -285,7 +285,12 @@ mod tests {
             dimensions: vec![values.len()],
             values,
         };
-        let mut metadata = Metadata {
+        let mut metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            Default::default(),
+        )
+        .calibrated(crate::source::Calibration {
             processing_version: Some([3, 1, 2, 0]),
             matrices: [
                 ("AutoWBGain".into(), matrix(vec![2., 1., 3.])),
@@ -296,18 +301,19 @@ mod tests {
                 ("CaptureISO".into(), matrix(vec![125.])),
             ]
             .into(),
-            ..Metadata::synthetic(
-                crate::source::ProcessingFamily::Quattro,
-                [5888, 3672],
-                Default::default(),
-            )
-        };
+            ..Default::default()
+        });
         let actual = preprocessing_matrix(&metadata).unwrap();
         let original = metadata.fixed::<9>("AutoCCMatrix").unwrap();
         for i in 0..9 {
             assert_eq!(actual[i], [2., 1., 3.][i % 3] * (original[i] * 1.25));
         }
-        metadata.matrices.get_mut("CaptureISO").unwrap().values[0] = f64::NAN;
+        metadata
+            .calibration
+            .matrices
+            .get_mut("CaptureISO")
+            .unwrap()
+            .values[0] = f64::NAN;
         assert!(preprocessing_matrix(&metadata).is_err());
     }
     #[test]

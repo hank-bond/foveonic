@@ -11,8 +11,9 @@ use std::{fs, path::Path, sync::atomic::Ordering};
 
 const THUMBNAIL_SIDE: u32 = 256;
 const MAX_SELECTION_BYTES: u64 = 4 * 1024 * 1024;
-// Bump when the record or a family's extent changes.
-const FORMAT_VERSION: u32 = 6;
+// Bump when the record, a family's extent or how a family names a recorded
+// choice changes.
+const FORMAT_VERSION: u32 = 7;
 const CHECKSUM_BYTES: usize = size_of::<u32>();
 
 #[derive(Serialize, Deserialize)]

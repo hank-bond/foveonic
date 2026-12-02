@@ -80,10 +80,14 @@ impl EncodedImage {
     }
 }
 
-/// The photograph on the stored samples, as its camera family reads it from
-/// the calibration.
-pub(crate) fn window(metadata: &crate::source::Metadata) -> crate::source::Result<[u32; 4]> {
-    recipes::window(metadata)
+/// A camera family's part of a photograph's record.
+pub(crate) fn describe(
+    family: crate::source::ProcessingFamily,
+    properties: &std::collections::BTreeMap<String, String>,
+    calibration: &crate::source::Calibration,
+    stored: [u32; 2],
+) -> crate::source::FamilyRecord {
+    recipes::family_recipe(family).describe(properties, calibration, stored)
 }
 
 /// Read a photograph's summary without loading its sensor samples, so capture

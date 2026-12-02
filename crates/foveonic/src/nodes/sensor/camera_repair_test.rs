@@ -19,7 +19,12 @@ fn metadata(
     model: Vec<f64>,
     words: Vec<f64>,
 ) -> Metadata {
-    Metadata {
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [w as u32, h as u32],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [
             (
                 "BadPixelsF20".into(),
@@ -39,12 +44,8 @@ fn metadata(
             ),
         ]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Merrill,
-            [w as u32, h as u32],
-            Default::default(),
-        )
-    }
+        ..Default::default()
+    })
 }
 fn numbers(v: &serde_json::Value) -> Vec<f64> {
     v.as_array()
@@ -250,7 +251,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
         assert!(p.members[start..end].windows(2).all(|m| m[0][2] >= m[1][2]));
     }
     let mut no_jpeg = m.clone();
-    no_jpeg.matrices.remove("Jpeg_BadClusters");
+    no_jpeg.calibration.matrices.remove("Jpeg_BadClusters");
     assert_eq!(
         prepare(&no_jpeg, Threshold::Manual(2))
             .unwrap()
@@ -260,6 +261,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
     );
     let mut malformed = m.clone();
     malformed
+        .calibration
         .matrices
         .get_mut("BadClustersF20")
         .unwrap()
@@ -267,10 +269,16 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
         .pop();
     assert!(prepare(&malformed, Threshold::Manual(2)).is_err());
     let mut malformed = m.clone();
-    malformed.matrices.get_mut("BadClustersF20").unwrap().values[4] = 0.;
+    malformed
+        .calibration
+        .matrices
+        .get_mut("BadClustersF20")
+        .unwrap()
+        .values[4] = 0.;
     assert!(prepare(&malformed, Threshold::Manual(2)).is_err());
     let mut malformed = m;
     malformed
+        .calibration
         .matrices
         .get_mut("ColorNoiseModel")
         .unwrap()

@@ -194,10 +194,7 @@ impl Runtime {
                 }
                 if numeric.exposure_auto {
                     if let Some(metadata) = &photo.metadata {
-                        let capture =
-                            foveonic::source::CaptureExposureCompensation::from_properties(
-                                &metadata.record.properties,
-                            );
+                        let capture = metadata.record.choices.exposure_compensation;
                         numeric.exposure = numeric
                             .exposure_auto_compensation
                             .inverse(capture)
@@ -465,9 +462,7 @@ fn apply_fields(photo: &mut Photo, edits: &[multi_edit_controls::Edit]) {
                 .metadata
                 .as_deref()
                 .map_or(numeric.exposure, |metadata| {
-                    let capture = foveonic::source::CaptureExposureCompensation::from_properties(
-                        &metadata.record.properties,
-                    );
+                    let capture = metadata.record.choices.exposure_compensation;
                     settings
                         .exposure_auto_compensation
                         .inverse(capture)
@@ -640,9 +635,7 @@ fn per_photo_ranges(
         };
         if pointer == "/exposure" {
             let mut bounds = family.exposure_range();
-            let capture = foveonic::source::CaptureExposureCompensation::from_properties(
-                &metadata.record.properties,
-            );
+            let capture = metadata.record.choices.exposure_compensation;
             if let Some(calculated) = settings.exposure_auto_compensation.inverse(capture) {
                 bounds[0] = bounds[0].min(calculated);
                 bounds[1] = bounds[1].max(calculated);

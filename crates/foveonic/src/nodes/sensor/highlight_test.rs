@@ -23,7 +23,7 @@ fn threshold_metadata() -> Metadata {
         ("SatMapG", vec![8192.]),
         ("SatMapB", vec![8192.]),
     ] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             name.into(),
             Matrix {
                 encoding: MatrixEncoding::Uint32,
@@ -33,6 +33,7 @@ fn threshold_metadata() -> Metadata {
             },
         );
     }
+    metadata.redescribe();
     metadata
 }
 
@@ -40,7 +41,7 @@ fn threshold_metadata() -> Metadata {
 fn threshold_offsets_scale_only_camera_threshold_and_preserve_reference_defaults() {
     let mut metadata = threshold_metadata();
     for (net, expected) in [(0., 7000_f32), (1.71_f32, 6370.), (2.5, 4000.)] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             "ExpNet".into(),
             Matrix {
                 encoding: MatrixEncoding::Float32,
@@ -416,16 +417,20 @@ fn camera_saturation_maps_preserve_original_positions_and_validate_coverage() {
         dimensions: vec![values.len()],
         values,
     };
-    m.matrices
+    m.calibration
+        .matrices
         .insert("SatMapR".into(), matrix(vec![1., 2., 61.]));
-    m.matrices
+    m.calibration
+        .matrices
         .insert("SatMapFullG".into(), matrix(vec![2., 7.]));
-    m.matrices.insert("SatMapB".into(), matrix(vec![64.]));
+    m.calibration
+        .matrices
+        .insert("SatMapB".into(), matrix(vec![64.]));
     let flags = saturation(&m).unwrap();
     assert_eq!(&flags[..8], &[0, 4, 6, 0, 0, 0, 0, 2]);
-    m.matrices.get_mut("SatMapR").unwrap().values[2] = 60.;
+    m.calibration.matrices.get_mut("SatMapR").unwrap().values[2] = 60.;
     assert!(saturation(&m).is_err());
-    m.matrices.remove("SatMapR");
+    m.calibration.matrices.remove("SatMapR");
     assert!(saturation(&m).is_err());
 }
 #[test]
@@ -440,8 +445,8 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
         .join("sunlit-red-flower.x3f");
     let mut source = Source::open(path).unwrap();
     let metadata = std::sync::Arc::make_mut(&mut source.metadata);
-    metadata.lists.clear(); // No WB/color choices are needed to inspect original flags.
-    metadata.matrices.remove("BadnessTable");
+    metadata.calibration.lists.clear(); // No WB/color choices are needed to inspect original flags.
+    metadata.calibration.matrices.remove("BadnessTable");
     let settings = Settings::new("missing WB", "missing mode");
     let engine = Engine::new().unwrap();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
@@ -562,11 +567,24 @@ fn gpu_highlight_restoration_matches_native_saturation_and_density() {
 #[test]
 fn reduced_sensor_padding_keeps_highlight_halo_inside_the_original() {
     let mut metadata = threshold_metadata();
-    metadata.matrices.get_mut("ActiveImageArea").unwrap().values[3] = 110.;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("ActiveImageArea")
+        .unwrap()
+        .values[3] = 110.;
+    metadata.redescribe();
     let prepared = prepare(&metadata, None).unwrap();
     assert_eq!(prepared.params.area, [8, 2, 48, 125]);
-    metadata.matrices.get_mut("ActiveImageArea").unwrap().values[3] = 128.;
-    assert!(prepare(&metadata, None).is_err());
+    // A photograph that passes the stored rows has no window, so no record.
+    metadata
+        .calibration
+        .matrices
+        .get_mut("ActiveImageArea")
+        .unwrap()
+        .values[3] = 128.;
+    let stored = metadata.record.extent.stored;
+    assert!(crate::nodes::sensor::merrill_areas::window(&metadata, stored).is_err());
 }
 
 #[test]
@@ -662,7 +680,11 @@ fn original_clipping_projects_runs_points_partial_cells_and_halos() {
     m.record.extent.stored[1] = 127;
     let count = m.width() * m.height();
     for c in ["R", "G", "B"] {
-        m.matrices.get_mut(&format!("SatMap{c}")).unwrap().values = vec![count as f64];
+        m.calibration
+            .matrices
+            .get_mut(&format!("SatMap{c}"))
+            .unwrap()
+            .values = vec![count as f64];
     }
     let points = [0usize, 3, 62, 65, 16 * 63 + 17, count - 1];
     let mut runs = Vec::new();
@@ -672,9 +694,9 @@ fn original_clipping_projects_runs_points_partial_cells_and_halos() {
         start = p + 1;
     }
     runs.push((count - start) as f64);
-    m.matrices.get_mut("SatMapR").unwrap().values = runs;
-    m.matrices.remove("SatMapB");
-    m.matrices.insert(
+    m.calibration.matrices.get_mut("SatMapR").unwrap().values = runs;
+    m.calibration.matrices.remove("SatMapB");
+    m.calibration.matrices.insert(
         "SatMapFullB".into(),
         Matrix {
             encoding: MatrixEncoding::Uint32,

@@ -403,16 +403,17 @@ mod tests {
     fn export_requires_a_supported_photographic_output() {
         use foveonic::source::{Matrix, MatrixEncoding, PropertyList};
         let settings = Settings::new("Sunlight", "Standard");
-        let mut metadata = Metadata {
+        let mut metadata = Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Quattro,
+            [5888, 3776],
+            [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
+        )
+        .calibrated(foveonic::source::Calibration {
             processing_version: Some([3, 1, 2, 0]),
-            ..Metadata::synthetic(
-                foveonic::source::ProcessingFamily::Quattro,
-                [5888, 3776],
-                [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
-            )
-        };
+            ..Default::default()
+        });
         for (name, value) in [("CAMERAID", 40.), ("CaptureISO", 100.)] {
-            metadata.matrices.insert(
+            metadata.calibration.matrices.insert(
                 name.into(),
                 Matrix {
                     encoding: MatrixEncoding::Float32,
@@ -431,14 +432,19 @@ mod tests {
             ("WhiteBalanceGains", "Sunlight"),
             ("ColorModeCompensations", "Standard"),
         ] {
-            metadata.lists.insert(
+            metadata.calibration.lists.insert(
                 key.into(),
                 PropertyList::new(vec![(name.into(), "recorded".into())]).unwrap(),
             );
         }
+        // The record names its choices when the metadata is described.
+        let described =
+            |metadata: &Metadata| metadata.clone().calibrated(metadata.calibration.clone());
+        metadata = described(&metadata);
         let as_shot = Settings::new(foveonic::render::AS_SHOT, foveonic::render::AS_SHOT);
         assert!(can_export(&as_shot, Some(&metadata)));
-        metadata.lists.remove("WhiteBalanceGains");
+        metadata.calibration.lists.remove("WhiteBalanceGains");
+        metadata = described(&metadata);
         assert!(!can_export(&as_shot, Some(&metadata)));
         assert!(can_export(&settings, Some(&metadata)));
         let mut mono = settings.clone();
@@ -447,7 +453,7 @@ mod tests {
         metadata.record.extent.stored[0] /= 2;
         assert!(!can_export(&settings, Some(&metadata)), "reduced input");
         metadata.record.extent.stored[0] *= 2;
-        metadata.processing_version = Some([4, 0, 1, 0]);
+        metadata.calibration.processing_version = Some([4, 0, 1, 0]);
         metadata
             .record
             .properties

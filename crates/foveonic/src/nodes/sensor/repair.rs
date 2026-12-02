@@ -193,7 +193,7 @@ mod tests {
             dimensions,
             values,
         };
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             "BadnessTable".into(),
             matrix(
                 vec![4, 3],
@@ -202,15 +202,18 @@ mod tests {
         );
         assert_eq!(Threshold::Camera.resolve(&metadata).unwrap(), 2);
         metadata
+            .calibration
             .matrices
             .insert("CaptureShutter".into(), matrix(vec![1], vec![9000.]));
         assert_eq!(Threshold::Camera.resolve(&metadata).unwrap(), 1);
         metadata
+            .calibration
             .matrices
             .insert("SensorTemperature".into(), matrix(vec![1], vec![8.]));
         assert_eq!(Threshold::Camera.resolve(&metadata).unwrap(), 0);
         assert_eq!(Threshold::Manual(3).resolve(&metadata).unwrap(), 3);
         metadata
+            .calibration
             .matrices
             .get_mut("SensorTemperature")
             .unwrap()
@@ -273,7 +276,12 @@ mod tests {
 
     #[test]
     fn selection_keeps_layer_flags_and_camera_neighbors() {
-        let metadata = Metadata {
+        let metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [3, 3],
+            Default::default(),
+        )
+        .calibrated(crate::source::Calibration {
             matrices: [(
                 "BadPixelsF20".into(),
                 Matrix {
@@ -284,12 +292,8 @@ mod tests {
                 },
             )]
             .into(),
-            ..Metadata::synthetic(
-                crate::source::ProcessingFamily::Merrill,
-                [3, 3],
-                Default::default(),
-            )
-        };
+            ..Default::default()
+        });
         let prepared = prepare(&metadata, 3).unwrap();
         assert_eq!(prepared.records, [[4, 0x43ff]]);
         assert_eq!(prepared.params, [3, 3, 1, 0]);

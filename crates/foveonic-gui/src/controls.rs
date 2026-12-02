@@ -32,7 +32,7 @@ fn notice(ui: &mut egui::Ui, text: &str) -> bool {
 
 /// The capture's exposure compensation, which Auto exposure follows.
 fn capture_exposure(summary: &MetadataSummary) -> foveonic::source::CaptureExposureCompensation {
-    foveonic::source::CaptureExposureCompensation::from_properties(&summary.properties)
+    summary.choices.exposure_compensation
 }
 
 /// The panel for the selected photo's camera family, which its summary gives.

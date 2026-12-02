@@ -360,7 +360,12 @@ fn quattro_preserves_photographic_edits_and_resets_unsupported_controls() {
 #[test]
 fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
     use crate::source::{Metadata, PropertyList};
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+    )
+    .calibrated(crate::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
         lists: [(
             "ColorModeCompensations".into(),
@@ -373,12 +378,8 @@ fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
             .unwrap(),
         )]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Quattro,
-            [5888, 3672],
-            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     let family = super::family_of(&metadata).unwrap();
     assert_eq!(
         family.color_mode_presets(&metadata),
@@ -396,7 +397,17 @@ fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
 
 fn quattro_capture_metadata(saved: &[(&str, &str)]) -> Metadata {
     use crate::source::PropertyList;
-    let mut metadata = Metadata {
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        [
+            ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+            ("WB_DESC".into(), "Daylight".into()),
+            ("CM_DESC".into(), "Standard".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
         lists: [
             (
@@ -418,22 +429,14 @@ fn quattro_capture_metadata(saved: &[(&str, &str)]) -> Metadata {
             ),
         ]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Quattro,
-            [5888, 3672],
-            [
-                ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
-                ("WB_DESC".into(), "Daylight".into()),
-                ("CM_DESC".into(), "Standard".into()),
-            ]
-            .into(),
-        )
-    };
+        ..Default::default()
+    });
     for &(key, value) in saved {
         metadata
             .record
             .properties
             .insert(format!("X3F_ADJUSTMENT_{key}"), value.into());
+        metadata.redescribe();
     }
     metadata
 }
@@ -448,21 +451,25 @@ fn quattro_saved_presets_override_capture_labels_with_checked_fallbacks() {
         .record
         .properties
         .insert("X3F_ADJUSTMENT_WHITE_BALANCE".into(), "1".into());
+    metadata.redescribe();
     metadata
         .record
         .properties
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "4".into());
+    metadata.redescribe();
     assert_eq!(family.default_white_balance(&metadata).unwrap(), "Auto");
     assert_eq!(family.default_color_mode(&metadata).unwrap(), "Vivid");
     metadata
         .record
         .properties
         .insert("X3F_ADJUSTMENT_WHITE_BALANCE".into(), "7".into());
+    metadata.redescribe();
     assert!(family.default_white_balance(&metadata).is_err());
     metadata
         .record
         .properties
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "13".into());
+    metadata.redescribe();
     assert!(family.default_color_mode(&metadata).is_err());
 }
 
@@ -630,6 +637,7 @@ fn quattro_saved_rendering_initializes_matching_tonal_values() {
         .record
         .properties
         .insert("X3F_MARK_BITS".into(), "3".into());
+    metadata.redescribe();
     assert_eq!(
         family.default_rendering(&metadata.record).unwrap(),
         Rendering::Monochrome
@@ -659,6 +667,7 @@ fn quattro_saved_rendering_initializes_matching_tonal_values() {
         .record
         .properties
         .insert("X3F_MARK_BITS".into(), "invalid".into());
+    metadata.redescribe();
     assert!(family.default_rendering(&metadata.record).is_err());
 }
 
@@ -737,6 +746,7 @@ fn quattro_editing_waits_for_nothing_but_full_metadata_must_meet_its_geometry() 
             .record
             .properties
             .insert("CAMMODEL".into(), model.into());
+        metadata.redescribe();
         let family = crate::render::family_of(&metadata).unwrap();
         assert!(family.editing_available(None), "{model}");
         // Full metadata must meet the recipe's geometry and processing-version

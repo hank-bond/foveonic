@@ -9,7 +9,12 @@ fn metadata() -> Metadata {
         dimensions: vec![values.len()],
         values,
     };
-    Metadata {
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+    )
+    .calibrated(crate::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
         matrices: [
             ("CaptureISO".into(), matrix(vec![800.])),
@@ -59,18 +64,18 @@ fn metadata() -> Metadata {
             ),
         ]
         .into(),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Quattro,
-            [5888, 3672],
-            [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-        )
-    }
+    })
 }
 
 #[test]
 fn photographic_and_dng_matrix_selection_share_validation_and_aliases() {
     let mut metadata = metadata();
-    metadata.matrices.get_mut("CaptureISO").unwrap().values[0] = 100.;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CaptureISO")
+        .unwrap()
+        .values[0] = 100.;
     let expected = [0.8, 0.15, 0.05, 0.1, 0.8, 0.1, 0.05, 0.15, 0.8];
     assert_eq!(
         super::super::calibration::color_matrix(&metadata, "Daylight", "Standard").unwrap(),
@@ -78,12 +83,17 @@ fn photographic_and_dng_matrix_selection_share_validation_and_aliases() {
     );
     let settings = Settings::new("Daylight", "Standard");
     assert!(prepare_appearance(&metadata, &settings).is_ok());
-    metadata.matrices.get_mut("ccm").unwrap().values[0] = 0.;
+    metadata.calibration.matrices.get_mut("ccm").unwrap().values[0] = 0.;
     assert!(super::super::calibration::color_matrix(&metadata, "Daylight", "Standard").is_err());
     assert!(prepare_appearance(&metadata, &settings).is_err());
-    metadata.matrices.get_mut("ccm").unwrap().values[0] = expected[0];
+    metadata.calibration.matrices.get_mut("ccm").unwrap().values[0] = expected[0];
     for invalid_iso in [0., -100., f64::NAN] {
-        metadata.matrices.get_mut("CaptureISO").unwrap().values[0] = invalid_iso;
+        metadata
+            .calibration
+            .matrices
+            .get_mut("CaptureISO")
+            .unwrap()
+            .values[0] = invalid_iso;
         assert!(
             super::super::calibration::color_matrix(&metadata, "Daylight", "Standard").is_err()
         );
@@ -122,8 +132,8 @@ fn appearance_edits_preserve_camera_sample_basis() {
 #[test]
 fn monochrome_basis_requires_no_color_metadata() {
     let mut m = metadata();
-    m.matrices.clear();
-    m.lists.clear();
+    m.calibration.matrices.clear();
+    m.calibration.lists.clear();
     let mut settings = Settings::new("", "");
     settings.rendering = crate::render::Rendering::Monochrome;
     let prepared = prepare_appearance(&m, &settings).unwrap();

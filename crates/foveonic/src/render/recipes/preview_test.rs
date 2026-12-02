@@ -302,10 +302,7 @@ pub(super) fn reduced_extent(metadata: &crate::source::Metadata, scale: Scale) -
         ProcessingFamily::Classic => {
             return metadata.record.extent.shown().map(|side| side / d);
         }
-        ProcessingFamily::Merrill => crate::nodes::sensor::merrill_areas::window(metadata).unwrap(),
-        ProcessingFamily::Quattro => {
-            crate::nodes::sensor::areas::rectangle(metadata, "ActiveImageArea").unwrap()
-        }
+        ProcessingFamily::Merrill | ProcessingFamily::Quattro => metadata.record.extent.window,
     };
     let [left, top, right, bottom] = scale.snap(window);
     let cells = [(right - left) / d, (bottom - top) / d];

@@ -258,9 +258,7 @@ impl Settings {
         let mut effective = self.clone();
         effective.exposure = self
             .exposure_auto_compensation
-            .inverse(crate::source::CaptureExposureCompensation::from_properties(
-                &metadata.record.properties,
-            ))
+            .inverse(metadata.record.choices.exposure_compensation)
             .unwrap_or(0.);
         effective.exposure_auto = false;
         std::borrow::Cow::Owned(effective)

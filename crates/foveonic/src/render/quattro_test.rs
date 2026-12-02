@@ -26,14 +26,15 @@ fn source() -> Source {
         origin: Default::default(),
         storage: SourceStorage::PackedRgbBluePhases,
         metadata: Arc::new({
-            let mut metadata = Metadata {
+            let mut metadata = Metadata::synthetic(
+                crate::source::ProcessingFamily::Quattro,
+                [6, 4],
+                [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+            )
+            .calibrated(crate::source::Calibration {
                 processing_version: Some([3, 1, 2, 0]),
-                ..Metadata::synthetic(
-                    crate::source::ProcessingFamily::Quattro,
-                    [6, 4],
-                    [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-                )
-            };
+                ..Default::default()
+            });
             metadata.record.extent.orientation = 90;
             metadata
         }),
@@ -51,7 +52,7 @@ fn supported_source() -> Source {
     let metadata = Arc::make_mut(&mut source.metadata);
     metadata.record.extent.stored[0] = 5888;
     metadata.record.extent.stored[1] = 3672;
-    metadata.matrices.insert(
+    metadata.calibration.matrices.insert(
         "CAMERAID".into(),
         crate::source::Matrix {
             encoding: crate::source::MatrixEncoding::Float32,
@@ -71,7 +72,7 @@ fn supported_source() -> Source {
 fn raw_catalogue_does_not_require_calibration_fields() {
     let mut source = source();
     let m = Arc::make_mut(&mut source.metadata);
-    m.processing_version = Some([4, 0, 0, 0]);
+    m.calibration.processing_version = Some([4, 0, 0, 0]);
     assert_eq!(m.record.family, ProcessingFamily::Quattro);
     let settings = Settings::new("", "");
     assert_eq!(
@@ -174,15 +175,18 @@ fn planes_keep_their_extents_and_retained_siblings() {
 
     // Earlier requests must stop before unrelated calibration preparation.
     let mut uncalibrated = supported_source();
-    Arc::make_mut(&mut uncalibrated.metadata).matrices.insert(
-        "RawOffset".into(),
-        crate::source::Matrix {
-            encoding: crate::source::MatrixEncoding::Float32,
-            representation: "f64",
-            dimensions: vec![1],
-            values: vec![f64::NAN],
-        },
-    );
+    Arc::make_mut(&mut uncalibrated.metadata)
+        .calibration
+        .matrices
+        .insert(
+            "RawOffset".into(),
+            crate::source::Matrix {
+                encoding: crate::source::MatrixEncoding::Float32,
+                representation: "f64",
+                dimensions: vec![1],
+                values: vec![f64::NAN],
+            },
+        );
     assert!(engine
         .render_artifacts(
             &uncalibrated,
@@ -1000,7 +1004,14 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
 #[ignore = "requires a DP Quattro QUATTRO_X3F and a GPU"]
 fn selected_recorded_balance_keeps_identity_shading_inspectable() {
     let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
-    let balance = source.metadata.recorded_white_balance().unwrap();
+    let balance = source
+        .metadata
+        .record
+        .choices
+        .white_balance
+        .value
+        .clone()
+        .unwrap();
     let settings = Settings::new(balance, "Standard");
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
@@ -1209,7 +1220,14 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
 #[ignore = "requires QUATTRO_X3F and a GPU"]
 fn missing_white_balance_uses_the_recorded_file_choice() {
     let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
-    let recorded = source.metadata.recorded_white_balance().unwrap();
+    let recorded = source
+        .metadata
+        .record
+        .choices
+        .white_balance
+        .value
+        .clone()
+        .unwrap();
     let engine = Engine::test_executor();
     let mut automatic = Settings::new("", "Standard");
     automatic.parameters.output_size = Some([678, 452]);

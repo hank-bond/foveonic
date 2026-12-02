@@ -102,12 +102,9 @@ impl State {
                                 .iter()
                                 .find_map(|p| self.dataset.properties.get(p))
                                 .map(|properties| {
-                                    crate::metadata::property_rows(
-                                        &foveonic::source::CaptureFacts::from_properties(
+                                    crate::metadata::capture_rows(&foveonic::source::CaptureFacts::from_properties(
                                             properties,
-                                        ),
-                                        properties,
-                                    )
+                                        ))
                                 })
                                 .unwrap_or_default();
                             let readout = |key| {

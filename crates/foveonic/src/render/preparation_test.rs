@@ -131,7 +131,7 @@ fn metadata() -> Arc<Metadata> {
         ("SatMapG", vec![8192.]),
         ("SatMapB", vec![8192.]),
     ] {
-        value.matrices.insert(
+        value.calibration.matrices.insert(
             name.into(),
             Matrix {
                 encoding: MatrixEncoding::Uint32,
@@ -141,6 +141,7 @@ fn metadata() -> Arc<Metadata> {
             },
         );
     }
+    value.redescribe();
     Arc::new(value)
 }
 fn mode() -> color_mode::Settings {

@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn missing_angle_grids_are_explicit() {
         let mut m = metadata();
-        m.matrices.insert(
+        m.calibration.matrices.insert(
             "ChiefRayAngle".into(),
             Matrix {
                 encoding: crate::source::MatrixEncoding::Float32,
@@ -323,7 +323,7 @@ mod tests {
     fn angle_route_ignores_focus_encoder() {
         let mut m = metadata();
         for (name, value) in [("ChiefRayAngle", 20.0), ("ScaleENC", 65535.0)] {
-            m.matrices.insert(
+            m.calibration.matrices.insert(
                 name.into(),
                 Matrix {
                     encoding: crate::source::MatrixEncoding::Float32,
@@ -344,7 +344,7 @@ mod tests {
     fn angle_aperture_clamps_and_interpolates_squared_request() {
         let mut m = metadata();
         for (stop, minimum) in [("1.4", 1.0), ("2.0", 2.0), ("2.8", 3.0), ("8.0", 4.0)] {
-            m.lists.insert(
+            m.calibration.lists.insert(
                 format!("SpatialGainsProps_{stop}_50"),
                 crate::source::PropertyList::new(vec![
                     ("MinGainsR".into(), minimum.to_string()),
@@ -354,7 +354,7 @@ mod tests {
                 .unwrap(),
             );
         }
-        m.matrices.insert(
+        m.calibration.matrices.insert(
             "grid".into(),
             Matrix {
                 encoding: crate::source::MatrixEncoding::Uint8,
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     fn unordered_apertures_fail_before_table_lookup() {
         let mut m = metadata();
-        m.matrices.insert(
+        m.calibration.matrices.insert(
             "SpatialGain_Fstop".into(),
             Matrix {
                 encoding: crate::source::MatrixEncoding::Float32,

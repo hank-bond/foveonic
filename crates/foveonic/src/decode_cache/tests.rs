@@ -120,17 +120,18 @@ impl Fixture {
         Source {
             origin: Default::default(),
             metadata: Arc::new({
-                let mut metadata = Metadata {
+                let mut metadata = Metadata::synthetic(
+                    crate::source::ProcessingFamily::Quattro,
+                    [8, 6],
+                    [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
+                )
+                .calibrated(crate::source::Calibration {
                     processing_version: Some([3, 1, 2, 0]),
                     matrices: crate::x3f::cached_camera_metadata(&active_area_camf())
                         .unwrap()
                         .0,
-                    ..Metadata::synthetic(
-                        crate::source::ProcessingFamily::Quattro,
-                        [8, 6],
-                        [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
-                    )
-                };
+                    ..Default::default()
+                });
                 metadata.record.extent.orientation = 90;
                 metadata
             }),

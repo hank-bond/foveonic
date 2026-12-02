@@ -21,7 +21,7 @@ pub(super) fn prepare_row_guard(
         .parse::<u32>()?;
     row_guard::Prepared::new(
         metadata.record.extent.stored,
-        crate::nodes::sensor::merrill_areas::window(metadata)?,
+        metadata.record.extent.window,
         metadata.fixed::<9>("ColorNoiseModel")?.map(|v| v as f32),
         iso,
         model,

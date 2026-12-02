@@ -60,10 +60,12 @@ pub(crate) fn read_metadata(reader: &mut (impl Read + Seek)) -> Result<Metadata>
         stored: [width, height],
         rotation: super::rotation(&capture.header)?,
         declared: super::recorded_extent(&capture.header)?,
-        processing_version: super::processing_version(&capture.header)?,
         properties: capture.properties,
-        matrices,
-        lists,
+        calibration: crate::source::Calibration {
+            processing_version: super::processing_version(&capture.header)?,
+            matrices,
+            lists,
+        },
     })
 }
 

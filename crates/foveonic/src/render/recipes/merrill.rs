@@ -47,8 +47,18 @@ fn encode(
 pub(super) struct Merrill;
 
 impl FamilyRecipe for Merrill {
-    fn window(&self, metadata: &Metadata) -> Result<[u32; 4]> {
-        crate::nodes::sensor::merrill_areas::window(metadata)
+    fn describe(
+        &self,
+        properties: &std::collections::BTreeMap<String, String>,
+        calibration: &crate::source::Calibration,
+        stored: [u32; 2],
+    ) -> crate::source::FamilyRecord {
+        controls::describe(
+            properties,
+            calibration,
+            crate::nodes::sensor::merrill_areas::window(calibration, stored)
+                .map_err(|error| error.to_string()),
+        )
     }
 
     fn build(

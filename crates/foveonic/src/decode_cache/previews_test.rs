@@ -87,14 +87,15 @@ fn preview_reuse_updates_recency_and_keeps_read_only_entries_usable() {
 fn preview_storage_policy_avoids_unused_handoffs_and_source_access() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("cache"));
-    let metadata = Metadata {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [8, 6],
+        [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
+    )
+    .calibrated(crate::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Quattro,
-            [8, 6],
-            [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
-        )
-    };
+        ..Default::default()
+    });
     let mut settings = crate::render::Settings::new("Sunlight", "Standard");
     let preview = fixture.write(true, [100; 3]).preview;
     fs::remove_file(&fixture.source).unwrap();
@@ -390,18 +391,19 @@ fn rendered_handoff_rejects_settings_that_are_newer_or_older_than_the_recipe() {
     let activity = cache.priority().demand(crate::priority::Priority::Viewport);
     let settings = crate::render::Settings::new("Sunlight", "Standard");
     sidecar::save(&fixture.source, &settings).unwrap();
-    let mut metadata = Metadata {
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [8, 6],
+        [
+            ("CAMMODEL".into(), "SIGMA dp0 Quattro".into()),
+            ("COLORSPACE".into(), "AdobeRGB".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
-        ..Metadata::synthetic(
-            crate::source::ProcessingFamily::Quattro,
-            [8, 6],
-            [
-                ("CAMMODEL".into(), "SIGMA dp0 Quattro".into()),
-                ("COLORSPACE".into(), "AdobeRGB".into()),
-            ]
-            .into(),
-        )
-    };
+        ..Default::default()
+    });
     metadata.record.extent.orientation = 90;
     let mut edited = settings.clone();
     edited.exposure = 1.;

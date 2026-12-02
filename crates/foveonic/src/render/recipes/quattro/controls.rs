@@ -136,7 +136,7 @@ pub(in crate::render) fn default_noise_controls() -> crate::noise::Controls {
 pub(in crate::render) fn captured_noise_controls(
     record: &MetadataSummary,
 ) -> Result<crate::noise::Controls> {
-    let captured = CaptureAdjustments::from_properties(&record.properties)?;
+    let captured = record.choices.adjustments()?;
     let baseline = default_noise_controls();
     let step = |value: Option<f32>, fallback: u32| -> Result<u32> {
         match value {
@@ -158,11 +158,47 @@ pub(in crate::render) fn captured_noise_controls(
     })
 }
 
-/// Resolve saved presets through this camera's actual metadata catalogue.
-fn default_white_balance(metadata: &Metadata) -> Result<String> {
-    let Some(code) = metadata.capture_adjustments()?.white_balance else {
-        return metadata.recorded_white_balance();
+/// Quattro's part of a record. A choice saved in the file's header as a
+/// code replaces the one the camera recorded, and has no wording of its own.
+pub(super) fn describe(
+    properties: &std::collections::BTreeMap<String, String>,
+    calibration: &crate::source::Calibration,
+    window: crate::source::Recorded<[u32; 4]>,
+) -> crate::source::FamilyRecord {
+    use crate::source::{Choice, ProcessingFamily::Quattro};
+    let recorded = |key: &str| properties.get(key).map(String::as_str);
+    let adjustments =
+        CaptureAdjustments::from_properties(properties).map_err(|error| error.to_string());
+    let (white_balance, color_mode) = match &adjustments {
+        Ok(saved) => (
+            match saved.white_balance {
+                Some(code) => Choice::new(None, saved_white_balance(code, calibration)),
+                None => calibration.recorded_white_balance(Quattro, recorded("WB_DESC")),
+            },
+            match saved.color_mode {
+                Some(code) => Choice::new(None, saved_color_mode(code, calibration)),
+                None => calibration.recorded_color_mode(Quattro, recorded("CM_DESC")),
+            },
+        ),
+        Err(error) => (
+            Choice::new(recorded("WB_DESC"), Err(error.clone())),
+            Choice::new(recorded("CM_DESC"), Err(error.clone())),
+        ),
     };
+    crate::source::FamilyRecord {
+        window,
+        white_balance,
+        color_mode,
+        monochrome: recorded_monochrome(properties),
+        adjustments,
+    }
+}
+
+/// Resolve saved presets through this camera's actual metadata catalogue.
+fn saved_white_balance(
+    code: u16,
+    calibration: &crate::source::Calibration,
+) -> crate::source::Recorded<String> {
     let aliases: &[&str] = match code {
         1 => &["Auto"],
         2 => &["Sunlight", "Daylight"],
@@ -174,20 +210,20 @@ fn default_white_balance(metadata: &Metadata) -> Result<String> {
         8 => &["Custom"],
         10 => &["AutoLSP"],
         11 => &["ColorTemp"],
-        _ => return Err(format!("unsupported saved Quattro white balance {code}").into()),
+        _ => return Err(format!("unsupported saved Quattro white balance {code}")),
     };
-    metadata
-        .white_balance_presets()
+    calibration
+        .white_balance_names(crate::source::ProcessingFamily::Quattro)
         .into_iter()
         .find(|name| aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)))
         .map(str::to_owned)
         .ok_or_else(|| "saved Quattro white balance is absent from camera calibration".into())
 }
 
-fn default_color_mode(metadata: &Metadata) -> Result<String> {
-    let Some(code) = metadata.capture_adjustments()?.color_mode else {
-        return metadata.recorded_color_mode();
-    };
+fn saved_color_mode(
+    code: u16,
+    calibration: &crate::source::Calibration,
+) -> crate::source::Recorded<String> {
     let aliases: &[&str] = match code {
         3 => &["Standard"],
         4 => &["Vivid"],
@@ -200,19 +236,32 @@ fn default_color_mode(metadata: &Metadata) -> Result<String> {
         11 => &["FCYellow", "FOVClassicYellow"],
         12 => &["Cinema"],
         13 => &["TealOrange"],
-        _ => return Err(format!("unsupported saved Quattro color mode {code}").into()),
+        _ => return Err(format!("unsupported saved Quattro color mode {code}")),
     };
-    metadata
-        .color_mode_presets()
+    calibration
+        .color_mode_names(crate::source::ProcessingFamily::Quattro)
         .into_iter()
         .find(|name| aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)))
         .map(str::to_owned)
         .ok_or_else(|| "saved Quattro color mode is absent from camera calibration".into())
 }
 
+/// Header mark interpretation belongs beside the family's saved adjustments.
+fn recorded_monochrome(
+    properties: &std::collections::BTreeMap<String, String>,
+) -> crate::source::Recorded<bool> {
+    let marks = properties
+        .get("X3F_MARK_BITS")
+        .map(|value| value.parse::<u32>())
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or(0);
+    Ok(marks & 2 != 0)
+}
+
 /// Initialize a new photo before explicit edits are applied.
 fn apply_capture_defaults(settings: &mut Settings, record: &MetadataSummary) -> Result<()> {
-    let captured = CaptureAdjustments::from_properties(&record.properties)?;
+    let captured = record.choices.adjustments()?;
     let (exposure, contrast, shadows, highlights) = if settings.is_monochrome() {
         (
             captured.mono_exposure,
@@ -244,15 +293,8 @@ fn apply_capture_defaults(settings: &mut Settings, record: &MetadataSummary) -> 
     settings.validate_values()
 }
 
-/// Header mark interpretation belongs beside the family's saved adjustments.
 fn default_rendering(record: &MetadataSummary) -> Result<Rendering> {
-    let marks = record
-        .properties
-        .get("X3F_MARK_BITS")
-        .map(|value| value.parse::<u32>())
-        .transpose()?
-        .unwrap_or(0);
-    Ok(if marks & 2 != 0 {
+    Ok(if record.choices.monochrome.clone()? {
         Rendering::Monochrome
     } else {
         Rendering::Color
@@ -266,7 +308,7 @@ fn editing_defaults(record: &MetadataSummary, rendering: Rendering) -> Result<Se
         ..Settings::default()
     };
     apply_capture_defaults(&mut defaults, record)?;
-    let captured = CaptureAdjustments::from_properties(&record.properties)?;
+    let captured = record.choices.adjustments()?;
     defaults.reconstruction = Some(captured_noise_controls(record)?);
     defaults.monochrome_smoothness = Some(captured.mono_smoothness.unwrap_or(0.5));
     // Fresh defaults leave the amount to the capture, so this is what they resolve to.
@@ -280,7 +322,7 @@ pub(in crate::render) fn default_sharpen_amount(
     settings: &Settings,
     record: &MetadataSummary,
 ) -> Result<f32> {
-    let captured = CaptureAdjustments::from_properties(&record.properties)?;
+    let captured = record.choices.adjustments()?;
     Ok(if settings.is_monochrome() {
         captured.mono_sharpness
     } else {
@@ -331,14 +373,6 @@ impl crate::render::Family for super::Quattro {
 
     fn default_rendering(&self, record: &MetadataSummary) -> Result<Rendering> {
         default_rendering(record)
-    }
-
-    fn default_white_balance(&self, metadata: &Metadata) -> Result<String> {
-        default_white_balance(metadata)
-    }
-
-    fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
-        default_color_mode(metadata)
     }
 
     fn apply_capture_defaults(

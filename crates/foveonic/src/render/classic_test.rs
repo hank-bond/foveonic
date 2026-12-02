@@ -179,14 +179,19 @@ fn classic_calibration_inspection_defers_color_selection() {
         );
     }
     let metadata = std::sync::Arc::make_mut(&mut source.metadata);
-    metadata.lists.remove("ColorModeCompensations");
-    metadata.lists.remove("ColorModeContrastCompensations");
+    metadata.calibration.lists.remove("ColorModeCompensations");
     metadata
+        .calibration
+        .lists
+        .remove("ColorModeContrastCompensations");
+    metadata
+        .calibration
         .matrices
         .get_mut("ColorDQCamRGB")
         .unwrap()
         .values
         .truncate(1);
+    metadata.redescribe();
     for mode in ["", "unavailable", "Standard"] {
         let settings = Settings::new("Sunlight", mode);
         let artifacts = engine
@@ -498,7 +503,7 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
             "DarkShieldTop",
             "DarkShieldBottom",
         ] {
-            if let Some(matrix) = metadata.matrices.get_mut(name) {
+            if let Some(matrix) = metadata.calibration.matrices.get_mut(name) {
                 for (axis, value) in matrix.values.iter_mut().enumerate() {
                     *value = (*value
                         / if axis.is_multiple_of(2) {
@@ -510,7 +515,7 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
                 }
             }
         }
-        if let Some(matrix) = metadata.matrices.get_mut("DarkShieldColRange") {
+        if let Some(matrix) = metadata.calibration.matrices.get_mut("DarkShieldColRange") {
             for value in &mut matrix.values {
                 *value = (*value / divisor as f64).floor();
             }

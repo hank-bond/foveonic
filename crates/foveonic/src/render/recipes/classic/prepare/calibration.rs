@@ -55,9 +55,16 @@ pub(crate) fn prepare_despeckle(metadata: &Metadata) -> Result<signed_repair::De
 
 /// The photograph on the stored samples, which start at the kept area's
 /// origin while rectangles are recorded from the sensor's.
-pub(crate) fn window(metadata: &Metadata) -> Result<[u32; 4]> {
-    let active = metadata.fixed::<4>("ActiveImageArea")?;
-    let keep = vector(metadata, "KeepImageArea", [0.; 4])?;
+pub(crate) fn window(
+    calibration: &crate::source::Calibration,
+    stored: [u32; 2],
+) -> Result<[u32; 4]> {
+    let active = calibration.fixed::<4>("ActiveImageArea")?;
+    let keep = if calibration.matrix("KeepImageArea").is_some() {
+        calibration.fixed::<4>("KeepImageArea")?
+    } else {
+        [0.; 4]
+    };
     let window = [
         coordinate(active[0] - keep[0]),
         coordinate(active[1] - keep[1]),
@@ -67,11 +74,7 @@ pub(crate) fn window(metadata: &Metadata) -> Result<[u32; 4]> {
     let [Ok(left), Ok(top), Ok(right), Ok(bottom)] = window else {
         return Err("invalid Classic active rectangle".into());
     };
-    if left >= right
-        || top >= bottom
-        || right > metadata.width() as u32
-        || bottom > metadata.height() as u32
-    {
+    if left >= right || top >= bottom || right > stored[0] || bottom > stored[1] {
         return Err("Classic active rectangle outside kept sensor".into());
     }
     Ok([left, top, right, bottom])

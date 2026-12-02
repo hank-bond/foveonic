@@ -1238,7 +1238,7 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
     };
     // The inspected stage lies on the image frame and shows the photograph from it.
     let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
-    let window = crate::nodes::sensor::merrill_areas::window(&source.metadata).unwrap();
+    let window = source.metadata.record.extent.window;
     assert_eq!(
         auto.description.extent,
         [frame[2] - frame[0], frame[3] - frame[1]]
@@ -1398,6 +1398,7 @@ fn camera_repair_matches_manual_cutoff_and_sensor_inspection_skips_selection() {
     drop(automatic);
     settings.repair = Some(super::RepairThreshold::Camera);
     std::sync::Arc::make_mut(&mut source.metadata)
+        .calibration
         .matrices
         .remove("BadnessTable");
     assert!(engine
