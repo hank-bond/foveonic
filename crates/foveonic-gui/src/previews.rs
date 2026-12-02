@@ -376,9 +376,9 @@ impl Drop for Previews {
             state.job = None;
             self.pending.1.notify_one();
         }
-        // The app exits right after this. A readback still in flight would read
-        // mapped GPU memory while the driver's exit handlers unmap it, so wait
-        // for it. Dropping the receiver releases a worker blocked on sending.
+        // The app exits right after this. A job still running could read mapped
+        // GPU memory while the driver's exit handlers unmap it, so wait for it.
+        // Dropping the receiver releases a worker blocked on sending.
         drop(std::mem::replace(
             &mut self.replies,
             mpsc::sync_channel(0).1,

@@ -248,11 +248,11 @@ impl<T: Send + 'static> Preparation<T> {
     }
     fn start_if_ready(
         &mut self,
-        presented: bool,
+        window_settled: bool,
         recorder_ready: bool,
         context: &egui::Context,
     ) -> Result<(), String> {
-        if !presented || !recorder_ready {
+        if !window_settled || !recorder_ready {
             return Ok(());
         }
         let Some(work) = self.work.take() else {
