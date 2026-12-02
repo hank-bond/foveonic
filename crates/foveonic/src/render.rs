@@ -1,7 +1,6 @@
 //! Shares GPU engine entry points for photographic rendering, inspection, display, and export.
 
 use crate::gpu::Gpu;
-pub use crate::gpu::SubmissionPause;
 use crate::graph::{Graph, Operation};
 use crate::image::{Description, ImageTexture, Layout, RenderedImage, Space};
 use crate::inspection::Artifact;
@@ -341,8 +340,9 @@ impl Engine {
     pub fn queue(&self) -> &wgpu::Queue {
         &self.gpu.queue
     }
-    pub fn submission_pause(&self) -> Arc<SubmissionPause> {
-        self.gpu.submission_pause()
+    /// The priority order this engine's device follows.
+    pub fn priority(&self) -> Arc<crate::priority::Gate> {
+        self.gpu.priority()
     }
     /// Wait off the UI thread for previously submitted work, allowing other
     /// threads to keep submitting through the shared device.

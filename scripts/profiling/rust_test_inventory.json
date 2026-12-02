@@ -890,6 +890,7 @@
         "render::execute::observation_tests::resumed_graph_preserves_signed_samples_progress_and_trailing_observations",
         "render::execute::observation_tests::cancellation_between_advancements_does_not_execute_the_next_operation",
         "gpu::scheduling_tests::nothing_is_submitted_while_a_photo_view_is_moving",
+        "gpu::scheduling_tests::a_job_under_way_submits_nothing_more_once_a_photo_view_moves",
         "gpu::scheduling_tests::a_browser_scroll_holds_thumbnails_and_exports_but_not_the_photo_view",
         "gpu::scheduling_tests::with_both_motions_in_force_a_tier_waits_if_either_holds_it",
         "gpu::scheduling_tests::paced_work_keeps_at_most_two_submissions_unfinished"
@@ -961,6 +962,7 @@
         "rendering::worker::tests::storage_an_export_leaves_is_trimmed_when_it_ends",
         "rendering::worker::tests::a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view",
         "rendering::worker::tests::a_trim_asked_for_during_motion_waits_for_it_to_end",
+        "rendering::worker::tests::the_cache_and_the_device_follow_one_gate",
         "rendering::worker::tests::kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is",
         "batch::tests::a_finished_export_has_the_render_thread_trim_what_it_left"
       ]

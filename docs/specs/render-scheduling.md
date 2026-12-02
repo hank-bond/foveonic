@@ -39,7 +39,7 @@ One `Priority` type in core **must** define the order and govern both the queue 
 | Export | User-requested file output from the app or CLI. |
 | Speculative | Run-ahead work: decoding neighbors into the disk cache, preparing reduced working photos ahead of use and full-image completion after a zoomed region. |
 
-Higher tiers come first. Summary ranks above Export and Speculative because a summary takes a few milliseconds and the browser cannot sort or filter a photograph without it. Export ranks above Speculative so that, once interaction stops, exports run at roughly command-line speed. Speculative work uses leftover compute. Requested decoding for a job keeps that job's tier. Only run-ahead decoding is Speculative. Work in a lower tier **must** yield to new higher-tier demand at its next step or I/O checkpoint and return to the queue without reporting failure. Its stored intermediate results remain in its working photo, so a retry repeats little work. Earlier finer orderings, such as prefetching visible photos before invisible thumbnails, may return later as ordering within a tier.
+Higher tiers come first. [Motion](#motion) adds two entries to this order that hold GPU work alone. Summary ranks above Export and Speculative because a summary takes a few milliseconds and the browser cannot sort or filter a photograph without it. Export ranks above Speculative so that, once interaction stops, exports run at roughly command-line speed. Speculative work uses leftover compute. Requested decoding for a job keeps that job's tier. Only run-ahead decoding is Speculative. Work in a lower tier **must** yield to new higher-tier demand at its next step or I/O checkpoint and return to the queue without reporting failure. Its stored intermediate results remain in its working photo, so a retry repeats little work. Earlier finer orderings, such as prefetching visible photos before invisible thumbnails, may return later as ordering within a tier.
 
 ## Working set
 
@@ -108,34 +108,45 @@ Memory serves the photos being edited. The rules below follow from seven stateme
 
 ## Motion
 
-- Motion has two kinds, and each holds back the GPU work of the tiers named for it. One table in `priority.rs` is the whole policy:
+Display motion is part of the one priority order. It adds two entries that hold GPU work alone:
 
-  | Motion | Proceeds | Waits |
-  | --- | --- | --- |
-  | A photo view moving: a pan, a zoom or a loupe sweep | Nothing | Every tier, Viewport included |
-  | The browser scrolling | Viewport and Auxiliary | Thumbnail, Summary, Export and Speculative |
+| Rank | Entry |
+| --- | --- |
+| 1 | The photo view is moving: a pan, a zoom or a loupe sweep |
+| 2 | Viewport |
+| 3 | Auxiliary |
+| 4 | The browser is scrolling |
+| 5 | Thumbnail |
+| 6 | Summary |
+| 7 | Export |
+| 8 | Speculative |
 
-- A running dispatch cannot be interrupted for a frame. While a photo view moves, the frame being drawn is the photo, so the only way a frame never queues behind a dispatch is for none to start.
+- While a motion lasts, the tiers below it **must** give the GPU no work. Where each motion sits in the order is the whole policy, stated once in `priority.rs`. With both in force, a tier waits if either holds it.
+- A motion holds GPU work only. Decoding, file reads and thumbnail reads are CPU work, delay no frame, and **must not** wait for a motion. Browser thumbnails are read on the CPU from cached previews and embedded images, so no motion holds them.
+- The priority gate holds the motions. Everything that shares a GPU device shares one gate with the decode cache, so one question decides whether a tier may give the GPU work.
+- Work asks the gate wherever it is about to give the GPU something: before it encodes a dispatch or a batch of dispatches, before it uploads, before it submits, and each time it polls for submitted work to finish. A held tier does none of these, in the middle of a job as at its start.
+- A GPU step already running cannot be recalled. One step submitted just before a motion begins can still land in a frame. This is the accepted cost, and it is why motion stops steps from starting instead of relying on their size.
+- While a photo view moves, the frame being drawn is the photo, so nothing ranks above the motion and Viewport work waits where it is.
 - While the browser scrolls, the photo beside it **must** keep rendering. A photo that stopped rendering whenever the grid moved read as a fault. The cost is that a viewport render in flight can delay a scroll frame by up to one submission, which is at most one operation over the photo. The owner accepted that cost, and the release smoothness comparison measures it.
-- With both kinds in force, a tier waits if either holds it.
-- The render thread runs its jobs without a tier of their own, so the pause sees all of them as Viewport work. It therefore decides by tick: while a motion holds the tier of the next tick, that tick does not run, and the thread sleeps no longer than until that motion rests. A step of such a job already in flight when a scroll starts finishes that step.
-- Run-ahead preparation is the exception on the render thread: it runs at the Speculative tier, so a scroll that starts during one of its steps holds it at the pause. Work that higher-tier demand can cancel **must** give way at the pause as at any other checkpoint. When the photo view asks for work during the scroll, the held step stops waiting and is cancelled as it would be without the pause, so the render thread is free for the view. The submission it was holding may still go through.
-- Rendered previews and the navigator are drawn on the display's own device, which the pause does not reach. The app holds them by the same table: previews as Speculative work, the navigator and scopes as Auxiliary work.
-- Browser thumbnails are read on the CPU from cached previews and embedded images. They are not GPU work, and no motion holds them. The Thumbnail row governs GPU work at that tier, of which the app has none today.
-- Each motion **must** state when it ends, 120 ms after the last movement. The pause lifts at that time by itself, so a frame that never arrives (a hidden or minimised window, a modal dialog) cannot leave rendering and export stopped.
-- The pause is one value shared by every executor of a device. It is separate from the priority gate, which orders work between tiers and never holds Viewport work.
+- A thread that serves several tiers **must not** stay held for a lower tier while work that outranks the motion is wanted. Work that higher demand can cancel waits on the gate, so that demand wakes it and it hands back as at any other checkpoint. The submission it was about to make may still go through. No timer rechecks.
+- The render thread runs each tick at one tier, the highest with work. While a motion holds that tier the tick does not run, and the thread sleeps no longer than until the motion rests. A tick already running when a browser scroll starts finishes that tick.
+- Rendered previews and the navigator are drawn from the app's own thread. They ask the same gate before they start: previews as Speculative work, the navigator and scopes as Auxiliary work.
+- A motion **must** state when it rests, 120 ms after the last movement, and it ends then by itself. A frame that never arrives (a hidden or minimised window, a modal dialog) therefore cannot leave rendering and export stopped.
+- Memory is not trimmed and storage kept for reuse is not released while a photo view moves.
 - A frame **must not** wait on render work. The app talks to the render thread through calls that return at once.
 
 ### What tests prove and what is measured
 
 Tests in the ordinary plan prove structure and never compare a time against a limit:
 
-- Nothing is submitted while a photo view is moving, for Viewport, Thumbnail and Export work, and the work proceeds when the motion is lifted or reaches its end.
-- During a browser scroll, Viewport and Auxiliary work submits and finishes while Thumbnail and Export work submits nothing until the scroll is lifted or reaches its end. With both motions in force, a tier waits if either holds it.
+- Nothing is submitted while a photo view is moving, for Viewport, Thumbnail and Export work, and the work proceeds when the motion is ended or reaches its rest.
+- A job of each tier that is between two GPU steps when a photo view starts to move submits nothing more until the view rests.
+- During a browser scroll, Viewport and Auxiliary work submits and finishes while Thumbnail and Export work submits nothing until the scroll is ended or reaches its rest. With both motions in force, a tier waits if either holds it.
 - During a browser scroll the render thread renders the photo view and leaves run-ahead work until the scroll rests.
 - A browser scroll arms only the browser's motion, and a pan, zoom or loupe move arms only the photo view's. A browser scroll holds previews and not the navigator or scopes, and a moving photo view holds all three.
-- Each motion holds exactly the tiers its row names, checked tier by tier.
-- Run-ahead work held at the pause during a browser scroll gives way when the photo view asks for work.
+- Each motion holds exactly the tiers below it in the order, checked tier by tier.
+- Neither motion holds CPU work at the Thumbnail or Summary tier.
+- Run-ahead work waiting for a browser scroll gives way when the photo view asks for work. It is woken by that demand; the test would hang if it stayed held.
 - Paced work has at most two submissions unfinished.
 - One submission of an edited render makes at most four shader invocations for each stored sample of the photo, for one original of each family. The largest is the widening of the sensor codes, one invocation for each of a sample's three layers. So a submission is at most one operation over every layer of the photo, and never several operations queued together. This is a bound on work, not on time. Such a submission is far more than a slice of a frame, which is why motion stops submissions instead of relying on their size.
 - The calls a frame makes on the render worker return while the render thread is held with work pending.

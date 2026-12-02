@@ -1,4 +1,4 @@
-//! Orders all work in one set of tiers and lets lower tiers yield to higher-tier demand across threads.
+//! Orders all work in one set of tiers, lets lower tiers yield to higher-tier demand across threads, and holds GPU work below a display motion.
 
 #[cfg(target_os = "linux")]
 use std::cell::Cell;
@@ -6,14 +6,25 @@ use std::cell::Cell;
 use std::{
     cell::RefCell,
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Condvar, Mutex,
     },
+    time::Instant,
 };
 
 pub(crate) const IO_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// Every tier yields to all tiers above it. This is the only priority order in the app.
+/// `Motion` adds two entries to it that hold GPU work alone:
+///
+/// 1. the photo view is moving
+/// 2. `Viewport`
+/// 3. `Auxiliary`
+/// 4. the browser is scrolling
+/// 5. `Thumbnail`
+/// 6. `Summary`
+/// 7. `Export`
+/// 8. `Speculative`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Priority {
     /// Images shown in the editor's photo viewports.
@@ -31,13 +42,22 @@ pub enum Priority {
 }
 const TIERS: usize = Priority::Speculative as usize + 1;
 
-/// What on screen is moving. While it moves, the tiers its row of
-/// `PROCEEDS_DURING_MOTION` holds give the GPU no work.
+/// What on screen is moving. A motion is an entry in the priority order:
+/// while it lasts, the tiers below it give the GPU no work, so a frame does
+/// not queue behind them. CPU work is not held, since it delays no frame.
+///
+/// A GPU step already running cannot be recalled, so one step can still land
+/// in a frame after a motion begins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
-    /// A pan or zoom of a photo, or a sweep of the loupe.
+    /// A pan or zoom of a photo, or a sweep of the loupe. The frame being
+    /// drawn is the photo, so it ranks above every tier.
     PhotoView,
-    /// A scroll of the browser's grid.
+    /// A scroll of the browser's grid. The photo beside it keeps rendering:
+    /// one that stopped whenever the grid moved read as a fault. A viewport
+    /// render in flight can therefore delay a scroll frame by up to one
+    /// submission, which the owner accepted and the release smoothness
+    /// comparison measures.
     BrowserScroll,
 }
 impl Motion {
@@ -47,29 +67,19 @@ impl Motion {
         self as usize
     }
 
-    /// Whether work of this tier waits while this is moving.
-    pub fn holds(self, tier: Priority) -> bool {
-        !PROCEEDS_DURING_MOTION[self.index()][tier.index()]
+    /// The tier this motion ranks just above.
+    fn above(self) -> Priority {
+        match self {
+            Self::PhotoView => Priority::Viewport,
+            Self::BrowserScroll => Priority::Thumbnail,
+        }
+    }
+
+    /// Whether GPU work of this tier waits while this is moving.
+    fn holds(self, tier: Priority) -> bool {
+        tier >= self.above()
     }
 }
-
-/// The one policy for motion: which tiers may still give the GPU work while
-/// each kind of motion lasts. Columns follow `Priority`: Viewport, Auxiliary,
-/// Thumbnail, Summary, Export, Speculative.
-///
-/// A running dispatch cannot be interrupted for a frame. While a photo view
-/// moves, the frame being drawn is the photo, so nothing proceeds.
-///
-/// While the browser scrolls, the photo beside it keeps rendering: a photo
-/// that stopped rendering whenever the grid moved read as a fault. The cost
-/// is that a viewport render in flight can delay a scroll frame by up to one
-/// submission, which a test bounds to one operation over the photo. The
-/// owner accepted that, and the release smoothness comparison measures it.
-/// New thumbnails and everything below them wait for the scroll to rest.
-const PROCEEDS_DURING_MOTION: [[bool; TIERS]; Motion::ALL.len()] = [
-    [false, false, false, false, false, false],
-    [true, true, false, false, false, false],
-];
 
 /// The tier of the calling thread's work. Work without a context is Viewport work.
 pub(crate) fn tier() -> Priority {
@@ -88,7 +98,14 @@ pub struct Gate {
     demand: [AtomicUsize; TIERS],
     speculative_epoch: AtomicU64,
     attempt_epochs: [AtomicU64; TIERS],
-    lock: Mutex<()>,
+    /// Set while `lock` may hold a motion, so a GPU step takes no lock otherwise.
+    moving: AtomicBool,
+    /// Threads waiting in `before_gpu_step`, so a test can see work held without timing it.
+    gpu_waiting: AtomicUsize,
+    /// When each motion in force rests. Every change to demand or motion is
+    /// made under this lock. A change to demand wakes `wake`; a change to a
+    /// motion wakes it only when held work may proceed sooner.
+    lock: Mutex<[Option<Instant>; Motion::ALL.len()]>,
     wake: Condvar,
 }
 
@@ -210,6 +227,105 @@ impl Gate {
             (!cancel()).then(|| work(&cancel))
         })
     }
+    /// State that `motion` lasts until `until`, or that it has rested. A
+    /// motion states when it ends so that it ends even if no later frame
+    /// arrives to end it. Returns whether held GPU work may proceed sooner.
+    pub fn moving_until(&self, motion: Motion, until: Option<Instant>) -> bool {
+        let mut motions = self.lock.lock().unwrap();
+        let before = std::mem::replace(&mut motions[motion.index()], until);
+        self.moving
+            .store(motions.iter().any(Option::is_some), Ordering::Release);
+        // A waiter sleeps to the rest it last saw, so only an earlier one
+        // needs to wake it. A later one is found when it wakes.
+        let sooner = before.is_some_and(|before| until.is_none_or(|until| until < before));
+        if sooner {
+            self.wake.notify_all();
+        }
+        sooner
+    }
+
+    /// When GPU work of this tier may proceed, if a motion holds it now.
+    pub fn gpu_held_until(&self, tier: Priority) -> Option<Instant> {
+        if !self.moving.load(Ordering::Acquire) {
+            return None;
+        }
+        self.holding(&mut self.lock.lock().unwrap(), tier)
+    }
+
+    /// How many threads wait for a motion to rest before a GPU step.
+    pub fn gpu_waiting(&self) -> usize {
+        self.gpu_waiting.load(Ordering::Acquire)
+    }
+
+    /// Called where the calling work is about to give the GPU a step. Waits
+    /// while a motion holds the work's tier. Work that higher demand can
+    /// cancel returns as soon as it is interrupted, so a thread serving
+    /// several tiers is free for the work that outranks the motion. Returns
+    /// whether the caller waited.
+    pub fn before_gpu_step(&self) -> bool {
+        if !self.moving.load(Ordering::Acquire) {
+            return false;
+        }
+        let context = context();
+        let tier = tier();
+        let interrupted = || context.as_ref().is_some_and(Context::interrupted);
+        {
+            let mut motions = self.lock.lock().unwrap();
+            if self.holding(&mut motions, tier).is_none() || interrupted() {
+                return false;
+            }
+        }
+        // Demand wakes this wait only through the gate the motion is on.
+        debug_assert!(
+            context
+                .as_ref()
+                .is_none_or(|context| std::ptr::eq(Arc::as_ptr(&context.gate), self)),
+            "GPU work runs at a tier of another gate than its device's"
+        );
+        // The trace is written outside the lock that demand and motion take.
+        let _scope =
+            crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.motion_wait");
+        self.gpu_waiting.fetch_add(1, Ordering::AcqRel);
+        let _waiting = GpuWaiting(&self.gpu_waiting);
+        let mut motions = self.lock.lock().unwrap();
+        while let Some(rest) = self.holding(&mut motions, tier) {
+            if interrupted() {
+                break;
+            }
+            let remaining = rest.saturating_duration_since(Instant::now());
+            motions = self.wake.wait_timeout(motions, remaining).unwrap().0;
+        }
+        drop(motions);
+        true
+    }
+
+    /// The latest rest among the motions in force that hold `tier`. Motions
+    /// past their rest are ended here.
+    fn holding(
+        &self,
+        motions: &mut [Option<Instant>; Motion::ALL.len()],
+        tier: Priority,
+    ) -> Option<Instant> {
+        let now = Instant::now();
+        let mut ended = false;
+        for rest in motions.iter_mut() {
+            if rest.is_some_and(|rest| rest <= now) {
+                *rest = None;
+                ended = true;
+            }
+        }
+        if ended {
+            self.moving
+                .store(motions.iter().any(Option::is_some), Ordering::Release);
+            self.wake.notify_all();
+        }
+        Motion::ALL
+            .into_iter()
+            .filter(|motion| motion.holds(tier))
+            .filter_map(|motion| motions[motion.index()])
+            .max()
+    }
+
     fn wait(&self, context: &Context) {
         if self.ready(context.priority) || context.interrupted() {
             return;
@@ -242,6 +358,12 @@ impl Gate {
         }
     }
 }
+struct GpuWaiting<'a>(&'a AtomicUsize);
+impl Drop for GpuWaiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 impl Drop for Demand {
     fn drop(&mut self) {
         let _guard = self.gate.lock.lock().unwrap();
@@ -260,10 +382,6 @@ pub(crate) struct Context {
     priority: Priority,
 }
 impl Context {
-    /// Higher-tier demand can cancel this work, where other work only pauses.
-    pub(crate) fn interruptible(&self) -> bool {
-        self.interrupt_epoch.is_some() || self.attempt_epoch.is_some()
-    }
     pub(crate) fn interrupted(&self) -> bool {
         self.interrupt_epoch.is_some_and(|epoch| {
             !self.gate.ready(Priority::Thumbnail)

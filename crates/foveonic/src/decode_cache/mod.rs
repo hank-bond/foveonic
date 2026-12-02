@@ -196,14 +196,24 @@ impl Default for Cache {
 impl Cache {
     /// Start inactive. The application supplies its persistent policy with `configure`.
     pub fn new() -> Self {
+        Self::sharing(Arc::new(Gate::default()))
+    }
+    /// A cache whose work follows `gate`. The app gives it the gate of the
+    /// GPU device, so decoding, rendering and display motion share one order.
+    pub fn sharing(gate: Arc<Gate>) -> Self {
         let root = std::env::temp_dir().join(NAMESPACE).join(boot_key());
         let namespace = std::env::var_os("FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE");
-        Self::at(
+        Self::at_sharing(
             diagnostic_root(root, namespace.as_deref())
                 .expect("invalid diagnostic cache namespace"),
+            gate,
         )
     }
+    #[cfg(test)]
     fn at(root: PathBuf) -> Self {
+        Self::at_sharing(root, Arc::new(Gate::default()))
+    }
+    fn at_sharing(root: PathBuf, gate: Arc<Gate>) -> Self {
         let control = Arc::new(Mutex::new(Control {
             photo_defaults: Default::default(),
             noise_calibration: None,
@@ -226,7 +236,6 @@ impl Cache {
             recipe_updates: BTreeMap::new(),
         }));
         let status = Arc::new(Mutex::new(Status::default()));
-        let gate = Arc::new(Gate::default());
         let writer = worker::start(root.clone(), control.clone(), status.clone(), gate.clone());
         Self {
             root,

@@ -2,158 +2,9 @@
 //! tick of work stays in flight and the GPU does not idle while the next step is prepared.
 
 use super::Gpu;
-use crate::priority::{Motion, Priority};
-use std::{
-    cell::Cell,
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Condvar, Mutex,
-    },
-    time::Instant,
-};
-
-/// Holds back GPU work across all executors sharing a device while the display
-/// is moving, so a frame never queues behind a dispatch. Each kind of motion
-/// holds the tiers `priority::Motion` names for it, and states when it ends,
-/// so the pause lifts on its own if no later frame arrives to lift it.
-#[derive(Default)]
-pub struct SubmissionPause {
-    /// Set while `until` may hold a deadline, so the common check takes no lock.
-    paused: AtomicBool,
-    /// When each kind of motion in force ends.
-    until: Mutex<[Option<Instant>; Motion::ALL.len()]>,
-    wake: Condvar,
-    /// Threads blocked in `wait`, so a test can see work held without timing it.
-    waiting: AtomicUsize,
-}
-
-impl SubmissionPause {
-    /// Hold the tiers `motion` holds until `deadline`, replacing its earlier
-    /// deadline. Returns whether held work may now proceed sooner.
-    pub fn pause_until(&self, motion: Motion, deadline: Instant) -> bool {
-        let mut until = self.until.lock().unwrap();
-        let sooner = until[motion.index()].is_some_and(|earlier| deadline < earlier);
-        until[motion.index()] = Some(deadline);
-        self.paused.store(true, Ordering::Release);
-        // A waiter sleeps to the deadline it last saw, so only an earlier
-        // one needs to wake it. A later one is found when it wakes.
-        if sooner {
-            self.wake.notify_all();
-        }
-        sooner
-    }
-
-    /// End one kind of motion before its deadline. Returns whether it was in force.
-    pub fn resume(&self, motion: Motion) -> bool {
-        let mut until = self.until.lock().unwrap();
-        let ended = until[motion.index()].take().is_some();
-        if ended {
-            self.paused
-                .store(until.iter().any(Option::is_some), Ordering::Release);
-            self.wake.notify_all();
-        }
-        ended
-    }
-
-    /// End every kind of motion, as a shutdown does.
-    pub fn resume_all(&self) {
-        for motion in Motion::ALL {
-            self.resume(motion);
-        }
-    }
-
-    /// How many threads the pause holds now. Tests wait on this to see work
-    /// held without timing it.
-    pub fn waiting(&self) -> usize {
-        self.waiting.load(Ordering::Acquire)
-    }
-
-    /// When work of this tier may proceed, if a motion holds it now.
-    pub fn held_until(&self, tier: Priority) -> Option<Instant> {
-        if !self.paused.load(Ordering::Acquire) {
-            return None;
-        }
-        self.holding(&mut self.until.lock().unwrap(), tier)
-    }
-
-    /// Blocks while a motion in force holds the calling work's tier. If two
-    /// are in force, either one holds it. Work that higher-tier demand can
-    /// cancel gives way to that demand here as at any checkpoint, so a thread
-    /// held for run-ahead work is free for the photo view during a browser
-    /// scroll. Returns true if the caller waited.
-    pub fn wait(&self) -> bool {
-        // Demand does not wake this wait, so interruptible work looks again.
-        const RECHECK: std::time::Duration = std::time::Duration::from_millis(10);
-        if !self.paused.load(Ordering::Acquire) {
-            return false;
-        }
-        let context = crate::priority::context();
-        let tier = crate::priority::tier();
-        let interruptible = context
-            .as_ref()
-            .is_some_and(crate::priority::Context::interruptible);
-        let mut until = self.until.lock().unwrap();
-        let mut waiting = None;
-        while let Some(deadline) = self.holding(&mut until, tier) {
-            if context
-                .as_ref()
-                .is_some_and(crate::priority::Context::interrupted)
-            {
-                break;
-            }
-            if waiting.is_none() {
-                self.waiting.fetch_add(1, Ordering::AcqRel);
-                waiting = Some((
-                    Waiting(&self.waiting),
-                    crate::diagnostics::scope(
-                        crate::diagnostics::Category::Gpu,
-                        "gpu.submission_pause",
-                    ),
-                ));
-            }
-            let mut remaining = deadline.saturating_duration_since(Instant::now());
-            if interruptible {
-                remaining = remaining.min(RECHECK);
-            }
-            until = self.wake.wait_timeout(until, remaining).unwrap().0;
-        }
-        waiting.is_some()
-    }
-
-    /// The latest deadline among the motions in force that hold `tier`.
-    /// Motions past their deadline are ended here.
-    fn holding(
-        &self,
-        until: &mut [Option<Instant>; Motion::ALL.len()],
-        tier: Priority,
-    ) -> Option<Instant> {
-        let now = Instant::now();
-        let mut ended = false;
-        for deadline in until.iter_mut() {
-            if deadline.is_some_and(|deadline| deadline <= now) {
-                *deadline = None;
-                ended = true;
-            }
-        }
-        if ended {
-            self.paused
-                .store(until.iter().any(Option::is_some), Ordering::Release);
-            self.wake.notify_all();
-        }
-        Motion::ALL
-            .into_iter()
-            .filter(|motion| motion.holds(tier))
-            .filter_map(|motion| until[motion.index()])
-            .max()
-    }
-}
-
-struct Waiting<'a>(&'a AtomicUsize);
-impl Drop for Waiting<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
+use std::cell::Cell;
+#[cfg(test)]
+use std::sync::{atomic::Ordering, Mutex};
 
 /// What tests read to prove pacing and submission bounds without timing anything.
 #[cfg(test)]
@@ -301,7 +152,7 @@ impl Drop for BackgroundStage<'_> {
             let _ = super::completion::submitted(
                 &self.gpu.device,
                 &self.gpu.queue,
-                Some(&self.gpu.submission_pause),
+                Some(&self.gpu.gate),
             );
             self.complete();
         }
@@ -352,9 +203,7 @@ impl Gpu {
                     fields.str("reason", reason).bool("blocking_poll", false);
                 },
             );
-            super::completion::wait(&self.device, previous, Some(&self.submission_pause), || {
-                Ok(())
-            })?;
+            super::completion::wait(&self.device, previous, Some(&self.gate), || Ok(()))?;
         }
         Ok(())
     }

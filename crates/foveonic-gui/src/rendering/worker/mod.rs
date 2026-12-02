@@ -379,7 +379,7 @@ impl TrimRequest {
 /// while the thread still calls into it.
 struct RenderThread {
     pending: Arc<(Mutex<Pending>, Condvar)>,
-    submission_pause: Arc<foveonic::render::SubmissionPause>,
+    gate: Arc<foveonic::priority::Gate>,
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Drop for RenderThread {
@@ -389,10 +389,12 @@ impl Drop for RenderThread {
             lock.lock().unwrap().stop = true;
             wake.notify_all();
         }
-        // A worker held for motion sees `stop` only once the pause lifts.
-        // Lift it after `stop` is visible, so the worker leaves at once and
-        // does not start another tick.
-        self.submission_pause.resume_all();
+        // A worker held for motion sees `stop` only once the motion rests.
+        // End every motion after `stop` is visible, so the worker leaves at
+        // once and does not start another tick.
+        for motion in foveonic::priority::Motion::ALL {
+            self.gate.moving_until(motion, None);
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -489,7 +491,9 @@ impl Worker {
         ));
         let progress = crate::progress::Tracker::default();
         let progress_updates = progress.clone();
-        let cache = Arc::new(foveonic::decode_cache::Cache::new());
+        // The cache and every executor of this device follow one order.
+        let gate = engine.priority();
+        let cache = Arc::new(foveonic::decode_cache::Cache::sharing(gate.clone()));
         let decoded_cache = cache.clone();
         let (sources, loader, source_control) =
             super::source_loader::start(cache.clone(), progress.clone(), pending.clone());
@@ -501,8 +505,7 @@ impl Worker {
         let memory_updates = memory.clone();
         let image_cache = foveonic::render::ImageCache::default();
         let worker_cache = image_cache.clone();
-        let submission_pause = engine.submission_pause();
-        let worker_pause = submission_pause.clone();
+        let worker_gate = gate.clone();
         #[cfg(test)]
         let checks = Arc::new(Checks::default());
         #[cfg(test)]
@@ -534,8 +537,8 @@ impl Worker {
             loop {
                 // Nothing is rendered, trimmed or freed while a photo view is
                 // moving, so this comes before any request is taken up. A
-                // stop lifts the pause first.
-                worker_pause.wait();
+                // stop ends the motion first.
+                worker_gate.before_gpu_step();
                 if std::mem::take(&mut trim_due) {
                     host.trim(&mut scheduler);
                 }
@@ -578,7 +581,7 @@ impl Worker {
                 // of the next tick decides whether it runs.
                 let held = scheduler
                     .best_tier()
-                    .and_then(|tier| worker_pause.held_until(tier));
+                    .and_then(|tier| worker_gate.gpu_held_until(tier));
                 let worked = held.is_none() && scheduler.tick(&mut host);
                 #[cfg(test)]
                 host.observations.widest.fetch_max(
@@ -650,7 +653,7 @@ impl Worker {
             source_control,
             render: RenderThread {
                 pending,
-                submission_pause,
+                gate,
                 thread: Some(thread),
             },
         }
@@ -668,11 +671,7 @@ impl Worker {
         motion: foveonic::priority::Motion,
         until: Option<std::time::Instant>,
     ) {
-        let pause = &self.render.submission_pause;
-        let sooner = match until {
-            Some(until) => pause.pause_until(motion, until),
-            None => pause.resume(motion),
-        };
+        let sooner = self.render.gate.moving_until(motion, until);
         // The render thread sleeps to the rest it last saw for held work.
         if sooner {
             self.render.pending.1.notify_all();
@@ -1184,6 +1183,17 @@ pub(crate) mod tests {
     }
     /// Nothing is freed while the display is moving. A memory target that
     /// would free the pool, and a clear, both wait for the motion to end.
+    /// Demand at the cache's gate must wake GPU work a motion holds, which
+    /// waits at the device's gate.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_cache_and_the_device_follow_one_gate() {
+        let engine = foveonic::render::Engine::new().unwrap();
+        let gate = engine.priority();
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        assert!(std::sync::Arc::ptr_eq(worker.cache.priority(), &gate));
+    }
+
     #[test]
     #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
     fn a_trim_asked_for_during_motion_waits_for_it_to_end() {
@@ -1193,7 +1203,7 @@ pub(crate) mod tests {
         for clear in [false, true] {
             let engine = foveonic::render::Engine::new().unwrap();
             let observer = engine.executor();
-            let pause = engine.submission_pause();
+            let gate = engine.priority();
             let worker = TestWorker::new(engine, eframe::egui::Context::default());
             worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
             worker.submit(whole_image(&path, 1));
@@ -1207,7 +1217,7 @@ pub(crate) mod tests {
             }
             worker.set_memory_target(1, Default::default());
             // The render thread woke for the request and is held by the motion.
-            while pause.waiting() == 0 {
+            while gate.gpu_waiting() == 0 {
                 std::thread::yield_now();
             }
             assert_eq!(observer.reuse_storage_bytes(), kept, "freed during motion");
@@ -1258,7 +1268,7 @@ pub(crate) mod tests {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
         let engine = foveonic::render::Engine::new().unwrap();
-        let pause = engine.submission_pause();
+        let gate = engine.priority();
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
         let request = |revision| super::RenderRequest {
             detail: false,
@@ -1275,7 +1285,7 @@ pub(crate) mod tests {
         };
         worker.motion_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
         worker.submit(request(1));
-        while pause.waiting() == 0 {
+        while gate.gpu_waiting() == 0 {
             std::thread::yield_now();
         }
         worker.submit(request(2));

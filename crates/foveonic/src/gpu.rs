@@ -92,7 +92,6 @@ mod field;
 pub(crate) use field::modules as color_field_modules;
 mod kernels;
 mod scheduling;
-pub use scheduling::SubmissionPause;
 pub(crate) use scheduling::Tick;
 mod storage;
 pub use kernels::Kernel;
@@ -101,12 +100,12 @@ pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 pub(crate) struct Retirement {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    submission_pause: std::sync::Arc<SubmissionPause>,
+    gate: std::sync::Arc<crate::priority::Gate>,
 }
 
 impl Retirement {
     pub(crate) fn wait(&self) -> Result<()> {
-        completion::submitted(&self.device, &self.queue, Some(&self.submission_pause))
+        completion::submitted(&self.device, &self.queue, Some(&self.gate))
     }
 }
 
@@ -263,15 +262,16 @@ pub struct Gpu {
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
     recycler: std::sync::Arc<storage::Recycler>,
     uploads: std::sync::Arc<storage::UploadCache>,
-    submission_pause: std::sync::Arc<SubmissionPause>,
+    gate: std::sync::Arc<crate::priority::Gate>,
     #[cfg(test)]
     observed: std::sync::Arc<scheduling::Observed>,
 }
 
 impl Gpu {
-    /// Shared gate that pauses GPU submissions during active viewport or browser motion.
-    pub fn submission_pause(&self) -> std::sync::Arc<SubmissionPause> {
-        self.submission_pause.clone()
+    /// The priority order this device's work follows. Everything that
+    /// shares the device shares it, so a motion holds all of their GPU work.
+    pub fn priority(&self) -> std::sync::Arc<crate::priority::Gate> {
+        self.gate.clone()
     }
     /// Keep storage released from now on as spare for later requests.
     pub(crate) fn reuse_scope(&self) -> ReuseScope {
@@ -320,7 +320,7 @@ impl Gpu {
         Retirement {
             device: self.device.clone(),
             queue: self.queue.clone(),
-            submission_pause: self.submission_pause.clone(),
+            gate: self.gate.clone(),
         }
     }
 
@@ -349,7 +349,7 @@ impl Gpu {
             diagnostics: self.diagnostics.clone(),
             recycler: self.recycler.clone(),
             uploads: self.uploads.clone(),
-            submission_pause: self.submission_pause.clone(),
+            gate: self.gate.clone(),
             #[cfg(test)]
             observed: self.observed.clone(),
         }
@@ -435,7 +435,7 @@ impl Gpu {
                     .bool("blocking_poll", false);
             },
         );
-        completion::submitted(&self.device, &self.queue, Some(&self.submission_pause))
+        completion::submitted(&self.device, &self.queue, Some(&self.gate))
     }
 
     fn submit(&self, encoder: wgpu::CommandEncoder) {
@@ -446,7 +446,7 @@ impl Gpu {
         // Import renders inherit the cache's foreground gate. Never queue an
         // entire batch ahead of interactive work on the shared device queue.
         if !diagnostic {
-            self.submission_pause.wait();
+            self.gate.before_gpu_step();
             crate::priority::checkpoint();
         }
         let id = self.diagnostics.submission();
@@ -495,7 +495,7 @@ impl Gpu {
                             .bool("blocking_poll", false);
                     },
                 );
-                completion::submitted(&self.device, &self.queue, Some(&self.submission_pause))
+                completion::submitted(&self.device, &self.queue, Some(&self.gate))
                     .expect("GPU submission completion");
             }
         }
@@ -511,7 +511,7 @@ impl Gpu {
     }
 
     pub fn upload<T: bytemuck::Pod>(&self, label: &str, values: &[T]) -> Result<ReadGuard> {
-        self.submission_pause.wait();
+        self.gate.before_gpu_step();
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.upload",
@@ -612,7 +612,7 @@ impl Gpu {
         let bytes = count
             .checked_mul(std::mem::size_of::<f32>())
             .ok_or("sensor upload size overflow")? as u64;
-        self.submission_pause.wait();
+        self.gate.before_gpu_step();
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.upload",
@@ -971,7 +971,7 @@ impl Gpu {
         resources: &mut [(u32, ReadGuard)],
         trace: &mut GpuTrace,
     ) {
-        self.submission_pause.wait();
+        self.gate.before_gpu_step();
         let _scope =
             crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.encode.field_batch");
         let first = trace.len();
@@ -1109,7 +1109,7 @@ impl Gpu {
         groups: [u32; 2],
         trace: &mut GpuTrace,
     ) {
-        self.submission_pause.wait();
+        self.gate.before_gpu_step();
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.encode.dispatch",
@@ -1219,7 +1219,7 @@ impl Gpu {
             });
         encoder.copy_buffer_to_buffer(source.raw(), 0, &staging, 0, source.size());
         self.submit(encoder);
-        map_readback_with_pause(&self.device, &staging, Some(&self.submission_pause))?;
+        map_readback_with_gate(&self.device, &staging, Some(&self.gate))?;
         let slice = staging.slice(..);
         let data = slice.get_mapped_range().to_vec();
         staging.unmap();
@@ -1231,13 +1231,13 @@ impl Gpu {
 /// Shared nonblocking polling keeps completion waits outside device locks.
 /// Background readback retains its existing priority and interruption policy.
 pub fn map_readback(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> {
-    map_readback_with_pause(device, buffer, None)
+    map_readback_with_gate(device, buffer, None)
 }
 
-fn map_readback_with_pause(
+fn map_readback_with_gate(
     device: &wgpu::Device,
     buffer: &wgpu::Buffer,
-    pause: Option<&SubmissionPause>,
+    gate: Option<&crate::priority::Gate>,
 ) -> Result<()> {
     let background = crate::priority::context().is_some();
     let _wait =
@@ -1260,7 +1260,7 @@ fn map_readback_with_pause(
             });
             let _ = tx.send(result);
         });
-    completion::wait(device, rx, pause, || {
+    completion::wait(device, rx, gate, || {
         if background {
             crate::priority::checkpoint_or_cancel()?;
         }
@@ -1439,10 +1439,10 @@ mod scheduling_tests {
         thread.join().unwrap();
     }
 
-    /// Spin until `count` threads are blocked in the pause. A failure is a
+    /// Spin until `count` threads are waiting for a motion to rest. A failure is a
     /// hang, never a missed time limit.
-    fn held(pause: &SubmissionPause, count: usize) {
-        while pause.waiting() < count {
+    fn held(gate: &crate::priority::Gate, count: usize) {
+        while gate.gpu_waiting() < count {
             std::thread::yield_now();
         }
     }
@@ -1452,15 +1452,15 @@ mod scheduling_tests {
     use crate::priority::{Motion, Priority};
 
     #[test]
-    fn submission_pause_blocks_executor_until_resumed() {
-        let pause = Arc::new(SubmissionPause::default());
-        pause.pause_until(Motion::PhotoView, std::time::Instant::now() + FAR);
-        let worker_pause = pause.clone();
-        let thread = std::thread::spawn(move || worker_pause.wait());
-        held(&pause, 1);
-        pause.resume(Motion::PhotoView);
+    fn a_motion_holds_a_gpu_step_until_it_rests() {
+        let gate = Arc::new(crate::priority::Gate::default());
+        gate.moving_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
+        let worker_gate = gate.clone();
+        let thread = std::thread::spawn(move || worker_gate.before_gpu_step());
+        held(&gate, 1);
+        gate.moving_until(Motion::PhotoView, None);
         assert!(thread.join().unwrap());
-        assert!(!pause.wait());
+        assert!(!gate.before_gpu_step());
     }
 
     /// One submission by work of each tier, each on its own executor and thread.
@@ -1472,7 +1472,7 @@ mod scheduling_tests {
         fn new(gpu: &Gpu, tiers: usize) -> Self {
             Self {
                 executors: (0..tiers).map(|_| Arc::new(gpu.executor())).collect(),
-                gate: Default::default(),
+                gate: gpu.priority(),
             }
         }
         fn submitted(&self, index: usize) -> u64 {
@@ -1498,29 +1498,92 @@ mod scheduling_tests {
     fn nothing_is_submitted_while_a_photo_view_is_moving() {
         const TIERS: [Priority; 3] = [Priority::Viewport, Priority::Thumbnail, Priority::Export];
         let gpu = Gpu::new().unwrap();
-        let pause = gpu.submission_pause();
+        let gate = gpu.priority();
         let work = Submitters::new(&gpu, TIERS.len());
         let submitted = || -> u64 { (0..TIERS.len()).map(|index| work.submitted(index)).sum() };
         for lifted_by_deadline in [false, true] {
             let before = submitted();
-            pause.pause_until(Motion::PhotoView, std::time::Instant::now() + FAR);
+            gate.moving_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
             let workers: Vec<_> = TIERS
                 .iter()
                 .enumerate()
                 .map(|(index, &tier)| work.start(index, tier))
                 .collect();
-            held(&pause, TIERS.len());
+            held(&gate, TIERS.len());
             assert_eq!(submitted(), before, "submitted during motion");
             if lifted_by_deadline {
-                pause.pause_until(Motion::PhotoView, std::time::Instant::now());
+                gate.moving_until(Motion::PhotoView, Some(std::time::Instant::now()));
             } else {
-                pause.resume(Motion::PhotoView);
+                gate.moving_until(Motion::PhotoView, None);
             }
             for worker in workers {
                 worker.join().unwrap();
             }
             assert_eq!(submitted(), before + TIERS.len() as u64);
         }
+    }
+
+    /// A job of each tier is between two GPU steps when a photo view starts
+    /// to move. Its next step is not submitted until the view rests: the
+    /// motion holds work that is already under way, not only work that has
+    /// yet to start.
+    #[test]
+    #[ignore = "requires a working GPU adapter"]
+    fn a_job_under_way_submits_nothing_more_once_a_photo_view_moves() {
+        const TIERS: [Priority; 4] = [
+            Priority::Viewport,
+            Priority::Thumbnail,
+            Priority::Export,
+            Priority::Speculative,
+        ];
+        let gpu = Gpu::new().unwrap();
+        let gate = gpu.priority();
+        let executors: Vec<_> = TIERS.iter().map(|_| Arc::new(gpu.executor())).collect();
+        let submitted = || -> u64 { executors.iter().map(|gpu| gpu.activity().submissions).sum() };
+        let (first_done, first) = mpsc::channel();
+        let mut resume = Vec::new();
+        let jobs: Vec<_> = TIERS
+            .iter()
+            .zip(&executors)
+            .map(|(&tier, executor)| {
+                let (gate, executor, first_done) =
+                    (gate.clone(), executor.clone(), first_done.clone());
+                let (go, wait) = mpsc::channel::<()>();
+                resume.push(go);
+                std::thread::spawn(move || {
+                    gate.run(tier, || {
+                        let step = || {
+                            executor
+                                .submit(executor.device.create_command_encoder(&Default::default()))
+                        };
+                        step();
+                        first_done.send(()).unwrap();
+                        wait.recv().unwrap();
+                        step();
+                    });
+                    executor.wait_for_submitted_work().unwrap();
+                })
+            })
+            .collect();
+        for _ in TIERS {
+            first.recv().unwrap();
+        }
+        assert_eq!(submitted(), TIERS.len() as u64);
+        gate.moving_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
+        for go in resume {
+            go.send(()).unwrap();
+        }
+        held(&gate, TIERS.len());
+        assert_eq!(
+            submitted(),
+            TIERS.len() as u64,
+            "a job under way submitted during motion"
+        );
+        gate.moving_until(Motion::PhotoView, None);
+        for job in jobs {
+            job.join().unwrap();
+        }
+        assert_eq!(submitted(), 2 * TIERS.len() as u64);
     }
 
     /// While the browser scrolls, the photo beside it keeps rendering:
@@ -1532,22 +1595,22 @@ mod scheduling_tests {
         const PROCEED: [Priority; 2] = [Priority::Viewport, Priority::Auxiliary];
         const WAIT: [Priority; 2] = [Priority::Thumbnail, Priority::Export];
         let gpu = Gpu::new().unwrap();
-        let pause = gpu.submission_pause();
+        let gate = gpu.priority();
         let work = Submitters::new(&gpu, PROCEED.len() + WAIT.len());
         for lifted_by_deadline in [false, true] {
             let round = work.submitted(0);
-            pause.pause_until(Motion::BrowserScroll, std::time::Instant::now() + FAR);
+            gate.moving_until(Motion::BrowserScroll, Some(std::time::Instant::now() + FAR));
             let waiting: Vec<_> = WAIT
                 .iter()
                 .enumerate()
                 .map(|(index, &tier)| work.start(PROCEED.len() + index, tier))
                 .collect();
-            held(&pause, WAIT.len());
+            held(&gate, WAIT.len());
             for (index, &tier) in PROCEED.iter().enumerate() {
                 work.start(index, tier).join().unwrap();
                 assert_eq!(work.submitted(index), round + 1, "{tier:?} did not submit");
             }
-            assert_eq!(pause.waiting(), WAIT.len());
+            assert_eq!(gate.gpu_waiting(), WAIT.len());
             for (index, tier) in WAIT.iter().enumerate() {
                 assert_eq!(
                     work.submitted(PROCEED.len() + index),
@@ -1556,9 +1619,9 @@ mod scheduling_tests {
                 );
             }
             if lifted_by_deadline {
-                pause.pause_until(Motion::BrowserScroll, std::time::Instant::now());
+                gate.moving_until(Motion::BrowserScroll, Some(std::time::Instant::now()));
             } else {
-                pause.resume(Motion::BrowserScroll);
+                gate.moving_until(Motion::BrowserScroll, None);
             }
             for worker in waiting {
                 worker.join().unwrap();
@@ -1575,46 +1638,47 @@ mod scheduling_tests {
     #[ignore = "requires a working GPU adapter"]
     fn with_both_motions_in_force_a_tier_waits_if_either_holds_it() {
         let gpu = Gpu::new().unwrap();
-        let pause = gpu.submission_pause();
+        let gate = gpu.priority();
         let work = Submitters::new(&gpu, 2);
         let far = std::time::Instant::now() + FAR;
-        pause.pause_until(Motion::PhotoView, far);
-        pause.pause_until(Motion::BrowserScroll, far);
+        gate.moving_until(Motion::PhotoView, Some(far));
+        gate.moving_until(Motion::BrowserScroll, Some(far));
         let viewport = work.start(0, Priority::Viewport);
         let thumbnail = work.start(1, Priority::Thumbnail);
-        held(&pause, 2);
+        held(&gate, 2);
         assert_eq!(work.submitted(0) + work.submitted(1), 0);
         // The view rests while the grid still scrolls.
-        pause.resume(Motion::PhotoView);
+        gate.moving_until(Motion::PhotoView, None);
         viewport.join().unwrap();
         assert_eq!(work.submitted(0), 1);
-        assert_eq!(pause.waiting(), 1);
+        assert_eq!(gate.gpu_waiting(), 1);
         assert_eq!(
             work.submitted(1),
             0,
             "a thumbnail submitted during the scroll"
         );
         // The view moves again: the thumbnail stays held when the scroll rests.
-        pause.pause_until(Motion::PhotoView, far);
-        pause.resume(Motion::BrowserScroll);
+        gate.moving_until(Motion::PhotoView, Some(far));
+        gate.moving_until(Motion::BrowserScroll, None);
         let viewport = work.start(0, Priority::Viewport);
-        held(&pause, 2);
+        held(&gate, 2);
         assert_eq!(work.submitted(0), 1);
         assert_eq!(
             work.submitted(1),
             0,
             "a thumbnail submitted while the view moved"
         );
-        pause.resume_all();
+        gate.moving_until(Motion::PhotoView, None);
+        gate.moving_until(Motion::BrowserScroll, None);
         viewport.join().unwrap();
         thumbnail.join().unwrap();
         assert_eq!(work.submitted(0) + work.submitted(1), 3);
     }
 
-    /// The whole policy for motion, tier by tier. Changing any entry of the
-    /// table in `priority.rs` fails here.
+    /// The whole order, tier by tier: a motion holds the GPU work of every
+    /// tier it ranks above. Moving either motion in the order fails here.
     #[test]
-    fn each_motion_holds_exactly_the_tiers_its_row_names() {
+    fn each_motion_holds_exactly_the_tiers_below_it() {
         const TIERS: [Priority; 6] = [
             Priority::Viewport,
             Priority::Auxiliary,
@@ -1623,7 +1687,6 @@ mod scheduling_tests {
             Priority::Export,
             Priority::Speculative,
         ];
-        let gate = Arc::new(crate::priority::Gate::default());
         for (motion, proceeds) in [
             (Motion::PhotoView, &[][..]),
             (
@@ -1631,13 +1694,13 @@ mod scheduling_tests {
                 &[Priority::Viewport, Priority::Auxiliary][..],
             ),
         ] {
-            let pause = SubmissionPause::default();
-            pause.pause_until(motion, std::time::Instant::now() + FAR);
+            let gate = Arc::new(crate::priority::Gate::default());
+            gate.moving_until(motion, Some(std::time::Instant::now() + FAR));
             for tier in TIERS {
-                // Work reaches the pause with the tier it runs at.
+                // Work reaches a GPU step with the tier it runs at.
                 assert_eq!(gate.run(tier, crate::priority::tier), tier);
                 assert_eq!(
-                    pause.held_until(tier).is_none(),
+                    gate.gpu_held_until(tier).is_none(),
                     proceeds.contains(&tier),
                     "{tier:?} during {motion:?}"
                 );
@@ -1645,26 +1708,46 @@ mod scheduling_tests {
         }
     }
 
-    /// Run-ahead work on the render thread is held at the pause during a
-    /// browser scroll. When the photo view then asks for work, which may
-    /// proceed during a scroll, the held work gives way as it would at any
-    /// other checkpoint, so the thread is free for it.
+    /// A motion holds GPU steps alone. Thumbnail reads and summary reads are
+    /// CPU work, which waits only for demand from a higher tier.
+    #[test]
+    fn a_motion_does_not_hold_cpu_work() {
+        let gate = Arc::new(crate::priority::Gate::default());
+        let far = std::time::Instant::now() + FAR;
+        gate.moving_until(Motion::PhotoView, Some(far));
+        gate.moving_until(Motion::BrowserScroll, Some(far));
+        for tier in [Priority::Thumbnail, Priority::Summary] {
+            assert!(gate.ready(tier));
+            // A hang here is CPU work waiting for a motion.
+            gate.run(tier, || {
+                crate::priority::checkpoint();
+                crate::priority::checkpoint_or_cancel().unwrap();
+            });
+            assert_eq!(gate.attempt(tier, |cancel| cancel()), Some(false));
+        }
+        assert_eq!(gate.gpu_waiting(), 0);
+    }
+
+    /// Run-ahead work on a thread that also serves the photo view reaches a
+    /// GPU step during a browser scroll. It waits on the one gate, so the
+    /// photo view's demand, which outranks the scroll, wakes it and it hands
+    /// back as at any other checkpoint. Nothing rechecks on a timer: a hang
+    /// here is a thread parked while higher work it may run is wanted.
     #[test]
     fn held_run_ahead_work_gives_way_to_the_photo_view_during_a_browser_scroll() {
-        let pause = Arc::new(SubmissionPause::default());
         let gate = Arc::new(crate::priority::Gate::default());
-        pause.pause_until(Motion::BrowserScroll, std::time::Instant::now() + FAR);
-        let (worker_pause, worker_gate) = (pause.clone(), gate.clone());
+        gate.moving_until(Motion::BrowserScroll, Some(std::time::Instant::now() + FAR));
+        let worker = gate.clone();
         let thread = std::thread::spawn(move || {
-            worker_gate.speculate(|cancelled| {
-                worker_pause.wait();
+            worker.speculate(|cancelled| {
+                worker.before_gpu_step();
                 cancelled()
             })
         });
-        held(&pause, 1);
+        held(&gate, 1);
         let _view = gate.demand(Priority::Viewport);
         assert_eq!(thread.join().unwrap(), Some(true));
-        assert_eq!(pause.waiting(), 0);
+        assert_eq!(gate.gpu_waiting(), 0);
     }
 
     /// Paced work keeps the submission it just made and the one before it,
@@ -1692,23 +1775,22 @@ mod scheduling_tests {
     }
 
     #[test]
-    fn a_pause_nothing_lifts_ends_at_its_deadline() {
-        let pause = Arc::new(SubmissionPause::default());
-        pause.pause_until(Motion::BrowserScroll, std::time::Instant::now() + FAR);
-        let worker_pause = pause.clone();
+    fn a_motion_nothing_ends_rests_at_the_time_it_stated() {
+        let gate = Arc::new(crate::priority::Gate::default());
+        gate.moving_until(Motion::BrowserScroll, Some(std::time::Instant::now() + FAR));
+        let worker = gate.clone();
         let thread = std::thread::spawn(move || {
-            Arc::new(crate::priority::Gate::default())
-                .run(Priority::Thumbnail, || worker_pause.wait())
+            worker.run(Priority::Thumbnail, || worker.before_gpu_step())
         });
-        held(&pause, 1);
+        held(&gate, 1);
         // No frame follows the motion, as when the window is hidden
-        // mid-scroll. Nothing lifts the pause but its own deadline.
-        pause.pause_until(
+        // mid-scroll. Nothing ends it but the rest it stated.
+        gate.moving_until(
             Motion::BrowserScroll,
-            std::time::Instant::now() + Duration::from_millis(1),
+            Some(std::time::Instant::now() + Duration::from_millis(1)),
         );
         assert!(thread.join().unwrap());
-        assert!(!pause.wait());
+        assert!(!gate.before_gpu_step());
     }
 
     #[test]

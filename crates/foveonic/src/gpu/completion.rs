@@ -1,6 +1,6 @@
 //! Services completion notifications while parking the caller outside wgpu's device locks.
 
-use super::SubmissionPause;
+use crate::priority::Gate;
 use crate::source::Result;
 use std::{
     sync::mpsc,
@@ -38,9 +38,9 @@ fn poll_interval(elapsed: Duration) -> Duration {
 pub(super) fn submitted(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    pause: Option<&SubmissionPause>,
+    gate: Option<&Gate>,
 ) -> Result<()> {
-    wait(device, marker(queue), pause, || Ok(()))
+    wait(device, marker(queue), gate, || Ok(()))
 }
 
 /// Signals once the work submitted so far has finished.
@@ -57,14 +57,14 @@ pub(super) fn marker(queue: &wgpu::Queue) -> mpsc::Receiver<()> {
 pub(super) fn wait<T>(
     device: &wgpu::Device,
     receiver: mpsc::Receiver<T>,
-    pause: Option<&SubmissionPause>,
+    gate: Option<&Gate>,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<T> {
     let mut started = Instant::now();
     loop {
         check()?;
-        if pause.is_some_and(SubmissionPause::wait) {
-            // Do not count interactive viewport pause time toward GPU backoff.
+        if gate.is_some_and(Gate::before_gpu_step) {
+            // Time held for a display motion does not count toward GPU backoff.
             started = Instant::now();
         }
         device.poll(wgpu::PollType::Poll).map_err(|error| {

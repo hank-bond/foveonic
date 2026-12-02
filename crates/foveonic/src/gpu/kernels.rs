@@ -729,7 +729,7 @@ impl Gpu {
             diagnostics: Default::default(),
             recycler: Default::default(),
             uploads: Default::default(),
-            submission_pause: Default::default(),
+            gate: Default::default(),
             #[cfg(test)]
             observed: Default::default(),
         }

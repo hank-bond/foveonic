@@ -800,6 +800,11 @@ impl App {
         self.display_motion.any()
     }
 
+    /// Whether a motion in force holds GPU work of this tier.
+    fn gpu_held(&self, tier: Priority) -> bool {
+        self.worker.cache.priority().gpu_held_until(tier).is_some()
+    }
+
     fn update_display_motion(&mut self, ctx: &egui::Context) {
         let moved = display_motion::Moved {
             viewport: self.viewports.take_interacted(),
@@ -811,14 +816,13 @@ impl App {
         if let Some(rest) = self.display_motion.next_rest() {
             ctx.request_repaint_after(rest.saturating_duration_since(now));
         }
-        for motion in foveonic::priority::Motion::ALL {
-            self.worker
-                .motion_until(motion, self.display_motion.until(motion));
-        }
+        let worker = &self.worker;
+        self.display_motion
+            .state(|motion, until| worker.motion_until(motion, until));
     }
 
     fn update_scopes(&mut self) {
-        if self.display_motion.holds(Priority::Auxiliary) {
+        if self.gpu_held(Priority::Auxiliary) {
             return;
         }
         if self.multi_edit.multiple() {
@@ -1987,16 +1991,15 @@ impl eframe::App for App {
         let frame = active
             .as_ref()
             .and_then(|(key, origin)| self.view_images.whole(key, origin.as_ref()));
-        // Previews and the navigator render on the display's own device,
-        // which the render thread's pause does not reach, so they ask the
-        // same policy here: previews run ahead of need, the navigator is
-        // auxiliary.
-        let held = |tier| self.busy || self.display_motion.holds(tier);
-        self.previews
-            .update(frame, held(Priority::Speculative), ctx);
+        // Previews and the navigator draw on the display's device from this
+        // thread, so they ask the gate here before starting: previews run
+        // ahead of need, the navigator is auxiliary.
+        let [previews_held, navigator_held] = [Priority::Speculative, Priority::Auxiliary]
+            .map(|tier| self.busy || self.gpu_held(tier));
+        self.previews.update(frame, previews_held, ctx);
         let navigator_source = frame.filter(|_| !self.multi_edit.multiple());
         self.navigator
-            .update(navigator_source, mapping, held(Priority::Auxiliary), ctx);
+            .update(navigator_source, mapping, navigator_held, ctx);
         self.update_memory();
         self.sidecars.commit(editing);
     }

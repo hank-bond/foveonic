@@ -1,6 +1,6 @@
 //! Tracks which kinds of display motion are in force and when each rests.
 
-use foveonic::priority::{Motion, Priority};
+use foveonic::priority::Motion;
 use std::time::Instant;
 
 /// What moved in one frame.
@@ -13,7 +13,8 @@ pub(crate) struct Moved {
 }
 
 /// Each kind of motion lasts until the display has rested for the settle
-/// time. The render thread holds back the work each kind names for as long.
+/// time. The app states each to the priority gate, which holds the GPU work
+/// below it for as long.
 #[derive(Default)]
 pub(crate) struct DisplayMotion {
     until: [Option<Instant>; Motion::ALL.len()],
@@ -41,12 +42,11 @@ impl DisplayMotion {
         self.until[motion.index()]
     }
 
-    /// Whether a motion in force holds work of this tier, by the one policy
-    /// the render thread also follows. Work the app starts itself asks here.
-    pub(crate) fn holds(&self, tier: Priority) -> bool {
-        Motion::ALL
-            .into_iter()
-            .any(|motion| self.until(motion).is_some() && motion.holds(tier))
+    /// State each kind of motion, in force or rested, to whatever holds work for it.
+    pub(crate) fn state(&self, mut to: impl FnMut(Motion, Option<Instant>)) {
+        for motion in Motion::ALL {
+            to(motion, self.until(motion));
+        }
     }
 
     pub(crate) fn any(&self) -> bool {
@@ -105,11 +105,18 @@ mod tests {
     /// moving photo view holds them all.
     #[test]
     fn a_browser_scroll_holds_previews_and_a_moving_view_holds_scopes_too() {
+        use foveonic::priority::Priority;
         let now = Instant::now();
+        // The app's own GPU work asks the gate the motions were stated to.
         let during = |moved| {
             let mut motion = DisplayMotion::default();
             motion.observe(moved, now);
-            [Priority::Speculative, Priority::Auxiliary].map(|tier| motion.holds(tier))
+            let gate = foveonic::priority::Gate::default();
+            motion.state(|kind, until| {
+                gate.moving_until(kind, until);
+            });
+            [Priority::Speculative, Priority::Auxiliary]
+                .map(|tier| gate.gpu_held_until(tier).is_some())
         };
         assert_eq!(during(Moved::default()), [false, false]);
         assert_eq!(
