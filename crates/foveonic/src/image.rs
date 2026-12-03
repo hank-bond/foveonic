@@ -158,17 +158,19 @@ pub struct Sampling {
     pub origin: [u32; 2],
 }
 
-/// How far past a sample bilinear reads reach.
-const BILINEAR_REACH: u32 = 1;
+/// How far past the samples a view shows floating rounding can move its
+/// bilinear reads.
+const ROUNDING_REACH: u32 = 1;
 
 impl View {
-    /// The storage a render must compute for this view: its crop, the
-    /// neighbour bilinear reads of its scopes reach, and the neighbourhoods
-    /// white balance and Color Range picks average. A haze pick needs a
-    /// camera-basis guide, which is never a patch.
+    /// The storage a render must compute for this view: its crop, which
+    /// holds the samples its bilinear reads need, a margin against floating
+    /// rounding, and the neighbourhoods white balance and Color Range picks
+    /// average. A haze pick needs a camera-basis guide, which is never a
+    /// patch.
     pub(crate) fn reads(self) -> [u32; 4] {
         use crate::nodes::finish::{color_editor, white_balance};
-        let reach = BILINEAR_REACH
+        let reach = ROUNDING_REACH
             .max(white_balance::PICK_REACH)
             .max(color_editor::PICK_REACH);
         let [l, t, r, b] = self.crop;
