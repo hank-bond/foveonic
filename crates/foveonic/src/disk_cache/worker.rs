@@ -37,8 +37,7 @@ pub(super) fn start(
                 let work_ready = {
                     let state = control.lock().unwrap();
                     gate.ready(priority::Priority::Speculative)
-                        && state.settings.enabled
-                        && state.settings.max_bytes > 0
+                        && state.settings.active()
                         && !state.queue.is_empty()
                 };
                 // A queued neighborhood needs no idle poll delay between photos.
@@ -179,8 +178,7 @@ pub(super) fn start(
                     )
                 };
                 let prefetched = gate.ready(priority::Priority::Speculative)
-                    && prefetch_settings.enabled
-                    && prefetch_settings.max_bytes > 0
+                    && prefetch_settings.active()
                     && queued;
                 if prefetched {
                     priority::interruptible(gate.clone(), || {

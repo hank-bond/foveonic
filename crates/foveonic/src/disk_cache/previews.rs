@@ -135,7 +135,7 @@ impl Cache {
         // at background QoS on this dedicated thread.
         crate::priority::lower_priority();
         let settings = self.control.lock().unwrap().settings.clone();
-        if !settings.enabled || settings.max_bytes == 0 {
+        if !settings.active() {
             return None;
         }
         let key = self.preview_key(path).ok()?;
