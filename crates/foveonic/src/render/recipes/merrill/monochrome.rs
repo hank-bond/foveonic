@@ -123,9 +123,10 @@ pub(super) fn build(
         // Column blocks and histogram recurrences retain the native strip geometry.
         // Extract their results only after those whole-frame operations have completed.
         let source = metadata.record.extent.stored;
+        let patch = region.sampling.is_some();
         let mut extract = |input, output| {
             // A moved patch cuts the same whole-frame results again.
-            if settings.parameters.preview_region.is_some() {
+            if patch {
                 recipe.graph.retain_for_session(input);
             }
             recipe.graph.add(
@@ -147,7 +148,7 @@ pub(super) fn build(
         } else {
             extract(neighbors, "region.mono-neighbors")?
         };
-        if settings.parameters.preview_region.is_some() {
+        if patch {
             recipe.graph.mark_patch_input(local_mono);
             recipe.graph.mark_patch_input(local_neighbors);
         }

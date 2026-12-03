@@ -186,8 +186,9 @@ impl Engine {
                         owner: self.owner.clone(),
                         regional: None,
                     };
-                    // A render of a rectangle smaller than the frame is drawn, never exported.
-                    if settings.parameters.preview_region.is_some() {
+                    // A render of a rectangle smaller than the frame is drawn,
+                    // never exported. It keeps the whole view's sampling.
+                    if image.view.sampling.is_some() {
                         Content::Patch(Box::new(crate::image::Patch(image)))
                     } else {
                         Content::Image(Box::new(image))

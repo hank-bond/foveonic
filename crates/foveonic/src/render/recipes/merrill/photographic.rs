@@ -40,7 +40,7 @@ pub(super) fn build(
         technical::Prepared::Requested(recipe) => return Ok(recipe),
         technical::Prepared::Linear(recipe, mode, grid) => (recipe, mode, grid),
     };
-    let patch = settings.parameters.preview_region.is_some();
+    let patch = recipe.sampling.is_some();
     let handover = Handover {
         recipe,
         space: ColorSpace::from_metadata(source.metadata())?,

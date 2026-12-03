@@ -151,7 +151,6 @@ impl FamilyRecipe for Quattro {
         // A patch is built on the rectangle of the photograph its footprints
         // plan, and shows the requested one from it. Without a plan it covers
         // the whole photograph, which is how the plan is made.
-        let mut regional = settings.clone();
         let patch = match settings.parameters.preview_region {
             Some(rect) if names == ["final"] || names == ["linear.base"] => {
                 let whole =
@@ -162,11 +161,14 @@ impl FamilyRecipe for Quattro {
                     .parameters
                     .patch_storage
                     .unwrap_or([0, 0, whole[0], whole[1]]);
-                regional.parameters.preview_region = Some(storage);
                 Some((rect, storage, whole))
             }
             _ => None,
         };
+        // The rest of the recipe sees a patch as the rectangle it stores, and
+        // any other request as the whole photograph.
+        let mut regional = settings.clone();
+        regional.parameters.preview_region = patch.map(|(_, storage, _)| storage);
         let mut recipe = compose(engine, source, &regional, names, profile, execution, false)?;
         if let Some((rect, storage, whole)) = patch {
             region::show(&mut recipe, rect, storage, whole);
@@ -834,7 +836,6 @@ fn compose(
     let region = settings
         .parameters
         .preview_region
-        .filter(|_| !dng && (names == ["final"] || names == ["linear.base"]))
         .map(|rect| {
             // Box contrast without Reference sharpening is the only native color
             // finish whose support fits the smaller patch margin.
