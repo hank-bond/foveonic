@@ -177,4 +177,4 @@ How long frames take is measured, not asserted. The smoothness harness records t
 - Compare outputs at width one and at wider widths for Classic, Merrill, Quattro and Quattro H, including Native regions and Reduced views, Quality and Speed.
 - A slider drag while speculative work runs **must not** cause the next step to recompute upstream of the changed parameter.
 - A Before render **must not** remove the current edit's restart inputs.
-- Measure latency and memory against published 0.8.4 under the [release performance checks](../releases.md#compare-performance-before-publication).
+- Measure latency and memory against the previous published release under the [release performance checks](../releases.md#compare-performance-before-publication).
