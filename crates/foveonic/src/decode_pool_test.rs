@@ -53,7 +53,7 @@ impl Drop for ReleaseAll {
 #[test]
 fn planes_and_rows_use_the_persistent_host_pool() {
     let pool = shared().unwrap();
-    assert!(Arc::ptr_eq(&pool, &shared().unwrap()));
+    assert!(std::ptr::eq(pool, shared().unwrap()));
     assert_eq!(pool.threads(), available_workers());
     let caller = std::thread::current().id();
     assert_eq!(
