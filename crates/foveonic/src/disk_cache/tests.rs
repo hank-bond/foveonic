@@ -580,7 +580,7 @@ fn foreground_open_holds_reading_ahead_then_it_resumes_in_browser_order() {
         Some(shown.clone()),
     );
     let opened = cache.open(&shown, |_| {}).unwrap();
-    assert!(cache.status().prefetching.is_empty());
+    assert!(!cache.status().reading_ahead);
     assert_eq!(
         cache
             .control

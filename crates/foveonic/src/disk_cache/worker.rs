@@ -242,7 +242,7 @@ fn prefetch_pass(
             fields.str("source", &path.to_string_lossy());
             fields.u64("generation", generation);
         });
-        status.update(|status| status.prefetching.push(path.clone()));
+        status.update(|status| status.reading_ahead = true);
         let current = || {
             let current = control.lock().unwrap();
             current.generation == generation && !current.clear
@@ -267,9 +267,8 @@ fn prefetch_pass(
             // Retry the interrupted photo first once foreground work finishes.
             control.lock().unwrap().queue.push_front(path.clone());
         }
-        status.update(|status| status.prefetching.retain(|p| p != &path));
     }
-    status.update(|status| status.prefetching.clear());
+    status.update(|status| status.reading_ahead = false);
 }
 
 /// Trust this identity for the photo's entry, which was just written or

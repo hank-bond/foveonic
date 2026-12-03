@@ -68,7 +68,7 @@ pub struct Status {
     pub bytes: u64,
     pub entries: usize,
     pub writing: bool,
-    pub prefetching: Vec<PathBuf>,
+    pub reading_ahead: bool,
 }
 
 /// The status and whoever wants to hear that it changed.

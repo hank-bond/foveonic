@@ -119,7 +119,7 @@ pub fn show(
             } else {
                 "photographs"
             };
-            let activity = if !status.prefetching.is_empty() {
+            let activity = if status.reading_ahead {
                 " · reading neighbors"
             } else if status.writing {
                 " · writing"
