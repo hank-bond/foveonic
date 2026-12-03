@@ -27,7 +27,7 @@ pub enum Target {
 
 #[cfg(test)]
 #[path = "display_test.rs"]
-mod tests;
+pub(crate) mod tests;
 
 impl Target {
     pub fn for_format(format: wgpu::TextureFormat) -> Self {

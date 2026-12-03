@@ -45,14 +45,14 @@ class InteractionLatencyTest(unittest.TestCase):
                   frame(5, True, (3, 2), (0.3, 0.6)), frame(6, True, (3, 3), (0.3, 0.8)),
                   # The final image arrives on the first idle frame; later frames are outside.
                   frame(7, False, (4, 3), (0.4, 0.8)), frame(8, False, (5, 4), (0.5, 0.9))]
-        summary = summarize_slider_drag({'initial': [0, 0.5], 'reverse': True, 'frames': frames})
+        summary = summarize_slider_drag({'initial': [0, 0.5], 'direction': 'backward', 'frames': frames})
         self.assertAlmostEqual(summary['update_gap_ms'].pop('mean'), 125 / 3)
         self.assertEqual(summary, {
-            'photos': 2, 'reverse': True, 'window_ms': 93.75, 'rounds': 3, 'updates_per_photo': 2.5,
+            'photos': 2, 'direction': 'backward', 'window_ms': 93.75, 'rounds': 3, 'updates_per_photo': 2.5,
             'update_gap_ms': {'p50': 46.875, 'p90': 46.875, 'p99': 46.875, 'max': 46.875},
             'ui_frame_interval_ms': {'p50': 15.625, 'p99': 31.25, 'p99_9': 31.25, 'max': 31.25}})
         frames[3]['rendered'][1] = None
-        self.assertEqual(summarize_slider_drag({'initial': [0, 0.5], 'frames': frames})['updates_per_photo'], 2.5)
+        self.assertEqual(summarize_slider_drag({'initial': [0, 0.5], 'direction': 'forward', 'frames': frames})['updates_per_photo'], 2.5)
 
     def test_complete_positive_geometry_required(self):
         geometry = {'window_points': [1200, 800], 'viewport_points': [800, 600], 'pixels_per_point': 2.0}

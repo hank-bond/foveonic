@@ -306,6 +306,7 @@ impl Previews {
         let make = |side| {
             let target = scaled_texture(
                 &self.render_state,
+                self.cache.priority(),
                 frame.texture.texture(),
                 frame.texture.description().space,
                 side,
@@ -399,6 +400,7 @@ impl Drop for Previews {
 
 fn scaled_texture(
     rs: &egui_wgpu::RenderState,
+    gate: &foveonic::priority::Gate,
     source: &wgpu::Texture,
     space: foveonic::image::Space,
     side: u32,
@@ -427,6 +429,7 @@ fn scaled_texture(
     });
     viewport::prepare_preview(
         rs,
+        gate,
         source,
         space,
         &target,
@@ -455,7 +458,7 @@ fn downsample_texture(
 ) -> foveonic::source::Result<Preview> {
     let _scope = trace::scope(trace::Category::Cpu, "preview.downsample_readback");
     let extent = [source.width(), source.height()];
-    let target = scaled_texture(rs, source, space, PREVIEW_SIDE);
+    let target = scaled_texture(rs, gate, source, space, PREVIEW_SIDE);
     let size = [target.width(), target.height()];
     let row = (size[0] * RGBA_BYTES).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
         * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -526,6 +529,64 @@ fn downsample_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The preview thread renders and reads back on the display device while
+    /// the UI thread may reconfigure the window surface. Every submission it
+    /// makes must go through the gate, or a configuration that it races fails
+    /// and drops other threads' work-done callbacks.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn generating_a_preview_never_races_a_surface_reconfiguration() {
+        // The surface needs a Core Animation layer, as in the display test.
+        #[cfg(target_os = "macos")]
+        preview_survives_reconfiguration();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn preview_survives_reconfiguration() {
+        let rs = crate::navigator::gpu_tests::state();
+        let gate = std::sync::Arc::new(foveonic::priority::Gate::default());
+        let source = crate::navigator::gpu_tests::texture(
+            &rs,
+            [256, 256],
+            wgpu::TextureFormat::Rgba32Float,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        // Engine work keeps the queue busy, so each configuration waits on it
+        // while the preview thread submits, as when an edit renders.
+        let engine_work = rs.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("engine work"),
+            size: 256 << 20,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let submit = {
+            let (rs, gate) = (rs.clone(), gate.clone());
+            move || {
+                let mut encoder = rs.device.create_command_encoder(&Default::default());
+                encoder.clear_buffer(&engine_work, 0, None);
+                gate.submitting(|| rs.queue.submit([encoder.finish()]));
+                downsample_texture(
+                    &rs,
+                    &gate,
+                    &source,
+                    foveonic::image::Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
+                )
+                .unwrap();
+            }
+        };
+        let configure_errors = crate::display::tests::race_surface_reconfigures(
+            &rs.instance,
+            &rs.adapter,
+            &rs.device,
+            &gate,
+            submit,
+        );
+        assert_eq!(
+            configure_errors, 0,
+            "a preview submission raced a configuration"
+        );
+    }
     #[test]
     #[ignore = "requires a GPU"]
     fn cached_preview_keeps_wide_colors_while_srgb_viewing_is_selected() {

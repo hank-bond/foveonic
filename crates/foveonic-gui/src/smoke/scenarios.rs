@@ -1140,7 +1140,11 @@ impl Scenario {
                         self.config.drag_fraction,
                         self.config.mixed_values,
                         self.config.drag_pattern,
-                        self.drags.len() % 2 == 1,
+                        if self.drags.len() % 2 == 1 {
+                            super::slider::Direction::Backward
+                        } else {
+                            super::slider::Direction::Forward
+                        },
                         &mut smoke.direct_events,
                     ) {
                         Ok(drag) => {

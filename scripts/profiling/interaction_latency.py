@@ -346,7 +346,7 @@ def summarize_slider_drag(drag):
                  if previous is None or change is None or abs(change - previous) > SAME_CHANGE)
     times = [frame['time_seconds'] * 1000 for frame in window]
     gaps = [b - a for photo in updates for a, b in zip(photo, photo[1:])]
-    return {'photos': len(initial), 'reverse': drag.get('reverse', False),
+    return {'photos': len(initial), 'direction': drag['direction'],
             'window_ms': times[-1] - times[0], 'rounds': rounds,
             'updates_per_photo': sum(map(len, updates)) / len(initial) if initial else None,
             'update_gap_ms': {'mean': sum(gaps) / len(gaps) if gaps else None,

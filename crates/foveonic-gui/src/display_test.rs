@@ -352,85 +352,46 @@ fn floating_egui_keeps_white_transparency_white() {
 #[ignore = "requires a GPU"]
 fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
     // A surface without a window needs a Core Animation layer; elsewhere the
-    // native resize scenario covers the race.
+    // native resize scenario covers the race. The test plan lists one set of
+    // tests for every platform, so the test exists everywhere.
     #[cfg(target_os = "macos")]
-    surface_reconfigure_race();
+    callbacks_survive_reconfiguration();
 }
 
 #[cfg(target_os = "macos")]
-fn surface_reconfigure_race() {
-    use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
-    use std::sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Arc,
-    };
-    const CONFIGURES: u32 = 400;
+fn callbacks_survive_reconfiguration() {
+    use std::sync::{mpsc, Arc, Mutex};
     let gate = Arc::new(foveonic::priority::Gate::default());
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-    let class = AnyClass::get(c"CAMetalLayer").unwrap();
-    // SAFETY: CAMetalLayer's `new` returns an owned layer, kept for the test.
-    let layer: *mut AnyObject = unsafe { msg_send![class, new] };
-    // SAFETY: the layer outlives the surface; it is never released here.
-    let surface = unsafe {
-        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer.cast()))
-    }
-    .unwrap();
-    let mut config = surface.get_default_config(&adapter, 64, 64).unwrap();
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("race"),
         size: 1 << 20,
         usage: wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let stop = Arc::new(AtomicBool::new(false));
-    let submitted = Arc::new(AtomicUsize::new(0));
-    let submitter = {
-        let (device, queue, stop, gate, submitted) = (
-            device.clone(),
-            queue.clone(),
-            stop.clone(),
-            gate.clone(),
-            submitted.clone(),
-        );
-        std::thread::spawn(move || {
-            let mut markers = Vec::new();
-            while !stop.load(Ordering::Acquire) {
-                let mut encoder = device.create_command_encoder(&Default::default());
-                encoder.clear_buffer(&buffer, 0, None);
-                let (sender, receiver) = mpsc::channel::<()>();
-                gate.submitting(|| {
-                    queue.submit([encoder.finish()]);
-                    queue.on_submitted_work_done(move || {
-                        let _ = sender.send(());
-                    });
+    let markers = Arc::new(Mutex::new(Vec::new()));
+    let submit = {
+        let (device, gate, markers) = (device.clone(), gate.clone(), markers.clone());
+        move || {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.clear_buffer(&buffer, 0, None);
+            let (sender, receiver) = mpsc::channel::<()>();
+            gate.submitting(|| {
+                queue.submit([encoder.finish()]);
+                queue.on_submitted_work_done(move || {
+                    let _ = sender.send(());
                 });
-                markers.push(receiver);
-                submitted.fetch_add(1, Ordering::Release);
-            }
-            markers
-        })
-    };
-    let mut configure_errors = 0;
-    for step in 0..CONFIGURES {
-        // Every configuration races submissions made since the last one.
-        let before = submitted.load(Ordering::Acquire);
-        while submitted.load(Ordering::Acquire) < before + 2 {
-            std::thread::yield_now();
+            });
+            markers.lock().unwrap().push(receiver);
         }
-        config.width = 64 + step % 2 * 32;
-        let configure = || {
-            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            surface.configure(&device, &config);
-            pollster::block_on(scope.pop()).is_some()
-        };
-        configure_errors += u32::from(gate.reconfigure(configure));
-    }
-    stop.store(true, Ordering::Release);
-    let markers = submitter.join().unwrap();
+    };
+    let configure_errors = race_surface_reconfigures(&instance, &adapter, &device, &gate, submit);
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let dropped = markers
+        .lock()
+        .unwrap()
         .iter()
         .filter(|marker| matches!(marker.try_recv(), Err(mpsc::TryRecvError::Disconnected)))
         .count();
@@ -439,4 +400,62 @@ fn surface_reconfigure_race() {
         "work-done callbacks were dropped without running"
     );
     assert_eq!(configure_errors, 0, "a submission raced a configuration");
+}
+
+/// Reconfigure a Core Animation layer's surface 400 times through `gate`
+/// while another thread repeats `submit`, and count failed configurations.
+/// Each configuration waits until `submit` has run twice since the last, so
+/// every one races fresh work.
+#[cfg(target_os = "macos")]
+pub(crate) fn race_surface_reconfigures(
+    instance: &wgpu::Instance,
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    gate: &foveonic::priority::Gate,
+    mut submit: impl FnMut() + Send + 'static,
+) -> u32 {
+    use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    };
+    const CONFIGURES: u32 = 400;
+    let class = AnyClass::get(c"CAMetalLayer").unwrap();
+    // SAFETY: CAMetalLayer's `new` returns an owned layer, kept for the test.
+    let layer: *mut AnyObject = unsafe { msg_send![class, new] };
+    // SAFETY: the layer outlives the surface; it is never released here.
+    let surface = unsafe {
+        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer.cast()))
+    }
+    .unwrap();
+    let mut config = surface.get_default_config(adapter, 64, 64).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let submitted = Arc::new(AtomicUsize::new(0));
+    let submitter = {
+        let (stop, submitted) = (stop.clone(), submitted.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                submit();
+                submitted.fetch_add(1, Ordering::Release);
+            }
+        })
+    };
+    let mut configure_errors = 0;
+    for step in 0..CONFIGURES {
+        let before = submitted.load(Ordering::Acquire);
+        while submitted.load(Ordering::Acquire) < before + 2 {
+            assert!(!submitter.is_finished(), "the submitting thread stopped");
+            std::thread::yield_now();
+        }
+        config.width = 64 + step % 2 * 32;
+        let configure = || {
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            surface.configure(device, &config);
+            pollster::block_on(scope.pop()).is_some()
+        };
+        configure_errors += u32::from(gate.reconfigure(configure));
+    }
+    stop.store(true, Ordering::Release);
+    submitter.join().unwrap();
+    configure_errors
 }

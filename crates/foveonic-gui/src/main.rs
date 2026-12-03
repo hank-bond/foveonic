@@ -815,18 +815,19 @@ impl App {
         self.worker.cache.priority().gpu_held_until(tier).is_some()
     }
 
+    /// Whether the window's inner size changed since the last frame.
+    fn window_resized(&mut self, ctx: &egui::Context) -> bool {
+        let size = ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.size()));
+        let previous = std::mem::replace(&mut self.window_size, size);
+        size.is_some() && previous.is_some() && size != previous
+    }
+
     fn update_display_motion(&mut self, ctx: &egui::Context) {
         let moved = display_motion::Moved {
             viewport: self.viewports.take_interacted(),
             loupe: self.loupe.take_moved(),
             browser_scrolled: self.browser.take_scrolled(),
-            window_resized: {
-                let size = ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.size()));
-                let resized =
-                    size.is_some() && self.window_size.is_some() && size != self.window_size;
-                self.window_size = size;
-                resized
-            },
+            window_resized: self.window_resized(ctx),
         };
         let now = std::time::Instant::now();
         self.display_motion.observe(moved, now);

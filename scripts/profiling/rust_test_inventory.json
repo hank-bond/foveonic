@@ -934,6 +934,7 @@
         "navigator::gpu_tests::gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channels",
         "previews::tests::cached_preview_keeps_wide_colors_while_srgb_viewing_is_selected",
         "previews::tests::display_readback_preserves_color_and_removes_row_padding",
+        "previews::tests::generating_a_preview_never_races_a_surface_reconfiguration",
         "rendering::worker::color_pick_tests::original_color_pick_reuses_loaded_photo_and_keeps_creative_hsl_out_of_the_guide",
         "rendering::worker::presentation::completed_sampling_tests::completed_finer_snapshots_seed_new_sampling_tasks_without_changing_inflight_matching",
         "rendering::worker::presentation::tests::a_new_full_zoom_pass_while_framing_is_active_is_numerical",

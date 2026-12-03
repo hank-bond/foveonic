@@ -304,8 +304,12 @@ pub fn clear(rs: &egui_wgpu::RenderState) {
 
 /// Reuse viewport display mapping for bounded navigator and photographic previews.
 /// Callers own scheduling and choose whether diagnostic mapping is appropriate.
+/// `gate` is the engine's: the navigator and preview threads submit on the
+/// display device, which a surface configuration must not race.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_preview(
     rs: &egui_wgpu::RenderState,
+    gate: &foveonic::priority::Gate,
     source: &wgpu::Texture,
     space: Space,
     target: &wgpu::Texture,
@@ -322,7 +326,8 @@ pub(crate) fn prepare_preview(
             view.extent(),
         );
     }
-    render_preview(rs, source, target, input, params);
+    let commands = render_preview(rs, source, target, input, params);
+    gate.submitting(|| rs.queue.submit(Some(commands)));
 }
 
 /// Browser textures already hold normalized linear sRGB, including out-of-gamut components.
@@ -340,7 +345,9 @@ pub(crate) fn rotate_linear_preview(
         [source.width(), source.height()],
         framing.extent(),
     );
-    render_preview(rs, source, target, None, params);
+    // Browser rotation runs on the UI thread, which configures the surface itself.
+    rs.queue
+        .submit(Some(render_preview(rs, source, target, None, params)));
 }
 
 fn render_preview(
@@ -349,7 +356,7 @@ fn render_preview(
     target: &wgpu::Texture,
     input: Option<&wgpu::Texture>,
     params: Params,
-) {
+) -> wgpu::CommandBuffer {
     use wgpu::util::DeviceExt;
     let uniform = rs
         .device
@@ -407,7 +414,7 @@ fn render_preview(
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..6, 0..1);
     }
-    rs.queue.submit(Some(encoder.finish()));
+    encoder.finish()
 }
 
 /// Existing photographic textures carry their coverage in native image coordinates.

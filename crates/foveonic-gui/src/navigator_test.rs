@@ -119,6 +119,7 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
         );
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             space,
             &target,
@@ -186,6 +187,7 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
     );
     viewport::prepare_preview(
         &rs,
+        &foveonic::priority::Gate::default(),
         &source,
         Space::ScalarField,
         &target,
@@ -200,6 +202,7 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
     for _ in 0..25 {
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             Space::ScalarField,
             &target,
@@ -376,6 +379,7 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
         );
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             frame.texture.texture(),
             key.space,
             &tile,

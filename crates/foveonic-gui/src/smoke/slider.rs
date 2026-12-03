@@ -13,6 +13,24 @@ pub(super) enum Pattern {
     Scrub,
 }
 
+/// Which way along the slider a drag moves. Repeated drags alternate so the
+/// photos stay within range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Direction {
+    Forward,
+    Backward,
+}
+
+impl Direction {
+    fn sign(self) -> f32 {
+        match self {
+            Self::Forward => 1.,
+            Self::Backward => -1.,
+        }
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn maintained_slider_recipes_use_the_application_sidecar_contract() {
@@ -58,7 +76,7 @@ struct Rendered {
 pub(super) struct Drag {
     pointer: String,
     pattern: Pattern,
-    reverse: bool,
+    direction: Direction,
     paths: Vec<PathBuf>,
     initial: Vec<f64>,
     inventory: Vec<automation::Control>,
@@ -76,7 +94,7 @@ impl Drag {
         fraction: f32,
         expected_mixed: bool,
         pattern: Pattern,
-        reverse: bool,
+        direction: Direction,
         queue: &mut VecDeque<Vec<egui::Event>>,
     ) -> Result<Self, String> {
         let snapshot = automation::snapshot().ok_or("control observation is not enabled")?;
@@ -132,8 +150,7 @@ impl Drag {
         }
         let [left, top, right, bottom] = control.slider;
         let (track_width, span) = track(control);
-        let direction = if reverse { -1. } else { 1. };
-        let travel = f64::from(direction * (right - left) * fraction / track_width) * span;
+        let travel = f64::from(direction.sign() * (right - left) * fraction / track_width) * span;
         if initial.iter().any(|value| {
             !(control.range[0] - 1e-6..=control.range[1] + 1e-6)
                 .contains(&(control.mapping.control(*value) + travel))
@@ -154,7 +171,7 @@ impl Drag {
             + crate::multi_edit_controls::HANDLE_RADIUS
             + ((low - control.range[0]) / span) as f32 * track_width;
         let start = egui::pos2(low_x, (top + bottom) * 0.5);
-        let end = start + egui::vec2(direction * (right - left) * fraction, 0.);
+        let end = start + egui::vec2(direction.sign() * (right - left) * fraction, 0.);
         if end.x >= right - 4. || end.x <= left + 4. {
             return Err("drag extends beyond the slider".into());
         }
@@ -183,7 +200,7 @@ impl Drag {
         let mut drag = Self {
             pointer: pointer.into(),
             pattern,
-            reverse,
+            direction,
             paths,
             initial,
             inventory: snapshot.controls,
@@ -337,7 +354,7 @@ impl Drag {
                 ));
             }
         }
-        let direction = if self.reverse { -1. } else { 1. };
+        let direction = f64::from(self.direction.sign());
         if previous
             .iter()
             .zip(&self.initial)
@@ -436,7 +453,7 @@ fn valid_readout(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{valid_readout, Drag, Frame, Pattern};
+    use super::{valid_readout, Direction, Drag, Frame, Pattern};
     use crate::{automation, multi_edit_controls::Mapping};
 
     fn control(x: f32, dragging: bool) -> automation::Control {
@@ -477,7 +494,7 @@ mod tests {
         Drag {
             pointer: "/exposure".into(),
             pattern: Pattern::Forward,
-            reverse: false,
+            direction: Direction::Forward,
             paths: vec![],
             initial: vec![0., 0.2],
             inventory: vec![],
@@ -557,7 +574,7 @@ mod tests {
     #[test]
     fn gesture_check_follows_a_reverse_drag() {
         let mut reverse = drag();
-        reverse.reverse = true;
+        reverse.direction = Direction::Backward;
         reverse.initial = vec![0.3, 0.5];
         reverse.events = vec![[30., 10.], [0., 10.]];
         for (frame, i) in reverse.frames.iter_mut().zip((0..=3).rev()) {

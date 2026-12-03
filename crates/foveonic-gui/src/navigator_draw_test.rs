@@ -119,6 +119,7 @@ fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() 
                     upload(&output, [baseline, baseline + delta, baseline, 1.]);
                     viewport::prepare_preview(
                         &rs,
+                        &foveonic::priority::Gate::default(),
                         &output,
                         space,
                         &target,
@@ -148,6 +149,7 @@ fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() 
     upload(&input, [0.9; 4]);
     viewport::prepare_preview(
         &rs,
+        &foveonic::priority::Gate::default(),
         &output,
         Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
         &target,
@@ -158,6 +160,7 @@ fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() 
     assert!(displayed_pixel(&rs, &target)[0].abs_diff(137) <= 1);
     viewport::prepare_preview(
         &rs,
+        &foveonic::priority::Gate::default(),
         &input,
         Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
         &target,
@@ -211,6 +214,7 @@ fn romm_presentation_converts_and_clips_without_changing_float_source() {
         let before = pixels(&rs, &source);
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             Space::ToneMappedRgb(foveonic::image::ColorSpace::ProPhotoRgb),
             &target,
@@ -289,6 +293,7 @@ fn ordinary_navigator_drawing_cost() {
     let space = Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb);
     viewport::prepare_preview(
         &rs,
+        &foveonic::priority::Gate::default(),
         &source,
         space,
         &tile,
@@ -351,6 +356,7 @@ fn ordinary_navigator_drawing_cost() {
     let draw_old = || {
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             space,
             &old_target,
@@ -437,6 +443,7 @@ fn rotation_presentation_preserves_quarter_turn_pixel_locations() {
         );
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
             &target,

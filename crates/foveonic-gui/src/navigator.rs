@@ -185,6 +185,7 @@ impl Navigator {
                 let memory = worker_staging.track(crate::memory::texture_bytes(&texture));
                 viewport::prepare_preview(
                     &gpu,
+                    worker_cache.priority(),
                     job.source.texture(),
                     job.key.space,
                     &texture,

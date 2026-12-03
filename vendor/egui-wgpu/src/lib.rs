@@ -283,13 +283,10 @@ impl RenderState {
         let preferred = config.preferred_framebuffer_format.filter(|format| {
             let space = config.preferred_color_space;
             match &capabilities {
-                None => surface_formats.contains(format),
-                Some(_) if space == wgpu::SurfaceColorSpace::Auto => {
-                    surface_formats.contains(format)
-                }
-                Some(c) => space
+                Some(c) if space != wgpu::SurfaceColorSpace::Auto => space
                     .to_color_spaces()
                     .is_some_and(|wanted| c.color_spaces(*format).contains(wanted)),
+                _ => surface_formats.contains(format),
             }
         });
         let target_format = preferred
