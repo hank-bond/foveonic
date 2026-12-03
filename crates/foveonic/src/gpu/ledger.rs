@@ -271,15 +271,14 @@ impl Books {
     /// The submission's work did not run to completion. Its time is not
     /// charged, and neither is the next submission's, which it would start.
     pub(super) fn failed(&mut self, id: SubmissionId, now: Instant) {
-        let Some(entry) = self.unfinished.remove(&id.0) else {
-            return;
-        };
         self.failures += 1;
-        self.last_done = Some(Seen {
-            at: now,
-            prompt: false,
-            outside: entry.outside,
-        });
+        if let Some(entry) = self.unfinished.remove(&id.0) {
+            self.last_done = Some(Seen {
+                at: now,
+                prompt: false,
+                outside: entry.outside,
+            });
+        }
     }
 
     /// Submissions that have failed on this device so far. Work whose owner
