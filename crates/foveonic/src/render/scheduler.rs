@@ -180,8 +180,6 @@ impl<J: Job> Scheduler<J> {
         limit: u64,
         target_bytes: u64,
     ) -> (MemoryReservation, MemoryTrim) {
-        // Each dropped image states an upper bound of what it freed, so memory
-        // is walked again only once that bound could have met the limit.
         let walk = |scheduler: &Self| {
             let held = scheduler.with_cached_images(retained.clone());
             let total = scheduler
@@ -190,22 +188,16 @@ impl<J: Job> Scheduler<J> {
                 .total_bytes;
             (held, total)
         };
-        let (mut held, mut at_most) = walk(self);
-        let mut stale = false;
-        while at_most > limit {
-            let Some(freed) = self.image_cache.drop_oldest() else {
-                break;
-            };
-            at_most = at_most.saturating_sub(freed);
-            stale = true;
-            if at_most <= limit {
-                (held, at_most) = walk(self);
-                stale = false;
-            }
-        }
-        if stale {
-            held = self.with_cached_images(retained.clone());
-        }
+        let mut walked = walk(self);
+        super::memory::bounded_trim(
+            self,
+            &mut walked,
+            limit,
+            |(_, total)| *total,
+            walk,
+            |scheduler| scheduler.image_cache.drop_oldest(),
+        );
+        let (held, _) = walked;
         // Dropped image storage returns as spare, which the trim counts.
         let trim = self
             .engine

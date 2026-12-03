@@ -197,58 +197,62 @@ impl Engine {
         reservation: &MemoryReservation,
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
-        let resources = self.memory_resources(working, reservation);
+        let mut resources = self.memory_resources(working, reservation);
         // Spare and cached uploads are resident too. They only make later work
         // cheaper, so whatever of them does not fit beside what is retained
         // goes before anything retained. Admission does not count them,
         // because the next render allocates out of them.
         self.gpu
             .trim_kept_for_reuse(limit.saturating_sub(resources.total_bytes));
-        let mut trim = Walked::new(resources);
-        self.trim_while(working, reservation, limit, &mut trim, |_, working| {
+        self.trim_while(working, reservation, limit, &mut resources, |_, working| {
             working.trim_optional_unprotected()
         });
         let mut evicted_photos = Vec::new();
-        self.trim_while(working, reservation, limit, &mut trim, |engine, working| {
-            let (retained, origins): (Vec<_>, Vec<_>) = working.retained_inputs().unzip();
-            // Cold preparation frees at most all the preparation held.
-            let preparation = engine.cached_preparation_bytes() as u64;
-            if engine.trim_cold_preparation(&retained, &origins) {
-                return Some(preparation);
-            }
-            let (trimmed, freed) = working.trim_least_recent()?;
-            if let Trimmed::Photo(key) = trimmed {
-                crate::diagnostics::event(
-                    crate::diagnostics::Category::Cache,
-                    "cache.processing.evicted",
-                    |fields| {
-                        fields.u64("session", key.photo);
-                        fields.str(
-                            "kind",
-                            match key.resolution {
-                                super::Resolution::Native => "native",
-                                super::Resolution::Reduced => "reduced",
-                            },
-                        );
-                        fields.str("reason", "memory_target");
-                        fields.u64("target_bytes", target_bytes);
-                    },
-                );
-                evicted_photos.push(key);
-            }
-            Some(freed)
-        });
-        self.trim_while(working, reservation, limit, &mut trim, |_, working| {
+        self.trim_while(
+            working,
+            reservation,
+            limit,
+            &mut resources,
+            |engine, working| {
+                let (retained, origins): (Vec<_>, Vec<_>) = working.retained_inputs().unzip();
+                // Cold preparation frees at most all the preparation held.
+                let preparation = engine.cached_preparation_bytes() as u64;
+                if engine.trim_cold_preparation(&retained, &origins) {
+                    return Some(preparation);
+                }
+                let (trimmed, freed) = working.trim_least_recent()?;
+                if let Trimmed::Photo(key) = trimmed {
+                    crate::diagnostics::event(
+                        crate::diagnostics::Category::Cache,
+                        "cache.processing.evicted",
+                        |fields| {
+                            fields.u64("session", key.photo);
+                            fields.str(
+                                "kind",
+                                match key.resolution {
+                                    super::Resolution::Native => "native",
+                                    super::Resolution::Reduced => "reduced",
+                                },
+                            );
+                            fields.str("reason", "memory_target");
+                            fields.u64("target_bytes", target_bytes);
+                        },
+                    );
+                    evicted_photos.push(key);
+                }
+                Some(freed)
+            },
+        );
+        self.trim_while(working, reservation, limit, &mut resources, |_, working| {
             working.trim_optional_protected(false)
         });
         self.trim_while(
             working,
             reservation,
             limit.max(target_bytes),
-            &mut trim,
+            &mut resources,
             |_, working| working.trim_optional_protected(true),
         );
-        let resources = trim.resources;
         // Storage released above returns as spare.
         self.gpu
             .trim_kept_for_reuse(limit.saturating_sub(resources.total_bytes));
@@ -289,63 +293,75 @@ impl Engine {
         }
     }
 
-    /// Trim with `step` while memory exceeds `limit`. A walk over everything
-    /// retained costs far more than one step, so each step states an upper
-    /// bound of what it freed and memory is walked again only once that bound
-    /// could have met the limit, and when the steps run out. The trim stops
-    /// where walking after every step would.
+    /// Trim with `step` while memory exceeds `limit`, as [`bounded_trim`]
+    /// does. `resources` is the last walk, current again on return.
     fn trim_while(
         &self,
         working: &mut WorkingSet,
         reservation: &MemoryReservation,
         limit: u64,
-        walked: &mut Walked,
+        resources: &mut MemoryResources,
         mut step: impl FnMut(&Self, &mut WorkingSet) -> Option<u64>,
     ) {
-        while walked.at_most > limit {
-            let Some(freed) = step(self, working) else {
-                break;
-            };
-            #[cfg(test)]
-            PER_STEP.with(|steps| {
-                if let Some(steps) = steps.borrow_mut().as_mut() {
-                    let before = steps
-                        .last()
-                        .map_or(walked.resources.total_bytes, |step| step.after);
-                    let after = self.memory_resources(working, reservation).total_bytes;
-                    steps.push(Step {
-                        bound: freed,
-                        freed: before.saturating_sub(after),
-                        after,
-                    });
-                }
-            });
-            walked.at_most = walked.at_most.saturating_sub(freed);
-            walked.stale = true;
-            if walked.at_most <= limit {
-                *walked = Walked::new(self.memory_resources(working, reservation));
-            }
-        }
-        if walked.stale {
-            *walked = Walked::new(self.memory_resources(working, reservation));
-        }
+        #[cfg(test)]
+        let start = resources.total_bytes;
+        bounded_trim(
+            working,
+            resources,
+            limit,
+            |resources| resources.total_bytes,
+            |working| self.memory_resources(working, reservation),
+            |working| {
+                let freed = step(self, working)?;
+                #[cfg(test)]
+                PER_STEP.with(|steps| {
+                    if let Some(steps) = steps.borrow_mut().as_mut() {
+                        let before = steps.last().map_or(start, |step| step.after);
+                        let after = self.memory_resources(working, reservation).total_bytes;
+                        steps.push(Step {
+                            bound: freed,
+                            freed: before.saturating_sub(after),
+                            after,
+                        });
+                    }
+                });
+                Some(freed)
+            },
+        );
     }
 }
 
-/// The last walk's resources, and the least that can still be retained
-/// after the steps taken since.
-struct Walked {
-    resources: MemoryResources,
-    at_most: u64,
-    stale: bool,
-}
-impl Walked {
-    fn new(resources: MemoryResources) -> Self {
-        Self {
-            resources,
-            at_most: resources.total_bytes,
-            stale: false,
+/// Take `step` while what `state` retains exceeds `limit`. A walk over
+/// everything retained costs far more than one step, so each step states an
+/// upper bound of what it freed and memory is walked again only once that
+/// bound could have met the limit, and when the steps run out. The trim stops
+/// where walking after every step would. `walked` is the last walk, whose
+/// total `total` reads; it is current again on return.
+pub(super) fn bounded_trim<S, W>(
+    state: &mut S,
+    walked: &mut W,
+    limit: u64,
+    total: impl Fn(&W) -> u64,
+    walk: impl Fn(&S) -> W,
+    mut step: impl FnMut(&mut S) -> Option<u64>,
+) {
+    // The least that can still be retained after the steps since the last walk.
+    let mut at_least = total(walked);
+    let mut stale = false;
+    while at_least > limit {
+        let Some(freed) = step(state) else {
+            break;
+        };
+        at_least = at_least.saturating_sub(freed);
+        stale = true;
+        if at_least <= limit {
+            *walked = walk(state);
+            at_least = total(walked);
+            stale = false;
         }
+    }
+    if stale {
+        *walked = walk(state);
     }
 }
 
