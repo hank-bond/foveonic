@@ -12,6 +12,12 @@ enum Phase {
     Prepare,
     Scan,
     Batch,
+    /// The edit is applied. The action lasts while its render runs and until
+    /// its images are delivered, so the frames sampled for it span the
+    /// foreground work. The render starts a frame or more after the edit.
+    Edit {
+        rendering: bool,
+    },
     Done,
 }
 
@@ -153,9 +159,18 @@ impl BackgroundEdit {
                     );
                     super::scenarios::apply_exposure(app, 0.25);
                     crate::automation::reveal(None);
+                    self.phase = Phase::Edit { rendering: false };
+                }
+            }
+            Phase::Edit { rendering } => {
+                let busy = app.view_busy();
+                if rendering && !busy {
                     self.phase = Phase::Done;
                     return Ok(true);
                 }
+                self.phase = Phase::Edit {
+                    rendering: rendering || busy,
+                };
             }
             Phase::Done => return Ok(true),
         }
