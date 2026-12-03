@@ -99,42 +99,33 @@ impl Graph {
         roots: &[(usize, Demand)],
         source: [u32; 2],
     ) -> Result<Vec<Demand>> {
-        let extents = self.extents(source);
-        // A request never reaches past its output's extent.
-        let roots: Vec<_> = roots
-            .iter()
-            .map(|&(id, demand)| match (demand, extents.get(id)) {
-                (Demand::Region(_), Some(&extent)) => {
-                    let clamped = input_demand(
-                        Footprint::Halo {
-                            radius: 0,
-                            alignment: 1,
-                        },
-                        demand,
-                        extent,
-                    );
-                    clamped.map(|demand| (id, demand))
-                }
-                _ => Ok((id, demand)),
-            })
-            .collect::<Result<_>>()?;
-        let roots = &roots;
-        self.propagate_demands(roots, |input, _, footprint, demand| {
-            input_demand(footprint, demand, extents[input])
-        })
+        self.propagate_demands(roots, &self.extents(source))
     }
 
-    /// Each output reads the slots its node's reach declares for it.
+    /// Each output reads the slots its node's reach declares for it, never
+    /// past an input's extent. A request never reaches past its output's.
     fn propagate_demands(
         &self,
         roots: &[(usize, Demand)],
-        input_demand: impl Fn(usize, usize, Footprint, Demand) -> Result<Demand>,
+        extents: &[[u32; 2]],
     ) -> Result<Vec<Demand>> {
         let mut demands = vec![Demand::Unused; self.outputs.len()];
         for &(id, demand) in roots {
             let target = demands
                 .get_mut(id)
                 .ok_or("requested output does not exist")?;
+            let demand = match demand {
+                Demand::Region(b) => {
+                    let [width, height] = extents[id];
+                    Demand::Region([
+                        b[0].min(width),
+                        b[1].min(height),
+                        b[2].min(width),
+                        b[3].min(height),
+                    ])
+                }
+                demand => demand,
+            };
             *target = target.union(demand);
         }
         for node in self.nodes.iter().rev() {
@@ -154,7 +145,7 @@ impl Graph {
                 };
                 for (slot, footprint) in reads {
                     let input = node.inputs[slot];
-                    let required = input_demand(input, slot, footprint, demands[id])?;
+                    let required = input_demand(footprint, demands[id], extents[input])?;
                     demands[input] = demands[input].union(required);
                 }
             }
@@ -176,8 +167,8 @@ impl Graph {
         if self.patch_inputs.is_empty() {
             return Ok(None);
         }
-        let demands = self.demands(&[(root, Demand::Region(view))], source)?;
         let extents = self.extents(source);
+        let demands = self.propagate_demands(&[(root, Demand::Region(view))], &extents)?;
         let mut after = vec![false; self.outputs.len()];
         let mut alignment = 1;
         for &id in &self.patch_inputs {

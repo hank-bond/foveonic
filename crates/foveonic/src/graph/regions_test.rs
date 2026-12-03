@@ -216,8 +216,9 @@ fn global_context_and_unconverted_consumers_require_whole_storage() {
 
 #[test]
 fn repeated_bindings_union_each_input_slots_requirements() {
-    use crate::{color_space::ColorSpace, graph::DataType};
+    use crate::{color_space::ColorSpace, graph::DataType, nodes::finish::color_editor};
     let space = ColorSpace::Srgb;
+    let extent = [512, 384];
     let mut graph = Graph::default();
     let input = graph
         .add(
@@ -227,22 +228,24 @@ fn repeated_bindings_union_each_input_slots_requirements() {
             &[],
         )
         .unwrap();
+    let params =
+        color_editor::Params::new(extent, Default::default(), space, 4095., 4095., 1., false);
+    let radius = params.guide_radius();
+    // The edited image is read pointwise and its guide with a halo; both are
+    // the same image here.
     let output = graph
         .add(
-            Operation::TransferLinearGain {
-                data: DataType::LinearRgb(space),
-                space,
-            },
-            &[input, input, input],
+            Operation::LinearColorEditor { params, space },
+            &[input, input],
         )
         .unwrap();
-    let bounds = [[1, 2, 4, 6], [8, 9, 12, 15], [20, 21, 23, 25]];
     let demands = graph
-        .propagate_demands(&[(output, Demand::Whole)], |_, slot, _, _| {
-            Ok(Demand::Region(bounds[slot]))
-        })
+        .demands(&[(output, Demand::Region([100, 90, 140, 120]))], extent)
         .unwrap();
-    assert_eq!(demands[input], Demand::Region([1, 2, 23, 25]));
+    assert_eq!(
+        demands[input],
+        Demand::Region([100 - radius, 90 - radius, 140 + radius, 120 + radius])
+    );
 }
 
 fn finishing_graph() -> (Graph, usize, usize, usize, usize) {
