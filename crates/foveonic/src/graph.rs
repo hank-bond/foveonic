@@ -163,6 +163,9 @@ pub struct Graph {
     pub outputs: Vec<Output>,
     pub(crate) session_outputs: Vec<usize>,
     pub(crate) sensor_data_outputs: Vec<usize>,
+    /// Outputs where a patch's own storage begins: the first images on the
+    /// patch's rectangle rather than on the whole sensor.
+    pub(crate) patch_inputs: Vec<usize>,
 }
 
 impl Graph {
@@ -174,6 +177,7 @@ impl Graph {
         retained.add_bytes(self.outputs.capacity() * std::mem::size_of::<Output>());
         retained.add_bytes(self.session_outputs.capacity() * std::mem::size_of::<usize>());
         retained.add_bytes(self.sensor_data_outputs.capacity() * std::mem::size_of::<usize>());
+        retained.add_bytes(self.patch_inputs.capacity() * std::mem::size_of::<usize>());
         let mut complete = true;
         for node in &self.nodes {
             retained.add_bytes(node.inputs.capacity() * std::mem::size_of::<usize>());
@@ -207,6 +211,14 @@ impl Graph {
         assert!(output < self.outputs.len());
         if !self.sensor_data_outputs.contains(&output) {
             self.sensor_data_outputs.push(output);
+        }
+    }
+
+    /// Mark an output where a patch's own storage begins.
+    pub(crate) fn mark_patch_input(&mut self, output: usize) {
+        assert!(output < self.outputs.len());
+        if !self.patch_inputs.contains(&output) {
+            self.patch_inputs.push(output);
         }
     }
 
@@ -365,6 +377,9 @@ impl Graph {
         }
         for id in branch.sensor_data_outputs {
             self.retain_as_sensor_data(mapping[id]);
+        }
+        for id in branch.patch_inputs {
+            self.mark_patch_input(mapping[id]);
         }
         mapping
     }

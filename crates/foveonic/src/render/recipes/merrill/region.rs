@@ -19,17 +19,13 @@ pub(super) fn resampled(metadata: &crate::source::Metadata) -> bool {
     stored != extent.shown()
 }
 
-// The ordinary sharpening signal reads one neighboring pixel and suppresses
-// two border pixels. Keep four pixels so the requested view never sees that edge.
-pub(super) const FINISH_SUPPORT: u32 = 4;
-
 /// A rectangle of the image frame and the window shown from it.
 pub(super) struct Prepared {
     pub physical: [u32; 4],
     pub encode: EncodeParams,
     /// The photograph's part of the rectangle, separate from its displayed crop.
     pub rgb_bounds: [u32; 4],
-    /// The whole photograph's sampling when the photograph is resampled.
+    /// For a patch, the whole photograph's sampling and the patch's place in it.
     pub sampling: Option<Sampling>,
 }
 impl Prepared {
@@ -38,15 +34,15 @@ impl Prepared {
         Self::cut(encode, encode.crop, frame)
     }
 
-    /// Keep `support` native pixels of filter context around the request,
-    /// aligned outward to `alignment` from the frame's corner and never
-    /// leaving the frame.
+    /// A patch showing `output` of the photograph from `storage`, a
+    /// rectangle of the image frame in the frame's own coordinates that the
+    /// patch graph's footprints planned. Without a plan the patch covers the
+    /// whole frame, which is how the plan is made.
     pub(super) fn new(
         mut encode: EncodeParams,
         frame: [u32; 4],
         output: [u32; 4],
-        support: u32,
-        alignment: u32,
+        storage: Option<[u32; 4]>,
     ) -> Result<Self> {
         let [left, top, right, bottom] = encode.crop;
         let whole = View {
@@ -61,27 +57,14 @@ impl Prepared {
         if frame[0] > left || frame[1] > top || frame[2] < right || frame[3] < bottom {
             return Err("Merrill image frame does not contain the photograph".into());
         }
-        let physical = std::array::from_fn(|edge| {
-            let origin = frame[edge % 2];
-            if edge < 2 {
-                origin
-                    + (crop[edge].saturating_sub(support).max(origin) - origin) / alignment
-                        * alignment
-            } else {
-                let reach = crop[edge].saturating_add(support).min(frame[edge]) - origin;
-                (origin + reach.div_ceil(alignment).saturating_mul(alignment)).min(frame[edge])
-            }
-        });
+        let physical = match storage {
+            Some(storage) => std::array::from_fn(|edge| frame[edge % 2] + storage[edge]),
+            None => frame,
+        };
         let [x0, y0, x1, y1] = output;
         encode.output[..2].copy_from_slice(&[x1 - x0, y1 - y0]);
-        let size = [right - left, bottom - top];
-        let oriented = if whole.rotation.is_multiple_of(180) {
-            size
-        } else {
-            [size[1], size[0]]
-        };
         // A whole render's storage is the image frame.
-        let sampling = (oriented != whole.extent).then(|| Sampling {
+        let sampling = Some(Sampling {
             crop: [
                 left - frame[0],
                 top - frame[1],

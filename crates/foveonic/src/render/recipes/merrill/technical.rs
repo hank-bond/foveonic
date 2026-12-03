@@ -59,21 +59,7 @@ pub(super) fn build(
         .preview_region
         .filter(|_| mode.is_some() && (names == ["final"] || names == ["linear.base"]))
         .map(|rect| {
-            let alignment =
-                if settings.adaptive_tone_active() || !settings.tonal_ranges.is_neutral() {
-                    crate::nodes::finish::tone_equalizer::GUIDE_ALIGNMENT
-                } else {
-                    1
-                };
-            region::Prepared::new(
-                params,
-                image_frame,
-                rect,
-                super::super::linear_edits::support(settings)
-                    + region::FINISH_SUPPORT
-                    + super::monochrome::support(settings),
-                alignment,
-            )
+            region::Prepared::new(params, image_frame, rect, settings.parameters.patch_storage)
         })
         .transpose()?;
     // A moved patch reuses whole-sensor results that a whole render does not keep.
@@ -287,6 +273,9 @@ pub(super) fn build(
         if let Some(view) = framed {
             reconstruction::show(&mut graph, layers, view);
         }
+        if patch {
+            graph.mark_patch_input(layers);
+        }
         finish!();
         layers
     } else {
@@ -308,6 +297,9 @@ pub(super) fn build(
     )?;
     if let Some(view) = framed {
         reconstruction::show(&mut graph, linear, view);
+    }
+    if patch && rectangle.is_some() {
+        graph.mark_patch_input(linear);
     }
     finish!();
     if settings.color_dq_selected() {

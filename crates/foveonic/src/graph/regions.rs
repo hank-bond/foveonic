@@ -72,6 +72,14 @@ pub(crate) fn input_demand(
     })
 }
 
+fn lcm(a: u32, b: u32) -> u32 {
+    let (mut x, mut y) = (a, b);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    a / x * b
+}
+
 impl Graph {
     /// Each output's extent, from the graph's source extent forward.
     pub(crate) fn extents(&self, source: [u32; 2]) -> Vec<[u32; 2]> {
@@ -133,6 +141,59 @@ impl Graph {
             }
         }
         Ok(demands)
+    }
+
+    /// The rectangle of the patch inputs that a patch showing `view` of
+    /// `root` needs, for a graph built with the whole frame as its patch.
+    /// Footprints decide its reach. Its corner aligns to every phase the
+    /// operations after the patch inputs depend on, so a patch built on it
+    /// computes what the whole frame computes there.
+    pub(crate) fn patch_storage(
+        &self,
+        root: usize,
+        view: [u32; 4],
+        source: [u32; 2],
+    ) -> Result<Option<[u32; 4]>> {
+        if self.patch_inputs.is_empty() {
+            return Ok(None);
+        }
+        let demands = self.demands(&[(root, Demand::Region(view))], source)?;
+        let extents = self.extents(source);
+        let mut after = vec![false; self.outputs.len()];
+        let mut alignment = 1;
+        for &id in &self.patch_inputs {
+            after[id] = true;
+        }
+        for node in &self.nodes {
+            if node.inputs.iter().any(|&id| after[id]) {
+                for &id in &node.outputs {
+                    after[id] = true;
+                }
+                for input in node.operation.reach().inputs {
+                    if let Footprint::Halo { alignment: a, .. } = input.footprint {
+                        alignment = lcm(alignment, a);
+                    }
+                }
+            }
+        }
+        let mut storage = Demand::Unused;
+        for &id in &self.patch_inputs {
+            storage = storage.union(demands[id]);
+        }
+        let extent = extents[self.patch_inputs[0]];
+        Ok(Some(match storage {
+            Demand::Region(b) => [
+                b[0] / alignment * alignment,
+                b[1] / alignment * alignment,
+                b[2].div_ceil(alignment)
+                    .saturating_mul(alignment)
+                    .min(extent[0]),
+                b[3].div_ceil(alignment)
+                    .saturating_mul(alignment)
+                    .min(extent[1]),
+            ],
+            Demand::Whole | Demand::Unused => [0, 0, extent[0], extent[1]],
+        }))
     }
 
     /// The rectangle an output inherits from the input its node keeps.

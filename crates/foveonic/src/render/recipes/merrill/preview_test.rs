@@ -592,12 +592,18 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
         (180, [4416, 2700, 4716, 3000]),
         (270, [4316, 164, 4616, 464]),
     ] {
+        // Planned storage four samples around the samples the view reads.
+        let storage = [
+            expected[0] - 4 - FRAME[0],
+            expected[1] - 4 - FRAME[1],
+            expected[2] + 4 - FRAME[0],
+            expected[3] + 4 - FRAME[1],
+        ];
         let region = super::super::region::Prepared::new(
             encoding(rotation),
             FRAME,
             [100, 200, 400, 500],
-            super::super::region::FINISH_SUPPORT,
-            1,
+            Some(storage),
         )
         .unwrap();
         assert_eq!(
@@ -614,28 +620,20 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
         assert_eq!(region.encode.output[..2], [300, 300]);
         assert_eq!(region.encode.source[2], rotation);
     }
-    assert!(super::super::region::Prepared::new(
-        encoding(0),
-        FRAME,
-        [0, 0, 0, 10],
-        super::super::region::FINISH_SUPPORT,
-        1
-    )
-    .is_err());
-    assert!(super::super::region::Prepared::new(
-        encoding(0),
-        FRAME,
-        [0, 0, 99999, 10],
-        super::super::region::FINISH_SUPPORT,
-        1
-    )
-    .is_err());
+    assert!(super::super::region::Prepared::new(encoding(0), FRAME, [0, 0, 0, 10], None).is_err());
+    assert!(
+        super::super::region::Prepared::new(encoding(0), FRAME, [0, 0, 99999, 10], None).is_err()
+    );
     let edge = super::super::region::Prepared::new(
         encoding(0),
         FRAME,
         [0, 0, 100, 100],
-        super::super::region::FINISH_SUPPORT,
-        1,
+        Some([
+            108 - FRAME[0],
+            60 - FRAME[1],
+            216 - FRAME[0],
+            168 - FRAME[1],
+        ]),
     )
     .unwrap();
     assert_eq!(edge.encode.crop, [4, 4, 104, 104]);
@@ -730,19 +728,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                 [0, 0, 200, 220],
             ] {
                 settings.parameters.preview_region = Some(rect);
-                let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
-                let geometry = super::super::region::Prepared::new(
-                    super::super::encode(
-                        &source.metadata,
-                        crate::color_space::ColorSpace::from_metadata(&source.metadata).unwrap(),
-                    )
-                    .unwrap(),
-                    frame,
-                    rect,
-                    super::super::region::FINISH_SUPPORT,
-                    1,
-                )
-                .unwrap();
+
                 let mut profile = Profile::new(Mode::Wall);
                 let artifacts = engine
                     .render_native_photo(
@@ -757,6 +743,8 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                 let Content::Image(detail) = &artifacts[0].content else {
                     panic!("expected detail")
                 };
+                // Where the patch's storage lies on the whole image frame.
+                let origin = detail.view().sampling.unwrap().origin;
                 assert_eq!(detail.view().extent, [rect[2] - rect[0], rect[3] - rect[1]]);
                 assert!(detail.description().extent[0] < full.description().extent[0]);
                 let bytes = engine.readback_image(detail).unwrap();
@@ -765,11 +753,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let dst = ((y * detail.description().extent[0] + x) * 3) as usize;
-                        let src = (((y + geometry.physical[1] - frame[1])
-                            * full.description().extent[0]
-                            + x
-                            + geometry.physical[0]
-                            - frame[0])
+                        let src = (((y + origin[1]) * full.description().extent[0] + x + origin[0])
                             * 3) as usize;
                         assert_eq!(
                             &pixels[dst..dst + 3],
@@ -926,19 +910,8 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             let region = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
-            let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
-            let geometry = super::super::region::Prepared::new(
-                super::super::encode(
-                    &source.metadata,
-                    crate::color_space::ColorSpace::from_metadata(&source.metadata).unwrap(),
-                )
-                .unwrap(),
-                frame,
-                settings.parameters.preview_region.unwrap(),
-                super::super::region::FINISH_SUPPORT,
-                1,
-            )
-            .unwrap();
+            // Where the patch's storage lies on the whole image frame.
+            let origin = region.view().sampling.unwrap().origin;
             let bytes = engine.readback_image(&region).unwrap();
             let full: &[f32] = bytemuck::cast_slice(&fresh);
             let pixels: &[f32] = bytemuck::cast_slice(&bytes);
@@ -946,11 +919,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             for y in y0..y1 {
                 for x in x0..x1 {
                     let dst = ((y * region.description().extent[0] + x) * 3) as usize;
-                    let src = (((y + geometry.physical[1] - frame[1])
-                        * neutral.description().extent[0]
-                        + x
-                        + geometry.physical[0]
-                        - frame[0])
+                    let src = (((y + origin[1]) * neutral.description().extent[0] + x + origin[0])
                         * 3) as usize;
                     assert_eq!(
                         &pixels[dst..dst + 3],
@@ -1115,16 +1084,27 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
 fn a_patch_stops_at_the_image_frame_and_the_whole_frame_shows_the_photograph() {
     use super::super::region::Prepared;
     let frame = [100, 60, 4830, 3210];
-    // The photograph starts at 112, 64, so seventy pixels of context pass the frame.
-    let corner = Prepared::new(encoding(0), frame, [0, 0, 100, 100], 70, 1).unwrap();
+    // Without a plan a patch covers the whole frame, which is how its plan is made.
+    let planning = Prepared::new(encoding(0), frame, [0, 0, 100, 100], None).unwrap();
+    assert_eq!(planning.physical, frame);
+    assert_eq!(planning.encode.crop, [12, 4, 112, 104]);
+    let sampling = planning.sampling.unwrap();
+    assert_eq!(sampling.origin, [0, 0]);
+    assert_eq!(sampling.crop, [12, 4, 4716, 3140]);
+    // A planned rectangle is counted from the frame's corner.
+    let corner =
+        Prepared::new(encoding(0), frame, [0, 0, 100, 100], Some([0, 0, 182, 174])).unwrap();
     assert_eq!(corner.physical, [100, 60, 282, 234]);
     assert_eq!(corner.encode.crop, [12, 4, 112, 104]);
     assert_eq!(corner.rgb_bounds, [12, 4, 182, 174]);
-    // Alignment is counted from the frame's corner and never leaves the frame.
-    let aligned = Prepared::new(encoding(0), frame, [300, 300, 400, 400], 5, 8).unwrap();
-    assert_eq!(aligned.physical, [404, 356, 524, 476]);
-    let far = Prepared::new(encoding(0), frame, [4600, 3036, 4704, 3136], 70, 8).unwrap();
-    assert_eq!(&far.physical[2..], &frame[2..]);
+    // A plan that misses the samples the view reads is refused.
+    assert!(Prepared::new(
+        encoding(0),
+        frame,
+        [0, 0, 100, 100],
+        Some([20, 0, 182, 174])
+    )
+    .is_err());
 
     let whole = Prepared::whole(encoding(0), frame).unwrap();
     assert_eq!(whole.physical, frame);
@@ -1135,7 +1115,7 @@ fn a_patch_stops_at_the_image_frame_and_the_whole_frame_shows_the_photograph() {
     assert_eq!(whole.to_native(), [[1., 0., 100.], [0., 1., 60.]]);
     // A frame must contain the photograph it shows.
     assert!(Prepared::whole(encoding(0), [120, 60, 4830, 3210]).is_err());
-    assert!(Prepared::new(encoding(0), [100, 60, 4800, 3210], [0, 0, 10, 10], 4, 1).is_err());
+    assert!(Prepared::new(encoding(0), [100, 60, 4800, 3210], [0, 0, 10, 10], None).is_err());
 }
 
 #[test]
@@ -1162,87 +1142,4 @@ fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
         .with_image_frame([20, 10, 4900, 3250]);
     assert_eq!(coarse.frame_cells.unwrap()[..2], coarse.encode.crop[..2]);
     assert_eq!(framed(&coarse).params.crop[..2], [0, 0]);
-}
-
-#[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
-fn medium_resolution_patches_show_exactly_the_same_part_of_the_whole_view() {
-    use crate::{
-        image::RenderedImage,
-        inspection::Content,
-        profile::Profile,
-        render::{Engine, NativePhoto, Settings},
-        source::Source,
-    };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
-    let engine = Engine::test_executor();
-    // The view texture is what a tile draws.
-    let shown = |image: &RenderedImage| {
-        let extent = image.view().extent;
-        let texture = engine
-            .view_texture(image, None, &mut Profile::default())
-            .unwrap();
-        let pitch = (extent[0] * 16).div_ceil(256) * 256;
-        let bytes = engine
-            .gpu
-            .readback_texture(texture.texture(), extent, pitch)
-            .unwrap();
-        (bytes, pitch as usize)
-    };
-    for rotation in [0, 90, 180, 270] {
-        let mut source = Source::open(root.join("dp3-merrill-medium.x3f")).unwrap();
-        std::sync::Arc::make_mut(&mut source.metadata)
-            .record
-            .extent
-            .orientation = rotation;
-        assert!(super::super::region::resampled(&source.metadata));
-        let source = std::sync::Arc::new(source);
-        for noise in [false, true] {
-            let mut settings = Settings::new("Sunlight", "Standard");
-            settings.reconstruction = noise.then(Default::default);
-            settings.sharpen_amount = Some(0.75);
-            assert!(settings.regional_preview_available(&source.metadata));
-            let whole = engine
-                .render(&source, &settings, &mut Profile::default())
-                .unwrap();
-            let (expected, expected_pitch) = shown(&whole);
-            let [w, h] = whole.view().extent;
-            let mut session = NativePhoto::new(source.clone());
-            // A central patch crosses tile seams; corners and edges meet the frame.
-            for rect in [
-                [w / 2 - 150, h / 2 - 110, w / 2 + 151, h / 2 + 113],
-                [0, 0, 200, 220],
-                [w - 233, h - 171, w, h],
-                [w - 97, 0, w, 140],
-            ] {
-                settings.parameters.preview_region = Some(rect);
-                let artifacts = engine
-                    .render_native_photo(
-                        &mut session,
-                        &settings,
-                        &["final"],
-                        || false,
-                        &mut Profile::default(),
-                    )
-                    .unwrap()
-                    .unwrap();
-                let Content::Image(patch) = &artifacts[0].content else {
-                    panic!("expected a patch")
-                };
-                let extent = [rect[2] - rect[0], rect[3] - rect[1]];
-                assert_eq!(patch.view().extent, extent);
-                assert!(patch.description().extent[0] < whole.description().extent[0]);
-                let (actual, pitch) = shown(patch);
-                for y in 0..extent[1] as usize {
-                    let row = &actual[y * pitch..][..extent[0] as usize * 16];
-                    let start = (y + rect[1] as usize) * expected_pitch + rect[0] as usize * 16;
-                    assert_eq!(
-                        row,
-                        &expected[start..start + extent[0] as usize * 16],
-                        "rotation {rotation}, noise {noise}, patch {rect:?}, row {y}"
-                    );
-                }
-            }
-        }
-    }
 }

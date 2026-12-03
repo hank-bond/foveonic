@@ -1,8 +1,8 @@
 // Materialize a floating image view as a texture without clipping, transfer encoding, or readback.
 @group(0) @binding(2) var output_image: texture_storage_2d<rgba32float, write>;
-// A rectangle of a resampled photograph: the whole view's crop on the whole
-// storage, its size and this image's offset in it, and this storage's origin
-// on the whole storage. `origin.z` is 1 for such a rectangle.
+// The whole view's crop on the whole storage, its size and this image's
+// offset in it, and this storage's origin on the whole storage. A whole image
+// is its own whole, with no offset or origin.
 struct Sampling { crop: vec4<u32>, extent_offset: vec4<u32>, origin: vec4<u32> };
 @group(0) @binding(3) var<uniform> sampling: Sampling;
 
@@ -17,6 +17,7 @@ fn sample_part(id: vec2<u32>) -> vec3<f32> {
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= params.output_size.x || id.y >= params.output_size.y { return; }
     var rgb: vec3<f32>;
-    if sampling.origin.z == 1u { rgb = sample_part(id.xy); } else { rgb = sample_rgb(id.xy); }
+    // An affine view of a finely rotated composition keeps its own mapping.
+    if params.mapping[0].w != 0. { rgb = sample_rgb(id.xy); } else { rgb = sample_part(id.xy); }
     textureStore(output_image, vec2<i32>(id.xy), vec4<f32>(rgb, 1.0));
 }

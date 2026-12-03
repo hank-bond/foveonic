@@ -2,7 +2,6 @@
 
 use super::super::BuiltRecipe;
 use crate::{
-    color_space::ColorSpace,
     graph::Operation,
     image::RenderedImage,
     inspection::Content,
@@ -682,20 +681,8 @@ fn multiscale_regional_views_match_whole_frame() {
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         let local_bytes = engine.readback_image(&regional).unwrap();
-        let encode = super::encode(
-            &source.metadata,
-            ColorSpace::from_metadata(&source.metadata).unwrap(),
-        )
-        .unwrap();
-        let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
-        let geometry = super::region::Prepared::new(
-            encode,
-            frame,
-            rect,
-            super::super::linear_edits::support(&settings) + super::region::FINISH_SUPPORT,
-            1,
-        )
-        .unwrap();
+        // Where the patch's storage lies on the whole image frame.
+        let origin = regional.view().sampling.unwrap().origin;
         let local: &[f32] = bytemuck::cast_slice(&local_bytes);
         let expected: &[f32] = bytemuck::cast_slice(&full_bytes);
         let [x0, y0, x1, y1] = regional.view().crop;
@@ -703,11 +690,8 @@ fn multiscale_regional_views_match_whole_frame() {
         for y in y0..y1 {
             for x in x0..x1 {
                 let dst = ((y * regional.description().extent[0] + x) * 3) as usize;
-                let src = (((y + geometry.physical[1] - frame[1]) * full.description().extent[0]
-                    + x
-                    + geometry.physical[0]
-                    - frame[0])
-                    * 3) as usize;
+                let src =
+                    (((y + origin[1]) * full.description().extent[0] + x + origin[0]) * 3) as usize;
                 for c in 0..3 {
                     maximum = maximum.max((local[dst + c] - expected[src + c]).abs());
                 }
@@ -762,34 +746,15 @@ fn monochrome_regional_views_match_whole_frame() {
                     [rect[2] - rect[0], rect[3] - rect[1]]
                 );
                 assert!(regional.description().extent[0] < full.description().extent[0]);
-                let encode = super::encode(
-                    &source.metadata,
-                    ColorSpace::from_metadata(&source.metadata).unwrap(),
-                )
-                .unwrap();
-                let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
-                let geometry = super::region::Prepared::new(
-                    encode,
-                    frame,
-                    rect,
-                    super::super::linear_edits::support(&settings)
-                        + super::region::FINISH_SUPPORT
-                        + 2
-                        + if texture { 68 } else { 0 },
-                    1,
-                )
-                .unwrap();
+                // Where the patch's storage lies on the whole image frame.
+                let origin = regional.view().sampling.unwrap().origin;
                 let local_bytes = engine.readback_image(&regional).unwrap();
                 let local: &[f32] = bytemuck::cast_slice(&local_bytes);
                 let [x0, y0, x1, y1] = regional.view().crop;
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let dst = ((y * regional.description().extent[0] + x) * 3) as usize;
-                        let src = (((y + geometry.physical[1] - frame[1])
-                            * full.description().extent[0]
-                            + x
-                            + geometry.physical[0]
-                            - frame[0])
+                        let src = (((y + origin[1]) * full.description().extent[0] + x + origin[0])
                             * 3) as usize;
                         assert_eq!(
                             &local[dst..dst + 3],

@@ -22,6 +22,9 @@ mod noise_test;
 #[cfg(test)]
 mod sharpening_test;
 
+#[cfg(test)]
+mod patch_test;
+
 use super::{BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
     interactive::Execution,
@@ -114,11 +117,11 @@ impl FamilyRecipe for Merrill {
             && (settings.is_monochrome() || settings.automatic_color_dq_matches(other))
     }
 
-    /// A resampled photograph's rectangle keeps the camera's orientation;
-    /// authored rotation of such a rectangle is not supported yet.
+    /// A finely rotated patch maps its own samples affinely, which a
+    /// resampled photograph's patch does not support yet.
     fn regional_available(&self, settings: &Settings, metadata: &Metadata) -> bool {
         settings.parameters.output_size.is_none()
-            && (settings.rotation.is_neutral() || !region::resampled(metadata))
+            && (settings.rotation.degrees == 0. || !region::resampled(metadata))
     }
 }
 

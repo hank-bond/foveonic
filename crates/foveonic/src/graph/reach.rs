@@ -255,7 +255,9 @@ impl Operation {
                     Stage::Histogram => {
                         vec![whole(halo(prepared.histogram_support())), whole(Pointwise)]
                     }
-                    Stage::Despeckle => vec![whole(Pointwise), whole(halo(2))],
+                    // Neighbours two columns away, with special cases in the
+                    // first four columns of the image.
+                    Stage::Despeckle => vec![whole(halo(4)), whole(halo(4))],
                     Stage::Signal => vec![whole(halo(1))],
                     // Column means over blocks whose phase follows the image height.
                     Stage::Column => global(2),

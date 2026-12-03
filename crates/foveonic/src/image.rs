@@ -138,13 +138,14 @@ pub struct View {
     pub rotation: u32,
     /// Final oriented dimensions, including requested output resizing.
     pub extent: [u32; 2],
-    /// For a rectangle of a resampled photograph, the whole photograph's sampling.
+    /// For a patch, the whole photograph's sampling and the patch's place in
+    /// it. None for an image that is its own whole.
     pub sampling: Option<Sampling>,
 }
 
-/// The whole photograph's sampling, kept by an image that shows a rectangle of
-/// a resampled photograph. Each of its samples is then read exactly where the
-/// whole image reads it, so the rectangle equals the same part of the whole.
+/// The whole photograph's sampling, kept by a patch. Each of its samples is
+/// read exactly where the whole image reads it, so the patch equals the same
+/// part of the whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Sampling {
     /// The whole view's crop on the whole image's storage.
@@ -157,21 +158,24 @@ pub struct Sampling {
     pub origin: [u32; 2],
 }
 
-impl Sampling {
-    /// The view kernel's uniform: crop, whole extent and offset, origin and a flag.
-    pub(crate) fn uniform(sampling: Option<Self>) -> [u32; 12] {
-        let Some(Self {
+impl View {
+    /// The view kernel's uniform: the whole view's crop, extent, this image's
+    /// offset in it and its storage origin. A whole image is its own whole.
+    pub(crate) fn sampling_uniform(self) -> [u32; 12] {
+        let Sampling {
             crop,
             extent,
             offset,
             origin,
-        }) = sampling
-        else {
-            return [0; 12];
-        };
+        } = self.sampling.unwrap_or(Sampling {
+            crop: self.crop,
+            extent: self.extent,
+            offset: [0; 2],
+            origin: [0; 2],
+        });
         let [l, t, r, b] = crop;
         [
-            l, t, r, b, extent[0], extent[1], offset[0], offset[1], origin[0], origin[1], 1, 0,
+            l, t, r, b, extent[0], extent[1], offset[0], offset[1], origin[0], origin[1], 0, 0,
         ]
     }
 }
@@ -315,15 +319,27 @@ impl RenderedImage {
     }
     pub fn view(&self) -> View {
         if let Some(region) = self.regional {
+            let turned = self.settings.rotation.degrees == 0.;
+            let turns = if turned {
+                u32::from(self.settings.rotation.turns)
+            } else {
+                0
+            };
+            // Quarter turns show the camera's whole view turned, with the patch
+            // at its requested place in it. Finer rotation maps its own samples.
+            let sampling = self.view.sampling.map(|mut sampling| {
+                if turns % 2 == 1 {
+                    sampling.extent.swap(0, 1);
+                }
+                if let Some([x, y, ..]) = self.settings.parameters.preview_region {
+                    sampling.offset = [x, y];
+                }
+                sampling
+            });
             View {
                 extent: region.extent,
-                rotation: (self.view.rotation
-                    + if self.settings.rotation.degrees == 0. {
-                        u32::from(self.settings.rotation.turns) * 90
-                    } else {
-                        0
-                    })
-                    % 360,
+                rotation: (self.view.rotation + turns * 90) % 360,
+                sampling,
                 ..self.view
             }
         } else if self.description.space.uses_full_sensor_view()

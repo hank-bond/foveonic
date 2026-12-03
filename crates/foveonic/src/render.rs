@@ -823,12 +823,14 @@ impl Engine {
             return Err("texture preparation requires floating image storage".into());
         }
         let mut params = image.params();
-        let sampling = image.view().sampling;
+        let mut view = image.view();
         if let Some(size) = extent {
-            if sampling.is_some() && size != [params.output[0], params.output[1]] {
-                return Err("a rectangle of a resampled photograph keeps its own size".into());
+            // A patch's place in the whole view is at the whole view's scale.
+            if view.sampling.is_some() && size != view.extent {
+                return Err("a patch is shown at its own size".into());
             }
             params.output[..2].copy_from_slice(&size);
+            view.extent = size;
         }
         let size = [params.output[0], params.output[1]];
         self.check_extent(size)?;
@@ -868,7 +870,7 @@ impl Engine {
         self.gpu.view(
             &image.buffer,
             &params,
-            &crate::image::Sampling::uniform(sampling),
+            &view.sampling_uniform(),
             &texture.create_view(&wgpu::TextureViewDescriptor::default()),
             kernel,
             &mut trace,

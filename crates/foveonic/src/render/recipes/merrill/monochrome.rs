@@ -13,24 +13,6 @@ use crate::{
 };
 use std::sync::Arc;
 
-/// Scalar despeckle and sharpening read six pixels at a tile edge. Texture
-/// restoration adds four binomial levels and their interpolated neighbors.
-pub(super) fn support(settings: &Settings) -> u32 {
-    let rendering = settings
-        .parameters
-        .context_rendering
-        .unwrap_or(settings.rendering);
-    if rendering == crate::render::Rendering::Monochrome {
-        2 + if settings.monochrome.detail().is_some() {
-            68
-        } else {
-            0
-        }
-    } else {
-        0
-    }
-}
-
 fn guide_controls(settings: &Settings) -> crate::render::MonochromeControls {
     let mut controls = settings.monochrome;
     // The reference amount controls its selected banding method only. The
@@ -165,6 +147,10 @@ pub(super) fn build(
         } else {
             extract(neighbors, "region.mono-neighbors")?
         };
+        if settings.parameters.preview_region.is_some() {
+            recipe.graph.mark_patch_input(local_mono);
+            recipe.graph.mark_patch_input(local_neighbors);
+        }
         let mut local = MonoPrepared {
             params: prepared.params,
         };

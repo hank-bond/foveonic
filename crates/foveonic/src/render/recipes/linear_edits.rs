@@ -1060,13 +1060,13 @@ fn color_guide(
     color.parameters.processing_sections.noise = true;
     color.parameters.processing_sections.detail = true;
     color.sharpen_amount = Some(0.);
-    // Keep the main recipe's spatial support, while requesting the technical
-    // boundary before shared edits. Universal also omits native creative sharpening.
+    // A patch keeps the main recipe's storage rectangle, while requesting the
+    // technical boundary before shared edits. Universal also omits native
+    // creative sharpening.
     if !settings.photographic.sharpening.is_active() {
         color.photographic.sharpening.amount = 0.;
     }
     color.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
-    color.parameters.context_rendering = Some(settings.rendering);
     let mut noise = family.default_noise_controls();
     noise.detail_enabled = false;
     color.reconstruction = Some(noise);

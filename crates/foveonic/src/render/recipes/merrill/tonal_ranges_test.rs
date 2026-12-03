@@ -3,53 +3,11 @@
 use crate::{
     image::RenderedImage,
     inspection::Content,
-    nodes::sensor::calibration,
     profile::{Mode, Profile},
     render::{Engine, NativePhoto, Scale, Settings},
     source::Source,
 };
 use std::sync::Arc;
-
-/// An image frame whose corner is not on the guide's alignment from the sensor's.
-const FRAME: [u32; 4] = [44, 28, 4880, 3232];
-
-#[test]
-fn regional_tonal_support_preserves_the_gain_grid_at_each_rotation() {
-    for rotation in [0, 90, 180, 270] {
-        let encode = calibration::EncodeParams {
-            mapping: [[0.; 4]; 2],
-            source: [4928, 3264, rotation, 0],
-            crop: [112, 64, 4816, 3200],
-            output: if rotation % 180 == 0 {
-                [4704, 3136, 0, 0]
-            } else {
-                [3136, 4704, 0, 0]
-            },
-        };
-        for rect in [[0, 0, 400, 300], [600, 800, 1100, 1300]] {
-            let ordinary =
-                super::region::Prepared::new(encode, FRAME, rect, super::region::FINISH_SUPPORT, 1)
-                    .unwrap();
-            let tonal = super::region::Prepared::new(
-                encode,
-                FRAME,
-                rect,
-                2 + super::region::FINISH_SUPPORT,
-                crate::nodes::finish::tone_equalizer::GUIDE_ALIGNMENT,
-            )
-            .unwrap();
-            for axis in 0..2 {
-                // Guide cells are counted from the frame's corner, as in a whole render.
-                assert!((tonal.physical[axis] - FRAME[axis])
-                    .is_multiple_of(crate::nodes::finish::tone_equalizer::GUIDE_ALIGNMENT));
-                assert!(tonal.physical[axis] <= ordinary.physical[axis]);
-                assert!(tonal.physical[axis + 2] >= ordinary.physical[axis + 2]);
-                assert!(tonal.physical[axis + 2] <= FRAME[axis + 2]);
-            }
-            assert_eq!(tonal.encode.output, ordinary.encode.output);
-        }
-    }
-}
 
 fn session_image(
     engine: &Engine,

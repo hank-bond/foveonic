@@ -422,21 +422,45 @@ impl Engine {
             source.metadata(),
             matches!(recipe, Recipe::DngBase),
         )?;
-        let mut built = match recipe {
-            Recipe::Photographic(_) => build_photographic(
-                self, source, &effective, &authored, names, profile, execution,
-            )?,
-            Recipe::DngBase => build_dng(
-                self,
-                source.original()?,
-                &effective,
-                &authored,
-                profile,
-                execution,
-            )?,
+        let build = |effective: &Settings,
+                     authored: &Settings,
+                     profile: &mut Profile,
+                     execution: &mut Execution<'_>|
+         -> Result<BuiltRecipe> {
+            let mut built = match recipe {
+                Recipe::Photographic(_) => build_photographic(
+                    self, source, effective, authored, names, profile, execution,
+                )?,
+                Recipe::DngBase => build_dng(
+                    self,
+                    source.original()?,
+                    effective,
+                    authored,
+                    profile,
+                    execution,
+                )?,
+            };
+            if planned.parameters.preview_region.is_some() {
+                built.graph.set_view(built.final_id, built.view());
+            }
+            Ok(built)
         };
+        let mut built = build(&effective, &authored, profile, execution)?;
+        // A patch first builds over the whole frame. Its operations' footprints
+        // then say which rectangle it reads, and it is built again on that.
         if planned.parameters.preview_region.is_some() {
-            built.graph.set_view(built.final_id, built.view());
+            if let Some(storage) = built.graph.patch_storage(
+                built.final_id,
+                built.view().crop,
+                source.context().extent(),
+            )? {
+                let plan = |settings: &Settings| {
+                    let mut settings = settings.clone();
+                    settings.parameters.patch_storage = Some(storage);
+                    settings
+                };
+                built = build(&plan(&effective), &plan(&authored), profile, execution)?;
+            }
         }
         linear_edits::prioritize_cache(&mut built.graph);
         if let Some(start) = preparation {
