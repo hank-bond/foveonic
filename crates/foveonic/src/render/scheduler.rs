@@ -676,6 +676,7 @@ impl<J: Job> Scheduler<J> {
                     order,
                     waiting: false,
                     deferred: false,
+                    short_of_room: false,
                 });
                 return;
             }
@@ -712,6 +713,7 @@ impl<J: Job> Scheduler<J> {
             &mut profile,
         );
         queued.deferred = true;
+        queued.short_of_room = true;
         self.queue.put_back(queued);
     }
 
@@ -721,9 +723,10 @@ impl<J: Job> Scheduler<J> {
     }
 
     /// Return a started job to the queue. Its released memory may let deferred jobs fit.
-    fn requeue(&mut self, admitted: Admitted<J>, deferred: bool) {
+    fn requeue(&mut self, admitted: Admitted<J>, short_of_room: bool) {
         let mut queued = self.release(admitted);
-        queued.deferred = deferred;
+        queued.deferred = short_of_room;
+        queued.short_of_room = short_of_room;
         self.queue.put_back(queued);
     }
 
@@ -748,6 +751,7 @@ impl<J: Job> Scheduler<J> {
             order,
             waiting: false,
             deferred: false,
+            short_of_room: false,
         }
     }
 

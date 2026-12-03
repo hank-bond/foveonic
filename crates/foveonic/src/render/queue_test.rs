@@ -155,3 +155,28 @@ fn deferred_speculative_work_neither_runs_nor_holds_a_tier_until_memory_changes(
     queue.memory_changed();
     assert_eq!(next(&queue), Some(("whole", 1)));
 }
+
+/// At the start of a drag in the owner's trace, the latest value's patches did
+/// not fit beside the running work and whole images took their place. Patches
+/// come first: a job waiting for room holds back later ranks of its tier, and
+/// its own rank still takes turns.
+#[test]
+fn a_job_short_of_room_holds_back_later_ranks_until_memory_changes() {
+    let ranked = |target, rank| Work {
+        rank,
+        ..work(target, Priority::Viewport, 1)
+    };
+    let mut queue = Queue::new();
+    queue.submit(ranked("patch a", 0));
+    queue.submit(ranked("patch b", 0));
+    queue.submit(ranked("whole a", 1));
+    let mut patch = queue.take(&"patch a").unwrap();
+    patch.deferred = true;
+    patch.short_of_room = true;
+    queue.put_back(patch);
+    assert_eq!(next(&queue), Some(("patch b", 1)), "patches take turns");
+    queue.take(&"patch b");
+    assert_eq!(next(&queue), None, "the whole image waits behind the patch");
+    queue.memory_changed();
+    assert_eq!(next(&queue), Some(("patch a", 1)));
+}

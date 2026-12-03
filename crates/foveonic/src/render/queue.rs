@@ -12,6 +12,10 @@ pub(super) struct Queued<J> {
     /// Did not fit or could not start. It retries after a job finishes or retires,
     /// memory is freed, or the limit changes.
     pub deferred: bool,
+    /// Deferred because it did not fit beside the admitted jobs. Until it
+    /// retries, jobs of a later rank in its tier wait behind it, so a whole
+    /// image never takes the room a patch is waiting for.
+    pub short_of_room: bool,
 }
 
 pub(super) struct Queue<J> {
@@ -56,6 +60,7 @@ impl<J: Job> Queue<J> {
             order: self.next_order,
             waiting: false,
             deferred: false,
+            short_of_room: false,
         });
     }
 
@@ -96,16 +101,27 @@ impl<J: Job> Queue<J> {
             .min()
     }
 
-    /// The first job of this tier, by rank then submission order, that can start now.
+    /// The first job of this tier, by rank then submission order, that can start
+    /// now. Jobs ranked after one waiting for room do not start.
     pub fn next(
         &self,
         tier: Priority,
         can_start: impl Fn(&Queued<J>) -> bool,
     ) -> Option<&Queued<J>> {
-        self.entries
-            .iter()
+        let in_tier = || {
+            self.entries
+                .iter()
+                .filter(move |queued| queued.job.purpose().priority() == tier)
+        };
+        let held_after = in_tier()
+            .filter(|queued| queued.short_of_room)
+            .map(|queued| queued.job.rank())
+            .min();
+        in_tier()
             .filter(|queued| {
-                !queued.deferred && queued.job.purpose().priority() == tier && can_start(queued)
+                !queued.deferred
+                    && held_after.is_none_or(|rank| queued.job.rank() <= rank)
+                    && can_start(queued)
             })
             .min_by_key(|queued| (queued.job.rank(), queued.order))
     }
@@ -121,6 +137,7 @@ impl<J: Job> Queue<J> {
     pub fn memory_changed(&mut self) {
         for queued in &mut self.entries {
             queued.deferred = false;
+            queued.short_of_room = false;
         }
     }
 }
