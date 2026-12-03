@@ -966,6 +966,7 @@
         "rendering::worker::tests::the_frame_path_returns_while_rendering_is_held",
         "rendering::worker::tests::storage_an_export_leaves_is_trimmed_when_it_ends",
         "rendering::worker::tests::a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view",
+        "rendering::worker::tests::run_ahead_work_waits_until_viewport_work_rests",
         "rendering::worker::tests::a_trim_asked_for_during_motion_waits_for_it_to_end",
         "rendering::worker::tests::the_cache_and_the_device_follow_one_gate",
         "rendering::worker::tests::kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is",

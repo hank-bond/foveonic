@@ -39,7 +39,7 @@ One `Priority` type in core **must** define the order and govern both the queue 
 | Export | User-requested file output from the app or CLI. |
 | Speculative | Run-ahead work: decoding neighbors into the disk cache, preparing reduced working photos ahead of use and full-image completion after a zoomed region. |
 
-Higher tiers come first. [Motion](#motion) adds two entries to this order that hold GPU work alone. Summary ranks above Export and Speculative because a summary takes a few milliseconds and the browser cannot sort or filter a photograph without it. Export ranks above Speculative so that, once interaction stops, exports run at roughly command-line speed. Speculative work uses leftover compute. Requested decoding for a job keeps that job's tier. Only run-ahead decoding is Speculative. Work in a lower tier **must** yield to new higher-tier demand at its next step or I/O checkpoint and return to the queue without reporting failure. Its stored intermediate results remain in its working photo, so a retry repeats little work. Earlier finer orderings, such as prefetching visible photos before invisible thumbnails, may return later as ordering within a tier.
+Higher tiers come first. [Motion](#motion) adds entries to this order that hold GPU work alone. Summary ranks above Export and Speculative because a summary takes a few milliseconds and the browser cannot sort or filter a photograph without it. Export ranks above Speculative so that, once interaction stops, exports run at roughly command-line speed. Speculative work uses leftover compute. Requested decoding for a job keeps that job's tier. Only run-ahead decoding is Speculative. Work in a lower tier **must** yield to new higher-tier demand at its next step or I/O checkpoint and return to the queue without reporting failure. Its stored intermediate results remain in its working photo, so a retry repeats little work. Earlier finer orderings, such as prefetching visible photos before invisible thumbnails, may return later as ordering within a tier.
 
 ## Working set
 
@@ -108,7 +108,7 @@ Memory serves the photos being edited. The rules below follow from seven stateme
 
 ## Motion
 
-Display motion is part of the one priority order. It adds three entries that hold GPU work alone:
+Motion is part of the one priority order. It adds four entries that hold GPU work alone:
 
 | Rank | Entry |
 | --- | --- |
@@ -119,7 +119,8 @@ Display motion is part of the one priority order. It adds three entries that hol
 | 5 | Thumbnail |
 | 6 | Summary |
 | 7 | Export |
-| 8 | Speculative |
+| 8 | Viewport work ran within the last 300 ms |
+| 9 | Speculative |
 
 - While a motion lasts, the tiers below it **must** give the GPU no work. Where each motion sits in the order is the whole policy, stated once in `priority.rs`. With both in force, a tier waits if either holds it.
 - A motion holds GPU work only. Decoding, file reads and thumbnail reads are CPU work, delay no frame, and **must not** wait for a motion. Browser thumbnails are read on the CPU from cached previews and embedded images, so no motion holds them.
@@ -129,11 +130,12 @@ Display motion is part of the one priority order. It adds three entries that hol
 - While a photo view moves, the frame being drawn is the photo, so nothing ranks above the motion and Viewport work waits where it is.
 - While the window is resized, its surface is reconfigured at each new size and every frame waits on the whole queue, so the resize ranks with a moving photo view and holds every tier. The app arms it when the window's size changes, through the same rest as the other motions. Presentation is a separate question with one answer: frames are presented through a Core Animation transaction only while AppKit reports a live resize.
 - **A surface configuration must not race a GPU submission.** wgpu 30 waits for the queue to go idle before configuring a surface; a submission landing during that wait fails the configuration and drops, without running, the work-done callbacks it had collected, so a thread waiting on one sees a closed channel. Every surface configuration therefore runs through the gate's reconfiguration: it waits until no thread is inside a queue operation that can create a submission (a submit, or registering a work-done callback, which flushes pending writes), holds new ones, configures, and releases them. Every such queue operation off the UI thread, in the engine and on the app's navigator and preview threads, runs through the gate's `submitting`. The UI thread configures the surface itself, so its own submissions cannot race a configuration. The drain waits only for operations already under way, not for GPU work.
+- Viewport work ran recently: an edit renders in rounds, and between rounds, and between slider values, the queue briefly holds no viewport work. Run-ahead work that submitted in such a gap delayed the next round: at native zoom on 8 Merrill photos, UI frames over two refreshes fell from 46 to 0 of about 7,200 when it waited (one M1 Pro at 120 Hz). The render thread arms this motion whenever it runs a viewport tick, and it rests 300 ms after the last one. The 300 ms is a declared policy (`VIEWPORT_WORK_REST` in `priority.rs`). It holds only Speculative GPU work.
 - While the browser scrolls, the photo beside it **must** keep rendering. A photo that stopped rendering whenever the grid moved read as a fault. The cost is that a viewport render in flight can delay a scroll frame by up to one submission, which is at most one operation over the photo. The owner accepted that cost, and the release smoothness comparison measures it.
 - A thread that serves several tiers **must not** stay held for a lower tier while work that outranks the motion is wanted. Work that higher demand can cancel waits on the gate, so that demand wakes it and it hands back as at any other checkpoint. The submission it was about to make may still go through. No timer rechecks.
 - The render thread runs each tick at one tier, the highest with work. While a motion holds that tier the tick does not run, and the thread sleeps no longer than until the motion rests. A tick already running when a browser scroll starts finishes that tick.
 - Rendered previews and the navigator are drawn from the app's own thread. They ask the same gate before they start: previews as Speculative work, the navigator and scopes as Auxiliary work.
-- A motion **must** state when it rests, 120 ms after the last movement, and it ends then by itself. A frame that never arrives (a hidden or minimised window, a modal dialog) therefore cannot leave rendering and export stopped.
+- A motion **must** state when it rests, 120 ms after the last movement for display motions and 300 ms after the last viewport tick for viewport work, and it ends then by itself. A frame that never arrives (a hidden or minimised window, a modal dialog) therefore cannot leave rendering and export stopped.
 - Memory is not trimmed and storage kept for reuse is not released while a photo view moves.
 - A frame **must not** wait on render work. The app talks to the render thread through calls that return at once.
 
@@ -149,6 +151,7 @@ Tests in the ordinary plan prove structure and never compare a time against a li
 - Each motion holds exactly the tiers below it in the order, checked tier by tier.
 - Neither motion holds CPU work at the Thumbnail or Summary tier.
 - A window resize arms only its own motion, which holds every tier.
+- Run-ahead work waits after viewport work: once a zoomed region is delivered, the rest of that photo is held, and it is delivered once the viewport work rests.
 - A reconfiguration waits for a queue operation under way and holds one that starts during it. A surface reconfigured 400 times while another thread submits, each through the gate, fails no configuration and drops no work-done callback; without the gate the same race fails configurations and drops callbacks on wgpu 30. A surface reconfigured while the app's preview path renders and reads back previews beside engine work fails no configuration.
 - Run-ahead work waiting for a browser scroll gives way when the photo view asks for work. It is woken by that demand; the test would hang if it stayed held.
 - Paced work has at most two submissions unfinished.

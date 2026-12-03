@@ -1758,7 +1758,7 @@ mod scheduling_tests {
     }
 
     /// The whole order, tier by tier: a motion holds the GPU work of every
-    /// tier it ranks above. Moving either motion in the order fails here.
+    /// tier it ranks above. Moving any motion in the order fails here.
     #[test]
     fn each_motion_holds_exactly_the_tiers_below_it() {
         const TIERS: [Priority; 6] = [
@@ -1771,10 +1771,12 @@ mod scheduling_tests {
         ];
         for (motion, proceeds) in [
             (Motion::PhotoView, &[][..]),
+            (Motion::WindowResize, &[][..]),
             (
                 Motion::BrowserScroll,
                 &[Priority::Viewport, Priority::Auxiliary][..],
             ),
+            (Motion::ViewportWork, &TIERS[..5]),
         ] {
             let gate = Arc::new(crate::priority::Gate::default());
             gate.moving_until(motion, Some(std::time::Instant::now() + FAR));

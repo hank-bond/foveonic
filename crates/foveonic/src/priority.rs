@@ -9,22 +9,23 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Condvar, Mutex,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub(crate) const IO_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// Every tier yields to all tiers above it. This is the only priority order in the app.
-/// `Motion` adds two entries to it that hold GPU work alone:
+/// `Motion` adds entries to it that hold GPU work alone:
 ///
-/// 1. the photo view is moving
+/// 1. the window is being resized, or the photo view is moving
 /// 2. `Viewport`
 /// 3. `Auxiliary`
 /// 4. the browser is scrolling
 /// 5. `Thumbnail`
 /// 6. `Summary`
 /// 7. `Export`
-/// 8. `Speculative`
+/// 8. viewport work ran recently
+/// 9. `Speculative`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Priority {
     /// Images shown in the editor's photo viewports.
@@ -62,9 +63,28 @@ pub enum Motion {
     /// The window being resized. Its surface is reconfigured at every new
     /// size, so the frame waits on the whole queue; it ranks above every tier.
     WindowResize,
+    /// Viewport work ran within the last [`VIEWPORT_WORK_REST`]. An edit
+    /// renders in rounds with gaps between them; run-ahead work submitted in
+    /// a gap delays the next round, so it waits until the edits rest. The
+    /// render thread arms it whenever it runs viewport work.
+    ViewportWork,
 }
+
+/// How long run-ahead GPU work waits after the latest viewport work. A
+/// declared policy: long enough to bridge the gaps between an edit's rounds
+/// and between slider values.
+pub const VIEWPORT_WORK_REST: Duration = Duration::from_millis(300);
+
 impl Motion {
-    pub const ALL: [Self; 3] = [Self::PhotoView, Self::BrowserScroll, Self::WindowResize];
+    pub const ALL: [Self; 4] = [
+        Self::PhotoView,
+        Self::BrowserScroll,
+        Self::WindowResize,
+        Self::ViewportWork,
+    ];
+    /// The motions the app arms from what moves on screen. The render
+    /// thread arms the rest.
+    pub const DISPLAY: [Self; 3] = [Self::PhotoView, Self::BrowserScroll, Self::WindowResize];
 
     pub fn index(self) -> usize {
         self as usize
@@ -75,6 +95,7 @@ impl Motion {
         match self {
             Self::PhotoView | Self::WindowResize => Priority::Viewport,
             Self::BrowserScroll => Priority::Thumbnail,
+            Self::ViewportWork => Priority::Speculative,
         }
     }
 

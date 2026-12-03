@@ -579,9 +579,14 @@ impl Worker {
                 // A browser scroll holds the tiers below the photo view. The
                 // render thread still runs viewport work then, so the tier
                 // of the next tick decides whether it runs.
-                let held = scheduler
-                    .best_tier()
-                    .and_then(|tier| worker_gate.gpu_held_until(tier));
+                let tier = scheduler.best_tier();
+                let held = tier.and_then(|tier| worker_gate.gpu_held_until(tier));
+                if held.is_none() && tier == Some(foveonic::priority::Priority::Viewport) {
+                    worker_gate.moving_until(
+                        foveonic::priority::Motion::ViewportWork,
+                        Some(std::time::Instant::now() + foveonic::priority::VIEWPORT_WORK_REST),
+                    );
+                }
                 let worked = held.is_none() && scheduler.tick(&mut host);
                 #[cfg(test)]
                 host.observations.widest.fetch_max(
@@ -1255,6 +1260,37 @@ pub(crate) mod tests {
             "run-ahead work rendered during the scroll"
         );
         worker.motion_until(Motion::BrowserScroll, None);
+        assert_eq!(receive(&worker).request.id, RequestId(2));
+    }
+    /// Run-ahead work waits until viewport work has rested, so it does not
+    /// queue GPU work between an edit's rounds. Here the viewport work is a
+    /// zoomed region and the run-ahead work is the rest of that photo.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn run_ahead_work_waits_until_viewport_work_rests() {
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let gate = engine.priority();
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        let mut whole = whole_image(&path, 2);
+        whole.settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        let mut region = whole.clone();
+        region.id = RequestId(1);
+        region.detail = true;
+        region.settings.parameters.preview_region = Some([100, 100, 512, 512]);
+        worker.plan_images(vec![(region, false), (whole, true)]);
+        assert_eq!(receive(&worker).request.id, RequestId(1));
+        assert!(
+            gate.gpu_held_until(foveonic::priority::Priority::Speculative)
+                .is_some(),
+            "run-ahead work may submit right after viewport work"
+        );
+        assert!(
+            worker.replies.try_recv().is_err(),
+            "run-ahead work rendered right after viewport work"
+        );
         assert_eq!(receive(&worker).request.id, RequestId(2));
     }
     /// A frame talks to the worker through these calls alone. Each returns

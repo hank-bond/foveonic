@@ -19,7 +19,7 @@ pub(crate) struct Moved {
 /// below it for as long.
 #[derive(Default)]
 pub(crate) struct DisplayMotion {
-    until: [Option<Instant>; Motion::ALL.len()],
+    until: [Option<Instant>; Motion::DISPLAY.len()],
 }
 
 impl DisplayMotion {
@@ -29,8 +29,9 @@ impl DisplayMotion {
             Motion::PhotoView => moved.viewport || moved.loupe,
             Motion::BrowserScroll => moved.browser_scrolled,
             Motion::WindowResize => moved.window_resized,
+            Motion::ViewportWork => unreachable!("the render thread arms it"),
         };
-        for motion in Motion::ALL {
+        for motion in Motion::DISPLAY {
             let until = &mut self.until[motion.index()];
             if arms(motion) {
                 *until = Some(now + crate::rendering::view_plan::SETTLE);
@@ -47,7 +48,7 @@ impl DisplayMotion {
 
     /// State each kind of motion, in force or rested, to whatever holds work for it.
     pub(crate) fn state(&self, mut to: impl FnMut(Motion, Option<Instant>)) {
-        for motion in Motion::ALL {
+        for motion in Motion::DISPLAY {
             to(motion, self.until(motion));
         }
     }
@@ -104,7 +105,7 @@ mod tests {
             let mut motion = DisplayMotion::default();
             motion.observe(moved, now);
             assert_eq!(
-                Motion::ALL.map(|kind| motion.until(kind).is_some()),
+                Motion::DISPLAY.map(|kind| motion.until(kind).is_some()),
                 expected
             );
         }
