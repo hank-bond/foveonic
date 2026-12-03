@@ -527,13 +527,29 @@ fn finishing_input_bytes(working: &WorkingSet, photo: u64) -> u64 {
         .sum()
 }
 
+/// Bytes of a photo's other optional checkpoints.
+fn other_optional_bytes(working: &WorkingSet, photo: u64) -> u64 {
+    working
+        .native(photo)
+        .unwrap()
+        .checkpoints()
+        .entries
+        .iter()
+        .filter(|entry| !entry.primary && !entry.restart && !entry.sensor_data)
+        .map(|entry| entry.byte_len)
+        .sum()
+}
+
 /// After a noise edit, an editing photo's finishing input is an optional
 /// checkpoint. Admission releasing cache to run photos together must not
 /// drop it while it fits the target, so the next exposure edit restarts
-/// there instead of rerunning the camera chain. Only a trim to the target
-/// drops it, and then the exposure edit reruns the stages after the noise
-/// edit's restart inputs and still matches a fresh render. Memory stays
-/// within the target either way; only the order of release changes.
+/// there instead of rerunning the camera chain. Another editing photo's
+/// other optional stages, here the noise stages after its exposure edit,
+/// are ordinary cache that admission releases. Only a trim to the target
+/// drops the finishing input, and then the exposure edit reruns the stages
+/// after the noise edit's restart inputs and still matches a fresh render.
+/// Memory stays within the target either way; only the order of release
+/// changes.
 /// Render an edit of a working photo outside the queue, as the photo's
 /// earlier edits did.
 fn render(
@@ -596,6 +612,7 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
             render(&mut scheduler, photo, &initial);
             render(&mut scheduler, photo, &noise_edited);
         }
+        render(&mut scheduler, 2, &exposed);
         let held = |scheduler: &Scheduler<TestJob>| {
             scheduler
                 .engine()
@@ -607,20 +624,19 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
             .map(|photo| finishing_input_bytes(&scheduler.working, photo))
             .iter()
             .sum();
-        assert!(finishing > 0);
-        if room {
-            // Admission wants room below what is held; the target has room.
-            scheduler.set_target(total);
-        } else {
-            scheduler.set_target(total - finishing);
-        }
-        scheduler.release_cache(&MemoryReservation::default(), total - finishing);
+        let other = other_optional_bytes(&scheduler.working, 2);
+        assert!(finishing > 0 && other > 0, "{finishing} {other}");
+        let limit = total - finishing - other;
+        // Admission wants room below what is held; the target has room or not.
+        scheduler.set_target(if room { total } else { limit });
+        scheduler.release_cache(&MemoryReservation::default(), limit);
+        assert_eq!(other_optional_bytes(&scheduler.working, 2), 0);
         let kept: u64 = [1, 2]
             .map(|photo| finishing_input_bytes(&scheduler.working, photo))
             .iter()
             .sum();
         eprintln!(
-            "room {room}: finishing inputs {finishing} bytes, kept {kept}, held {} of {total}",
+            "room {room}: finishing inputs {finishing} bytes, kept {kept}, other {other}, held {} of {total}",
             held(&scheduler)
         );
         assert_eq!(kept, if room { finishing } else { 0 });

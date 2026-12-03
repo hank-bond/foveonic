@@ -178,9 +178,9 @@ impl Engine {
     }
 
     /// Trim as `trim_memory` does, down to `limit`, which admission sets
-    /// below the target to make room for running photos together. Optional
-    /// checkpoints on eviction-protected photos go only to meet the target:
-    /// an editing photo's next edit restarts from them, which is worth more
+    /// below the target to make room for running photos together. An
+    /// eviction-protected photo's finishing input goes only to meet the
+    /// target: its next finishing edit restarts there, which is worth more
     /// than running wider.
     pub fn release_memory(
         &self,
@@ -230,7 +230,12 @@ impl Engine {
             }
             resources = self.memory_resources(working, reservation);
         }
-        while resources.total_bytes > limit.max(target_bytes) && working.trim_optional_protected() {
+        while resources.total_bytes > limit && working.trim_optional_protected(false) {
+            resources = self.memory_resources(working, reservation);
+        }
+        while resources.total_bytes > limit.max(target_bytes)
+            && working.trim_optional_protected(true)
+        {
             resources = self.memory_resources(working, reservation);
         }
         // Storage released above returns as spare.

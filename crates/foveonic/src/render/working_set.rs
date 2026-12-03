@@ -379,28 +379,39 @@ impl WorkingSet {
             .iter()
             .map(|entry| (entry.session.metadata(), entry.session.origin()))
     }
-    /// An upper estimate of what admission could release here: all of an
-    /// idle photo that is not eviction protected. An eviction-protected
-    /// photo's optional versions go only to meet the target, never to make
-    /// room below it. Shared storage is counted more than once.
+    /// An upper estimate of what admission could release here: the optional
+    /// versions of an idle eviction-protected photo but its finishing input,
+    /// which goes only to meet the target, and all of an idle photo that is
+    /// not protected. Shared storage is counted more than once.
     pub(super) fn releasable_bytes(&self) -> u64 {
         self.entries
             .iter()
-            .filter(|entry| !entry.executing() && !self.eviction_protected.contains(&entry.key))
-            .map(|entry| entry.session.cached_bytes() + entry.session.retained_cpu_bytes())
+            .filter(|entry| !entry.executing())
+            .map(|entry| {
+                if self.eviction_protected.contains(&entry.key) {
+                    entry
+                        .session
+                        .cache()
+                        .optional_bytes_besides_finishing_input()
+                } else {
+                    entry.session.cached_bytes() + entry.session.retained_cpu_bytes()
+                }
+            })
             .sum()
     }
     pub(super) fn trim_optional_unprotected(&mut self) -> bool {
-        self.trim_optional(false)
+        self.trim_optional(false, true)
     }
-    pub(super) fn trim_optional_protected(&mut self) -> bool {
-        self.trim_optional(true)
+    /// An eviction-protected photo's finishing input goes only when
+    /// `finishing_input` allows it.
+    pub(super) fn trim_optional_protected(&mut self, finishing_input: bool) -> bool {
+        self.trim_optional(true, finishing_input)
     }
-    fn trim_optional(&mut self, protected: bool) -> bool {
+    fn trim_optional(&mut self, protected: bool, finishing_input: bool) -> bool {
         self.entries.iter_mut().any(|entry| {
             !entry.executing()
                 && self.eviction_protected.contains(&entry.key) == protected
-                && entry.session.cache_mut().trim_optional()
+                && entry.session.cache_mut().trim_optional(finishing_input)
         })
     }
     /// Drop whatever was used longest ago: a restart input of a photo's latest

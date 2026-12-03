@@ -1076,6 +1076,23 @@ impl Cache {
             .map(|(_, entry)| entry.value.buffer.capacity())
             .sum()
     }
+    /// What the optional versions other than the finishing input hold.
+    pub(crate) fn optional_bytes_besides_finishing_input(&self) -> u64 {
+        self.optional()
+            .filter(|(_, entry)| !self.is_finishing_input(entry.version.generation))
+            .map(|(_, entry)| entry.value.buffer.capacity())
+            .sum()
+    }
+    /// Whether this version is the current recipe's finishing input: where
+    /// camera stages end and every finishing edit restarts.
+    fn is_finishing_input(&self, generation: u64) -> bool {
+        self.planned.primary.iter().any(|name| {
+            self.planned
+                .versions
+                .get(name)
+                .is_some_and(|version| version.generation == generation)
+        })
+    }
     fn is_restart_input(&self, generation: u64) -> bool {
         self.produced
             .values()
@@ -1085,9 +1102,13 @@ impl Cache {
     /// input. Versions the current recipe does not use go first, then its least
     /// useful and least recently used. Sensor data is never removed, so
     /// pressure cannot silently turn a photo into a source miss.
-    pub(crate) fn trim_optional(&mut self) -> bool {
+    /// The finishing input goes only when `finishing_input` allows it.
+    pub(crate) fn trim_optional(&mut self, finishing_input: bool) -> bool {
         let candidate = self
             .optional()
+            .filter(|(_, entry)| {
+                finishing_input || !self.is_finishing_input(entry.version.generation)
+            })
             .max_by_key(|(_, entry)| {
                 (
                     self.current_priority(entry.version.generation)
@@ -1474,10 +1495,10 @@ mod tests {
         let identities = cache.planned.versions.len();
         let restart = cache.planned.restart.clone();
         assert_eq!(cache.entries.len(), 4);
-        assert!(cache.trim_optional(), "the session hint is optional");
+        assert!(cache.trim_optional(true), "the session hint is optional");
         assert_eq!(cache.entries.len(), 3);
         assert!(
-            !cache.trim_optional(),
+            !cache.trim_optional(true),
             "restart inputs leave only through the recency pass"
         );
         assert_eq!(cache.planned.versions.len(), identities);

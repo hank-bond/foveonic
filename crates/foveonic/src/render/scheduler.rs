@@ -150,8 +150,8 @@ impl<J: Job> Scheduler<J> {
     /// The one way memory is released. Cached images go first, oldest first,
     /// then the working set in its trimming order, until held memory is at most
     /// `limit` or only what jobs and eviction-protected photos need is left.
-    /// Below the target, eviction-protected photos keep their optional
-    /// checkpoints: their next edits restart from them.
+    /// Below the target, eviction-protected photos keep their finishing
+    /// inputs: their next finishing edits restart from them.
     /// Returns host memory plus the cached images that remain, and the trim.
     pub fn release_cache(
         &mut self,
@@ -162,8 +162,8 @@ impl<J: Job> Scheduler<J> {
     }
 
     /// After the GPU ran out of memory: the device is short, which the target
-    /// does not describe, so eviction-protected photos' optional checkpoints
-    /// go too.
+    /// does not describe, so eviction-protected photos' finishing inputs go
+    /// too.
     fn release_for_gpu_shortage(&mut self, retained: &MemoryReservation) {
         self.release_down_to(retained, 0, 0);
     }
