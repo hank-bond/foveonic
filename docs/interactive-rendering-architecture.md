@@ -137,8 +137,8 @@ The bounded photo owner retains one preview separately from viewport whole/detai
 | Boundary | Implemented behavior |
 | --- | --- |
 | Recipe preparation and required graph operation | Advisory cancellation checks stop obsolete work at safe boundaries. The worker's compatibility predicate can allow useful same-edit continuation. |
-| Graph step and tick | A step submits at most one required node. The tick waits once for every step submitted since it began, then progress publishes. Background submissions inside a tick defer individual waits through [gpu/scheduling.rs](../crates/foveonic/src/gpu/scheduling.rs). Early errors drain the outstanding tick. |
-| Other background GPU submissions | The GPU facade retains its per-submission completion policy. These calls do not inherit a graph-stage completion boundary automatically. |
+| Graph step and tick | A step submits at most one required node. The tick waits once, for the previous tick's work and for the last submission of jobs that finish in it, then progress publishes ([gpu/scheduling.rs](../crates/foveonic/src/gpu/scheduling.rs)). Early errors wait for everything submitted. |
+| Every engine submission | One admission before it is submitted, in the device's [submission ledger](../crates/foveonic/src/gpu/ledger.rs): lower tiers keep one submission ahead of their own. Nothing waits after a submission. |
 | Required photographic CPU readback | Waits for mapped data. The shared background readback helper polls cooperatively with foreground priority. |
 | Main display preparation | The interactive worker publishes a frame once its display texture pass is submitted. The UI draws the texture on the same ordered queue, so no completion wait is needed. |
 | Reply publication | Worker-to-coordinator and coordinator-to-UI image queues each hold 32 updates, so a tick that finishes every photo of an edit of up to 16 does not block the worker until the next UI frame. The coordinator can hold one result between them. Crossbeam channel selection lets it keep processing commands while UI delivery is full. Status reads use immutable snapshots with a nonblocking UI read. |

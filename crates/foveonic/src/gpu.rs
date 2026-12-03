@@ -91,21 +91,62 @@ mod field;
 #[cfg(test)]
 pub(crate) use field::modules as color_field_modules;
 mod kernels;
+mod ledger;
+pub use ledger::SubmissionId;
+use ledger::{Operation, Work};
 mod scheduling;
 pub(crate) use scheduling::Tick;
 mod storage;
 pub use kernels::Kernel;
 pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 
-pub(crate) struct Retirement {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    gate: std::sync::Arc<crate::priority::Gate>,
+/// The GPU work one job has submitted on a shared executor: its latest
+/// submission. A job waits for its own work only. Dropping this before
+/// `retire` waits too, so a job that ends early, by an error or a panic,
+/// releases no storage its submitted work still uses.
+pub(crate) struct OwnWork {
+    ledger: std::sync::Arc<ledger::Ledger>,
+    last: Option<SubmissionId>,
 }
 
-impl Retirement {
-    pub(crate) fn wait(&self) -> Result<()> {
-        completion::submitted(&self.device, &self.queue, &self.gate)
+impl OwnWork {
+    /// Run `work` on the executor, recording what it submits as this job's.
+    pub(crate) fn record<T>(&mut self, gpu: &Gpu, work: impl FnOnce() -> T) -> T {
+        let before = gpu.last_submission();
+        let result = work();
+        let after = gpu.last_submission();
+        if after != before {
+            self.last = after;
+        }
+        result
+    }
+
+    pub(crate) fn last(&self) -> Option<SubmissionId> {
+        self.last
+    }
+
+    /// Wait for the job's work to finish.
+    pub(crate) fn retire(&mut self) -> Result<()> {
+        match self.last {
+            Some(id) => {
+                let mut waiter = self.ledger.waiter();
+                self.ledger.wait_until(id, "own-work", &mut waiter)?;
+                self.last = None;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Leave the job's latest work to finish on its own.
+    pub(crate) fn release(mut self) {
+        self.last = None;
+    }
+}
+
+impl Drop for OwnWork {
+    fn drop(&mut self) {
+        let _ = self.retire();
     }
 }
 
@@ -257,9 +298,10 @@ pub struct Gpu {
     shader_writes: Vec<u32>,
     pub adapter_name: String,
     activity: std::sync::Mutex<crate::profile::GpuActivity>,
-    /// Tracks the submission count and completion marker of the single in-flight
-    /// paced GPU submission. See [`scheduling::Tick`] and [`Gpu::pace_in_flight`].
-    in_flight: std::sync::Mutex<Option<(u64, std::sync::mpsc::Receiver<()>)>>,
+    /// Every engine submission on the device, shared by its executors.
+    ledger: std::sync::Arc<ledger::Ledger>,
+    /// This executor's latest submission.
+    last: std::sync::Mutex<Option<SubmissionId>>,
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
     recycler: std::sync::Arc<storage::Recycler>,
     uploads: std::sync::Arc<storage::UploadCache>,
@@ -374,12 +416,42 @@ impl Gpu {
         self.recycler.spare_bytes() + self.uploads.bytes()
     }
 
-    pub(crate) fn retirement(&self) -> Retirement {
-        Retirement {
-            device: self.device.clone(),
-            queue: self.queue.clone(),
-            gate: self.gate.clone(),
+    /// Record the job's own work: see [`OwnWork`].
+    pub(crate) fn own_work(&self) -> OwnWork {
+        OwnWork {
+            ledger: self.ledger.clone(),
+            last: None,
         }
+    }
+
+    /// This executor's latest submission.
+    pub fn last_submission(&self) -> Option<SubmissionId> {
+        *self.last.lock().unwrap()
+    }
+
+    /// Wait until the submission and everything before it have finished.
+    pub(crate) fn wait_until(&self, id: SubmissionId, reason: &'static str) -> Result<()> {
+        self.ledger
+            .wait_until(id, reason, &mut self.ledger.waiter())
+    }
+
+    /// Waits for submissions to finish on this device so far.
+    #[cfg(test)]
+    pub(crate) fn waits(&self) -> u64 {
+        self.ledger.books().waits
+    }
+
+    /// Unfinished submissions on this device, as last seen.
+    #[cfg(test)]
+    pub(crate) fn unfinished_submissions(&self) -> usize {
+        self.ledger.books().unfinished()
+    }
+
+    /// Whether the executor's latest submission is unfinished, as last seen.
+    #[cfg(test)]
+    pub(crate) fn has_unfinished_work(&self) -> bool {
+        self.last_submission()
+            .is_some_and(|id| self.ledger.books().status(id) == ledger::Status::Unfinished)
     }
 
     // Numerical tests share immutable device/kernel resources, while each
@@ -402,7 +474,8 @@ impl Gpu {
             shader_writes: self.shader_writes.clone(),
             adapter_name: self.adapter_name.clone(),
             activity: Default::default(),
-            in_flight: Default::default(),
+            ledger: self.ledger.clone(),
+            last: Default::default(),
             diagnostics: self.diagnostics.clone(),
             recycler: self.recycler.clone(),
             uploads: self.uploads.clone(),
@@ -483,38 +556,31 @@ impl Gpu {
         *self.activity.lock().expect("GPU activity counter")
     }
 
-    /// Complete the current queue prefix without holding wgpu locks while idle.
-    /// This parks the calling worker and must not run on the UI thread.
+    /// Wait for everything on the queue now, including work from outside
+    /// the engine: for errors and device-wide trims. A job waits for its own
+    /// work instead. This parks the calling worker and must not run on the UI thread.
     pub fn wait_for_submitted_work(&self) -> Result<()> {
-        let _wait = crate::diagnostics::scope_with(
-            crate::diagnostics::Category::Gpu,
-            "gpu.wait",
-            |fields| {
-                fields
-                    .str("reason", "submitted-work")
-                    .bool("blocking_poll", false);
-            },
-        );
-        completion::submitted(&self.device, &self.queue, &self.gate)
+        let id = self.ledger.mark();
+        self.wait_until(id, "submitted-work")
     }
 
-    fn submit(&self, encoder: wgpu::CommandEncoder) {
-        self.submit_buffer(encoder, false);
+    fn submit(&self, encoder: wgpu::CommandEncoder, work: Work) {
+        self.submit_buffer(encoder, work);
     }
 
-    fn submit_buffer(&self, encoder: wgpu::CommandEncoder, diagnostic: bool) -> u64 {
-        // Import renders inherit the cache's foreground gate. Never queue an
-        // entire batch ahead of interactive work on the shared device queue.
-        if !diagnostic {
-            self.gate.before_gpu_step();
-            crate::priority::checkpoint();
-        }
-        let id = self.diagnostics.submission();
+    /// Admit the work at this executor's tier, then submit it. Admission is
+    /// the only wait a submission has.
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn submit_buffer(&self, encoder: wgpu::CommandEncoder, work: Work) -> u64 {
+        let trace_id = self.diagnostics.submission();
         let command = {
             let _scope =
                 crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.encode.finish");
             encoder.finish()
         };
+        let tier = crate::priority::context()
+            .map_or(crate::priority::Priority::Viewport, |c| c.priority());
+        let id = self.ledger.admit(tier, &mut self.ledger.waiter());
         self.activity
             .lock()
             .expect("GPU activity counter")
@@ -525,41 +591,38 @@ impl Gpu {
                 "gpu.submit",
                 |fields| {
                     fields
-                        .u64("submission", id)
+                        .u64("submission", trace_id)
                         .u64("clock_id", self.diagnostics.clock)
-                        .bool("diagnostic", diagnostic);
+                        .bool("diagnostic", false);
                 },
             );
-            self.gate.submitting(|| self.queue.submit(Some(command)));
-        };
+            self.ledger.submit(id, command);
+        }
+        *self.last.lock().unwrap() = Some(id);
         #[cfg(test)]
-        if !diagnostic {
-            self.observed.submitted();
+        self.observed
+            .submitted(&work, |kernel| self.group_size(kernel));
+        trace_id
+    }
+
+    /// Diagnostic work is not admitted or tracked: it serves captures only.
+    fn submit_diagnostic(&self, encoder: wgpu::CommandEncoder) -> u64 {
+        let trace_id = self.diagnostics.submission();
+        let command = encoder.finish();
+        {
+            let _scope = crate::diagnostics::scope_with(
+                crate::diagnostics::Category::Gpu,
+                "gpu.submit",
+                |fields| {
+                    fields
+                        .u64("submission", trace_id)
+                        .u64("clock_id", self.diagnostics.clock)
+                        .bool("diagnostic", true);
+                },
+            );
+            self.ledger.submit_untracked(command);
         }
-        if !diagnostic && crate::priority::context().is_some() {
-            #[cfg(test)]
-            self.observed.paced(&self.queue);
-            if scheduling::stage_controls(self) {
-                // Keep at most one background submission queued ahead of the UI
-                // without idling the GPU between dispatches.
-                self.pace_in_flight("background-pace")
-                    .expect("GPU submission completion");
-            } else {
-                let _scope = crate::diagnostics::scope_with(
-                    crate::diagnostics::Category::Gpu,
-                    "gpu.wait",
-                    |fields| {
-                        fields
-                            .u64("submission", id)
-                            .str("reason", "existing-foreground-gate")
-                            .bool("blocking_poll", false);
-                    },
-                );
-                completion::submitted(&self.device, &self.queue, &self.gate)
-                    .expect("GPU submission completion");
-            }
-        }
-        id
+        trace_id
     }
 
     /// Whether uploads write into the buffer the GPU reads. Without the feature,
@@ -825,7 +888,7 @@ impl Gpu {
                                 label: Some("Clear recycled storage"),
                             });
                     encoder.clear_buffer(&buffer, 0, Some(size));
-                    self.submit(encoder);
+                    self.submit(encoder, Work::transfer("clear recycled storage", size));
                 }
                 buffer
             }
@@ -861,7 +924,7 @@ impl Gpu {
             .lock()
             .expect("GPU activity counter")
             .device_copy_bytes += size;
-        self.submit(encoder);
+        self.submit(encoder, Work::transfer("buffer copy", size));
         target.submitted("copy");
     }
 
@@ -884,7 +947,7 @@ impl Gpu {
             .lock()
             .expect("GPU activity counter")
             .device_copy_bytes += total;
-        self.submit(encoder);
+        self.submit(encoder, Work::transfer("buffer copy", total));
         target.submitted("copy region");
     }
 
@@ -960,7 +1023,10 @@ impl Gpu {
             .lock()
             .expect("GPU activity counter")
             .timestamp_resolves += 1;
-        self.submit(encoder);
+        self.submit(
+            encoder,
+            Work::transfer("timestamp resolve", u64::from(count) * 8),
+        );
         let bytes = self.readback(&ReadGuard::new(resolved, "Resolved timestamps"))?;
         let timestamps = bytemuck::cast_slice::<u8, u64>(&bytes);
         let period = f64::from(self.queue.get_timestamp_period());
@@ -1118,9 +1184,6 @@ impl Gpu {
             for &(kernel, count) in tasks {
                 pass.set_pipeline(self.pipeline(kernel));
                 pass.set_bind_group(0, group_for(kernel), &[]);
-                #[cfg(test)]
-                self.observed
-                    .dispatched(kernel, u64::from(count.max(1)), || self.group_size(kernel));
                 pass.dispatch_workgroups(count.max(1), 1, 1);
             }
         } else {
@@ -1133,9 +1196,6 @@ impl Gpu {
                 });
                 pass.set_pipeline(self.pipeline(kernel));
                 pass.set_bind_group(0, group_for(kernel), &[]);
-                #[cfg(test)]
-                self.observed
-                    .dispatched(kernel, u64::from(count.max(1)), || self.group_size(kernel));
                 pass.dispatch_workgroups(count.max(1), 1, 1);
             }
         }
@@ -1143,7 +1203,13 @@ impl Gpu {
             .lock()
             .expect("GPU activity counter")
             .dispatches += tasks.len() as u64;
-        let submission = self.submit_buffer(encoder, false);
+        let work = Work(
+            tasks
+                .iter()
+                .map(|&(kernel, count)| (Operation::Kernel(kernel), u64::from(count.max(1))))
+                .collect(),
+        );
+        let submission = self.submit_buffer(encoder, work);
         trace.submitted(first, submission);
         for (_, binding) in &mut bindings {
             binding.submitted("color-field batch");
@@ -1221,14 +1287,10 @@ impl Gpu {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
-            #[cfg(test)]
-            self.observed
-                .dispatched(kernel, u64::from(groups[0]) * u64::from(groups[1]), || {
-                    self.group_size(kernel)
-                });
             pass.dispatch_workgroups(groups[0], groups[1], 1);
         }
-        let submission = self.submit_buffer(encoder, false);
+        let work = Work::kernel(kernel, u64::from(groups[0]) * u64::from(groups[1]));
+        let submission = self.submit_buffer(encoder, work);
         trace.submitted(first, submission);
     }
 
@@ -1266,7 +1328,13 @@ impl Gpu {
                 depth_or_array_layers: 1,
             },
         );
-        self.submit(encoder);
+        self.submit(
+            encoder,
+            Work::transfer(
+                "texture copy",
+                u64::from(bytes_per_row) * u64::from(extent[1]),
+            ),
+        );
         guard.submitted("texture test readback");
         self.readback(&target)
     }
@@ -1296,7 +1364,7 @@ impl Gpu {
                 label: Some("Export readback"),
             });
         encoder.copy_buffer_to_buffer(source.raw(), 0, &staging, 0, source.size());
-        self.submit(encoder);
+        self.submit(encoder, Work::transfer("readback copy", source.size()));
         map_readback_with_gate(&self.device, &staging, Some(&self.gate))?;
         let slice = staging.slice(..);
         let data = slice.get_mapped_range().expect("mapped").to_vec();
@@ -1482,6 +1550,7 @@ mod scheduling_tests {
                     background
                         .device
                         .create_command_encoder(&Default::default()),
+                    Work::default(),
                 );
                 entered_tx.send(()).unwrap();
                 advance_rx.recv().unwrap();
@@ -1489,6 +1558,7 @@ mod scheduling_tests {
                     background
                         .device
                         .create_command_encoder(&Default::default()),
+                    Work::default(),
                 );
                 done_tx.send(background.activity()).unwrap();
             })
@@ -1503,6 +1573,7 @@ mod scheduling_tests {
             foreground
                 .device
                 .create_command_encoder(&Default::default()),
+            Work::default(),
         );
         foreground
             .device
@@ -1564,7 +1635,10 @@ mod scheduling_tests {
             let (gate, executor) = (self.gate.clone(), self.executors[index].clone());
             std::thread::spawn(move || {
                 gate.run(tier, || {
-                    executor.submit(executor.device.create_command_encoder(&Default::default()));
+                    executor.submit(
+                        executor.device.create_command_encoder(&Default::default()),
+                        Work::default(),
+                    );
                 });
                 executor.wait_for_submitted_work().unwrap();
             })
@@ -1635,8 +1709,10 @@ mod scheduling_tests {
                 std::thread::spawn(move || {
                     gate.run(tier, || {
                         let step = || {
-                            executor
-                                .submit(executor.device.create_command_encoder(&Default::default()))
+                            executor.submit(
+                                executor.device.create_command_encoder(&Default::default()),
+                                Work::default(),
+                            )
                         };
                         step();
                         first_done.send(()).unwrap();
@@ -1834,27 +1910,31 @@ mod scheduling_tests {
         assert_eq!(gate.gpu_waiting(), 0);
     }
 
-    /// Paced work keeps the submission it just made and the one before it,
-    /// and nothing older. This bounds the work a frame can queue behind, not
-    /// the time that work takes.
+    /// Lower-tier work keeps the submission before its own in flight, and
+    /// nothing older. This bounds the work a frame can queue behind, not the
+    /// time that work takes.
     #[test]
     #[ignore = "requires a working GPU adapter"]
-    fn paced_work_keeps_at_most_two_submissions_unfinished() {
-        const MOST_PACED_SUBMISSIONS_UNFINISHED: u64 = 2;
+    fn lower_tier_work_keeps_at_most_two_submissions_unfinished() {
+        const MOST_UNFINISHED: usize = 2;
         const SUBMISSIONS: usize = 64;
         let gpu = Gpu::new().unwrap();
         let gate = Arc::new(crate::priority::Gate::default());
+        let mut most = 0;
         gate.run(crate::priority::Priority::Export, || {
             let tick = gpu.tick();
             for _ in 0..SUBMISSIONS {
-                gpu.submit(gpu.device.create_command_encoder(&Default::default()));
+                gpu.submit(
+                    gpu.device.create_command_encoder(&Default::default()),
+                    Work::default(),
+                );
+                most = most.max(gpu.ledger.books().unfinished());
             }
-            tick.complete(true).unwrap();
+            tick.complete(gpu.last_submission()).unwrap();
         });
-        let most = gpu.observed.most_outstanding();
         assert!(
-            (1..=MOST_PACED_SUBMISSIONS_UNFINISHED).contains(&most),
-            "{most} paced submissions were unfinished at once"
+            (1..=MOST_UNFINISHED).contains(&most),
+            "{most} lower-tier submissions were unfinished at once"
         );
     }
 
@@ -1877,30 +1957,39 @@ mod scheduling_tests {
         assert!(!gate.before_gpu_step());
     }
 
+    /// A tick leaves its own work in flight and waits for the tick before
+    /// it. Completing with a finished job's last submission waits for it.
     #[test]
     #[ignore = "requires a GPU"]
-    fn background_tick_paces_submissions_and_settles_on_last_tick() {
+    fn a_tick_keeps_its_work_in_flight_until_a_job_finishes() {
         let gpu = Gpu::new().unwrap();
         let gate = Arc::new(crate::priority::Gate::default());
         gate.run(crate::priority::Priority::Speculative, || {
+            let mut own = gpu.own_work();
             let tick = gpu.tick();
-            gpu.submit(gpu.device.create_command_encoder(&Default::default()));
-            assert!(
-                gpu.has_work_in_flight(),
-                "first background submission inside a tick should leave one marker in flight"
-            );
-            gpu.submit(gpu.device.create_command_encoder(&Default::default()));
-            assert!(
-                gpu.has_work_in_flight(),
-                "second background submission should pace the first and track the second"
-            );
-            tick.complete(false).unwrap();
-            assert!(gpu.has_work_in_flight());
-
+            own.record(&gpu, || {
+                gpu.submit(
+                    gpu.device.create_command_encoder(&Default::default()),
+                    Work::default(),
+                );
+                gpu.submit(
+                    gpu.device.create_command_encoder(&Default::default()),
+                    Work::default(),
+                );
+            });
+            tick.complete(None).unwrap();
+            let first = own.last();
             let last = gpu.tick();
-            gpu.submit(gpu.device.create_command_encoder(&Default::default()));
-            last.complete(true).unwrap();
-            assert!(!gpu.has_work_in_flight());
+            own.record(&gpu, || {
+                gpu.submit(
+                    gpu.device.create_command_encoder(&Default::default()),
+                    Work::default(),
+                );
+            });
+            assert_ne!(own.last(), first);
+            last.complete(own.last()).unwrap();
+            assert!(!gpu.has_unfinished_work());
+            own.release();
         });
     }
 }

@@ -714,6 +714,12 @@ impl Gpu {
             .enumerate()
             .map(|(index, source)| shader_writes(&kernel_code(index, &source.module), source.entry))
             .collect();
+        let gate = std::sync::Arc::new(crate::priority::Gate::default());
+        let ledger = std::sync::Arc::new(super::ledger::Ledger::new(
+            device.clone(),
+            queue.clone(),
+            gate.clone(),
+        ));
         Self {
             device,
             queue,
@@ -724,11 +730,12 @@ impl Gpu {
             shader_writes,
             adapter_name,
             activity: Default::default(),
-            in_flight: Default::default(),
+            ledger,
+            last: Default::default(),
             diagnostics: Default::default(),
             recycler: Default::default(),
             uploads: Default::default(),
-            gate: Default::default(),
+            gate,
             #[cfg(test)]
             observed: Default::default(),
             #[cfg(test)]

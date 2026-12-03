@@ -241,7 +241,7 @@ impl Gpu {
             activity.device_copy_bytes += size;
             activity.allocations += 2;
         }
-        let submission = self.submit_buffer(encoder, true);
+        let submission = self.submit_diagnostic(encoder);
         capture.event("gpu.query.resolve_submitted", |fields| {
             fields
                 .u64("submission", submission)

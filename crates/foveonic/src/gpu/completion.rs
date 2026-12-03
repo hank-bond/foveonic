@@ -1,4 +1,4 @@
-//! Services completion notifications while parking the caller outside wgpu's device locks.
+//! Paces polling for GPU completions and waits for buffer mappings while parking the caller outside wgpu's device locks.
 
 use crate::priority::Gate;
 use crate::source::Result;
@@ -21,7 +21,7 @@ const FAST_WINDOW: Duration = Duration::from_millis(2);
 const MEDIUM_WINDOW: Duration = Duration::from_millis(8);
 const SLOW_WINDOW: Duration = Duration::from_millis(20);
 
-fn poll_interval(elapsed: Duration) -> Duration {
+pub(super) fn poll_interval(elapsed: Duration) -> Duration {
     if elapsed < FAST_WINDOW {
         FAST_POLL_INTERVAL
     } else if elapsed < MEDIUM_WINDOW {
@@ -33,26 +33,8 @@ fn poll_interval(elapsed: Duration) -> Duration {
     }
 }
 
-/// The callback captures work submitted before registration, including any UI
-/// submission that raced with it. Submissions after registration do not extend it.
-pub(super) fn submitted(device: &wgpu::Device, queue: &wgpu::Queue, gate: &Gate) -> Result<()> {
-    wait(device, marker(queue, gate), Some(gate), || Ok(()))
-}
-
-/// Signals once the work submitted so far has finished. Registering can flush
-/// pending writes as a submission, so it goes through the gate like a submit.
-pub(super) fn marker(queue: &wgpu::Queue, gate: &Gate) -> mpsc::Receiver<()> {
-    let (sender, receiver) = mpsc::channel();
-    gate.submitting(|| {
-        queue.on_submitted_work_done(move || {
-            let _ = sender.send(());
-        })
-    });
-    receiver
-}
-
-/// The caller supplies its existing interruption policy. Submitted-stage waits
-/// drain fully before cancellation, while speculative readback may be interrupted.
+/// Waits for a buffer mapping. The caller supplies its interruption policy:
+/// speculative readback may be interrupted.
 pub(super) fn wait<T>(
     device: &wgpu::Device,
     receiver: mpsc::Receiver<T>,

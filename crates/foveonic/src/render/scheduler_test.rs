@@ -45,6 +45,8 @@ struct RecordingHost {
     cancel: Option<&'static str>,
     /// Record failed jobs instead of failing the test.
     failed: Option<Vec<(&'static str, String)>>,
+    /// Unfinished GPU submissions when each job was delivered.
+    unfinished_at_delivery: Vec<usize>,
 }
 
 impl Host<TestJob> for RecordingHost {
@@ -85,7 +87,9 @@ impl Host<TestJob> for RecordingHost {
     fn yielded(&mut self, job: &TestJob) {
         self.yielded.push(job.target);
     }
-    fn finish(&mut self, _: &mut Engine, job: TestJob, outcome: Outcome) {
+    fn finish(&mut self, engine: &mut Engine, job: TestJob, outcome: Outcome) {
+        self.unfinished_at_delivery
+            .push(engine.gpu.unfinished_submissions());
         match (outcome, &mut self.failed) {
             (Outcome::Rendered(_), _) => self.rendered.push(job.target),
             (Outcome::Cancelled, _) if self.cancel == Some(job.target) => {
@@ -425,6 +429,29 @@ fn speculative_peer_never_drops_cached_images() {
     }
 }
 
+/// Jobs that finish in the same tick wait once between them, and each is
+/// delivered only after its work has retired. Delivering the final image
+/// submits nothing, so nothing is unfinished at delivery.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(admitted(&scheduler), ["first", "second"]);
+    while host.rendered.is_empty() {
+        let waits = scheduler.engine().gpu.waits();
+        assert!(scheduler.tick(&mut host));
+        if !host.rendered.is_empty() {
+            assert_eq!(scheduler.engine().gpu.waits() - waits, 1);
+        }
+    }
+    assert_eq!(host.rendered, ["first", "second"]);
+    assert_eq!(host.unfinished_at_delivery, [0, 0]);
+}
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn multi_job_tick_keeps_work_in_flight_and_settles_on_retirement() {
@@ -436,7 +463,7 @@ fn multi_job_tick_keeps_work_in_flight_and_settles_on_retirement() {
     let mut observed_in_flight = false;
     while scheduler.tick(&mut host) {
         if admitted(&scheduler) == ["first", "second"]
-            && scheduler.engine().gpu.has_work_in_flight()
+            && scheduler.engine().gpu.has_unfinished_work()
         {
             observed_in_flight = true;
             // Cancelling one peer while multi-job work is in flight must settle
@@ -454,7 +481,7 @@ fn multi_job_tick_keeps_work_in_flight_and_settles_on_retirement() {
     assert_eq!(host.cancelled, ["second"]);
     assert_eq!(admitted(&scheduler), ["first"]);
     while scheduler.tick(&mut host) {}
-    assert!(!scheduler.engine().gpu.has_work_in_flight());
+    assert!(!scheduler.engine().gpu.has_unfinished_work());
     assert_eq!(host.rendered, ["first"]);
 }
 

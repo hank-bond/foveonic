@@ -141,14 +141,12 @@ fn four_jobs_preserve_exact_outputs_and_report_progress_only_after_shared_comple
                 Err(error) => job.outcome = Some(Err(error)),
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in &mut jobs {
             let Some(execution) = &mut job.execution else {
                 continue;
             };
-            execution.complete_tick(&engine, waited, &|event| {
-                job.progress.borrow_mut().push(event)
-            });
+            execution.complete_tick(waited, &|event| job.progress.borrow_mut().push(event));
             if let Some(outcome) = job.outcome.take() {
                 let output = image(
                     job.execution
@@ -240,14 +238,12 @@ fn cancelled_peer_retries_without_source_while_unchanged_peer_commits() {
                 Err(error) => job.outcome = Some(Err(error)),
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in &mut jobs {
             let Some(execution) = &mut job.execution else {
                 continue;
             };
-            execution.complete_tick(&engine, waited, &|event| {
-                job.progress.borrow_mut().push(event)
-            });
+            execution.complete_tick(waited, &|event| job.progress.borrow_mut().push(event));
             if let Some(outcome) = job.outcome.take() {
                 let result = job
                     .execution
@@ -360,12 +356,10 @@ fn finish_jobs(
                 assert_eq!(job.progress.borrow().len(), progress_before);
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in jobs.iter_mut() {
             if let Some(execution) = &mut job.execution {
-                execution.complete_tick(engine, waited, &|stage| {
-                    job.progress.borrow_mut().push(stage)
-                });
+                execution.complete_tick(waited, &|stage| job.progress.borrow_mut().push(stage));
             }
             if let Some(outcome) = job.outcome.take() {
                 let rendered = job
@@ -525,12 +519,10 @@ fn native_cancelled_submission_retires_claim_and_preserves_peer_and_retry() {
                 );
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in &mut jobs {
             if let Some(execution) = &mut job.execution {
-                execution.complete_tick(&engine, waited, &|event| {
-                    job.progress.borrow_mut().push(event)
-                });
+                execution.complete_tick(waited, &|event| job.progress.borrow_mut().push(event));
             }
             if let Some(outcome) = job.outcome.take() {
                 let result = job
@@ -753,14 +745,12 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
                 Err(error) => job.outcome = Some(Err(error)),
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in &mut jobs {
             job.execution
                 .as_mut()
                 .unwrap()
-                .complete_tick(&engine, waited, &|stage| {
-                    job.progress.borrow_mut().push(stage)
-                });
+                .complete_tick(waited, &|stage| job.progress.borrow_mut().push(stage));
         }
     }
     assert!(

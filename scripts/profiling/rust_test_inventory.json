@@ -601,6 +601,7 @@
         "render::scheduler::tests::admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target",
         "render::scheduler::tests::running_out_of_gpu_memory_releases_editing_photos_optional_stages",
         "render::scheduler::tests::speculative_peer_never_drops_cached_images",
+        "render::scheduler::tests::jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work",
         "render::scheduler::tests::multi_job_tick_keeps_work_in_flight_and_settles_on_retirement",
         "render::scheduler::tests::a_job_out_of_gpu_memory_retries_once_and_then_fails",
         "render::scheduler::tests::a_job_retried_after_a_gpu_memory_shortage_runs_alone",
@@ -628,7 +629,7 @@
         "gpu::diagnostics::tests::manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait",
         "gpu::scheduling_tests::background_executor_yields_submissions_and_keeps_activity_separate",
         "gpu::scheduling_tests::background_readback_yields_to_foreground_and_preserves_samples",
-        "gpu::scheduling_tests::background_tick_paces_submissions_and_settles_on_last_tick",
+        "gpu::scheduling_tests::a_tick_keeps_its_work_in_flight_until_a_job_finishes",
         "gpu::scheduling_tests::cancelled_compact_upload_does_not_allocate",
         "gpu::scheduling_tests::compact_sensor_upload_preserves_every_unsigned_code",
         "gpu::scheduling_tests::planar_sensor_upload_interleaves_channels_across_chunks",
@@ -899,7 +900,7 @@
         "gpu::scheduling_tests::a_job_under_way_submits_nothing_more_once_a_photo_view_moves",
         "gpu::scheduling_tests::a_browser_scroll_holds_thumbnails_and_exports_but_not_the_photo_view",
         "gpu::scheduling_tests::with_both_motions_in_force_a_tier_waits_if_either_holds_it",
-        "gpu::scheduling_tests::paced_work_keeps_at_most_two_submissions_unfinished"
+        "gpu::scheduling_tests::lower_tier_work_keeps_at_most_two_submissions_unfinished"
       ]
     },
     {

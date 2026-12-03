@@ -14,10 +14,11 @@ Keep raw buffers inside the GPU/storage layer. Reads borrow tracked ownership an
 
 ### Source files
 
-- **[completion.rs](./completion.rs)** Services completion notifications while parking the caller outside wgpu's device locks.
+- **[completion.rs](./completion.rs)** Paces polling for GPU completions and waits for buffer mappings while parking the caller outside wgpu's device locks.
 - **[diagnostics.rs](./diagnostics.rs)** Resolves bounded capture-only GPU timestamps asynchronously on the device's normal polling path.
 - **[field.rs](./field.rs)** Compiles optional color-field kernels lazily and reflects their exact guarded resource access.
 - **[kernels.rs](./kernels.rs)** Registers compute kernels and builds pipelines from the owning node shaders.
+- **[ledger.rs](./ledger.rs)** Tracks every engine submission on one device from admission to retirement.
 - **[scheduling.rs](./scheduling.rs)** Groups submitted graph steps into ticks. Each tick waits for the tick before it, so one tick of work stays in flight and the GPU does not idle while the next step is prepared.
 - **[storage.rs](./storage.rs)** Prevents a later GPU write from changing an image that still has readers, and recycles released storage within active renders and across consecutive renders.
 

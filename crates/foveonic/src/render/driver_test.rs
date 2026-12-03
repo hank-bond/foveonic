@@ -157,8 +157,8 @@ fn step(
 ) -> crate::source::Result<bool> {
     let tick = engine.tick();
     let more = execution.step(engine, working, cancel);
-    let waited = tick.complete(true)?;
-    execution.complete_tick(engine, waited, &|_| {});
+    let waited = tick.complete(engine.last_submission())?;
+    execution.complete_tick(waited, &|_| {});
     more
 }
 
@@ -349,11 +349,11 @@ fn job_stopped_between_steps_retires_the_step_it_left_in_flight() {
     let mut working = working(&engine, &source, &settings);
     let mut profile = profile();
     let mut execution = begin(&engine, &mut working, &settings, &mut profile);
-    while !engine.gpu.has_work_in_flight() {
+    while !engine.gpu.has_unfinished_work() {
         let tick = engine.tick();
         assert!(execution.step(&engine, &mut working, &|| false).unwrap());
-        let waited = tick.complete(false).unwrap();
-        execution.complete_tick(&engine, waited, &|_| {});
+        let waited = tick.complete(None).unwrap();
+        execution.complete_tick(waited, &|_| {});
     }
     assert!(matches!(
         execution
@@ -366,7 +366,7 @@ fn job_stopped_between_steps_retires_the_step_it_left_in_flight() {
             .unwrap(),
         PhotoRender::Superseded
     ));
-    assert!(!engine.gpu.has_work_in_flight());
+    assert!(!engine.gpu.has_unfinished_work());
 }
 
 #[test]

@@ -747,7 +747,6 @@ impl Traversal {
                 continue;
             }
             let index = node.outputs[0];
-            let mut submission_stage = gpu.background_stage();
             let start = Instant::now();
             let input = |slot: usize| {
                 values[node.inputs[slot]].as_ref().unwrap_or_else(|| {
@@ -1434,11 +1433,10 @@ impl Traversal {
                 } => {
                     check_residual_extents(params, inherited, input(1))?;
                     // The native lookahead can leave reconstruction scratch in flight.
-                    if *wait_for_reconstruction
-                        && node.inputs.iter().any(|&id| !cached[id])
-                        && gpu.has_work_in_flight()
-                    {
-                        gpu.settle()?;
+                    if *wait_for_reconstruction && node.inputs.iter().any(|&id| !cached[id]) {
+                        if let Some(last) = gpu.last_submission() {
+                            gpu.wait_until(last, "reconstruction-scratch")?;
+                        }
                         execution.check()?;
                     }
                     let source = last_read_or_share(values, consumers, node.inputs[0]);
@@ -2605,7 +2603,6 @@ impl Traversal {
                 reachable.as_deref(),
                 execution,
             );
-            submission_stage.complete();
             *stage_completed += 1;
             *pending_stages += 1;
             let retirement = profile.mode.enabled().then(Instant::now);

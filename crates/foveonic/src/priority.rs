@@ -475,6 +475,10 @@ pub(crate) struct Context {
     priority: Priority,
 }
 impl Context {
+    pub(crate) fn priority(&self) -> Priority {
+        self.priority
+    }
+
     pub(crate) fn interrupted(&self) -> bool {
         self.interrupt_epoch.is_some_and(|epoch| {
             !self.gate.ready(Priority::Thumbnail)

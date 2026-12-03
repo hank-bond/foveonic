@@ -585,12 +585,15 @@ impl<J: Job> Scheduler<J> {
             }
         }
         // A finished job's results must be complete before they are delivered.
-        // Ongoing multi-photo steps stay pipelined across ticks via `pace_in_flight`.
-        let settle = self
+        // Jobs that finish together wait once, for their own work only, and
+        // ongoing steps stay in flight.
+        let finished = self
             .admitted
             .iter()
-            .any(|admitted| admitted.outcome.is_some());
-        let waited = tick.complete(settle);
+            .filter(|admitted| admitted.outcome.is_some())
+            .filter_map(|admitted| admitted.execution.last_submission())
+            .max();
+        let waited = tick.complete(finished);
         for admitted in &mut self.admitted {
             match &waited {
                 Ok(waited) => {
@@ -598,7 +601,7 @@ impl<J: Job> Scheduler<J> {
                     let host = &*host;
                     admitted
                         .execution
-                        .complete_tick(&self.engine, *waited, &|stage| host.progress(job, stage));
+                        .complete_tick(*waited, &|stage| host.progress(job, stage));
                 }
                 Err(error) => admitted.outcome = Some(Err(error.to_string().into())),
             }
