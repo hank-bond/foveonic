@@ -985,7 +985,13 @@ fn aligned_color_guide(
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
     let mut guide = color_guide(engine, source, settings, profile, execution)?;
-    let window = grid_window(&guide, recipe).ok_or("Color Editor guide framing mismatch")?;
+    let window = grid_window(
+        guide.rgb_to_native,
+        guide.rgb_extent,
+        recipe.rgb_to_native,
+        recipe.rgb_extent,
+    )
+    .ok_or("Color Editor guide framing mismatch")?;
     if window != [0, 0, guide.rgb_extent[0], guide.rgb_extent[1]] {
         guide.final_id = guide.graph.add(
             Operation::ImageRegion {
@@ -1008,30 +1014,37 @@ fn aligned_color_guide(
 }
 
 /// Where the main image's grid lies inside the guide's, when the guide covers it
-/// on the same sample lattice. A lattice may be turned by quarter turns, as a
-/// camera orientation that a recipe bakes turns it: each native axis then
-/// follows the other sample axis.
-fn grid_window(guide: &BuiltRecipe, main: &BuiltRecipe) -> Option<[u32; 4]> {
-    let [[gx, gxy, gox], [gyx, gy, goy]] = guide.rgb_to_native;
-    let [[mx, mxy, mox], [myx, my, moy]] = main.rgb_to_native;
-    if [gx, gxy, gyx, gy] != [mx, mxy, myx, my] {
+/// on the same sample lattice: the guide sample at the same native position
+/// as the main image's first one, from the lattice's shared linear part. A
+/// lattice may be turned by quarter turns, as a camera orientation that a
+/// recipe bakes turns it.
+fn grid_window(
+    guide: [[f64; 3]; 2],
+    guide_extent: [u32; 2],
+    main: [[f64; 3]; 2],
+    main_extent: [u32; 2],
+) -> Option<[u32; 4]> {
+    let [[a, b, gx], [c, d, gy]] = guide;
+    if [[a, b], [c, d]] != [[main[0][0], main[0][1]], [main[1][0], main[1][1]]] {
         return None;
     }
-    let [left, top] = if gxy == 0. && gyx == 0. {
-        [(mox - gox) / gx, (moy - goy) / gy]
-    } else if gx == 0. && gy == 0. {
-        [(moy - goy) / gyx, (mox - gox) / gxy]
-    } else {
+    let determinant = a * d - b * c;
+    if determinant == 0. {
         return None;
-    };
+    }
+    let [dx, dy] = [main[0][2] - gx, main[1][2] - gy];
+    let [left, top] = [
+        (d * dx - b * dy) / determinant,
+        (a * dy - c * dx) / determinant,
+    ];
     let [right, bottom] = [
-        left + f64::from(main.rgb_extent[0]),
-        top + f64::from(main.rgb_extent[1]),
+        left + f64::from(main_extent[0]),
+        top + f64::from(main_extent[1]),
     ];
     let inside = left >= 0.
         && top >= 0.
-        && right <= f64::from(guide.rgb_extent[0])
-        && bottom <= f64::from(guide.rgb_extent[1]);
+        && right <= f64::from(guide_extent[0])
+        && bottom <= f64::from(guide_extent[1]);
     (inside && left.fract() == 0. && top.fract() == 0.).then_some([
         left as u32,
         top as u32,

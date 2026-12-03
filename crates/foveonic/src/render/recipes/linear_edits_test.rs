@@ -1804,3 +1804,52 @@ fn classic_dng_bakes_a_spatial_edit_into_the_photograph_alone() {
         assert!(plain != edited, "{name}");
     }
 }
+
+/// A guide larger than the main image, on its lattice turned by each quarter
+/// turn and at twice the native step, places the main image where every main
+/// sample meets the guide sample at the same native position.
+#[test]
+fn a_colour_guide_window_places_each_sample_on_a_turned_lattice() {
+    let native = |map: [[f64; 3]; 2], [x, y]: [u32; 2]| {
+        map.map(|[a, b, t]| a * f64::from(x) + b * f64::from(y) + t)
+    };
+    let main_extent = [10, 7];
+    let at = [5, 3];
+    for (linear, guide_extent) in [
+        ([[1., 0.], [0., 1.]], [40, 30]),
+        ([[0., 1.], [-1., 0.]], [30, 40]),
+        ([[-1., 0.], [0., -1.]], [40, 30]),
+        ([[0., -1.], [1., 0.]], [30, 40]),
+        ([[0., 2.], [-2., 0.]], [30, 40]),
+    ] {
+        let guide = [
+            [linear[0][0], linear[0][1], 101.],
+            [linear[1][0], linear[1][1], 57.],
+        ];
+        let [ox, oy] = native(guide, at);
+        let main = [
+            [linear[0][0], linear[0][1], ox],
+            [linear[1][0], linear[1][1], oy],
+        ];
+        let window = super::grid_window(guide, guide_extent, main, main_extent).unwrap();
+        assert_eq!(window, [5, 3, 15, 10], "{linear:?}");
+        for y in 0..main_extent[1] {
+            for x in 0..main_extent[0] {
+                assert_eq!(
+                    native(main, [x, y]),
+                    native(guide, [window[0] + x, window[1] + y]),
+                    "{linear:?}, sample {x}, {y}"
+                );
+            }
+        }
+        // Half a guide step apart, or reaching past the guide, there is no window.
+        let mut shifted = main;
+        shifted[0][2] += 0.5 * (linear[0][0] + linear[0][1]);
+        shifted[1][2] += 0.5 * (linear[1][0] + linear[1][1]);
+        assert_eq!(
+            super::grid_window(guide, guide_extent, shifted, main_extent),
+            None
+        );
+        assert_eq!(super::grid_window(guide, [14, 9], main, main_extent), None);
+    }
+}
