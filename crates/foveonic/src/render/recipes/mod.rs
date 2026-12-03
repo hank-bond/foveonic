@@ -188,7 +188,7 @@ pub(super) struct BuiltRecipe {
     pub(super) rgb_extent: [u32; 2],
     /// Valid image bounds on that RGB grid, independent of sensor/output framing.
     pub(super) rgb_bounds: [u32; 4],
-    /// The whole photograph's sampling when this is a rectangle of a resampled photograph.
+    /// For a patch, the whole photograph's sampling and the patch's place in it.
     pub(super) sampling: Option<crate::image::Sampling>,
 }
 

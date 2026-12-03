@@ -1039,11 +1039,10 @@ fn compose(
             rgb_to_native[axis][2] -= 0.5;
         }
     }
-    let patch = regional_origin.is_some();
     let cropped = graph.add(Operation::CodeCrop(crop), &[sharpened])?;
     // The shared edits after the crop plan how much of the photograph a
     // patch needs around its rectangle.
-    if patch {
+    if regional_origin.is_some() {
         graph.mark_patch_input(cropped);
     }
     finish!(cropped);

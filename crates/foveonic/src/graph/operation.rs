@@ -289,8 +289,9 @@ pub enum Operation {
     },
 }
 
-/// Native encoding reads only its crop. Resizing and affine sampling retain
-/// their complete input until their numerical support is declared separately.
+/// Native encoding reads only its crop, so it can run on a rectangle holding
+/// it. Resizing and affine sampling declare how far they read but still take
+/// their whole input.
 pub(super) fn native_encoding(params: &EncodeParams) -> bool {
     let [l, t, r, b] = params.crop;
     if l >= r || t >= b || params.mapping[0][3] != 0. {
@@ -712,8 +713,8 @@ impl Operation {
     }
 
     /// Tell an operation which rectangle of each input it receives. Whether
-    /// it can take one is declared in its reach; only operations that read
-    /// their rectangle need their parameters moved onto it.
+    /// it can take one is declared in its reach; an operation whose
+    /// parameters address its input moves them onto the rectangle.
     pub(crate) fn take_input_windows(
         &mut self,
         storage: &[Option<[u32; 4]>],
@@ -776,12 +777,11 @@ impl Operation {
             }
             Self::NoiseBase(p) => *p = p.with_input_bounds(bounds)?,
             Self::Column { params, .. } => *params = params.with_input_bounds(bounds)?,
-            // A whole-frame colour conversion keeps its input's rectangle.
+            // The rest keep their input's rectangle, or take none.
             Self::Color {
                 rectangle: None, ..
-            } => {}
-            // The rest keep their input's rectangle, or take none.
-            Self::HighlightEvidence(_)
+            }
+            |             Self::HighlightEvidence(_)
             | Self::PoolSignal(_)
             | Self::ReduceLayers { .. }
             | Self::ResampleRgb { .. }

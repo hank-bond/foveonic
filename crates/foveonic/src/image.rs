@@ -449,8 +449,8 @@ impl RenderedImage {
     }
     pub fn view(&self) -> View {
         if let Some(region) = self.regional {
-            let turned = self.settings.rotation.degrees == 0.;
-            let turns = if turned {
+            let quarter_turns_only = self.settings.rotation.degrees == 0.;
+            let turns = if quarter_turns_only {
                 u32::from(self.settings.rotation.turns)
             } else {
                 0
@@ -461,7 +461,7 @@ impl RenderedImage {
             // its crop, whose window the patch's place is relative to.
             let sampling = self.view.sampling.map(|mut sampling| {
                 let rotation = self.settings.rotation;
-                let window = if turned {
+                let window = if quarter_turns_only {
                     let [width, height] = rotation.oriented_extent(sampling.extent);
                     [0, 0, width, height]
                 } else {

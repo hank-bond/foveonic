@@ -159,8 +159,10 @@ pub struct RenderParameters {
     pub processing_quality: super::ProcessingQuality,
     /// Oriented native-pixel rectangle for regional preview processing.
     pub preview_region: Option<[u32; 4]>,
-    /// The rectangle of the image frame a patch's own storage covers. The
-    /// recipe plans it from the patch graph's footprints; None plans it.
+    /// The rectangle a patch's own storage covers, on the image the family
+    /// cuts patches from: the Merrill image frame, or the Quattro image
+    /// already cropped and turned to the camera's orientation. The recipe
+    /// plans it from the patch graph's footprints; None plans it.
     /// Every branch of one patch shares it, so their images align.
     pub patch_storage: Option<[u32; 4]>,
     /// Selected-range color preview.
