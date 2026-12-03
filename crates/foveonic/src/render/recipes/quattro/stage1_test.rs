@@ -60,6 +60,15 @@ fn explicit_midpoint_selects_two_pass_strengths_and_source_white_balance() {
 }
 
 #[test]
+fn manual_lens_without_recorded_aperture_keeps_the_capture_iso_estimate() {
+    let mut m = metadata();
+    m.record.properties.remove("APERTURE");
+    let controls = prepare(&m, 2).unwrap();
+    assert_eq!(controls.estimated_iso, 100);
+    assert_eq!(controls.bilateral_strengths, [0.1, 0.5]);
+}
+
+#[test]
 fn chroma_steps_select_each_reference_strength_pair() {
     for (step, expected) in [[1., 1.5], [0.5, 1.], [0.1, 0.5], [0.05, 0.1], [0.02, 0.06]]
         .into_iter()

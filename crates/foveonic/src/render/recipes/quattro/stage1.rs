@@ -114,13 +114,21 @@ pub(super) fn prepare(metadata: &Metadata, chroma_step: u8) -> Result<Stage1Cont
 }
 
 fn estimated_iso(metadata: &Metadata, capture_iso: f64, iso_gain: f32) -> Result<u32> {
-    let aperture = photographic_property(metadata, "APERTURE")?;
     let shutter = photographic_property(metadata, "SHUTTER")?;
-    let mut reference_ev =
-        ((aperture * aperture / shutter).ln() - f64::from(iso_gain.ln())) / std::f64::consts::LN_2;
-    if !reference_ev.is_finite() {
-        reference_ev = 0.;
+    // A lens without electronic contacts records no aperture. Use the same
+    // zero reference EV as for a nonfinite result.
+    let reference_ev = match metadata.record.properties.get("APERTURE") {
+        Some(_) => {
+            let aperture = photographic_property(metadata, "APERTURE")?;
+            Some(
+                ((aperture * aperture / shutter).ln() - f64::from(iso_gain.ln()))
+                    / std::f64::consts::LN_2,
+            )
+        }
+        None => None,
     }
+    .filter(|ev| ev.is_finite())
+    .unwrap_or(0.);
     let mean = ambient_mean(metadata)?;
     let [code_origin, ev_per_code, ev_at_origin] = AMBIENT_EV_MAPPING;
     let actual_ev = (mean - code_origin) * ev_per_code + ev_at_origin;
