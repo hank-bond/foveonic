@@ -72,7 +72,8 @@ pub(crate) fn input_demand(
     })
 }
 
-fn lcm(a: u32, b: u32) -> u32 {
+/// The least common multiple, the alignment that keeps two grid phases.
+pub(crate) fn lcm(a: u32, b: u32) -> u32 {
     let (mut x, mut y) = (a, b);
     while y != 0 {
         (x, y) = (y, x % y);
