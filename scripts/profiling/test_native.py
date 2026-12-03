@@ -51,7 +51,7 @@ class NativeTests(unittest.TestCase):
 
     def test_a_generated_namespace_is_removed_and_others_are_kept(self):
         with tempfile.TemporaryDirectory() as temporary:
-            boots = Path(temporary) / 'foveonic-decoded-v1'
+            boots = Path(temporary) / 'foveonic-disk-cache-v1'
             # The same namespace under two boot keys, a sibling namespace and the owner's cache.
             for kept in ('boot-a/diagnostics/other/x.decode', 'boot-a/owner.decode'):
                 (boots / kept).parent.mkdir(parents=True, exist_ok=True)

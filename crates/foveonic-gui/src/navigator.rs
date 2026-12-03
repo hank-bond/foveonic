@@ -4,8 +4,8 @@ use crate::{rendering::worker::RenderResult, viewport};
 use eframe::{egui, egui_wgpu, wgpu};
 use foveonic::image::{ImageTexture, Space};
 use foveonic::{
-    decode_cache::Cache,
     diagnostics as trace,
+    disk_cache::Cache,
     priority::{self, Priority},
 };
 use std::{

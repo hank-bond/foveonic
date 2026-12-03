@@ -87,7 +87,7 @@ Disk and memory caches retain different representations. They cannot be treated 
 
 | Retained data | Owner and validity | Release or admission policy |
 | --- | --- | --- |
-| Selection metadata and disk previews | [decode_cache](../crates/foveonic/src/decode_cache/AGENTS.md). Verified file identity and format version. Preview validity also includes its recipe. | Separate disk budget, neighborhood preference and file recency. No decoded samples are stored. |
+| Selection metadata and disk previews | [disk_cache](../crates/foveonic/src/disk_cache/AGENTS.md). Verified file identity and format version. Preview validity also includes its recipe. | Separate disk budget, neighborhood preference and file recency. No decoded samples are stored. |
 | Decoded CPU samples for a live native photo | `NativePhoto` holds an `Arc<Source>`. | Native working photo lifetime. A reduced working photo releases its source after sealing. A pending cache write may temporarily share it. |
 | Immutable CPU preparation and scalar source statistics | `Engine` preparation caches and session-pinned preparation. | Bounded owners. Metadata, source and effective parameter identities govern reuse. These are separate from GPU checkpoints. |
 | Graph checkpoints | Each working photo's cache. | Retains each edit's restart inputs, stamped with when the edit was last used, and optional alternatives. The working-set trim removes them. |

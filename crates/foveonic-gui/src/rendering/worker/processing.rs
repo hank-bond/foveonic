@@ -1,7 +1,7 @@
 //! Tracks which retained working photo belongs to which verified original, and prepares working photos for rendering.
 
 use foveonic::{
-    decode_cache::Cache,
+    disk_cache::Cache,
     profile::Profile,
     render::{
         Engine, NativePhoto, PhotoKey, Purpose, ReducedPreparation, Resolution, Settings,
@@ -671,7 +671,7 @@ mod tests {
         ];
         let engine = Engine::new().unwrap();
         let cache = Cache::new();
-        cache.configure(foveonic::decode_cache::Settings {
+        cache.configure(foveonic::disk_cache::Settings {
             enabled: false,
             ..Default::default()
         });
@@ -942,7 +942,7 @@ mod tests {
         drop(replacement);
         assert_ne!(replacement_origin, a_origin);
         let verified = Cache::new();
-        verified.configure(foveonic::decode_cache::Settings::default());
+        verified.configure(foveonic::disk_cache::Settings::default());
         verified.prefetch_window(vec![a.clone()], Some(a.clone()));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while verified.source_origin(&a).as_ref() != Some(&replacement_origin) {

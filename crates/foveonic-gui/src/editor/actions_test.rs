@@ -54,7 +54,7 @@ fn sidecars() -> crate::sidecars::Session {
     let mut sidecars = crate::sidecars::Session::new(
         eframe::egui::Context::default(),
         false,
-        Arc::new(foveonic::decode_cache::Cache::new()),
+        Arc::new(foveonic::disk_cache::Cache::new()),
     );
     sidecars.set_memory_only(true);
     sidecars

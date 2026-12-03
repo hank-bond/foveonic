@@ -5,7 +5,7 @@ status: archived
 
 # Prefetch around selection
 
-Requirements: [Decoded source cache](../../docs/specs/decode-cache.md). The owner approved replacing the whole-folder decode pass with configurable counts around selection, defaulting to three behind and seven ahead. The reviewed import and parallel-decoder checkpoint is committed separately.
+Requirements: [Decoded source cache](../../docs/specs/disk-cache.md). The owner approved replacing the whole-folder decode pass with configurable counts around selection, defaulting to three behind and seven ahead. The reviewed import and parallel-decoder checkpoint is committed separately.
 
 - [x] Replace folder-wide queuing with a selection neighborhood using visible browser order.
 - [x] Persist independent behind/ahead counts and expose them beside the CPU budget.

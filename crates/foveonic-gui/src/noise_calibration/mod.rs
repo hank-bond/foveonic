@@ -82,7 +82,7 @@ impl Drop for Job {
 pub struct State {
     pub open: bool,
     engine: Engine,
-    cache: Arc<foveonic::decode_cache::Cache>,
+    cache: Arc<foveonic::disk_cache::Cache>,
     context: egui::Context,
     /// Training renders on its own thread and asks the render thread to
     /// trim the storage it leaves.
@@ -101,7 +101,7 @@ pub struct State {
 impl State {
     pub fn new(
         engine: Engine,
-        cache: Arc<foveonic::decode_cache::Cache>,
+        cache: Arc<foveonic::disk_cache::Cache>,
         context: egui::Context,
         slot: &mut Slot,
         trim: crate::rendering::worker::TrimRequest,

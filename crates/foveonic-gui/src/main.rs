@@ -197,7 +197,7 @@ impl App {
                 "scale":frame.artifact.settings.parameters.working_scale.divisor(),"purpose":frame.diagnostic_task.purpose})),
             "output":self.output,"rendition":format!("{:?}",self.before.active),
             "render_pending":self.worker.busy(),"opening":self.opening.is_some(),
-            "disk_cache":self.preferences.value.decode_cache,
+            "disk_cache":self.preferences.value.disk_cache,
             "background_full_image_completion":self.preferences.value.background_full_image_completion,"memory_cache_bytes":self.preferences.value.memory_cache_bytes,"multi_edit_limit":self.preferences.value.multi_edit_limit,
             "render_concurrency":"automatic",
             "hardware":self.diagnostic_hardware()})
@@ -226,8 +226,8 @@ impl App {
         if previous.display_gamut != now.display_gamut {
             viewport::set_gamut(&self.render_state, now.display_gamut);
         }
-        if previous.decode_cache != now.decode_cache {
-            self.worker.cache.configure(now.decode_cache.clone());
+        if previous.disk_cache != now.disk_cache {
+            self.worker.cache.configure(now.disk_cache.clone());
         }
         if previous.memory_cache_bytes != now.memory_cache_bytes {
             self.browser
@@ -324,7 +324,7 @@ impl App {
         };
         let smoke = smoke::Smoke::from_env();
         if let Some(smoke) = &smoke {
-            smoke.configure_cache(&mut preferences.value.decode_cache);
+            smoke.configure_cache(&mut preferences.value.disk_cache);
         }
         editor::direct_color::configure(&context, preferences.value.direct_color);
         if std::env::var_os("FOVEONIC_GUI_SMOKE_SMART").is_some() {
@@ -424,7 +424,7 @@ impl App {
         );
         app.worker
             .cache
-            .configure(app.preferences.value.decode_cache.clone());
+            .configure(app.preferences.value.disk_cache.clone());
         app.browser
             .set_thumbnail_budget(app.preferences.value.thumbnail_cache_bytes());
         app.sidecars

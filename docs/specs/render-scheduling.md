@@ -37,7 +37,7 @@ One `Priority` type in core **must** define the order and govern both the queue 
 | Thumbnail | Browser thumbnails needed to use the app. |
 | Summary | Capture summaries the browser lists, sorts and filters by, read for every photograph of an opened folder. |
 | Export | User-requested file output from the app or CLI. |
-| Speculative | Run-ahead work: reading neighbors' capture details and previews into the [disk cache](./decode-cache.md) and full-image completion after a zoomed region. Nothing decodes or prepares a photo ahead of use. |
+| Speculative | Run-ahead work: reading neighbors' capture details and previews into the [disk cache](./disk-cache.md) and full-image completion after a zoomed region. Nothing decodes or prepares a photo ahead of use. |
 
 Higher tiers come first. [Motion](#motion) adds entries to this order that hold GPU work alone. Summary ranks above Export and Speculative because a summary takes a few milliseconds and the browser cannot sort or filter a photograph without it. Export ranks above Speculative so that, once interaction stops, exports run at roughly command-line speed. Speculative work uses leftover compute. Decoding for a job keeps that job's tier. Work in a lower tier **must** yield to new higher-tier demand at its next step or I/O checkpoint and return to the queue without reporting failure. Its stored intermediate results remain in its working photo, so a retry repeats little work. Earlier finer orderings, such as prefetching visible photos before invisible thumbnails, may return later as ordering within a tier.
 

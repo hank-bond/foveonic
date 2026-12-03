@@ -3,9 +3,9 @@
 mod capture_metadata;
 pub mod color_space;
 pub mod crop;
-pub mod decode_cache;
 mod decode_pool;
 pub mod diagnostics;
+pub mod disk_cache;
 pub mod dng;
 mod gpu;
 pub mod priority;

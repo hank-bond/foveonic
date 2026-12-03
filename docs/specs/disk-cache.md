@@ -13,7 +13,7 @@ A photo is decoded from its original file when the display or an export needs it
 
 Decoding uses one persistent processing CPU pool sized from the host's available logical CPUs, separate from the GUI's own parallel drawing work. Independent planes and rows run on it in FIFO order without a photo-group completion barrier. Original loading may split Merrill, Quattro and Classic sensor streams and type-4 and type-5 CAMF after validating every join from the start of the stream; fragment storage is bounded by the declared sample count, every fragment decodes its verified lanes in lockstep on one worker, and the file caller joins each phase outside the pool. Decoding retains the full declared calibration block. Decoding for the display runs at User Initiated QoS on macOS, and export decoding at Utility QoS. Disk I/O and serialized GPU execution keep their existing owners.
 
-Entries that earlier versions stored as decoded samples (`.decode` files) are removed once when the app starts. They are not read.
+The cache folder of earlier versions, which held decoded samples, is deleted once when the app starts. It is not read, and the cache settings saved under the earlier preference key reset to their defaults.
 
 ## What the cache keeps
 

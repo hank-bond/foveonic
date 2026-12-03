@@ -4,7 +4,7 @@ summary: "The disk cache groups selection records and display previews, shared d
 
 # Disk cache
 
-Follow the [cache requirements](../../../../docs/specs/decode-cache.md). The public cache API and shared identity live in `mod.rs`. Private children handle selection records, previews, retention and background scheduling. The cache never stores decoded sensor data: photos decode from their originals when the display or an export needs them. Preserve stored metadata and cache compatibility when reorganizing these files.
+Follow the [cache requirements](../../../../docs/specs/disk-cache.md). The public cache API and shared identity live in `mod.rs`. Private children handle selection records, previews, retention and background scheduling. The cache never stores decoded sensor data: photos decode from their originals when the display or an export needs them. Preserve stored metadata and cache compatibility when reorganizing these files.
 
 The shared processing pool stays in `../decode_pool.rs` because X3F decoding also uses it. Foreground priority and cancellation belong to `../priority.rs`. Cache workers must use that common policy.
 

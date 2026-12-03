@@ -2,7 +2,7 @@
 
 use crate::{preferences, widgets};
 use eframe::egui;
-use foveonic::decode_cache::Cache;
+use foveonic::disk_cache::Cache;
 
 const BYTES_PER_GB: f64 = 1_000_000_000.;
 const CACHE_BUDGET_GB: std::ops::RangeInclusive<f64> = 0.1..=1000.;
@@ -25,7 +25,7 @@ pub fn show(
     let ctx = ui.ctx();
     let available = ui.available_rect_before_wrap();
     let mut capture_action = None;
-    let settings = &mut preferences.decode_cache;
+    let settings = &mut preferences.disk_cache;
     let gamut = &mut preferences.display_gamut;
     egui::Window::new("Settings")
         .open(open)

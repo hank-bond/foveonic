@@ -4,7 +4,7 @@ summary: "Decode photos only when the display or an export needs them: remove de
 
 # No pre-decode
 
-Owner decision, 2026-12-03: decoding ahead of use has run its course. Decoding a Merrill takes about 120 ms against about 80 ms to read stored decoded samples. In the owner's traces, decode-cache stores ran 9 s, prefetch photos were prepared up to 13 times, thumbnail prefetch competed with visible patches, and a prefetch sensor upload under memory pressure froze the UI for 50 s. Reading originals ahead to local disk is acceptable; decoding ahead is not. The [disk cache specification](../docs/specs/decode-cache.md) records the result.
+Owner decision, 2026-12-03: decoding ahead of use has run its course. Decoding a Merrill takes about 120 ms against about 80 ms to read stored decoded samples. In the owner's traces, decode-cache stores ran 9 s, prefetch photos were prepared up to 13 times, thumbnail prefetch competed with visible patches, and a prefetch sensor upload under memory pressure froze the UI for 50 s. Reading originals ahead to local disk is acceptable; decoding ahead is not. The [disk cache specification](../docs/specs/disk-cache.md) records the result.
 
 ## Steps
 

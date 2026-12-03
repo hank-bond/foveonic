@@ -777,3 +777,19 @@ fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
         std::fs::copy(original, path).unwrap();
     }
 }
+
+#[test]
+fn startup_removes_the_cache_folder_of_earlier_versions() {
+    let temporary = tempfile::tempdir().unwrap();
+    let old = temporary.path().join(OLD_NAMESPACE).join("boot");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("photo.decode"), [0; 16]).unwrap();
+    let stale_boot = temporary.path().join(NAMESPACE).join("stale-boot");
+    fs::create_dir_all(&stale_boot).unwrap();
+    let _cache = Cache::at(temporary.path().join(NAMESPACE).join("boot"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while temporary.path().join(OLD_NAMESPACE).exists() || stale_boot.exists() {
+        assert!(Instant::now() < deadline, "earlier cache folders remain");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

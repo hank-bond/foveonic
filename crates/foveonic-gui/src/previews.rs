@@ -4,7 +4,7 @@ use crate::{preview_image::PreparedPreview, rendering::worker::RenderResult, vie
 use eframe::{egui, egui_wgpu, wgpu};
 use foveonic::diagnostics as trace;
 use foveonic::{
-    decode_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
+    disk_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
 };
 use std::{
     collections::HashSet,
@@ -14,7 +14,7 @@ use std::{
 };
 
 // Enough detail for a fitted viewport without retaining native-size JPEGs.
-const PREVIEW_SIDE: u32 = foveonic::decode_cache::PREVIEW_MAX_SIDE;
+const PREVIEW_SIDE: u32 = foveonic::disk_cache::PREVIEW_MAX_SIDE;
 // Let the main image reach the screen before preparing browser feedback.
 const PRESENT_FIRST: Duration = Duration::from_millis(16);
 // Read back linear RGBA16Float before encoding a monitor-independent RGB16 asset.

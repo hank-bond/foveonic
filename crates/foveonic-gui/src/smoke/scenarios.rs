@@ -160,7 +160,7 @@ fn default_memory_cache_bytes() -> u64 {
     crate::preferences::DEFAULT_MEMORY_CACHE_BYTES
 }
 fn default_disk_cache_bytes() -> u64 {
-    foveonic::decode_cache::Settings::default().max_bytes
+    foveonic::disk_cache::Settings::default().max_bytes
 }
 fn read_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Mode, D::Error> {
     String::deserialize(input)?
@@ -594,7 +594,7 @@ impl Scenario {
             fields,
         );
     }
-    pub(super) fn configure_cache(&self, settings: &mut foveonic::decode_cache::Settings) {
+    pub(super) fn configure_cache(&self, settings: &mut foveonic::disk_cache::Settings) {
         settings.enabled = self.config.disk_cache_bytes > 0;
         settings.max_bytes = self.config.disk_cache_bytes;
     }
@@ -1346,7 +1346,7 @@ impl Scenario {
                         "input_kind":if self.config.mode == Mode::Off { "baseline" } else { "native-perfetto-scenario" },
                         "scenario":self.manifest["scenario"],
                         "hardware":app.diagnostic_hardware(),
-                        "disk_cache":app.preferences.value.decode_cache,
+                        "disk_cache":app.preferences.value.disk_cache,
                         "memory_cache_bytes":app.preferences.value.memory_cache_bytes,
                         "passed":self.failed.is_none(),
                         "failure":self.failed,

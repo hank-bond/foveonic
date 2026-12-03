@@ -108,19 +108,6 @@ pub(super) fn reserve(
     Ok(room)
 }
 
-/// Earlier versions stored decoded sensor samples here. Photos are now always
-/// decoded from their originals, so those entries are removed once at startup.
-pub(super) fn remove_decoded_samples(root: &Path) {
-    let Ok(listing) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in listing.flatten() {
-        if entry.path().extension().is_some_and(|s| s == "decode") {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-}
-
 fn entries(root: &Path) -> Result<Vec<Entry>> {
     if !root.exists() {
         return Ok(Vec::new());

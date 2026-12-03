@@ -61,7 +61,7 @@ impl Tiles {
         let mut sidecars = sidecars::Session::new(
             ctx.clone(),
             false,
-            Arc::new(foveonic::decode_cache::Cache::new()),
+            Arc::new(foveonic::disk_cache::Cache::new()),
         );
         sidecars.set_memory_only(true);
         let paths: Vec<_> = (0..editing.len())

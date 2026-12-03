@@ -52,7 +52,7 @@ def remove_diagnostic_cache(namespace, environment=None):
         raise ValueError('cache namespace must be one ASCII alphanumeric, dash or underscore component')
     environment = os.environ if environment is None else environment
     root = Path(environment.get('TMPDIR') or environment.get('TEMP') or tempfile.gettempdir())
-    for directory in (root / 'foveonic-decoded-v1').glob('*/diagnostics/' + namespace):
+    for directory in (root / 'foveonic-disk-cache-v1').glob('*/diagnostics/' + namespace):
         shutil.rmtree(directory, ignore_errors=True)
 
 

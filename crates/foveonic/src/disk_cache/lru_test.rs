@@ -105,20 +105,6 @@ fn complete_nearby_bundles_take_priority_over_a_distant_one() {
 }
 
 #[test]
-fn decoded_samples_from_earlier_versions_are_removed() {
-    let folder = tempfile::tempdir().unwrap();
-    let root = folder.path().join("cache");
-    fs::create_dir(&root).unwrap();
-    let photo = source(folder.path(), "photo.x3f");
-    let decoded = selection_path(&root, &photo).with_extension("decode");
-    fs::write(&decoded, [0; 1000]).unwrap();
-    let record = selection(&root, &photo, 6, 1);
-    remove_decoded_samples(&root);
-    assert!(!decoded.exists());
-    assert!(record.exists());
-}
-
-#[test]
 fn smaller_budget_evicts_farther_neighbors_and_selection_changes_release_old_preferences() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("cache");

@@ -5,7 +5,7 @@ status: archived
 
 # Compact decoded cache
 
-Requirements: [decoded source cache](../../docs/specs/decode-cache.md).
+Requirements: [decoded source cache](../../docs/specs/disk-cache.md).
 
 ## Scope
 

@@ -16,7 +16,7 @@ thread_local! {
         let mut session = crate::sidecars::Session::new(
             egui::Context::default(),
             false,
-            std::sync::Arc::new(foveonic::decode_cache::Cache::new()),
+            std::sync::Arc::new(foveonic::disk_cache::Cache::new()),
         );
         session.set_memory_only(true);
         std::cell::RefCell::new(session)

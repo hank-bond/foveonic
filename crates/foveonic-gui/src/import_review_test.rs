@@ -71,7 +71,7 @@ fn destination_probe_tracks_disconnect_reconnect_and_changed_paths_off_thread() 
     let path = directory.path().join("destination");
     let context = eframe::egui::Context::default();
     let engine = foveonic::render::Engine::new().unwrap();
-    let cache = std::sync::Arc::new(foveonic::decode_cache::Cache::new());
+    let cache = std::sync::Arc::new(foveonic::disk_cache::Cache::new());
     let mut review = super::Review::new(engine, cache, context.clone(), None);
     let wait = |review: &mut super::Review, path: &std::path::Path, unavailable| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

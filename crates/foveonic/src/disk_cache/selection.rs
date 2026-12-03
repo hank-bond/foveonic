@@ -75,7 +75,7 @@ pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Res
     let source = String::from_utf8_lossy(&identity.location);
     let mut file = crate::diagnostics::io::ObservedReader::new(
         file,
-        "decoded-metadata",
+        "cached-metadata",
         Path::new(source.as_ref()),
     );
     let mut bytes = Vec::new();

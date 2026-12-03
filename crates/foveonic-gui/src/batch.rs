@@ -6,7 +6,7 @@ use foveonic::diagnostics as trace;
 use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
 use foveonic::{
-    decode_cache::Cache,
+    disk_cache::Cache,
     importing::{self, ConflictPolicy, Disposition, History, Identity, Record},
     profile::Profile,
     render::{Engine, NativePhoto, Settings},

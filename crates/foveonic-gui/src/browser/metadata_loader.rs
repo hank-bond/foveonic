@@ -4,7 +4,7 @@ use super::query::Entry;
 use eframe::egui;
 use foveonic::diagnostics as trace;
 use foveonic::{
-    decode_cache::Cache,
+    disk_cache::Cache,
     priority::{Demand, Gate, Priority},
     review::{self, Rating},
 };

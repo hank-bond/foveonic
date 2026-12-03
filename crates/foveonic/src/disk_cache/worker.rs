@@ -1,6 +1,8 @@
 //! Schedules bounded cache writes, read-ahead and eviction behind foreground work.
 
-use super::{previews, prune, Command, Control, Identity, Settings, Status, NAMESPACE};
+use super::{
+    previews, prune, Command, Control, Identity, Settings, Status, NAMESPACE, OLD_NAMESPACE,
+};
 use crate::diagnostics::{self as diag, Category};
 use crate::priority::{self, Gate};
 use crate::source::Result;
@@ -69,8 +71,10 @@ pub(super) fn start(
                                 let _ = fs::remove_dir_all(entry.path());
                             }
                         }
+                        if let Some(temporary) = parent.parent() {
+                            let _ = fs::remove_dir_all(temporary.join(OLD_NAMESPACE));
+                        }
                     }
-                    super::lru::remove_decoded_samples(&root);
                     initialized = true;
                 }
                 let maintenance = command.is_some() || clear;
@@ -188,9 +192,9 @@ pub(super) fn start(
         });
     };
     std::thread::Builder::new()
-        .name("decode-cache".into())
+        .name("disk-cache".into())
         .spawn(worker)
-        .expect("create decode cache worker");
+        .expect("create disk cache worker");
     writer
 }
 

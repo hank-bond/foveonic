@@ -187,14 +187,14 @@ impl Browser {
     }
     pub fn with_cache(
         context: egui::Context,
-        cache: Option<Arc<foveonic::decode_cache::Cache>>,
+        cache: Option<Arc<foveonic::disk_cache::Cache>>,
         render_state: eframe::egui_wgpu::RenderState,
     ) -> Self {
         Self::start(context, cache, Some(render_state))
     }
     fn start(
         context: egui::Context,
-        cache: Option<Arc<foveonic::decode_cache::Cache>>,
+        cache: Option<Arc<foveonic::disk_cache::Cache>>,
         render_state: Option<eframe::egui_wgpu::RenderState>,
     ) -> Self {
         let (ready, receiver) = mpsc::sync_channel(loader::REPLY_CAPACITY);
@@ -440,7 +440,7 @@ impl Browser {
         }
         #[cfg(test)]
         {
-            pixels.validate(foveonic::decode_cache::PREVIEW_MAX_SIDE)?;
+            pixels.validate(foveonic::disk_cache::PREVIEW_MAX_SIDE)?;
             Ok(pixels.headless(_ctx))
         }
         #[cfg(not(test))]

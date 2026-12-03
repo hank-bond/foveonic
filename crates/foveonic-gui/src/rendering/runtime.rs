@@ -11,7 +11,7 @@ use crate::rendering::request::RequestId;
 use crossbeam_channel::{Receiver, Select, Sender};
 use eframe::egui;
 use foveonic::priority::Priority;
-use foveonic::{decode_cache::Cache, source::SourceOrigin};
+use foveonic::{disk_cache::Cache, source::SourceOrigin};
 use std::{
     cell::{Cell, RefCell},
     sync::{Arc, Condvar, Mutex},

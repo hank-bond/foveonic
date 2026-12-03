@@ -43,7 +43,7 @@ fn restore(
     path: &std::path::Path,
     defaults: &foveonic::render::RecipeDefaults,
     enabled: bool,
-    cache: &foveonic::decode_cache::Cache,
+    cache: &foveonic::disk_cache::Cache,
 ) -> (Settings, Option<String>) {
     let _restore = trace::scope_with(trace::Category::Cpu, "sidecars.restore", |fields| {
         fields
@@ -112,7 +112,7 @@ struct Store {
     thread: Option<JoinHandle<()>>,
 }
 impl Store {
-    fn new(ctx: egui::Context, enabled: bool, cache: Arc<foveonic::decode_cache::Cache>) -> Self {
+    fn new(ctx: egui::Context, enabled: bool, cache: Arc<foveonic::disk_cache::Cache>) -> Self {
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let slot = pending.clone();
         let (sender, replies) = mpsc::channel();
@@ -235,11 +235,7 @@ pub struct Session {
     resolved: Vec<Resolved>,
 }
 impl Session {
-    pub fn new(
-        ctx: egui::Context,
-        enabled: bool,
-        cache: Arc<foveonic::decode_cache::Cache>,
-    ) -> Self {
+    pub fn new(ctx: egui::Context, enabled: bool, cache: Arc<foveonic::disk_cache::Cache>) -> Self {
         Self {
             defaults: Default::default(),
             store: Store::new(ctx, enabled, cache),

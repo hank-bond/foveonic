@@ -8,7 +8,7 @@ use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use foveonic::priority::Priority;
 #[cfg(test)]
 use foveonic::render::ProcessingQuality;
-use foveonic::{decode_cache::Cache, diagnostics as trace, source::Source};
+use foveonic::{diagnostics as trace, disk_cache::Cache, source::Source};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -412,7 +412,7 @@ mod tests {
 
     fn rig() -> (Handle, Service, Control) {
         let cache = Arc::new(Cache::new());
-        cache.configure(foveonic::decode_cache::Settings {
+        cache.configure(foveonic::disk_cache::Settings {
             enabled: false,
             ..Default::default()
         });

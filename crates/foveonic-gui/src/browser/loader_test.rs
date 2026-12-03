@@ -159,7 +159,7 @@ fn preview_misses_are_quiet_and_thumbnail_read_failures_keep_support_details() {
     });
     let missing = directory.path().join("missing.x3f");
     let enabled = Arc::new(Cache::new());
-    enabled.configure(foveonic::decode_cache::Settings::default());
+    enabled.configure(foveonic::disk_cache::Settings::default());
     let disabled = Arc::new(Cache::new());
     for cache in [None, Some(enabled), Some(disabled)] {
         let (tx, rx) = mpsc::sync_channel(REPLY_CAPACITY);

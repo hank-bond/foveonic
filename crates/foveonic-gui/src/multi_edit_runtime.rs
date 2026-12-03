@@ -738,7 +738,7 @@ mod tests {
         let mut session = sidecars::Session::new(
             eframe::egui::Context::default(),
             false,
-            Arc::new(foveonic::decode_cache::Cache::new()),
+            Arc::new(foveonic::disk_cache::Cache::new()),
         );
         session.set_memory_only(true);
         session

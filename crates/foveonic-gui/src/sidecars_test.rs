@@ -81,7 +81,7 @@ fn session(enabled: bool) -> Session {
     Session::new(
         egui::Context::default(),
         enabled,
-        Arc::new(foveonic::decode_cache::Cache::new()),
+        Arc::new(foveonic::disk_cache::Cache::new()),
     )
 }
 
@@ -440,7 +440,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     let mut session = Session::new(
         egui::Context::default(),
         true,
-        Arc::new(foveonic::decode_cache::Cache::new()),
+        Arc::new(foveonic::disk_cache::Cache::new()),
     );
     session.resolve_settings(std::slice::from_ref(&a));
     session.resolve_settings(std::slice::from_ref(&b));

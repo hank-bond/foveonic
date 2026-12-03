@@ -10,7 +10,7 @@ use crate::{
 };
 use foveonic::render::ProcessingQuality;
 use foveonic::{
-    decode_cache::Cache as DecodeCache,
+    disk_cache::Cache as DecodeCache,
     image::{ImageTexture, RenderedImage},
     inspection::{Artifact, Content},
     render::{Scale, Settings},

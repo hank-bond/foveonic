@@ -20,11 +20,13 @@ kind: reference
 ### Behavior changes
 
 - Universal saturation, Color Editor and advanced color saturation change very slightly for colors near the edge of the color gamut, by at most about 1 in 65,000 on well under one percent of samples. The gamut boundary is now found to full precision, so colors already on the edge are no longer pulled slightly inward.
+- Photographs are decoded from their files only when shown or exported. Nothing decodes or prepares nearby photos ahead of time any more, and the disk cache no longer stores decoded sensor data, which lowers memory use while browsing and editing. Opening a photo takes a little longer, about 40 ms for a Merrill. The cache still reads nearby photos' capture details and previews ahead, now without reading whole files, and covers every camera family. The cache status dots beside filenames and the per-camera cache switches are gone.
 - Merrill: Color photographs change very slightly along the seams between processing tiles, by at most a few 8-bit codes on a small fraction of one percent of pixels. Color conversion and ColorDQ now run once on the whole image instead of on each tile before the tiles are joined.
 
 ### Breaking changes
 
 - Application settings start from their defaults once after updating. They now live in their own `settings.json` and are saved when you change them, so preferences, presets and camera-family defaults saved by earlier versions are not carried over. We are sorry for the lost setup. The earlier values are not deleted; they stay, unused, in the application folder's `app.ron`.
+- The disk cache settings start from their defaults once, and the cache built by earlier versions is deleted when the app first starts. Its stored previews and capture details are read again as you browse.
 
 ## 0.9.3
 

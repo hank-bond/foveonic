@@ -1,4 +1,4 @@
-//! Declares what the editor, shared rendering and the decode cache ask of a camera family.
+//! Declares what the editor, shared rendering and the disk cache ask of a camera family.
 
 use super::{Rendering, Settings, AS_SHOT};
 use crate::source::{Metadata, MetadataSummary, ProcessingFamily, Result};

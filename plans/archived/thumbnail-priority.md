@@ -5,7 +5,7 @@ status: archived
 
 # Prioritize browser thumbnails
 
-Implemented the agreed [preview priorities](../../docs/specs/browser-previews.md), preserving [decode-cache](../../docs/specs/decode-cache.md) ownership and bounded neighbor prefetch.
+Implemented the agreed [preview priorities](../../docs/specs/browser-previews.md), preserving [decode-cache](../../docs/specs/disk-cache.md) ownership and bounded neighbor prefetch.
 
 - [x] Confirm selected-photo work comes before visible thumbnails, other thumbnails, batches and speculative work.
 - [x] Separate small-thumbnail loading from larger cached previews and promote visible requests on scroll.

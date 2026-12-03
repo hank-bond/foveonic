@@ -753,7 +753,7 @@ pub struct MetadataSummary {
     pub capture: CaptureFacts,
 }
 
-/// A summary as the decode cache keeps it. The capture details are resolved
+/// A summary as the disk cache keeps it. The capture details are resolved
 /// again from the properties when it is read. The choices are kept, because
 /// naming them took the calibration.
 #[derive(serde::Deserialize)]

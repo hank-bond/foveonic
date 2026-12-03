@@ -4,7 +4,7 @@ use super::PreparedPreview;
 use eframe::egui;
 use foveonic::diagnostics as trace;
 use foveonic::priority::Priority;
-use foveonic::{decode_cache::Cache, priority::Demand};
+use foveonic::{disk_cache::Cache, priority::Demand};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},

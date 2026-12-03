@@ -331,7 +331,7 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
     )
     .unwrap();
     let worker = TestWorker::new(engine, context.clone());
-    worker.cache.configure(foveonic::decode_cache::Settings {
+    worker.cache.configure(foveonic::disk_cache::Settings {
         enabled: false,
         ..Default::default()
     });

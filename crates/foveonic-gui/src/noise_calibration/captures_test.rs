@@ -72,7 +72,7 @@ fn stale_availability_cannot_enable_training_for_a_changed_dataset() {
     tx.send((0, BTreeSet::new())).unwrap();
     status.invalidate();
     // Refresh first consumes the old result, then queues a check for this generation.
-    let cache = Arc::new(foveonic::decode_cache::Cache::default());
+    let cache = Arc::new(foveonic::disk_cache::Cache::default());
     status.refresh(&[], &cache, &egui::Context::default());
     assert!(!status.ready());
     assert!(status.missing.is_empty());

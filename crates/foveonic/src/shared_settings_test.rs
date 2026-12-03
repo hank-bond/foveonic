@@ -147,7 +147,7 @@ fn the_shared_part_loads_from_a_larger_file_and_bad_files_give_defaults() {
     );
     let mut file = serde_json::to_value(&shared).unwrap();
     file["organizer"] = "List".into();
-    file["decode_cache"] = serde_json::json!({"max_bytes": 5});
+    file["disk_cache"] = serde_json::json!({"max_bytes": 5});
     std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
     assert_eq!(SharedSettings::load(&path), shared);
 

@@ -5,7 +5,7 @@ summary: "Implement bounded decoded-source disk reuse, app settings and Quattro 
 
 # Decode cache and Smart preview
 
-The owner authorized implementing the [decoded-source cache](../../docs/specs/decode-cache.md) and [Quattro Smart preview](../../docs/specs/smart-preview.md). The preceding Quattro integration and progress work was committed as `d301a08` before this slice.
+The owner authorized implementing the [decoded-source cache](../../docs/specs/disk-cache.md) and [Quattro Smart preview](../../docs/specs/smart-preview.md). The preceding Quattro integration and progress work was committed as `d301a08` before this slice.
 
 - [x] Add exact decoded-source persistence with source/version identity and reboot-scoped temporary storage.
 - [x] Add bounded asynchronous insertion, LRU eviction, configuration and clear/usage controls.

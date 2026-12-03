@@ -683,7 +683,7 @@ impl Smoke {
             injected_modifiers: false,
         })
     }
-    pub(super) fn configure_cache(&self, settings: &mut foveonic::decode_cache::Settings) {
+    pub(super) fn configure_cache(&self, settings: &mut foveonic::disk_cache::Settings) {
         if let Some(scenario) = &self.scenario {
             scenario.configure_cache(settings);
         } else if let Some(bytes) = std::env::var_os("FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES") {
@@ -768,8 +768,8 @@ impl App {
             "the viewport draws with another display gamut"
         );
         let (cache, cache_defaults) = self.worker.cache.configuration();
-        assert_eq!(cache, settings.decode_cache, "the decode cache");
-        assert_eq!(&cache_defaults, defaults, "the decode cache's defaults");
+        assert_eq!(cache, settings.disk_cache, "the disk cache");
+        assert_eq!(&cache_defaults, defaults, "the disk cache's defaults");
         assert_eq!(self.sidecars.defaults(), defaults, "the recipe session");
         assert_eq!(self.import.defaults(), defaults, "import review");
         assert_eq!(

@@ -346,7 +346,7 @@ pub struct Worker {
     checks: Arc<Checks>,
     pub replies: crossbeam_channel::Receiver<Update>,
     pub progress: crate::progress::Tracker,
-    pub cache: Arc<foveonic::decode_cache::Cache>,
+    pub cache: Arc<foveonic::disk_cache::Cache>,
     memory: Arc<Mutex<MemoryStatus>>,
     runtime: super::runtime::Handle,
     observed_memory: RefCell<MemoryStatus>,
@@ -490,7 +490,7 @@ impl Worker {
         let progress_updates = progress.clone();
         // The cache and every executor of this device follow one order.
         let gate = engine.priority();
-        let cache = Arc::new(foveonic::decode_cache::Cache::sharing(gate.clone()));
+        let cache = Arc::new(foveonic::disk_cache::Cache::sharing(gate.clone()));
         let worker_cache = cache.clone();
         let (sources, loader, source_control) =
             super::source_loader::start(cache.clone(), progress.clone(), pending.clone());
@@ -2277,7 +2277,7 @@ pub(crate) mod tests {
         );
         worker
             .cache
-            .configure(foveonic::decode_cache::Settings::default());
+            .configure(foveonic::disk_cache::Settings::default());
         let request = |revision: u64, path: &std::path::Path, exposure: f32| {
             let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
             settings.exposure = exposure;
