@@ -19,7 +19,7 @@ Owner decision, 2026-12-03: decoding ahead of use has run its course. Decoding a
 
 ## Kept
 
-- Selection records, embedded and rendered display previews, metadata summaries, readiness dots and per-family cache switches, since browsing and import review read them.
+- Selection records, embedded and rendered display previews and metadata summaries, since browsing and import review read them. The disk cache now covers every camera family (owner decision, 2026-12-03).
 - The read-ahead neighborhood counts, now for records and previews only.
 
 ## Evidence

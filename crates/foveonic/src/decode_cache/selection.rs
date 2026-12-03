@@ -64,8 +64,8 @@ impl Cache {
 
 pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Result<Selection> {
     let selection = read_stored(root, identity)?;
-    if !settings.permits(selection.record.family) {
-        return Err("cached selection family is not cached".into());
+    if !settings.active() {
+        return Err("disk cache is off".into());
     }
     Ok(selection)
 }

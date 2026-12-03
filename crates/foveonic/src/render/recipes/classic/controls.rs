@@ -35,10 +35,6 @@ impl Family for Classic {
         "Classic"
     }
 
-    fn disk_cache_default(&self) -> bool {
-        false
-    }
-
     fn uses_cap_calibration(&self) -> bool {
         false
     }

@@ -34,10 +34,6 @@ impl Family for Merrill {
         "Merrill"
     }
 
-    fn disk_cache_default(&self) -> bool {
-        true
-    }
-
     fn uses_cap_calibration(&self) -> bool {
         true
     }

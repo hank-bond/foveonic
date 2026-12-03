@@ -13,9 +13,6 @@ pub trait Family {
     /// The name shown in the interface.
     fn name(&self) -> &'static str;
 
-    /// Whether photos use the disk cache until the owner chooses otherwise.
-    fn disk_cache_default(&self) -> bool;
-
     /// Whether a lens-cap noise calibration applies to this family's photos.
     fn uses_cap_calibration(&self) -> bool;
 

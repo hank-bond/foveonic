@@ -8,7 +8,7 @@ mod previews;
 mod selection;
 pub use selection::Selection;
 mod worker;
-use crate::source::{FileIdentity as Identity, LoadStage, ProcessingFamily, Result, Source};
+use crate::source::{FileIdentity as Identity, LoadStage, Result, Source};
 pub use previews::MAX_SIDE as PREVIEW_MAX_SIDE;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -43,10 +43,6 @@ pub struct Settings {
     /// ahead around the current photo. Nothing is decoded ahead.
     pub prefetch_behind: usize,
     pub prefetch_ahead: usize,
-    /// Whether a camera family's photos use the disk cache, where the owner
-    /// has chosen. A family without a choice follows its own default,
-    /// so one added later is not read as switched off.
-    pub family_choices: BTreeMap<ProcessingFamily, bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -55,21 +51,13 @@ impl Default for Settings {
             max_bytes: DEFAULT_BUDGET,
             prefetch_behind: DEFAULT_PREFETCH_BEHIND,
             prefetch_ahead: DEFAULT_PREFETCH_AHEAD,
-            family_choices: BTreeMap::new(),
         }
     }
 }
 impl Settings {
-    pub fn permits(&self, family: ProcessingFamily) -> bool {
-        self.enabled && self.max_bytes > 0 && self.caches(family)
-    }
-
-    /// Whether this family's photos use the disk cache.
-    pub fn caches(&self, family: ProcessingFamily) -> bool {
-        self.family_choices
-            .get(&family)
-            .copied()
-            .unwrap_or_else(|| crate::render::family(family).disk_cache_default())
+    /// Whether the cache keeps and serves entries, for every camera family.
+    pub fn active(&self) -> bool {
+        self.enabled && self.max_bytes > 0
     }
 }
 
@@ -431,9 +419,7 @@ impl Cache {
             return Ok(source);
         };
         let mut control = self.control.lock().unwrap();
-        if control.settings.permits(source.metadata.record.family)
-            && control.identities.get(path) != Some(&identity)
-        {
+        if control.settings.active() && control.identities.get(path) != Some(&identity) {
             control.stores.insert(path.to_owned());
             let store = Command::Store {
                 path: path.to_owned(),

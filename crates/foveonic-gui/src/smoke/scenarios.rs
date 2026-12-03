@@ -595,9 +595,6 @@ impl Scenario {
         );
     }
     pub(super) fn configure_cache(&self, settings: &mut foveonic::decode_cache::Settings) {
-        settings.family_choices = foveonic::source::ProcessingFamily::ALL
-            .map(|family| (family, true))
-            .into();
         settings.enabled = self.config.disk_cache_bytes > 0;
         settings.max_bytes = self.config.disk_cache_bytes;
     }

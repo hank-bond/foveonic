@@ -111,13 +111,6 @@ pub fn show(
                     "Read capture details and previews of these nearby photos ahead, ",
                     "following the visible browser order. Zero disables reading ahead in that direction.",
                 ));
-                for family in foveonic::source::ProcessingFamily::ALL {
-                    let mut cached = settings.caches(family);
-                    let name = foveonic::render::family(family).name();
-                    if widgets::checkbox(ui, &mut cached, name).changed() {
-                        settings.family_choices.insert(family, cached);
-                    }
-                }
             });
             ui.separator();
             let status = cache.status();

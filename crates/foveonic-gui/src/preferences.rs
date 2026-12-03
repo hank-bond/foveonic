@@ -632,20 +632,6 @@ mod tests {
         assert_eq!(restored.decode_cache.max_bytes, 5);
     }
     #[test]
-    fn cache_family_choices_survive_storage() {
-        use foveonic::source::ProcessingFamily::{Classic, Merrill, Quattro};
-        let mut preferences = Preferences::default();
-        preferences.decode_cache.family_choices = [(Classic, true), (Quattro, false)].into();
-        let mut store = Storage::default();
-        store.save(&preferences);
-        let cache = store.load().decode_cache;
-        assert_eq!(
-            [Classic, Merrill, Quattro].map(|family| cache.permits(family)),
-            [true, true, false],
-            "a choice overrides the family's default either way, and Merrill keeps its default"
-        );
-    }
-    #[test]
     fn background_completion_setting_survives_restart_and_preserves_existing_default() {
         let mut store = Storage::holding(r#"{"scope":"Histogram"}"#);
         assert!(store.load().background_full_image_completion);
@@ -1040,11 +1026,6 @@ mod preview_tests {
                 max_bytes: 5_000_000_000,
                 prefetch_behind: 2,
                 prefetch_ahead: 5,
-                family_choices: [
-                    (foveonic::source::ProcessingFamily::Classic, true),
-                    (foveonic::source::ProcessingFamily::Merrill, false),
-                ]
-                .into(),
             },
             ..Default::default()
         };

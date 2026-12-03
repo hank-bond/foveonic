@@ -192,28 +192,20 @@ fn obsolete_decode_thread_preference_does_not_limit_processing_workers() {
 }
 
 #[test]
-fn family_toggles_default_per_family_and_ignore_the_retired_booleans() {
-    let defaults = Settings::default();
-    assert_eq!(
-        ProcessingFamily::ALL.map(|family| defaults.caches(family)),
-        [false, true, true],
-        "Classic, Merrill, Quattro"
-    );
-    let retired: Settings =
-        serde_json::from_str(r#"{"max_bytes":5,"classic":true,"merrill":false,"quattro":true}"#)
-            .unwrap();
-    assert_eq!(retired.max_bytes, 5);
-    assert_eq!(retired.family_choices, defaults.family_choices);
-}
-
-#[test]
-fn defaults_enable_only_merrill_and_quattro_with_ten_decimal_gigabytes() {
+fn defaults_cache_every_family_with_ten_decimal_gigabytes_and_ignore_family_switches() {
     let settings = Settings::default();
     assert_eq!(settings.max_bytes, 10_000_000_000);
     assert_eq!((settings.prefetch_behind, settings.prefetch_ahead), (3, 7));
-    assert!(settings.permits(ProcessingFamily::Merrill));
-    assert!(settings.permits(ProcessingFamily::Quattro));
-    assert!(!settings.permits(ProcessingFamily::Classic));
+    assert!(settings.active());
+    let retired: Settings = serde_json::from_str(
+        r#"{"max_bytes":5,"family_choices":{"Classic":false},"classic":false}"#,
+    )
+    .unwrap();
+    assert_eq!(retired.max_bytes, 5);
+    assert!(serde_json::to_value(retired)
+        .unwrap()
+        .get("family_choices")
+        .is_none());
 }
 
 #[test]
@@ -503,13 +495,13 @@ fn folder_readiness_obeys_foreground_priority_identity_and_policy() {
     wait(&|| !cache.status().ready.contains(&fixture.source));
     assert!(cache.selection(&fixture.source).is_none());
     cache.configure(Settings {
-        family_choices: [(ProcessingFamily::Quattro, false)].into(),
+        enabled: false,
         ..Settings::default()
     });
     assert!(cache.status().ready.is_empty());
     assert!(
         cache.root.read_dir().unwrap().next().is_some(),
-        "disabled families retain disposable entries"
+        "a disabled cache retains disposable entries"
     );
     cache.clear();
     wait(&|| cache.status().entries == 0);
@@ -527,7 +519,7 @@ fn original_folder_prefetch_waits_for_foreground_and_skips_disabled_families() {
     let foreground = cache.priority().demand(crate::priority::Priority::Viewport);
     cache.configure(Settings::default());
     crate::source::watch_decodes(&[quattro.clone(), merrill.clone(), classic.clone()]);
-    // Classic is shown, so reading ahead covers the other two.
+    // Classic is shown, so reading ahead covers the other two, Classic or not.
     cache.prefetch_window(
         vec![classic.clone(), quattro.clone(), merrill.clone()],
         Some(classic.clone()),
@@ -536,13 +528,8 @@ fn original_folder_prefetch_waits_for_foreground_and_skips_disabled_families() {
     assert_eq!(cache.status().entries, 0);
     assert!(!cache.root.exists());
     drop(foreground);
-    // The scan learns an uncached file's family from the summary browsing reads.
-    cache.metadata_summary(&classic).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
-    while {
-        let status = cache.status();
-        status.ready.len() < 2 || status.files.get(&classic) != Some(&EntryState::Disabled)
-    } {
+    while cache.status().ready.len() < 2 {
         assert!(
             Instant::now() < deadline,
             "folder prefetch did not finish: {:?}",
@@ -553,7 +540,6 @@ fn original_folder_prefetch_waits_for_foreground_and_skips_disabled_families() {
     let status = cache.status();
     assert_eq!(status.files.get(&quattro), Some(&EntryState::Ready));
     assert_eq!(status.files.get(&merrill), Some(&EntryState::Ready));
-    assert_eq!(status.files.get(&classic), Some(&EntryState::Disabled));
     assert!(status.ready.contains(&quattro));
     assert!(status.ready.contains(&merrill));
     assert!(!status.ready.contains(&classic));
@@ -598,29 +584,15 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
     let identity = Identity::read(&fixture.source).unwrap();
     let mut families = FamilyCatalog::from([(
         fixture.source.clone(),
-        (identity, ProcessingFamily::Quattro),
+        (identity, crate::source::ProcessingFamily::Quattro),
     )]);
     let policy = Settings::default();
     assert_eq!(
-        entry_state(
-            &root,
-            &fixture.source,
-            &policy,
-            true,
-            &mut families,
-            &HashMap::new(),
-        ),
+        entry_state(&root, &fixture.source, &policy, true, &mut families),
         EntryState::Queued
     );
     assert_eq!(
-        entry_state(
-            &root,
-            &fixture.source,
-            &policy,
-            false,
-            &mut families,
-            &HashMap::new(),
-        ),
+        entry_state(&root, &fixture.source, &policy, false, &mut families),
         EntryState::Uncached
     );
     super::selection::prepare(
@@ -634,14 +606,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
     )
     .unwrap();
     assert_eq!(
-        entry_state(
-            &root,
-            &fixture.source,
-            &policy,
-            true,
-            &mut families,
-            &HashMap::new(),
-        ),
+        entry_state(&root, &fixture.source, &policy, true, &mut families),
         EntryState::Ready
     );
     let original = root
@@ -649,14 +614,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
         .with_extension("original");
     fs::write(&original, b"truncated").unwrap();
     assert_eq!(
-        entry_state(
-            &root,
-            &fixture.source,
-            &policy,
-            false,
-            &mut families,
-            &HashMap::new(),
-        ),
+        entry_state(&root, &fixture.source, &policy, false, &mut families),
         EntryState::Ready,
         "only an import reads the original, so it is not part of being ready"
     );
@@ -667,30 +625,16 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
     fs::write(&metadata, b"corrupt selection").unwrap();
     assert!(super::selection::read(&root, &identity, &policy).is_err());
     assert_eq!(
-        entry_state(
-            &root,
-            &fixture.source,
-            &policy,
-            false,
-            &mut families,
-            &HashMap::new(),
-        ),
+        entry_state(&root, &fixture.source, &policy, false, &mut families),
         EntryState::Uncached
     );
     fs::write(metadata, valid).unwrap();
     let disabled = Settings {
-        family_choices: [(ProcessingFamily::Quattro, false)].into(),
+        enabled: false,
         ..Settings::default()
     };
     assert_eq!(
-        entry_state(
-            &root,
-            &fixture.source,
-            &disabled,
-            false,
-            &mut families,
-            &HashMap::new(),
-        ),
+        entry_state(&root, &fixture.source, &disabled, false, &mut families),
         EntryState::Disabled
     );
     assert!(
@@ -710,26 +654,12 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
     );
     prune(&root, 0, &[]).unwrap();
     assert_eq!(
-        entry_state(
-            &root,
-            &fixture.source,
-            &policy,
-            false,
-            &mut families,
-            &HashMap::new(),
-        ),
+        entry_state(&root, &fixture.source, &policy, false, &mut families),
         EntryState::Uncached
     );
     fs::remove_file(&fixture.source).unwrap();
     assert_eq!(
-        entry_state(
-            &root,
-            &fixture.source,
-            &policy,
-            false,
-            &mut families,
-            &HashMap::new(),
-        ),
+        entry_state(&root, &fixture.source, &policy, false, &mut families),
         EntryState::Unavailable
     );
 }

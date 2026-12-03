@@ -94,7 +94,7 @@ pub(super) fn start(
                             fields.str("source", &path.to_string_lossy());
                             fields.u64("generation", generation);
                         });
-                    if !clear && settings.permits(record.family) {
+                    if !clear && settings.active() {
                         status.lock().unwrap().writing = true;
                         let current = || {
                             let state = control.lock().unwrap();
@@ -345,13 +345,6 @@ fn prefetch(
         return Ok(());
     }
     let record = crate::render::read_summary(path)?;
-    if !settings.permits(record.family) {
-        diag::event(Category::Cache, "cache.prefetch.skipped", |fields| {
-            fields.str("source", &path.to_string_lossy());
-            fields.str("reason", "processing-policy");
-        });
-        return Ok(());
-    }
     crate::priority::checkpoint_or_cancel()?;
     // Publication checks the source still has the identity read above.
     let selection = super::selection::prepare_assets(path, &identity, &record)?;
@@ -392,7 +385,6 @@ pub(super) fn entry_state(
     settings: &Settings,
     queued: bool,
     families: &mut FamilyCatalog,
-    summaries: &FamilyCatalog,
 ) -> EntryState {
     if !settings.enabled || settings.max_bytes == 0 {
         return EntryState::Disabled;
@@ -404,32 +396,10 @@ pub(super) fn entry_state(
             _ => return EntryState::Unavailable,
         },
     };
-    let family = if let Some((_, family)) = families.get(path).filter(|(old, _)| old == &identity) {
-        *family
-    } else {
-        // A stored entry names the family, and so does a summary browsing has
-        // read. The scan opens no original to learn it.
-        let family = stored_family(root, &identity).or_else(|| {
-            let (read, family) = summaries.get(path)?;
-            (read == &identity).then_some(*family)
-        });
-        let Some(family) = family else {
-            // Nothing states the family yet, so the file waits like any
-            // other until its summary is read.
-            families.remove(path);
-            return if queued {
-                EntryState::Queued
-            } else {
-                EntryState::Uncached
-            };
-        };
-        families.insert(path.to_owned(), (identity.clone(), family));
-        family
-    };
-    if !settings.permits(family) {
-        return EntryState::Disabled;
-    }
     if complete_identity(root, &identity, settings) {
+        if let Some(family) = stored_family(root, &identity) {
+            families.insert(path.to_owned(), (identity, family));
+        }
         EntryState::Ready
     } else if queued {
         EntryState::Queued
@@ -444,7 +414,7 @@ pub(super) fn refresh(
     families: &mut FamilyCatalog,
 ) -> Result<()> {
     priority::checkpoint_or_cancel()?;
-    let (settings, watched, generation, queued, nearby, known, summaries) = {
+    let (settings, watched, generation, queued, nearby, known) = {
         let state = control.lock().unwrap();
         // Newly queued neighbors take precedence over a directory-wide scan.
         // This also handles a replacement arriving just after the prior pass exits.
@@ -463,15 +433,6 @@ pub(super) fn refresh(
                 .collect::<HashSet<_>>(),
             state.nearby.clone(),
             state.identities.clone(),
-            state
-                .summaries
-                .iter()
-                // A family the scan already knows is not looked up again.
-                .filter(|(path, _)| !families.contains_key(*path))
-                .map(|(path, (identity, summary))| {
-                    (path.clone(), (identity.clone(), summary.family))
-                })
-                .collect::<FamilyCatalog>(),
         )
     };
     let entries = match prune(root, settings.max_bytes, &nearby) {
@@ -493,14 +454,7 @@ pub(super) fn refresh(
         .into_iter()
         .map(|path| -> Result<_> {
             priority::checkpoint_or_cancel()?;
-            let state = entry_state(
-                root,
-                &path,
-                &settings,
-                queued.contains(&path),
-                families,
-                &summaries,
-            );
+            let state = entry_state(root, &path, &settings, queued.contains(&path), families);
             priority::checkpoint_or_cancel()?;
             if state == EntryState::Ready && Identity::read(&path).is_ok() {
                 if let Some((identity, _)) = families.get(&path) {
