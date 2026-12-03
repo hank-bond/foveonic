@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -262,20 +263,26 @@ class PipelineBenchmarkTests(unittest.TestCase):
             if command[0] != 'cargo':
                 return run(command, cwd=cwd, **options)
             builds.append((Path(cwd), (Path(cwd) / 'Cargo.toml').read_text()))
-            renderer = Path(cwd) / 'target/release/examples'
+            target = options['env'].get('CARGO_TARGET_DIR') or Path(cwd) / 'target'
+            renderer = Path(target) / 'release/examples'
             renderer.mkdir(parents=True, exist_ok=True)
             (renderer / 'profile_pipeline').write_text('built')
             (renderer / 'profile_pipeline.exe').write_text('built')
-        with patch('pipeline_benchmark.subprocess.run', cargo):
+        shared = self.root / 'shared-target'
+        with patch('pipeline_benchmark.subprocess.run', cargo), patch.dict(os.environ, {'CARGO_TARGET_DIR': str(shared)}):
             binary, name = build(first, root=repository)
             self.assertEqual(name, first)
             self.assertEqual(builds, [(repository / '.local/runs/builds' / first, 'first\n')])
             self.assertTrue(binary.is_file())
+            self.assertTrue(binary.is_relative_to(repository / '.local/runs/builds' / first),
+                            'an exported revision builds in its own target directory')
             self.assertEqual(build(first, root=repository), (binary, first))
             self.assertEqual(len(builds), 1, 'a built revision is not built again')
-            _, name = build('worktree', root=repository)
+            binary, name = build('worktree', root=repository)
             self.assertEqual(name, first + '-dirty')
             self.assertEqual(builds[-1], (repository, 'second\n'))
+            self.assertTrue(binary.is_relative_to(shared), 'the worktree builds in the caller\'s target directory')
+            self.assertTrue(binary.is_file())
 
     def test_comparison_rejects_changed_workload_hardware_and_incomplete_samples(self):
         before = self.capture()

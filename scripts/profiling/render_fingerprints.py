@@ -1,19 +1,19 @@
-"""Render the same cases with two renderers and compare their floating samples and exported TIFFs.
+"""Render the same cases with two revisions and compare their floating samples and exported TIFFs.
 
 Unlike `pipeline_benchmark.py`, this records no timing, so it runs while other
 work uses the machine. It answers one question: are whole renders byte-identical?
 
     python3 scripts/profiling/render_fingerprints.py --cases RENDER_CASES.json \\
-        --source-dir .local/example-photographs --directory NEW_DIR \\
-        before=PATH/TO/profile_pipeline after=PATH/TO/profile_pipeline
+        --cases FINGERPRINT_CASES.json --directory NEW_DIR before=REVISION after=worktree
 
-The render cases come from `prepare_inputs.py`. Each is rendered at Full and
-Fast in Quality and Speed. `--source-dir` adds Merrill Medium and Low cases and
-edited and monochrome variants of one original per family. Rendered files are
-deleted after hashing.
+Resolve the case files from the tracked recipes with `prepare_inputs.py`. Each
+renderer is built from its revision by `pipeline_benchmark.py`, or from the
+working tree, and copied into the directory so it cannot change during the
+run. Each case renders at Full and Fast in Quality and Speed, where the case
+declares them. The report records each renderer's source revision and binary
+hash and each original's hash. Rendered files are deleted after hashing.
 """
 import argparse
-import hashlib
 import json
 import shutil
 import subprocess
@@ -21,69 +21,78 @@ import sys
 import tempfile
 from pathlib import Path
 
-PLAIN = ['--wb', 'Sunlight', '--mode', 'Standard']
-EDITED = PLAIN + ['--tone-method', 'universal', '--base-response', 'natural', '--local-contrast', '0.2',
-                  '--whites', '-1', '--dehaze', '35', '--haze-color', 'auto']
-MONOCHROME = PLAIN + ['--rendering', 'monochrome']
-SIZES = [('dp3-merrill-medium', 'merrill', 'medium'), ('dp3-merrill-low', 'merrill', 'low')]
-VARIED = [('blue-parking-sign', 'merrill', 'high'), ('dp3-merrill-medium', 'merrill', 'medium'),
-          ('dp2-quattro', 'quattro', 'high'), ('sd14', 'classic', 'high')]
+from file_hash import digest
+from pipeline_benchmark import build
 
-
-def cases(path, source_dir):
-    result = json.loads(Path(path).read_text())
-    if source_dir:
-        source = Path(source_dir)
-        for name, family, size in SIZES:
-            result.append({'label': name, 'family': family, 'raw_size': size,
-                           'source': str(source / f'{name}.x3f'), 'options': PLAIN})
-        for name, family, size in VARIED:
-            for label, options in [('edited', EDITED), ('mono', MONOCHROME)]:
-                result.append({'label': f'{name}-{label}', 'family': family, 'raw_size': size,
-                               'source': str(source / f'{name}.x3f'), 'options': options})
-    return result
+RESOLUTIONS = ('full', 'fast')
+QUALITIES = ('quality', 'speed')
 
 
 def fingerprint(binary, case, resolution, quality, directory):
     work = Path(tempfile.mkdtemp(dir=directory))
     try:
-        run = subprocess.run([binary, case['source'], str(work / 'out'), '--warm', '0',
+        run = subprocess.run([str(binary), case['source'], str(work / 'out'), '--warm', '0',
                               '--goldens', str(work / 'floats'), '--resolution', resolution,
                               '--processing-quality', quality, '--profile', 'off', *case['options']],
                              capture_output=True, text=True)
         files = sorted((work / 'floats').glob('*.f32')) + sorted((work / 'out').glob('*.tif*'))
         if run.returncode or len(files) < 2:
             return None, run.stderr[-500:]
-        return [hashlib.sha256(f.read_bytes()).hexdigest() for f in files], None
+        return [digest(path) for path in files], None
     finally:
         shutil.rmtree(work)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--cases', required=True)
-    parser.add_argument('--source-dir')
-    parser.add_argument('--directory', required=True, type=Path)
-    parser.add_argument('renderers', nargs=2, help='NAME=PATH for each renderer')
-    args = parser.parse_args()
-    args.directory.mkdir(parents=True, exist_ok=False)
-    renderers = dict(arg.split('=', 1) for arg in args.renderers)
-    report, failed = {}, False
-    for case in cases(args.cases, args.source_dir):
-        for resolution in ['full', 'fast']:
-            for quality in ['quality', 'speed']:
+def compare(case_files, directory, renderers):
+    """Render every case with each renderer; return the report and how many renders matched."""
+    directory.mkdir(parents=True, exist_ok=False)
+    binaries, report = {}, {'renderers': {}, 'sources': {}, 'cases': {}}
+    for name, (binary, revision) in renderers.items():
+        binaries[name] = directory / name / binary.name
+        binaries[name].parent.mkdir()
+        shutil.copy2(binary, binaries[name])
+        report['renderers'][name] = {'source_revision': revision, 'binary_sha256': digest(binaries[name])}
+    cases = [case for path in case_files for case in json.loads(Path(path).read_text())]
+    for case in cases:
+        report['sources'][case['source']] = digest(case['source'])
+    matched = 0
+    for case in cases:
+        for resolution in [r for r in RESOLUTIONS if r in case.get('resolutions', RESOLUTIONS)]:
+            for quality in [q for q in QUALITIES if q in case.get('processing_qualities', QUALITIES)]:
                 key = f"{case['label']}-{resolution}-{quality}"
                 row = {}
-                for name, binary in renderers.items():
-                    hashes, error = fingerprint(binary, case, resolution, quality, args.directory)
+                for name, binary in binaries.items():
+                    hashes, error = fingerprint(binary, case, resolution, quality, directory)
                     row[name] = hashes or {'error': error}
-                same = all(isinstance(v, list) for v in row.values()) and len({json.dumps(v) for v in row.values()}) == 1
-                failed |= not same
-                report[key] = row
+                same = (all(isinstance(value, list) for value in row.values())
+                        and len({json.dumps(value) for value in row.values()}) == 1)
+                matched += same
+                report['cases'][key] = row
                 print(('same    ' if same else 'DIFFERS ') + key, flush=True)
-    (args.directory / 'fingerprints.json').write_text(json.dumps(report, indent=1))
-    print(f"{sum(len({json.dumps(v) for v in r.values()}) == 1 for r in report.values())} of {len(report)} identical")
-    return 1 if failed else 0
+    changed = [path for path, checksum in report['sources'].items() if digest(path) != checksum]
+    changed += [name for name, binary in binaries.items()
+                if digest(binary) != report['renderers'][name]['binary_sha256']]
+    if changed:
+        raise ValueError('inputs changed during the run: ' + ', '.join(changed))
+    (directory / 'fingerprints.json').write_text(json.dumps(report, indent=1) + '\n')
+    return report, matched
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--cases', required=True, action='append', help='prepared case file; repeatable')
+    parser.add_argument('--directory', required=True, type=Path, help='new directory for the report')
+    parser.add_argument('renderers', nargs=2, help='NAME=REVISION for each renderer; REVISION may be worktree')
+    args = parser.parse_args()
+    renderers = {}
+    for argument in args.renderers:
+        name, separator, revision = argument.partition('=')
+        if not separator or not name or name in renderers:
+            parser.error(f'{argument}: expected a distinct NAME=REVISION')
+        renderers[name] = build(revision)
+    report, matched = compare(args.cases, args.directory, renderers)
+    print(f"{matched} of {len(report['cases'])} identical")
+    return 0 if matched == len(report['cases']) else 1
 
 
 if __name__ == '__main__':

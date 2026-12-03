@@ -14,7 +14,8 @@ from rust_test_inventory import MANIFEST, input_hashes, validate_inventory, veri
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 DEFINITIONS = HERE / 'test_inputs.json'
-CASE_FILES = {'render_cases': 'render-cases.json', 'scenario_cases': 'scenario-cases.json',
+CASE_FILES = {'render_cases': 'render-cases.json', 'fingerprint_cases': 'fingerprint-cases.json',
+              'scenario_cases': 'scenario-cases.json',
               'choice_cases': 'choice-cases.json', 'regional_cases': 'regional-cases.json',
               'checkpoint_cases': 'checkpoint-cases.json', 'native_zoom_cases': 'native-zoom-cases.json'}
 
