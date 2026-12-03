@@ -445,7 +445,7 @@ fn boot_key() -> String {
         .filter(|out| out.status.success())
         .map(|out| out.stdout);
     #[cfg(target_os = "linux")]
-    let boot = fs::read("/proc/sys/kernel/random/boot_id").ok();
+    let boot = std::fs::read("/proc/sys/kernel/random/boot_id").ok();
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let boot = format!("{}-{:?}", std::process::id(), SystemTime::now()).into_bytes();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
