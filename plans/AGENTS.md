@@ -60,7 +60,7 @@ Keep plans self-contained. Referenced filesystem paths must be checked in; do no
 - **[reference-banding-verification](./reference-banding-verification.md)** Record native Merrill banding presets, reached pixel consumers, and the remaining application-export checks.
 - **[regional-bounds](./regional-bounds.md)** Inventory regional storage, active samples and delivered coverage before a separate geometry consolidation slice.
 - **[regional-preview-completion](./regional-preview-completion.md)** Complete native visible-region rendering for adaptive tone, monochrome and authored rotation, with whole-image comparisons and measured app latency.
-- **[release-0.10.0](./release-0.10.0.md)** 0.10.0 gives each camera-dependent concept one home, using a first Fujifilm RAF path as the test of that shape. Full RAF editing is out of scope.
+- **[release-0.10.0](./release-0.10.0.md)** 0.10.0 ships smooth interactive editing on wgpu 30, the camera family and the first capture record slices. The camera description, steps with methods and the Fujifilm RAF path move to 0.11.
 - **[release-0.8.4](./release-0.8.4.md)** Prepare and validate 0.8.4 with reviewed capture-metadata and TIFF interoperability fixes.
 - **[release-0.9.0](./release-0.9.0.md)** 0.9.0 is held until the render scheduler replaces the serial and Merrill-only wide paths. Its viewing features and release lanes remain in scope.
 - **[release-0.9.1](./release-0.9.1.md)** Remove the last-selected photograph from editing and display, and release 0.9.1.
