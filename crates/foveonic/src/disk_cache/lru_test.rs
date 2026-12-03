@@ -179,7 +179,8 @@ fn eviction_continues_past_an_entry_it_cannot_remove() {
     // depends on it leaving. On Unix a directory with an entry's name cannot be
     // removed as a file; it holds a file because an empty directory has length 0
     // on some filesystems (btrfs). Windows reports every directory as length 0,
-    // and refuses to delete a read-only file instead.
+    // and removes read-only files, but refuses to delete a file held open
+    // without delete sharing.
     let stuck = root.join("stuck.metadata");
     #[cfg(not(windows))]
     {
@@ -187,12 +188,16 @@ fn eviction_continues_past_an_entry_it_cannot_remove() {
         fs::write(stuck.join("content"), b"").unwrap();
     }
     #[cfg(windows)]
-    {
+    let _held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
         fs::write(&stuck, [0u8; 64]).unwrap();
-        let mut permissions = fs::metadata(&stuck).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&stuck, permissions).unwrap();
-    }
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ_AND_WRITE)
+            .open(&stuck)
+            .unwrap()
+    };
     assert!(fs::metadata(&stuck).unwrap().len() > 0);
     let older = selection(&root, &source(folder.path(), "older.x3f"), 6, 2);
     let newer = selection(&root, &source(folder.path(), "newer.x3f"), 6, 3);
