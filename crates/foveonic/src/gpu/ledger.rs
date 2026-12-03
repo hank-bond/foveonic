@@ -2,8 +2,8 @@
 
 use crate::priority::{Gate, Priority};
 use crate::source::Result;
-use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -118,8 +118,8 @@ pub(super) struct Books {
     next: u64,
     unfinished: BTreeMap<u64, Entry>,
     /// Submissions whose work did not run to completion: aborted by the
-    /// driver, or whose callback wgpu dropped.
-    failures: u64,
+    /// driver, or whose callback wgpu dropped. Rare, so all are kept.
+    failed: BTreeSet<u64>,
     /// The device's count of failed command buffers when last seen.
     device_failures: u64,
     /// Nanoseconds per unit of work.
@@ -227,9 +227,9 @@ impl Books {
 
     /// The submission's work-done callback ran at `now`, when the device had
     /// counted `device_failures` failed command buffers. The device counts a
-    /// submission's failure before its callback can run, so a count that grew
-    /// since the previous callback means this submission, or one before it,
-    /// did not run to completion.
+    /// submission's failures before its fence value advances, and callbacks
+    /// run in queue order once it has, so a count that grew since the previous
+    /// callback means this submission did not run to completion.
     ///
     /// Callbacks run in queue order, so the previous one marks when this work
     /// could start. It is charged only when a poll that found it unfinished
@@ -271,7 +271,7 @@ impl Books {
     /// The submission's work did not run to completion. Its time is not
     /// charged, and neither is the next submission's, which it would start.
     pub(super) fn failed(&mut self, id: SubmissionId, now: Instant) {
-        self.failures += 1;
+        self.failed.insert(id.0);
         if let Some(entry) = self.unfinished.remove(&id.0) {
             self.last_done = Some(Seen {
                 at: now,
@@ -281,11 +281,9 @@ impl Books {
         }
     }
 
-    /// Submissions that have failed on this device so far. Work whose owner
-    /// sees this change while it is unfinished cannot be trusted: a failed
-    /// submission is reported only by the count, not by which one it was.
-    pub(super) fn failures(&self) -> u64 {
-        self.failures
+    /// Whether a submission from `first` to `last` failed.
+    pub(super) fn failed_within(&self, first: SubmissionId, last: SubmissionId) -> bool {
+        self.failed.range(first.0..=last.0).next().is_some()
     }
 
     pub(super) fn status(&self, id: SubmissionId) -> Status {
@@ -302,7 +300,8 @@ impl Books {
     /// the prediction was off: kernels that are always submitted together keep
     /// the split between them that they were first measured with. Otherwise
     /// measured operations keep their cost and the rest of the time is shared
-    /// by size among the unmeasured ones.
+    /// by size among the unmeasured ones, or, if the measured ones took all of
+    /// it, each operation takes its share by size.
     fn learn(&mut self) {
         let charges = std::mem::take(&mut self.charges);
         for batch in charges.chunk_by(|a, b| b.done.saturating_duration_since(a.done) <= SAME_POLL)
@@ -332,15 +331,26 @@ impl Books {
                     .iter()
                     .map(|(key, _)| (*key, self.costs[key] * scale))
                     .collect()
-            } else if elapsed > predicted {
-                let per_unit = (elapsed - predicted) / unmeasured;
+            } else {
+                // When the measured operations were overpredicted, nothing is
+                // left over: the unmeasured then take their share by size, and
+                // the measured scale into the rest, so the batch is measured
+                // from now on instead of running alone.
+                let units: f64 = operations.iter().map(|(_, units)| units).sum();
+                let per_unit = if elapsed > predicted {
+                    (elapsed - predicted) / unmeasured
+                } else {
+                    elapsed / units
+                };
+                let scale = (elapsed - per_unit * unmeasured) / predicted.max(1.);
                 operations
                     .iter()
-                    .filter(|(key, _)| !self.costs.contains_key(key))
-                    .map(|(key, _)| (*key, per_unit))
+                    .map(|(key, _)| match self.costs.get(key) {
+                        Some(cost) if elapsed > predicted => (*key, *cost),
+                        Some(cost) => (*key, cost * scale),
+                        None => (*key, per_unit),
+                    })
                     .collect()
-            } else {
-                Vec::new()
             };
             for (key, per_unit) in learned {
                 self.costs
@@ -374,12 +384,6 @@ pub(crate) struct Ledger {
     device: wgpu::Device,
     queue: wgpu::Queue,
     gate: Arc<Gate>,
-    /// Command buffers the device reports failed. wgpu counts them as
-    /// complete, so only this tells that their work did not run.
-    device_failures: Arc<AtomicU64>,
-    /// Tests make the submission with this id fail when it completes.
-    #[cfg(test)]
-    pub(super) failing_submission: AtomicU64,
 }
 
 /// A place in the queue taken by admission. Dropped without being
@@ -405,11 +409,7 @@ struct Retire {
 impl Retire {
     fn run(mut self) {
         self.ran = true;
-        #[cfg(test)]
-        if self.ledger.failing_submission.load(Ordering::Acquire) == self.id.0 {
-            self.ledger.device_failures.fetch_add(1, Ordering::AcqRel);
-        }
-        let device_failures = self.ledger.device_failures.load(Ordering::Acquire);
+        let device_failures = self.ledger.gate.failed_command_buffers();
         self.ledger
             .books()
             .retired(self.id, Instant::now(), device_failures);
@@ -536,29 +536,18 @@ impl Ledger {
                 );
             }
         });
+        gate.count_failed_command_buffers(device_failures(&queue));
         Self {
             books: Default::default(),
-            device_failures: device_failures(&queue),
             device,
             queue,
             gate,
-            #[cfg(test)]
-            failing_submission: AtomicU64::new(0),
         }
     }
 
-    /// Submissions that have failed on this device so far.
-    pub(super) fn failures(&self) -> u64 {
-        self.books().failures()
-    }
-
-    /// Make the submission `ahead` of the next one fail when it completes,
-    /// counting the next as one.
-    #[cfg(test)]
-    pub(super) fn fail_submission(&self, ahead: u64) {
-        let next = self.books().next;
-        self.failing_submission
-            .store(next + ahead, Ordering::Release);
+    /// The id the next submission will get.
+    pub(super) fn next_submission(&self) -> SubmissionId {
+        SubmissionId(self.books().next + 1)
     }
 
     pub(super) fn books(&self) -> MutexGuard<'_, Books> {

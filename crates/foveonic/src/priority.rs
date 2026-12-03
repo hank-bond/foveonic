@@ -150,6 +150,9 @@ pub struct Gate {
     /// work-done and mapping callbacks pending then, so waits check this
     /// instead of polling forever.
     device_lost: AtomicBool,
+    /// The device's count of command buffers that finished without running
+    /// to completion. wgpu counts them as complete, so only this tells.
+    failed_command_buffers: std::sync::OnceLock<Arc<AtomicU64>>,
 }
 
 /// Holds demand for one tier through queued and active work, including supersession.
@@ -205,6 +208,20 @@ impl Gate {
             *outside += 1;
             operation()
         })
+    }
+
+    /// Command buffers on the device that finished without running to
+    /// completion so far. Work that was unfinished while this grew may not
+    /// have run.
+    pub fn failed_command_buffers(&self) -> u64 {
+        self.failed_command_buffers
+            .get()
+            .map_or(0, |count| count.load(Ordering::Acquire))
+    }
+
+    /// Where the device counts its failed command buffers.
+    pub(crate) fn count_failed_command_buffers(&self, count: Arc<AtomicU64>) {
+        let _ = self.failed_command_buffers.set(count);
     }
 
     /// Whether the device was lost, so unfinished work never completes.

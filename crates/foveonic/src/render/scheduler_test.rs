@@ -50,6 +50,13 @@ struct RecordingHost {
     /// Added to every render's exposure, so a second round reruns only the
     /// finishing stages.
     exposure: f32,
+    /// Renders started from now whose GPU submission `failing_submission`
+    /// (the second if zero) the device reports failed, as when macOS aborts
+    /// a command buffer.
+    #[cfg(target_os = "macos")]
+    failing_starts: u32,
+    #[cfg(target_os = "macos")]
+    failing_submission: u64,
 }
 
 impl Host<TestJob> for RecordingHost {
@@ -58,7 +65,7 @@ impl Host<TestJob> for RecordingHost {
     }
     fn start(
         &mut self,
-        _: &mut Engine,
+        _engine: &mut Engine,
         _: &mut WorkingSet,
         job: &mut TestJob,
         alone: bool,
@@ -69,6 +76,17 @@ impl Host<TestJob> for RecordingHost {
         }
         if job.loads && !alone {
             return Start::Deferred;
+        }
+        #[cfg(target_os = "macos")]
+        if self.failing_starts > 0 {
+            self.failing_starts -= 1;
+            _engine
+                .gpu
+                .fail_submission(if self.failing_submission == 0 {
+                    2
+                } else {
+                    self.failing_submission
+                });
         }
         let mut settings = settings();
         settings.parameters.preview_region = Some([0, 0, 64, 64]);
@@ -573,42 +591,116 @@ fn a_job_retried_after_a_gpu_memory_shortage_runs_alone() {
 }
 
 /// A submission that does not run to completion, as when macOS aborts a
-/// command buffer under GPU contention, fails its job instead of delivering
-/// what the storage held before, and the photo keeps none of the stages the
-/// job stored. The next render of the same edit runs them again.
+/// command buffer under GPU contention, does not deliver what the storage
+/// held before. The job runs once more, alone, and is delivered. If that
+/// fails too, the job fails, and the photo keeps none of the stages either
+/// attempt stored.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-fn a_job_whose_gpu_work_failed_fails_and_keeps_none_of_its_stages() {
+#[cfg(target_os = "macos")]
+fn a_job_whose_gpu_work_failed_runs_once_more_and_keeps_none_of_its_stages() {
+    for failing_starts in [1, 2] {
+        let mut scheduler = scheduler();
+        let stages = |scheduler: &Scheduler<TestJob>| {
+            scheduler
+                .working
+                .native(1)
+                .unwrap()
+                .checkpoints()
+                .entries
+                .len()
+        };
+        let before = stages(&scheduler);
+        let mut host = RecordingHost {
+            failed: Some(Vec::new()),
+            failing_starts,
+            ..Default::default()
+        };
+        scheduler.submit(job("edit", 1, false));
+        while scheduler.tick(&mut host) {}
+        assert!(scheduler.is_idle());
+        assert_eq!(host.starts, [("edit", true), ("edit", true)]);
+        let failed = host.failed.take().unwrap();
+        if failing_starts == 1 {
+            assert_eq!(host.rendered, ["edit"]);
+            assert!(stages(&scheduler) > before);
+        } else {
+            assert!(host.rendered.is_empty());
+            assert_eq!(failed.len(), 1);
+            assert!(
+                failed[0].1.contains("did not run to completion"),
+                "{failed:?}"
+            );
+            assert_eq!(stages(&scheduler), before);
+        }
+    }
+}
+
+/// What a photo's stored stages hold, read back from the GPU.
+#[cfg(target_os = "macos")]
+fn stored_bytes(scheduler: &Scheduler<TestJob>, photo: u64) -> Vec<Vec<u8>> {
+    let gpu = &scheduler.engine().gpu;
+    let photo = scheduler.working.native(photo).unwrap();
+    photo
+        .cache
+        .buffers()
+        .map(|buffer| gpu.readback(buffer).unwrap())
+        .collect()
+}
+
+/// A failed render releases only the stages it stored. That is safe only if
+/// it cannot have written into a stage stored before: GPU writes need sole
+/// ownership, which a stored stage never gives, so an edit whose work fails
+/// leaves every earlier stage holding exactly what it held.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[cfg(target_os = "macos")]
+fn a_failed_edit_leaves_earlier_stages_unchanged() {
     let mut scheduler = scheduler();
-    let stages = |scheduler: &Scheduler<TestJob>| {
-        scheduler
-            .working
-            .native(1)
-            .unwrap()
-            .checkpoints()
-            .entries
-            .len()
-    };
-    let before = stages(&scheduler);
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    let stored = stored_bytes(&scheduler, 1);
+    assert!(!stored.is_empty());
+    // Both attempts fail at their first submission.
     let mut host = RecordingHost {
         failed: Some(Vec::new()),
+        exposure: 0.5,
+        failing_starts: 2,
+        failing_submission: 1,
         ..Default::default()
     };
-    scheduler.engine().gpu.fail_submission(2);
     scheduler.submit(job("edit", 1, false));
     while scheduler.tick(&mut host) {}
-    let failed = host.failed.take().unwrap();
-    assert!(host.rendered.is_empty());
-    assert_eq!(failed.len(), 1);
-    assert!(
-        failed[0].1.contains("did not run to completion"),
-        "{failed:?}"
-    );
-    assert_eq!(stages(&scheduler), before);
-    scheduler.submit(job("edit", 1, false));
-    while scheduler.tick(&mut host) {}
-    assert_eq!(host.rendered, ["edit"]);
-    assert!(stages(&scheduler) > before);
+    assert_eq!(host.failed.unwrap().len(), 1);
+    assert_eq!(stored_bytes(&scheduler, 1), stored);
+}
+
+/// One photo serves one job at a time, so two jobs for it never share stages
+/// a failed one stored. With the first job's work failing, both are still
+/// delivered, one after the other.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[cfg(target_os = "macos")]
+fn jobs_for_one_photo_take_turns_when_one_fails() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost {
+        failing_starts: 1,
+        ..Default::default()
+    };
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 1, false));
+    while scheduler.tick(&mut host) {
+        assert!(
+            admitted(&scheduler).len() <= 1,
+            "{:?}",
+            admitted(&scheduler)
+        );
+    }
+    assert_eq!(host.starts.len(), 3);
+    let mut rendered = host.rendered.clone();
+    rendered.sort();
+    assert_eq!(rendered, ["first", "second"]);
 }
 
 /// Bytes of a photo's finishing inputs that are optional checkpoints: where

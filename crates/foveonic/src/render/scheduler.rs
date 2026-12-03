@@ -112,9 +112,10 @@ pub struct Scheduler<J: Job> {
     image_cache: ImageCache,
     widest: usize,
     abandoned: u64,
-    /// Targets retried once after GPU memory ran out. They run alone, and
-    /// another shortage fails them. A target leaves when its job ends.
-    short_of_memory: Vec<J::Target>,
+    /// Targets retried once after GPU memory ran out or their GPU work did
+    /// not run. They run alone, and another such failure fails them. A
+    /// target leaves when its job ends.
+    retried: Vec<J::Target>,
 }
 
 impl<J: Job> Scheduler<J> {
@@ -129,7 +130,7 @@ impl<J: Job> Scheduler<J> {
             image_cache,
             widest: 0,
             abandoned: 0,
-            short_of_memory: Vec::new(),
+            retried: Vec::new(),
         }
     }
 
@@ -259,7 +260,7 @@ impl<J: Job> Scheduler<J> {
     pub fn retain_queued(&mut self, keep: impl FnMut(&J) -> bool) {
         self.queue.retain(keep);
         let (queue, admitted) = (&self.queue, &self.admitted);
-        self.short_of_memory.retain(|target| {
+        self.retried.retain(|target| {
             queue.contains(target) || admitted.iter().any(|a| a.job.target() == target)
         });
     }
@@ -276,7 +277,7 @@ impl<J: Job> Scheduler<J> {
             );
         }
         self.queue.clear();
-        self.short_of_memory.clear();
+        self.retried.clear();
     }
 
     /// Run one tick. Returns false when nothing could run.
@@ -346,13 +347,13 @@ impl<J: Job> Scheduler<J> {
         loop {
             let full = self.width_cap.is_some_and(|cap| self.admitted.len() >= cap)
                 || self.admitted.iter().any(|admitted| {
-                    admitted.job.exclusive() || self.short_of_memory.contains(admitted.job.target())
+                    admitted.job.exclusive() || self.retried.contains(admitted.job.target())
                 });
             if full {
                 return progressed;
             }
             let (admitted, working) = (&self.admitted, &self.working);
-            let short = &self.short_of_memory;
+            let short = &self.retried;
             let Some(next) = self.queue.next(tier, |queued| {
                 let job = &queued.job;
                 host.ready(working, job, queued.waiting)
@@ -423,13 +424,15 @@ impl<J: Job> Scheduler<J> {
                 self.settle_cancelled(queued, host);
                 return true;
             }
-            Err(error) if self.retries_out_of_memory(&*error, queued.job.target()) => {
+            Err(error) if self.retries_once(&*error, queued.job.target()) => {
                 self.queue.put_back(queued);
-                self.release_for_gpu_shortage(&host.retained());
+                if error.is::<crate::gpu::OutOfGpuMemory>() {
+                    self.release_for_gpu_shortage(&host.retained());
+                }
                 return false;
             }
             Err(error) => {
-                self.forget_shortage(queued.job.target());
+                self.forget_retry(queued.job.target());
                 host.finish(&mut self.engine, queued.job, Outcome::Failed(error));
                 return true;
             }
@@ -621,11 +624,16 @@ impl<J: Job> Scheduler<J> {
                 self.requeue(admitted, false);
             } else if outcome
                 .as_ref()
-                .is_err_and(|error| self.retries_out_of_memory(&**error, admitted.job.target()))
+                .is_err_and(|error| self.retries_once(&**error, admitted.job.target()))
             {
-                // The failed execution still guards its photo, so releasing
-                // cache first keeps the photo the retry needs.
-                self.release_for_gpu_shortage(&host.retained());
+                if outcome
+                    .as_ref()
+                    .is_err_and(|error| error.is::<crate::gpu::OutOfGpuMemory>())
+                {
+                    // The failed execution still guards its photo, so releasing
+                    // cache first keeps the photo the retry needs.
+                    self.release_for_gpu_shortage(&host.retained());
+                }
                 self.requeue(admitted, false);
             } else {
                 self.finish(admitted, outcome, host);
@@ -636,11 +644,26 @@ impl<J: Job> Scheduler<J> {
     fn finish(&mut self, admitted: Admitted<J>, outcome: Result<()>, host: &mut impl Host<J>) {
         let Admitted {
             job,
+            order,
             execution,
             mut profile,
             ..
         } = admitted;
         let rendered = execution.finish(&self.engine, &mut self.working, outcome, &mut profile);
+        // Work that did not run is found when the job retires its work, here.
+        // Its stages are already released, so it goes back as it came.
+        if let Err(error) = &rendered {
+            if self.retries_once(&**error, job.target()) {
+                self.memory_changed();
+                self.queue.put_back(Queued {
+                    job,
+                    order,
+                    waiting: false,
+                    deferred: false,
+                });
+                return;
+            }
+        }
         let outcome = match rendered {
             Ok(PhotoRender::Rendered(artifacts)) => Outcome::Rendered(artifacts),
             Ok(PhotoRender::Superseded) => Outcome::Cancelled,
@@ -648,7 +671,7 @@ impl<J: Job> Scheduler<J> {
             Err(error) => Outcome::Failed(error),
         };
         self.memory_changed();
-        self.forget_shortage(job.target());
+        self.forget_retry(job.target());
         host.finish(&mut self.engine, job, outcome);
     }
 
@@ -657,7 +680,7 @@ impl<J: Job> Scheduler<J> {
             host.yielded(&queued.job);
             self.queue.put_back(queued);
         } else {
-            self.forget_shortage(queued.job.target());
+            self.forget_retry(queued.job.target());
             host.finish(&mut self.engine, queued.job, Outcome::Cancelled);
         }
     }
@@ -712,22 +735,24 @@ impl<J: Job> Scheduler<J> {
         }
     }
 
-    /// Whether a job that ran out of GPU memory gets its one retry. The caller
-    /// frees every cache that running jobs and protected photos do not hold.
-    fn retries_out_of_memory(
+    /// Whether a job gets its one retry: after GPU memory ran out, when the
+    /// caller frees every cache that running jobs and protected photos do not
+    /// hold, or after its GPU work did not run, which is transient.
+    fn retries_once(
         &mut self,
         error: &(dyn std::error::Error + Send + Sync + 'static),
         target: &J::Target,
     ) -> bool {
-        if !error.is::<crate::gpu::OutOfGpuMemory>() || self.short_of_memory.contains(target) {
+        let retryable = error.is::<crate::gpu::OutOfGpuMemory>() || crate::gpu::work_failed(error);
+        if !retryable || self.retried.contains(target) {
             return false;
         }
-        self.short_of_memory.push(target.clone());
+        self.retried.push(target.clone());
         true
     }
 
-    fn forget_shortage(&mut self, target: &J::Target) {
-        self.short_of_memory.retain(|short| short != target);
+    fn forget_retry(&mut self, target: &J::Target) {
+        self.retried.retain(|short| short != target);
     }
 
     fn retire_all(&mut self) {

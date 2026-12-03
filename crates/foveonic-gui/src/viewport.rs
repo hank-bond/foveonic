@@ -194,7 +194,8 @@ pub(crate) fn set_gamut(rs: &egui_wgpu::RenderState, gamut: crate::preferences::
         .color_transform = transform;
 }
 
-pub fn install(rs: &egui_wgpu::RenderState) {
+/// `gate` is the display device's: UI-thread queue operations run through it.
+pub fn install(rs: &egui_wgpu::RenderState, gate: &crate::display::SurfaceGate) {
     let device = &rs.device;
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Image view"),
@@ -282,7 +283,8 @@ pub fn install(rs: &egui_wgpu::RenderState) {
     };
     let pipeline = pipeline_for(rs.target_format, false);
     let navigator_pipeline = pipeline_for(wgpu::TextureFormat::Rgba16Float, true);
-    rs.renderer.write().callback_resources.insert(Resources {
+    let mut renderer = rs.renderer.write();
+    renderer.callback_resources.insert(Resources {
         pipeline,
         navigator_pipeline,
         color_transform: Default::default(),
@@ -290,6 +292,7 @@ pub fn install(rs: &egui_wgpu::RenderState) {
         binds: HashMap::new(),
         frame: None,
     });
+    renderer.callback_resources.insert(gate.clone());
 }
 
 pub fn clear(rs: &egui_wgpu::RenderState) {
@@ -358,7 +361,7 @@ pub(crate) fn outside_engine<T>(rs: &egui_wgpu::RenderState, operation: impl FnO
         .callback_resources
         .get::<crate::display::SurfaceGate>()
         .cloned()
-        .unwrap_or_default();
+        .expect("the display device's gate, stored at startup");
     gate.outside_engine(operation)
 }
 

@@ -466,14 +466,11 @@ impl RecipeExecution {
                 Ok(artifacts)
             })
         });
-        if result.is_err() {
-            if let Err(error) = own_work.retire() {
-                result = Err(error);
-            }
+        // Packaging waits for what it reads back, so this finds its work done.
+        if let Err(error) = own_work.retire() {
+            result = Err(error);
         }
         drop(retained);
-        // Delivered images reach the screen behind their work on the queue.
-        own_work.release();
         *profile = own_profile;
         result
     }

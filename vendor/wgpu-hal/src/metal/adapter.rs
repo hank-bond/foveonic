@@ -119,6 +119,7 @@ impl crate::Adapter for super::Adapter {
                         pending_signals: Mutex::new(Vec::new()),
                         relay: OnceLock::new(),
                         failed_command_buffers: Default::default(),
+                        failing_submission: Default::default(),
                     }),
                     timestamp_period,
                 },

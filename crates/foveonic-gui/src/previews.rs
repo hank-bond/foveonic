@@ -458,6 +458,9 @@ fn downsample_texture(
 ) -> foveonic::source::Result<Preview> {
     let _scope = trace::scope(trace::Category::Cpu, "preview.downsample_readback");
     let extent = [source.width(), source.height()];
+    // A preview is written to disk, so one whose GPU work did not run fails.
+    // The device does not say which work failed, so any failure meanwhile does.
+    let failures = gate.failed_command_buffers();
     let target = scaled_texture(rs, gate, source, space, PREVIEW_SIDE);
     let size = [target.width(), target.height()];
     let row = (size[0] * RGBA_BYTES).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
@@ -492,6 +495,9 @@ fn downsample_texture(
             fields.str("measurement", "host_wait");
         });
         foveonic::map_readback(&rs.device, &buffer, gate)?;
+    }
+    if gate.failed_command_buffers() != failures {
+        return Err("the preview's GPU work did not run to completion".into());
     }
     let color_space = foveonic::color_space::TiffColorSpace::ProPhotoRgb;
     let matrix = color_space.transform(foveonic::image::ColorSpace::Srgb);

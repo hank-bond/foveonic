@@ -106,9 +106,9 @@ pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 /// releases no storage its submitted work still uses.
 pub(crate) struct OwnWork {
     ledger: std::sync::Arc<ledger::Ledger>,
+    /// The first submission the unretired work can have made, and its last.
+    first: Option<SubmissionId>,
     last: Option<SubmissionId>,
-    /// The device's failed submissions before this job's unretired work.
-    failures_before: Option<u64>,
 }
 
 /// GPU work did not run to completion, so its results cannot be used. On
@@ -133,12 +133,12 @@ impl OwnWork {
     /// Run `work` on the executor, recording what it submits as this job's.
     pub(crate) fn record<T>(&mut self, gpu: &Gpu, work: impl FnOnce() -> T) -> T {
         let before = gpu.last_submission();
-        let failures = self.ledger.failures();
+        let next = self.ledger.next_submission();
         let result = work();
         let after = gpu.last_submission();
         if after != before {
             self.last = after;
-            self.failures_before.get_or_insert(failures);
+            self.first.get_or_insert(next);
         }
         result
     }
@@ -147,17 +147,18 @@ impl OwnWork {
         self.last
     }
 
-    /// Wait for the job's work to finish. Fails if a submission on the
-    /// device failed meanwhile: the device does not say which one, so it may
-    /// have been this job's.
+    /// Wait for the job's work to finish. Fails if any submission from its
+    /// first to its last failed: other executors' submissions lie between
+    /// them, so one of theirs failing fails this job too.
     pub(crate) fn retire(&mut self) -> Result<()> {
-        let Some(id) = self.last else {
+        let (Some(first), Some(last)) = (self.first, self.last) else {
             return Ok(());
         };
         let mut waiter = self.ledger.waiter();
-        self.ledger.wait_until(id, "own-work", &mut waiter)?;
+        self.ledger.wait_until(last, "own-work", &mut waiter)?;
+        self.first = None;
         self.last = None;
-        if self.failures_before.take() != Some(self.ledger.failures()) {
+        if self.ledger.books().failed_within(first, last) {
             return Err(failure(
                 "submitted-work-failed",
                 Box::new(WorkFailed),
@@ -165,12 +166,6 @@ impl OwnWork {
             ));
         }
         Ok(())
-    }
-
-    /// Leave the job's latest work to finish on its own.
-    pub(crate) fn release(mut self) {
-        self.last = None;
-        self.failures_before = None;
     }
 }
 
@@ -453,8 +448,8 @@ impl Gpu {
     pub(crate) fn own_work(&self) -> OwnWork {
         OwnWork {
             ledger: self.ledger.clone(),
+            first: None,
             last: None,
-            failures_before: None,
         }
     }
 
@@ -482,9 +477,12 @@ impl Gpu {
 
     /// Make the submission `ahead` of the next one on this device fail when
     /// it completes, as an aborted command buffer does, counting the next as one.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn fail_submission(&self, ahead: u64) {
-        self.ledger.fail_submission(ahead);
+        // SAFETY: the raw queue is only asked to mark a later submission.
+        unsafe { self.queue.as_hal::<wgpu::hal::api::Metal>() }
+            .expect("a Metal queue")
+            .fail_submission(ahead);
     }
 
     /// Waits for submissions to finish on this device so far.
@@ -2065,14 +2063,48 @@ mod scheduling_tests {
             assert_ne!(own.last(), first);
             last.complete(own.last()).unwrap();
             assert!(!gpu.has_unfinished_work());
-            own.release();
+            own.retire().unwrap();
         });
+    }
+
+    /// A submission the device reports failed is marked failed itself, never
+    /// the one after it: the device counts the failure before the fence value
+    /// that retires the submission advances. Each round polls without pause,
+    /// so a fence value read ahead of the count would be seen.
+    #[test]
+    #[ignore = "requires a working GPU adapter"]
+    #[cfg(target_os = "macos")]
+    fn a_failed_submission_is_marked_failed_before_it_retires() {
+        const ROUNDS: usize = 300;
+        let gpu = Gpu::new().unwrap();
+        let mut previous = None;
+        for round in 0..ROUNDS {
+            let fails = round % 3 == 1;
+            if fails {
+                gpu.fail_submission(1);
+            }
+            gpu.submit(
+                gpu.device.create_command_encoder(&Default::default()),
+                Work::default(),
+            );
+            let id = gpu.last_submission().unwrap();
+            while gpu.ledger.books().status(id) == ledger::Status::Unfinished {
+                gpu.device.poll(wgpu::PollType::Poll).unwrap();
+            }
+            let books = gpu.ledger.books();
+            assert_eq!(books.failed_within(id, id), fails, "round {round}");
+            if let Some(previous) = previous {
+                assert_eq!(books.failed_within(previous, previous), round % 3 == 2);
+            }
+            previous = Some(id);
+        }
     }
 
     /// A readback whose copy did not run fails instead of returning what the
     /// staging buffer held. The next readback of the same storage succeeds.
     #[test]
     #[ignore = "requires a working GPU adapter"]
+    #[cfg(target_os = "macos")]
     fn a_readback_whose_copy_failed_fails() {
         let gpu = Gpu::new().unwrap();
         let samples = [1_u32, 2, 3, 4];

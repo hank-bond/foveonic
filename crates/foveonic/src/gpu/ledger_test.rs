@@ -264,8 +264,8 @@ fn paused_work_is_admitted_only_after_higher_demand_ends() {
 }
 
 /// A command buffer the driver aborts completes as if it had run, and a
-/// callback wgpu drops never runs. Both count as failures, which the work's
-/// owner sees, and neither leaves a wait hanging or charges a cost.
+/// callback wgpu drops never runs. Each marks its own submission failed, the
+/// ones around it stay clean, and neither leaves a wait hanging.
 #[test]
 fn aborted_work_and_lost_callbacks_count_as_failures() {
     let gpu = FakeGpu::new();
@@ -286,7 +286,9 @@ fn aborted_work_and_lost_callbacks_count_as_failures() {
     let after = submit_step();
     wait_until(&books, after, "test", &mut FakeWaiter::new(&gpu, &books)).unwrap();
     assert_eq!(lock(&books).status(before), Status::Done);
-    assert_eq!(lock(&books).failures(), 1);
+    assert!(lock(&books).failed_within(aborted, aborted));
+    assert!(!lock(&books).failed_within(before, before));
+    assert!(!lock(&books).failed_within(after, after));
     let lost = lock(&books)
         .reserve(
             Priority::Viewport,
@@ -297,7 +299,8 @@ fn aborted_work_and_lost_callbacks_count_as_failures() {
         .unwrap();
     lock(&books).failed(lost, gpu.borrow().now());
     wait_until(&books, lost, "test", &mut FakeWaiter::new(&gpu, &books)).unwrap();
-    assert_eq!(lock(&books).failures(), 2);
+    assert!(lock(&books).failed_within(lost, lost));
+    assert!(lock(&books).failed_within(before, lost));
 }
 
 /// A tick's wait returns once the submission it names has retired, and
@@ -463,6 +466,31 @@ fn a_new_kernel_beside_measured_ones_takes_the_unpredicted_time() {
     assert!((new / known - 1.5).abs() < 1e-9, "{known} {new}");
 }
 
+/// A new kernel beside overpredicted ones still learns a cost, so its batch
+/// does not stay unmeasured and run alone for good.
+#[test]
+fn a_new_kernel_beside_overpredicted_ones_still_learns() {
+    let start = Instant::now();
+    let mut books = measured("known", 2, Duration::from_millis(6))
+        .into_inner()
+        .unwrap();
+    let batch = Work(vec![
+        (Operation::Transfer("known"), 2),
+        (Operation::Transfer("new"), 2),
+    ]);
+    let id = books
+        .reserve(Priority::Viewport, &batch, true, start)
+        .unwrap();
+    books.submitted(id, start, 0);
+    let elapsed = Duration::from_millis(4);
+    books.polled(start + elapsed - Duration::from_micros(100));
+    books.retired(id, start + elapsed, 0);
+    books.learn();
+    let new = books.estimate(&Work(vec![(Operation::Transfer("new"), 2)]));
+    assert_eq!(new, Some(nanoseconds(Duration::from_millis(2))));
+    assert!(books.estimate(&batch).unwrap() < nanoseconds(Duration::from_millis(8)));
+}
+
 /// A reservation that is never submitted gives its place back.
 #[test]
 fn withdrawn_places_return() {
@@ -477,7 +505,7 @@ fn withdrawn_places_return() {
         .unwrap();
     books.withdrawn(withdrawn);
     assert_eq!(books.unfinished(), 0);
-    assert_eq!(books.failures(), 0);
+    assert!(!books.failed_within(withdrawn, withdrawn));
 }
 
 /// wgpu keeps work-done callbacks pending once the device is lost. Admission
