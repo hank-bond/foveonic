@@ -24,7 +24,7 @@ pub fn initialize() -> foveonic::support::Application {
     foveonic::support::start_application(Config {
         directory: directory(),
         application: crate::preferences::APP_NAME.into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: foveonic::support::version_label(),
         initial_context: json!({"application_kind":"gui","build":foveonic::support::build_identity(),
             "system":{"status":"pending","os_family":std::env::consts::OS,"architecture":std::env::consts::ARCH},
             "gpu":{"status":"not selected"},"preferences":{"status":"not loaded"}}),

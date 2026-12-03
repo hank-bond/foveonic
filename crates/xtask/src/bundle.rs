@@ -329,6 +329,7 @@ pub fn assemble(
     extensions: &[PathBuf],
     importer: &Path,
     version: &str,
+    commit: &str,
 ) -> Result<PathBuf> {
     let parent = binary
         .parent()
@@ -344,6 +345,15 @@ pub fn assemble(
         contents.join("Resources/JPEG-XL-LICENSES.txt"),
         include_str!("../../foveonic/licenses/JPEG-XL.txt"),
     )?;
+    // The standard About panel shows bundle credits below the version.
+    if !commit.is_empty() {
+        fs::write(
+            contents.join("Resources/Credits.html"),
+            format!(
+                "<p style=\"font: 11px -apple-system; text-align: center\">Commit {commit}</p>"
+            ),
+        )?;
+    }
     fs::copy(binary, contents.join("MacOS/foveonic-gui"))
         .with_context(|| format!("Cannot copy executable {}", binary.display()))?;
     for name in ["Assets.car", "Foveonic.icns"] {
@@ -479,7 +489,15 @@ mod tests {
     fn bundle_preserves_compiler_metadata_permissions_and_replaces_stale_resources() {
         let temp = tempfile::tempdir().unwrap();
         let (binary, compiled, extensions, importer) = fixture(temp.path());
-        let bundle = assemble(&binary, &compiled, &extensions, &importer, "0.1.0").unwrap();
+        let bundle = assemble(
+            &binary,
+            &compiled,
+            &extensions,
+            &importer,
+            "0.1.0",
+            "1a2b3c4",
+        )
+        .unwrap();
         let contents = bundle.join("Contents");
         let executable = contents.join("MacOS/foveonic-gui");
         assert_eq!(fs::read(&executable).unwrap(), fs::read(&binary).unwrap());
@@ -537,14 +555,18 @@ mod tests {
             .unwrap(),
             SPOTLIGHT_IMPORTER
         );
-        assert_eq!(fs::read_dir(contents.join("Resources")).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(contents.join("Resources")).unwrap().count(), 4);
+        assert!(fs::read_to_string(contents.join("Resources/Credits.html"))
+            .unwrap()
+            .contains("Commit 1a2b3c4"));
         assert_eq!(
             fs::read_to_string(contents.join("Resources/JPEG-XL-LICENSES.txt")).unwrap(),
             include_str!("../../foveonic/licenses/JPEG-XL.txt")
         );
         let stale = contents.join("Resources/old-icon.png");
         fs::write(&stale, "old").unwrap();
-        assemble(&binary, &compiled, &extensions, &importer, "0.1.1").unwrap();
+        assemble(&binary, &compiled, &extensions, &importer, "0.1.1", "").unwrap();
+        assert!(!contents.join("Resources/Credits.html").exists());
         assert!(!stale.exists());
     }
 
@@ -611,9 +633,17 @@ mod tests {
     fn incomplete_resources_keep_previous_bundle_intact() {
         let temp = tempfile::tempdir().unwrap();
         let (binary, compiled, extensions, importer) = fixture(temp.path());
-        let app = assemble(&binary, &compiled, &extensions, &importer, "0.1.0").unwrap();
+        let app = assemble(
+            &binary,
+            &compiled,
+            &extensions,
+            &importer,
+            "0.1.0",
+            "1a2b3c4",
+        )
+        .unwrap();
         fs::remove_file(compiled.join("Assets.car")).unwrap();
-        assert!(assemble(&binary, &compiled, &extensions, &importer, "0.1.1").is_err());
+        assert!(assemble(&binary, &compiled, &extensions, &importer, "0.1.1", "").is_err());
         let metadata = Value::from_file(app.join("Contents/Info.plist")).unwrap();
         assert_eq!(
             metadata.as_dictionary().unwrap()["CFBundleVersion"].as_string(),

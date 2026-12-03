@@ -6,7 +6,9 @@ mod store;
 mod subscriber;
 mod system;
 
-pub use application::{build_identity, default_directory, start_application, Application};
+pub use application::{
+    build_identity, default_directory, start_application, version_label, Application,
+};
 pub use report::{FailureCause, FailureReport, OperationContext, ReportedError};
 pub use store::{ClearRequest, Guard, Handle, ShutdownStatus, Status};
 

@@ -1,4 +1,4 @@
-//! Exposes explicit Cargo commands for native bundles, example syncing, screenshots, and release notes.
+//! Exposes explicit Cargo commands for native bundles, example syncing, screenshots, release notes and version bumps.
 
 mod bundle;
 mod cargo;
@@ -44,6 +44,8 @@ enum Task {
         #[arg(long)]
         tag: String,
     },
+    /// Set the workspace version and commit it, once its release notes exist.
+    Bump { version: String },
 }
 
 #[derive(Subcommand)]
@@ -112,6 +114,7 @@ fn main() -> Result<()> {
             let changelog = std::fs::read_to_string(root.join("CHANGELOG.md"))?;
             println!("{}", release::notes(&changelog, &app.version)?);
         }
+        Task::Bump { version } => bump(root, &version)?,
         Task::Bundle(build) => {
             println!("{}", build_app(root, &build)?.display());
         }
@@ -130,6 +133,42 @@ fn main() -> Result<()> {
             ensure!(status.success(), "App launch failed: {status}");
         }
     }
+    Ok(())
+}
+
+fn bump(root: &Path, version: &str) -> Result<()> {
+    let read = |path: &str| {
+        std::fs::read_to_string(root.join(path)).with_context(|| format!("Cannot read {path}"))
+    };
+    release::check_version(version)?;
+    // The commit takes these files whole, so it must not pick up unrelated edits.
+    let status = Command::new("git")
+        .args(["diff", "--quiet", "HEAD", "--", "Cargo.toml", "Cargo.lock"])
+        .current_dir(root)
+        .status()
+        .context("Cannot run git diff")?;
+    ensure!(
+        status.success(),
+        "Cargo.toml or Cargo.lock has uncommitted changes; commit or restore them first"
+    );
+    release::check_notes(&read("CHANGELOG.md")?, &read(release::METAINFO)?, version)?;
+    let manifest = release::set_workspace_version(&read("Cargo.toml")?, version)?;
+    std::fs::write(root.join("Cargo.toml"), manifest)?;
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
+        .args(["update", "--workspace", "--offline"])
+        .current_dir(root)
+        .status()
+        .context("Cannot run cargo update")?;
+    ensure!(status.success(), "Updating Cargo.lock failed: {status}");
+    let status = Command::new("git")
+        .args(["commit", "--quiet", "-m"])
+        .arg(format!("Set the version to {version}"))
+        .args(["--", "Cargo.toml", "Cargo.lock"])
+        .current_dir(root)
+        .status()
+        .context("Cannot run git commit")?;
+    ensure!(status.success(), "Committing the version failed: {status}");
     Ok(())
 }
 
@@ -165,6 +204,7 @@ fn build_app(root: &Path, build: &Build) -> Result<std::path::PathBuf> {
         &extensions,
         &importer,
         &app.version,
+        &built.commit,
     )?;
     bundle::sign_ad_hoc(&bundle)?;
     Ok(bundle)
@@ -180,6 +220,7 @@ mod tests {
         Cli::command().debug_assert();
         assert!(Cli::try_parse_from(["xtask", "bundle", "--debug", "--tag", "v0.1.0"]).is_err());
         assert!(Cli::try_parse_from(["xtask", "release-notes"]).is_err());
+        assert!(Cli::try_parse_from(["xtask", "bump"]).is_err());
         assert!(Cli::try_parse_from(["xtask", "bundle", "--build-only"]).is_err());
     }
 
