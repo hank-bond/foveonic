@@ -38,9 +38,16 @@ fn edits() -> Vec<(&'static str, Settings)> {
     };
     vec![
         ("plain", plain()),
-        edit("noise", |s| s.reconstruction = Some(Default::default())),
+        edit("noise", |s| {
+            s.reconstruction = Some(crate::noise::Controls {
+                chroma: 4,
+                luminance: 4,
+                ..Default::default()
+            })
+        }),
         edit("local contrast", |s| {
             s.tone_enabled = true;
+            s.photographic.tone_method = PhotographicMethod::Universal;
             s.photographic.local_contrast = 0.4;
         }),
         edit("universal sharpening", |s| {
@@ -62,6 +69,7 @@ fn edits() -> Vec<(&'static str, Settings)> {
         }),
         edit("tonal ranges", |s| {
             s.tone_enabled = true;
+            s.photographic.tone_method = PhotographicMethod::Universal;
             s.tonal_ranges.whites = -1.;
             s.tonal_ranges.shadows = 0.4;
         }),
@@ -88,6 +96,7 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
             .extent
             .orientation = rotation;
         let source = Arc::new(source);
+        let mut plain = None;
         for (edit, settings) in edits {
             let mut settings = settings.clone();
             crate::render::family_of(&source.metadata)
@@ -100,6 +109,12 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
             let whole = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
+            // An edit the recipe drops would leave this gate testing nothing.
+            let (view, _) = shown(&engine, &whole);
+            match &plain {
+                None => plain = Some(view),
+                Some(plain) => assert!(*plain != view, "{name}: {edit} changes nothing"),
+            }
             // A patch is placed on the camera view, before the authored crop.
             let (expected, expected_pitch) = shown(&engine, &whole.without_crop());
             let [w, h] = whole.uncropped_view().extent;

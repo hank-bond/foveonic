@@ -24,7 +24,8 @@ fn shown(engine: &Engine, image: &(impl Shown + ?Sized)) -> (Vec<u8>, usize) {
 }
 
 /// Every shared edit whose operations read a neighbourhood after the crop,
-/// one at a time so a failure names its operation.
+/// one at a time so a failure names its operation. Shadow neutralization is
+/// Merrill's own control, so a Quattro recipe never has it.
 fn edits() -> Vec<(&'static str, Settings)> {
     let edit = |name, change: fn(&mut Settings)| {
         let mut settings = Settings::new("Sunlight", "Standard");
@@ -35,6 +36,7 @@ fn edits() -> Vec<(&'static str, Settings)> {
         edit("plain", |_| {}),
         edit("local contrast", |s| {
             s.tone_enabled = true;
+            s.photographic.tone_method = PhotographicMethod::Universal;
             s.photographic.local_contrast = 0.4;
         }),
         edit("universal sharpening", |s| {
@@ -48,7 +50,6 @@ fn edits() -> Vec<(&'static str, Settings)> {
             s.photographic.color_editor.bands[0].lightness = 0.5;
             s.photographic.color_editor.bands[3].saturation = 0.4;
         }),
-        edit("shadows", |s| s.neutralize_shadows.strength = 0.8),
         edit("adaptive tone", |s| {
             s.tone_enabled = true;
             s.photographic.tone_method = PhotographicMethod::Universal;
@@ -56,6 +57,7 @@ fn edits() -> Vec<(&'static str, Settings)> {
         }),
         edit("tonal ranges", |s| {
             s.tone_enabled = true;
+            s.photographic.tone_method = PhotographicMethod::Universal;
             s.tonal_ranges.whites = -1.;
             s.tonal_ranges.shadows = 0.4;
         }),
@@ -65,7 +67,8 @@ fn edits() -> Vec<(&'static str, Settings)> {
 }
 
 /// A Quattro patch equals the same part of the whole view for every shared
-/// edit, and processes less than the whole photograph.
+/// edit, each of which changes the view, and processes less than the whole
+/// photograph.
 #[test]
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
@@ -73,6 +76,7 @@ fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
     let engine = Engine::test_executor();
     for name in ["dp2-quattro.x3f", "dp3-quattro-iso800.x3f"] {
         let source = Arc::new(Source::open(root.join(name)).unwrap());
+        let mut plain = None;
         for (edit, settings) in edits() {
             let mut settings = settings;
             crate::render::family_of(&source.metadata)
@@ -83,6 +87,11 @@ fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
             let (expected, expected_pitch) = shown(&engine, &whole);
+            // An edit the recipe drops would leave this gate testing nothing.
+            match &plain {
+                None => plain = Some(expected.clone()),
+                Some(plain) => assert!(*plain != expected, "{name}: {edit} changes nothing"),
+            }
             let [w, h] = whole.view().extent;
             let mut session = NativePhoto::new(source.clone());
             for rect in [
@@ -101,6 +110,30 @@ fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
                     )
                     .unwrap()
                     .unwrap();
+                // The patch inputs, which the crop produces before the shared
+                // edits, are planned to cover the patch and less than the
+                // whole photograph.
+                let graph = engine
+                    .prepare_recipe(
+                        super::super::RecipeInput::Original(&source),
+                        &settings,
+                        super::super::Recipe::Photographic(&["final"]),
+                        &mut Profile::default(),
+                        &mut crate::interactive::Execution::default(),
+                    )
+                    .unwrap()
+                    .built
+                    .graph;
+                let extents = graph.extents(source.storage_extent().map(|v| v as u32));
+                assert!(!graph.patch_inputs.is_empty());
+                for &id in &graph.patch_inputs {
+                    let [pw, ph] = extents[id];
+                    assert!(
+                        pw >= rect[2] - rect[0] && ph >= rect[3] - rect[1] && pw * ph < w * h,
+                        "{name}, {edit}, patch {rect:?}: planned {:?}",
+                        extents[id]
+                    );
+                }
                 let Content::Patch(patch) = &artifacts[0].content else {
                     panic!("expected a patch")
                 };
@@ -116,31 +149,6 @@ fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
                     );
                 }
             }
-            // A patch's planned rectangle, which the crop produces before the
-            // shared edits, stays smaller than the photograph.
-            settings.parameters.preview_region = Some([0, 0, 200, 220]);
-            let graph = engine
-                .prepare_recipe(
-                    super::super::RecipeInput::Original(&source),
-                    &settings,
-                    super::super::Recipe::Photographic(&["final"]),
-                    &mut Profile::default(),
-                    &mut crate::interactive::Execution::default(),
-                )
-                .unwrap()
-                .built
-                .graph;
-            let extents = graph.extents(source.storage_extent().map(|v| v as u32));
-            let [pw, ph] = graph
-                .patch_inputs
-                .iter()
-                .map(|&id| extents[id])
-                .next()
-                .unwrap();
-            assert!(
-                pw * ph < w * h,
-                "{name}, {edit}: the patch planned the whole photograph"
-            );
         }
     }
 }
