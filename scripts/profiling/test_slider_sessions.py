@@ -53,7 +53,7 @@ class SliderSessionTests(unittest.TestCase):
 
     @contextmanager
     def driver(self, code=0, stop_after=None, corrupt=None, image_failure=False, wait_error=None,
-               stubborn=False, scenario_change=None, exited=False):
+               stubborn=False, scenario_change=None, exited=False, foreign=()):
         state = {'alive': False, 'monitor': False, 'envelopes': []}
         process = MagicMock(); process.pid = 321; process.poll.return_value = None
         def wait(timeout=None):
@@ -85,7 +85,8 @@ class SliderSessionTests(unittest.TestCase):
                            'scale_divisor': 8, 'settings': item['settings']} for item in case['inputs']]
                 failed = stop_after is not None and index == stop_after
                 native = {'passed': not failed, 'failure': 'controlled failure' if failed else None,
-                          'foreign_pointer': {'events': 0, 'actions': []},
+                          'foreign_pointer': ({'events': 2, 'actions': ['slider-drag']} if index in foreign
+                                              else {'events': 0, 'actions': []}),
                           'memory_cache_bytes': case['scenario']['memory_cache_bytes'],
                           'disk_cache': {'enabled': False, 'max_bytes': 0}, 'session': proof,
                           'scenario': copy.deepcopy(case['scenario']),
@@ -347,6 +348,25 @@ class SliderSessionTests(unittest.TestCase):
                     self.assertEqual([(r['case'], r['theme'], r['processing_quality']) for r in report['results']],
                                      [(c['name'], t, c['processing_quality']) for _, c, t in behavioral.select([fixture], cases)[2]])
                 self.assertEqual(len(report['results']), 2 if failed else 8)
+
+
+    def test_an_invalid_case_is_reported_as_invalid_and_later_groups_still_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); self.requests(root)
+            fixture = {'name': 'pair', 'family': 'merrill', 'sources': [str(root/'a.x3f'), str(root/'b.x3f')]}
+            cases = [{'name': name, 'pointer': '/exposure', 'section': 'Tone', 'pattern': pattern,
+                      'recipes': [{'exposure': v, 'exposure_auto': False} for v in (0.25, -0.25)]}
+                     for name, pattern in [('first', 'forward'), ('second', 'scrub')]]
+            with self.driver(foreign={0}) as (_, _, popen, _), redirect_stdout(io.StringIO()):
+                report = behavioral.run(root/'app', [fixture], cases, root/'matrix', compare_images=root/'renderer', reuse_session=True)
+            self.assertFalse(report['passed']); self.assertEqual(popen.call_count, 4)
+            self.assertEqual(len(report['results']), 8)
+            invalid = [row for row in report['results'] if row.get('invalid')]
+            self.assertEqual(len(invalid), 4)
+            self.assertTrue(all(row['passed'] for row in report['results'] if not row.get('invalid')))
+            self.assertEqual(report['invalid'], [row['directory'] + ': foreign pointer input during slider-drag'
+                                                 for row in invalid])
+            self.assertTrue(all(group['status'] == 'invalid' for group in report['session_groups']))
 
 
 class SessionProgressTests(unittest.TestCase):
