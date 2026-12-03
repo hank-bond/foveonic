@@ -318,6 +318,7 @@ fn finishing_windows_shrink_after_adaptive_and_hdr_without_replanning_camera_sup
     graph.set_view(
         tone,
         crate::image::View {
+            sampling: None,
             crop: requested,
             rotation: 0,
             extent: [480, 480],
@@ -452,6 +453,7 @@ fn compact_finishing_cache_probe_uses_its_rebased_explicit_view() {
     graph.set_view(
         adaptive,
         crate::image::View {
+            sampling: None,
             crop: requested,
             rotation: 0,
             extent: [480, 480],

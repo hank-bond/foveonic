@@ -845,6 +845,7 @@ impl Traversal {
                 }
                 Operation::CodeCrop(_) | Operation::Encode { .. } | Operation::NoiseContext(_) => {
                     Some(crate::image::View {
+                        sampling: None,
                         crop: [0, 0, extent[0], extent[1]],
                         rotation: 0,
                         extent,
@@ -2763,6 +2764,7 @@ mod observation_tests {
                 .unwrap(),
             description: Description::new(extent, Space::NormalizedCodeRgb),
             view: View {
+                sampling: None,
                 crop: [0, 0, 2, 2],
                 rotation: 0,
                 extent,
@@ -3055,6 +3057,7 @@ mod observation_tests {
                 .unwrap(),
             description: Description::new(extent, Space::CalibratedLayers),
             view: View {
+                sampling: None,
                 crop: [0, 0, 8, 8],
                 rotation: 0,
                 extent,
@@ -3140,6 +3143,7 @@ mod observation_tests {
                 .unwrap(),
             description: Description::new(extent, Space::LinearCodeRgb),
             view: View {
+                sampling: None,
                 crop: [0, 0, 8, 8],
                 rotation: 0,
                 extent,

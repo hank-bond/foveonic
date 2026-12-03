@@ -186,9 +186,19 @@ pub(super) struct BuiltRecipe {
     pub(super) rgb_extent: [u32; 2],
     /// Valid image bounds on that RGB grid, independent of sensor/output framing.
     pub(super) rgb_bounds: [u32; 4],
+    /// The whole photograph's sampling when this is a rectangle of a resampled photograph.
+    pub(super) sampling: Option<crate::image::Sampling>,
 }
 
 impl BuiltRecipe {
+    /// How the recipe's image shows its photograph.
+    pub(super) fn view(&self) -> crate::image::View {
+        crate::image::View {
+            sampling: self.sampling,
+            ..camera_view(self.params)
+        }
+    }
+
     /// Keep one rectangle of the image. Later steps see it as the whole
     /// image, with the photograph's position inside it restated. The image's
     /// samples must lie on the sensor's axes, as every camera grid's do.
@@ -220,7 +230,7 @@ impl BuiltRecipe {
         self.params.crop = inside(self.params.crop);
         self.rgb_to_native[0][2] += self.rgb_to_native[0][0] * f64::from(left);
         self.rgb_to_native[1][2] += self.rgb_to_native[1][1] * f64::from(top);
-        self.graph.set_view(self.final_id, camera_view(self.params));
+        self.graph.set_view(self.final_id, self.view());
         Ok(())
     }
 
@@ -266,13 +276,14 @@ impl BuiltRecipe {
         ];
         self.rgb_extent = output;
         self.rgb_bounds = self.params.crop;
-        self.graph.set_view(self.final_id, camera_view(self.params));
+        self.graph.set_view(self.final_id, self.view());
         Ok(())
     }
 }
 
 fn camera_view(params: calibration::EncodeParams) -> crate::image::View {
     crate::image::View {
+        sampling: None,
         crop: params.crop,
         rotation: params.source[2],
         extent: [params.output[0], params.output[1]],
@@ -428,9 +439,7 @@ impl Engine {
             )?,
         };
         if planned.parameters.preview_region.is_some() {
-            built
-                .graph
-                .set_view(built.final_id, camera_view(built.params));
+            built.graph.set_view(built.final_id, built.view());
         }
         linear_edits::prioritize_cache(&mut built.graph);
         if let Some(start) = preparation {

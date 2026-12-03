@@ -137,6 +137,7 @@ impl Engine {
                         description,
                         view: if description.view_baked {
                             View {
+                                sampling: None,
                                 crop: [0, 0, description.extent[0], description.extent[1]],
                                 rotation: 0,
                                 extent: description.extent,
@@ -149,6 +150,7 @@ impl Engine {
                                     view.rotation
                                 });
                             View {
+                                sampling: None,
                                 crop: [0, 0, extent[0], extent[1]],
                                 rotation,
                                 extent: if matches!(rotation, 90 | 270) {

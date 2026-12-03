@@ -19,6 +19,6 @@ Every operation declares a footprint for each output and input slot in `Operatio
 ### Source files
 
 - **[operation.rs](./operation.rs)** Defines supported operations, parameter keys, typed ports, and named side outputs.
-- **[regions.rs](./regions.rs)** Resolves output demands backward, then selects supported regional storage before cache planning.
+- **[regions.rs](./regions.rs)** Resolves output demands backward through declared footprints, then selects regional storage that every consumer can take.
 
 <!-- INDEX:END -->

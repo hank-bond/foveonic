@@ -664,6 +664,7 @@ fn high_pass_working_scale_invalidates_its_stage_identity() {
 #[test]
 fn appended_camera_views_remain_owned_by_each_output() {
     let view = crate::image::View {
+        sampling: None,
         crop: [2, 4, 30, 36],
         rotation: 90,
         extent: [32, 28],

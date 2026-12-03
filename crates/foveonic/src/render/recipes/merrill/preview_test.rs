@@ -32,6 +32,7 @@ fn framed(grid: &Grid) -> BuiltRecipe {
         )
         .unwrap();
     let mut recipe = BuiltRecipe {
+        sampling: None,
         graph,
         final_id: rgb,
         params: grid.encode,
@@ -1161,4 +1162,87 @@ fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
         .with_image_frame([20, 10, 4900, 3250]);
     assert_eq!(coarse.frame_cells.unwrap()[..2], coarse.encode.crop[..2]);
     assert_eq!(framed(&coarse).params.crop[..2], [0, 0]);
+}
+
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn medium_resolution_patches_show_exactly_the_same_part_of_the_whole_view() {
+    use crate::{
+        image::RenderedImage,
+        inspection::Content,
+        profile::Profile,
+        render::{Engine, NativePhoto, Settings},
+        source::Source,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let engine = Engine::test_executor();
+    // The view texture is what a tile draws.
+    let shown = |image: &RenderedImage| {
+        let extent = image.view().extent;
+        let texture = engine
+            .view_texture(image, None, &mut Profile::default())
+            .unwrap();
+        let pitch = (extent[0] * 16).div_ceil(256) * 256;
+        let bytes = engine
+            .gpu
+            .readback_texture(texture.texture(), extent, pitch)
+            .unwrap();
+        (bytes, pitch as usize)
+    };
+    for rotation in [0, 90, 180, 270] {
+        let mut source = Source::open(root.join("dp3-merrill-medium.x3f")).unwrap();
+        std::sync::Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = rotation;
+        assert!(super::super::region::resampled(&source.metadata));
+        let source = std::sync::Arc::new(source);
+        for noise in [false, true] {
+            let mut settings = Settings::new("Sunlight", "Standard");
+            settings.reconstruction = noise.then(Default::default);
+            settings.sharpen_amount = Some(0.75);
+            assert!(settings.regional_preview_available(&source.metadata));
+            let whole = engine
+                .render(&source, &settings, &mut Profile::default())
+                .unwrap();
+            let (expected, expected_pitch) = shown(&whole);
+            let [w, h] = whole.view().extent;
+            let mut session = NativePhoto::new(source.clone());
+            // A central patch crosses tile seams; corners and edges meet the frame.
+            for rect in [
+                [w / 2 - 150, h / 2 - 110, w / 2 + 151, h / 2 + 113],
+                [0, 0, 200, 220],
+                [w - 233, h - 171, w, h],
+                [w - 97, 0, w, 140],
+            ] {
+                settings.parameters.preview_region = Some(rect);
+                let artifacts = engine
+                    .render_native_photo(
+                        &mut session,
+                        &settings,
+                        &["final"],
+                        || false,
+                        &mut Profile::default(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let Content::Image(patch) = &artifacts[0].content else {
+                    panic!("expected a patch")
+                };
+                let extent = [rect[2] - rect[0], rect[3] - rect[1]];
+                assert_eq!(patch.view().extent, extent);
+                assert!(patch.description().extent[0] < whole.description().extent[0]);
+                let (actual, pitch) = shown(patch);
+                for y in 0..extent[1] as usize {
+                    let row = &actual[y * pitch..][..extent[0] as usize * 16];
+                    let start = (y + rect[1] as usize) * expected_pitch + rect[0] as usize * 16;
+                    assert_eq!(
+                        row,
+                        &expected[start..start + extent[0] as usize * 16],
+                        "rotation {rotation}, noise {noise}, patch {rect:?}, row {y}"
+                    );
+                }
+            }
+        }
+    }
 }

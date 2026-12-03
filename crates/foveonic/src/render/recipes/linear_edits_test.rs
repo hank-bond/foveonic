@@ -822,6 +822,7 @@ fn scope_normalization_follows_declared_linear_white() {
                 .unwrap(),
             description,
             view: View {
+                sampling: None,
                 crop: [0, 0, 4, 1],
                 rotation: 0,
                 extent: [4, 1],

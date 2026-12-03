@@ -163,7 +163,7 @@ pub(super) fn alias(
         },
         &[recipe.final_id],
     )?;
-    let mut view = super::camera_view(recipe.params);
+    let mut view = recipe.view();
     view.crop = recipe.rgb_bounds;
     recipe.graph.set_view(recipe.final_id, view);
     Ok(())

@@ -138,9 +138,97 @@ pub struct View {
     pub rotation: u32,
     /// Final oriented dimensions, including requested output resizing.
     pub extent: [u32; 2],
+    /// For a rectangle of a resampled photograph, the whole photograph's sampling.
+    pub sampling: Option<Sampling>,
+}
+
+/// The whole photograph's sampling, kept by an image that shows a rectangle of
+/// a resampled photograph. Each of its samples is then read exactly where the
+/// whole image reads it, so the rectangle equals the same part of the whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Sampling {
+    /// The whole view's crop on the whole image's storage.
+    pub crop: [u32; 4],
+    /// The whole view's oriented dimensions.
+    pub extent: [u32; 2],
+    /// This image's first sample within the whole view.
+    pub offset: [u32; 2],
+    /// This image's storage origin on the whole image's storage.
+    pub origin: [u32; 2],
+}
+
+impl Sampling {
+    /// The view kernel's uniform: crop, whole extent and offset, origin and a flag.
+    pub(crate) fn uniform(sampling: Option<Self>) -> [u32; 12] {
+        let Some(Self {
+            crop,
+            extent,
+            offset,
+            origin,
+        }) = sampling
+        else {
+            return [0; 12];
+        };
+        let [l, t, r, b] = crop;
+        [
+            l, t, r, b, extent[0], extent[1], offset[0], offset[1], origin[0], origin[1], 1, 0,
+        ]
+    }
 }
 
 impl View {
+    /// The storage rectangle the view reads to show `output`, a rectangle of
+    /// its extent. An axis shown at its stored size reads exactly the matching
+    /// samples. A resampled axis reads both bilinear neighbours of every
+    /// sample position, widened by one sample against floating rounding.
+    pub(crate) fn source_rectangle(self, output: [u32; 4]) -> crate::source::Result<[u32; 4]> {
+        let [left, top, right, bottom] = self.crop;
+        let [x0, y0, x1, y1] = output;
+        if left >= right
+            || top >= bottom
+            || x0 >= x1
+            || y0 >= y1
+            || x1 > self.extent[0]
+            || y1 > self.extent[1]
+        {
+            return Err("invalid view rectangle".into());
+        }
+        let size = [right - left, bottom - top];
+        let oriented = if self.rotation.is_multiple_of(180) {
+            size
+        } else {
+            [size[1], size[0]]
+        };
+        // The oriented rectangle each output axis reads, as in sample.wgsl.
+        let [a0, b0, a1, b1] = {
+            let axis = |first: u32, end: u32, axis: usize| {
+                let (size, shown) = (oriented[axis], self.extent[axis]);
+                if size == shown {
+                    return (first, end);
+                }
+                let position = |x: u32| {
+                    ((f64::from(x) + 0.5) * f64::from(size) / f64::from(shown) - 0.5)
+                        .clamp(0., f64::from(size - 1))
+                        .floor() as u32
+                };
+                (
+                    position(first).saturating_sub(1),
+                    (position(end - 1) + 3).min(size),
+                )
+            };
+            let (a0, a1) = axis(x0, x1, 0);
+            let (b0, b1) = axis(y0, y1, 1);
+            [a0, b0, a1, b1]
+        };
+        Ok(match self.rotation {
+            0 => [left + a0, top + b0, left + a1, top + b1],
+            90 => [left + b0, bottom - a1, left + b1, bottom - a0],
+            180 => [right - a1, bottom - b1, right - a0, bottom - b0],
+            270 => [right - b1, top + a0, right - b0, top + a1],
+            _ => return Err("invalid view rotation".into()),
+        })
+    }
+
     /// Map a picker position in the oriented crop back into physical storage.
     pub(crate) fn pixel_at_uv(self, uv: [f32; 2]) -> crate::source::Result<[u32; 2]> {
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
@@ -176,6 +264,7 @@ fn picker_coordinates_follow_crop_rotation_and_inclusive_uv_edges() {
         (270, [29, 20], [10, 49]),
     ] {
         let view = View {
+            sampling: None,
             crop: [10, 20, 30, 50],
             rotation,
             extent: [20, 30],
@@ -385,6 +474,7 @@ mod composition_tests {
                 .unwrap(),
             description: Description::new([2, 2], Space::ToneMappedRgb(ColorSpace::Srgb)),
             view: View {
+                sampling: None,
                 crop: [0, 0, 2, 2],
                 rotation: 0,
                 extent: [2, 2],

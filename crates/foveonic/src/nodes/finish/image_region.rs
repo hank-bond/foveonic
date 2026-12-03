@@ -111,6 +111,12 @@ impl Window {
 /// oriented output dimensions when removing only its surrounding support.
 pub(crate) fn map_view(mut view: crate::image::View, bounds: [u32; 4]) -> crate::image::View {
     let original = view.crop;
+    if let Some(sampling) = &mut view.sampling {
+        sampling.origin = [
+            sampling.origin[0] + bounds[0],
+            sampling.origin[1] + bounds[1],
+        ];
+    }
     view.crop = [
         original[0].max(bounds[0]).min(bounds[2]) - bounds[0],
         original[1].max(bounds[1]).min(bounds[3]) - bounds[1],
@@ -200,6 +206,7 @@ mod tests {
                 [72, 79]
             };
             let view = crate::image::View {
+                sampling: None,
                 crop: [103, 69, 182, 141],
                 rotation,
                 extent,

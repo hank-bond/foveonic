@@ -1274,6 +1274,7 @@ mod tests {
         changed_view.set_view(
             view_root,
             crate::image::View {
+                sampling: None,
                 crop: [1, 0, 64, 64],
                 rotation: 0,
                 extent: [63, 64],
@@ -1303,6 +1304,7 @@ mod tests {
             graph.set_view(
                 root,
                 crate::image::View {
+                    sampling: None,
                     crop: [left, 0, 64, 64],
                     rotation: 0,
                     extent: [64 - left, 64],

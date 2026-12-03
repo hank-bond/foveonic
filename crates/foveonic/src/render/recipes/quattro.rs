@@ -294,6 +294,7 @@ fn compose(
         &[input],
     )?;
     let sensor_view = |extent: [u32; 2]| crate::image::View {
+        sampling: None,
         crop: [0, 0, extent[0], extent[1]],
         rotation: metadata.record.extent.orientation,
         extent: if matches!(metadata.record.extent.orientation, 90 | 270) {
@@ -325,6 +326,7 @@ fn compose(
             execution.check()?;
             if requested(&graph, names) {
                 return Ok(BuiltRecipe {
+                    sampling: None,
                     graph,
                     final_id: $output,
                     params,
@@ -1040,6 +1042,7 @@ fn compose(
         // The unsigned precision does not imply a photographic transfer curve.
         let final_id = graph.add(Operation::LinearCodeBase, &[response_input])?;
         return Ok(BuiltRecipe {
+            sampling: None,
             graph,
             final_id,
             params,
@@ -1063,6 +1066,7 @@ fn compose(
             &[codes],
         )?;
         let recipe = BuiltRecipe {
+            sampling: None,
             graph,
             final_id: id,
             params,
@@ -1126,6 +1130,7 @@ fn compose(
         )?;
     }
     Ok(BuiltRecipe {
+        sampling: None,
         graph,
         final_id,
         params,

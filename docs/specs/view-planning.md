@@ -38,7 +38,7 @@ Agreed terms. Code and prose use these names only.
 - **Loading:** a viewport photo whose saved settings have not been read yet. It keeps its images and work until they arrive.
 - **View mode:** how a viewport photo is shown: fit, the crop and rotation plane, zoomed, or under the loupe.
 - **Visible region:** the part of a photo's image inside its tile on screen, in native pixels.
-- **Patch:** a native-resolution render of part of a photo. Its **patch region** is the visible region plus the recipe's margins.
+- **Patch:** a native-resolution render of part of a photo. Its **patch region** is the visible region plus the recipe's margins. A patch of a photograph stored at another size than it is shown, such as a Merrill Medium original, keeps the whole photograph's sampling and equals the same part of the whole image.
 - **Loupe visible region** and **loupe patch region:** the same two regions for the loupe's lens.
 
 **Action scope.** One rule decides what an action changes, from where it comes:

@@ -157,6 +157,7 @@ fn compose(
             execution.check()?;
             if requested(&graph, names) {
                 return Ok(BuiltRecipe {
+                    sampling: None,
                     graph,
                     final_id,
                     params,
@@ -377,6 +378,7 @@ fn compose(
             &[final_id, detail],
         )?;
         let mut recipe = BuiltRecipe {
+            sampling: None,
             graph,
             final_id,
             params,
@@ -411,6 +413,7 @@ fn compose(
             &[final_id],
         )?;
         let mut recipe = BuiltRecipe {
+            sampling: None,
             graph,
             final_id,
             params,
@@ -446,6 +449,7 @@ fn compose(
     let finish = prepare::cached_photographic(engine, metadata, settings)?;
     final_id = graph.add(Operation::SignedPhotographic(finish), &[final_id, detail])?;
     Ok(BuiltRecipe {
+        sampling: None,
         graph,
         final_id,
         params,

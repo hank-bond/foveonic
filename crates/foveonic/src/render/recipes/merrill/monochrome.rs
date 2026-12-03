@@ -175,7 +175,8 @@ pub(super) fn build(
         recipe.rgb_extent = [region.encode.source[0], region.encode.source[1]];
         recipe.rgb_bounds = region.rgb_bounds;
         recipe.rgb_to_native = region.to_native();
-        let view = super::super::camera_view(region.encode);
+        recipe.sampling = region.sampling;
+        let view = region.view();
         recipe.graph.set_view(local_mono, view);
         recipe.graph.set_view(local_neighbors, view);
         (local_mono, local_neighbors)

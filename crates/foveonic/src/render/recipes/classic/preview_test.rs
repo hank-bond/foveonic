@@ -64,6 +64,7 @@ fn a_reduced_grid_holds_the_photographs_whole_cells_and_nothing_else() {
                 )
                 .unwrap();
             let mut recipe = BuiltRecipe {
+                sampling: None,
                 graph,
                 final_id: rgb,
                 params: grid.encode,
@@ -117,6 +118,7 @@ fn a_named_output_size_resizes_the_whole_cells() {
         )
         .unwrap();
     let mut recipe = BuiltRecipe {
+        sampling: None,
         graph,
         final_id: rgb,
         params: grid.encode,

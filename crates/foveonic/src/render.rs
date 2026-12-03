@@ -823,7 +823,11 @@ impl Engine {
             return Err("texture preparation requires floating image storage".into());
         }
         let mut params = image.params();
+        let sampling = image.view().sampling;
         if let Some(size) = extent {
+            if sampling.is_some() && size != [params.output[0], params.output[1]] {
+                return Err("a rectangle of a resampled photograph keeps its own size".into());
+            }
             params.output[..2].copy_from_slice(&size);
         }
         let size = [params.output[0], params.output[1]];
@@ -864,6 +868,7 @@ impl Engine {
         self.gpu.view(
             &image.buffer,
             &params,
+            &crate::image::Sampling::uniform(sampling),
             &texture.create_view(&wgpu::TextureViewDescriptor::default()),
             kernel,
             &mut trace,

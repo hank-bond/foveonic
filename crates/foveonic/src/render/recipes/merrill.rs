@@ -114,8 +114,11 @@ impl FamilyRecipe for Merrill {
             && (settings.is_monochrome() || settings.automatic_color_dq_matches(other))
     }
 
+    /// A resampled photograph's rectangle keeps the camera's orientation;
+    /// authored rotation of such a rectangle is not supported yet.
     fn regional_available(&self, settings: &Settings, metadata: &Metadata) -> bool {
-        settings.parameters.output_size.is_none() && region::available(metadata)
+        settings.parameters.output_size.is_none()
+            && (settings.rotation.is_neutral() || !region::resampled(metadata))
     }
 }
 

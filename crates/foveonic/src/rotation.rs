@@ -83,6 +83,7 @@ impl Rotation {
     /// Both rectangles use half-open native pixel coordinates.
     pub(crate) fn regional(self, camera: [u32; 2], crop: Crop, rect: [u32; 4]) -> Result<Regional> {
         let view = View {
+            sampling: None,
             crop: [0, 0, camera[0], camera[1]],
             rotation: 0,
             extent: camera,
@@ -311,6 +312,7 @@ mod tests {
                 let rotation = Rotation { turns, degrees };
                 let mapping = rotation.mapping(
                     View {
+                        sampling: None,
                         crop: [10, 20, 1010, 1520],
                         rotation: 90,
                         extent: [1500, 1000],
@@ -340,6 +342,7 @@ mod tests {
     #[test]
     fn fine_rotation_uses_photographic_angles_with_rectangular_sensor_pixels() {
         let view = View {
+            sampling: None,
             crop: [64, 18, 4768, 1586],
             rotation: 90,
             extent: [2176, 3264],

@@ -297,6 +297,7 @@ fn pooling_maps_each_component_frame_with_its_own_origin() {
         .unwrap()
         .with_origin([2, 3]);
     let view = crate::image::View {
+        sampling: None,
         crop: [3, 5, 31, 35],
         rotation: 90,
         extent: [30, 28],
@@ -304,6 +305,7 @@ fn pooling_maps_each_component_frame_with_its_own_origin() {
     assert_eq!(
         prepared.map_view(view),
         crate::image::View {
+            sampling: None,
             crop: [2, 4, 10, 12],
             rotation: 90,
             extent: [8, 7]

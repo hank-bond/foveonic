@@ -130,6 +130,7 @@ mod tests {
             (270, [40, 40, 90, 140], [100, 50]),
         ] {
             let base = View {
+                sampling: None,
                 crop: [10, 20, 110, 220],
                 rotation,
                 extent: if matches!(rotation, 90 | 270) {
@@ -143,6 +144,7 @@ mod tests {
             assert_eq!(
                 result,
                 View {
+                    sampling: None,
                     crop: physical,
                     rotation,
                     extent
@@ -161,6 +163,7 @@ mod tests {
             ..Default::default()
         };
         let view = View {
+            sampling: None,
             crop: [64, 18, 4768, 1586],
             rotation: 90,
             extent: [2176, 3264],

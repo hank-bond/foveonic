@@ -30,6 +30,7 @@ fn camera_encoding_uses_one_linear_range_and_rejects_invalid_samples() {
             space: Space::LinearRgb(ColorSpace::Srgb),
         },
         view: View {
+            sampling: None,
             crop: [0, 0, 2, 1],
             rotation: 0,
             extent: [2, 1],
@@ -115,6 +116,7 @@ fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
             space: Space::LinearRgb(ColorSpace::Srgb),
         },
         view: View {
+            sampling: None,
             crop: [0, 0, 32, 24],
             rotation: 0,
             extent: [32, 24],
@@ -198,6 +200,7 @@ fn dng_dense_camera_encoding_full_frame() {
             space: Space::LinearRgb(ColorSpace::Srgb),
         },
         view: View {
+            sampling: None,
             crop: [0, 0, extent[0], extent[1]],
             rotation: 0,
             extent,

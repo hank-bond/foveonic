@@ -24,6 +24,7 @@ fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
         + requested.color_mode.capacity();
     let prepared = super::PreparedRecipe {
         built: super::BuiltRecipe {
+            sampling: None,
             graph,
             final_id,
             params: bytemuck::Zeroable::zeroed(),

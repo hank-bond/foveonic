@@ -90,9 +90,7 @@ pub(super) fn finish<R: Response>(
     } = handover;
     let show_patch = |recipe: &mut BuiltRecipe| {
         if patch_view {
-            recipe
-                .graph
-                .set_view(recipe.final_id, super::camera_view(recipe.params));
+            recipe.graph.set_view(recipe.final_id, recipe.view());
         }
     };
     linear_edits::alias(&mut recipe, space, "linear.base")?;

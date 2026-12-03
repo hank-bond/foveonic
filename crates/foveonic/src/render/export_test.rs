@@ -44,6 +44,7 @@ fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
             space: Space::ToneMappedRgb(ColorSpace::Srgb),
         },
         view: crate::image::View {
+            sampling: None,
             crop: [0, 0, 32, 24],
             rotation: 0,
             extent: [32, 24],
@@ -156,6 +157,7 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
             space: Space::ToneMappedRgb(ColorSpace::Srgb),
         },
         view: crate::image::View {
+            sampling: None,
             crop: [1, 1, 7, 5],
             rotation: 0,
             extent: [6, 4],
@@ -267,6 +269,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
                 space: Space::ToneMappedRgb(source),
             },
             view: crate::image::View {
+                sampling: None,
                 crop: [0, 0, 10, 1],
                 rotation: 0,
                 extent: [10, 1],
@@ -394,6 +397,7 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
             space: Space::LinearRgb(ColorSpace::Srgb),
         },
         view: crate::image::View {
+            sampling: None,
             crop: [0, 0, 5, 5],
             rotation: 0,
             extent: [5, 5],
@@ -592,6 +596,7 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
                 space: Space::ToneMappedRgb(ColorSpace::ProPhotoRgb),
             },
             view: crate::image::View {
+                sampling: None,
                 crop: [0, 0, 64, 64],
                 rotation: 0,
                 extent: [64, 64],
@@ -666,6 +671,7 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
             buffer: engine.gpu.upload("Rotation whole", &pixels).unwrap(),
             description: Description::new([32, 24], Space::ToneMappedRgb(ColorSpace::Srgb)),
             view: crate::image::View {
+                sampling: None,
                 crop: [0, 0, 32, 24],
                 rotation: camera_rotation,
                 extent: camera,
@@ -720,6 +726,7 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                 detail.description =
                     Description::new(storage, Space::ToneMappedRgb(ColorSpace::Srgb));
                 detail.view = crate::image::View {
+                    sampling: None,
                     crop: [2, 3, pr - pl + 2, pb - pt + 3],
                     rotation: camera_rotation,
                     extent: [r - l, b - t],
