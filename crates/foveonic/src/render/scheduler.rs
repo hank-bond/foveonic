@@ -116,6 +116,7 @@ pub struct Scheduler<J: Job> {
     admitted: Vec<Admitted<J>>,
     image_cache: ImageCache,
     widest: usize,
+    #[cfg(test)]
     abandoned: u64,
     /// Targets retried once after GPU memory ran out or their GPU work did
     /// not run. They run alone, and another such failure fails them. A
@@ -134,6 +135,7 @@ impl<J: Job> Scheduler<J> {
             admitted: Vec::new(),
             image_cache,
             widest: 0,
+            #[cfg(test)]
             abandoned: 0,
             retried: Vec::new(),
         }
@@ -236,9 +238,10 @@ impl<J: Job> Scheduler<J> {
         self.widest
     }
 
-    /// Executions begun and then set aside because they did not fit, for tests
-    /// and diagnostics. Each one costs building the job's graph.
-    pub fn abandoned(&self) -> u64 {
+    /// Executions begun and then set aside because they did not fit. Each
+    /// one costs building the job's graph.
+    #[cfg(test)]
+    pub(crate) fn abandoned(&self) -> u64 {
         self.abandoned
     }
 
@@ -711,7 +714,10 @@ impl<J: Job> Scheduler<J> {
     /// Release a started execution that does not fit now. Nothing is committed,
     /// and the job retries after memory changes.
     fn abandon(&mut self, execution: RenderExecution, mut queued: Queued<J>, mut profile: Profile) {
-        self.abandoned += 1;
+        #[cfg(test)]
+        {
+            self.abandoned += 1;
+        }
         let _ = execution.finish(
             &self.engine,
             &mut self.working,

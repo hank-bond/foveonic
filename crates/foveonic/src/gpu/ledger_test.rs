@@ -290,12 +290,7 @@ fn aborted_work_and_lost_callbacks_count_as_failures() {
     assert!(!lock(&books).failed_within(before, before));
     assert!(!lock(&books).failed_within(after, after));
     let lost = lock(&books)
-        .reserve(
-            Priority::Viewport,
-            &work("lost", 1),
-            false,
-            gpu.borrow().now(),
-        )
+        .reserve(Priority::Viewport, &work("lost", 1), gpu.borrow().now())
         .unwrap();
     lock(&books).failed(lost, gpu.borrow().now());
     wait_until(&books, lost, "test", &mut FakeWaiter::new(&gpu, &books)).unwrap();
@@ -338,7 +333,7 @@ fn only_tracked_intervals_are_charged() {
     let mut books = Books::default();
     let reserve = |books: &mut Books, label, ms, outside| {
         let id = books
-            .reserve(Priority::Viewport, &work(label, 1), false, at(ms))
+            .reserve(Priority::Viewport, &work(label, 1), at(ms))
             .unwrap();
         books.submitted(id, at(ms), outside);
         id
@@ -404,9 +399,7 @@ fn operations_seen_together_share_their_time() {
         (Operation::Transfer("small"), 1),
         (Operation::Transfer("large"), 3),
     ]);
-    let id = books
-        .reserve(Priority::Viewport, &mixed, true, start)
-        .unwrap();
+    let id = books.reserve_regardless(&mixed, start);
     books.submitted(id, start, 0);
     let seen = start + Duration::from_millis(4);
     books.polled(seen - Duration::from_micros(100));
@@ -438,9 +431,7 @@ fn a_new_kernel_beside_measured_ones_takes_the_unpredicted_time() {
         (Operation::Transfer("new"), 4),
     ]);
     let charge = |books: &mut Books, elapsed: Duration| {
-        let id = books
-            .reserve(Priority::Viewport, &batch, true, start)
-            .unwrap();
+        let id = books.reserve_regardless(&batch, start);
         books.submitted(id, start, 0);
         books.last_done = None;
         books.polled(start + elapsed - Duration::from_micros(100));
@@ -478,9 +469,7 @@ fn a_new_kernel_beside_overpredicted_ones_still_learns() {
         (Operation::Transfer("known"), 2),
         (Operation::Transfer("new"), 2),
     ]);
-    let id = books
-        .reserve(Priority::Viewport, &batch, true, start)
-        .unwrap();
+    let id = books.reserve_regardless(&batch, start);
     books.submitted(id, start, 0);
     let elapsed = Duration::from_millis(4);
     books.polled(start + elapsed - Duration::from_micros(100));
@@ -496,12 +485,7 @@ fn a_new_kernel_beside_overpredicted_ones_still_learns() {
 fn withdrawn_places_return() {
     let mut books = Books::default();
     let withdrawn = books
-        .reserve(
-            Priority::Viewport,
-            &work("withdrawn", 1),
-            false,
-            Instant::now(),
-        )
+        .reserve(Priority::Viewport, &work("withdrawn", 1), Instant::now())
         .unwrap();
     books.withdrawn(withdrawn);
     assert_eq!(books.unfinished(), 0);

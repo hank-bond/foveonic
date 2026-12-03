@@ -673,13 +673,9 @@ impl Gpu {
         self.wait_until(id, "submitted-work")
     }
 
-    fn submit(&self, encoder: wgpu::CommandEncoder, work: Work) {
-        self.submit_buffer(encoder, work);
-    }
-
     /// Admit the work at this executor's tier, then submit it. Admission is
-    /// the only wait a submission has.
-    fn submit_buffer(&self, encoder: wgpu::CommandEncoder, work: Work) -> u64 {
+    /// the only wait a submission has. Returns the submission's trace id.
+    fn submit(&self, encoder: wgpu::CommandEncoder, work: Work) -> u64 {
         #[cfg(test)]
         let encoder = self.stall_if_asked(encoder);
         let trace_id = self.diagnostics.submission();
@@ -1310,7 +1306,7 @@ impl Gpu {
                 .map(|&(kernel, count)| (Operation::Kernel(kernel), u64::from(count.max(1))))
                 .collect(),
         );
-        let submission = self.submit_buffer(encoder, work);
+        let submission = self.submit(encoder, work);
         trace.submitted(first, submission);
         for (_, binding) in &mut bindings {
             binding.submitted("color-field batch");
@@ -1397,7 +1393,7 @@ impl Gpu {
             pass.dispatch_workgroups(groups[0], groups[1], 1);
         }
         let work = Work::kernel(kernel, u64::from(groups[0]) * u64::from(groups[1]));
-        let submission = self.submit_buffer(encoder, work);
+        let submission = self.submit(encoder, work);
         trace.submitted(first, submission);
     }
 

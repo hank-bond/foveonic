@@ -178,17 +178,21 @@ impl Books {
         nanoseconds(self.queued()) + own <= allowance
     }
 
-    /// Take a place in the queue for `work` if it fits, or whatever the queue
-    /// holds when `regardless`.
+    /// Take a place in the queue for `work` if it fits at `tier`.
     pub(super) fn reserve(
         &mut self,
         tier: Priority,
         work: &Work,
-        regardless: bool,
         now: Instant,
     ) -> Option<SubmissionId> {
         self.learn();
-        (regardless || self.fits(tier, work)).then(|| self.open(work.clone(), now))
+        self.fits(tier, work).then(|| self.open(work.clone(), now))
+    }
+
+    /// Take a place in the queue for `work`, whatever the queue holds.
+    pub(super) fn reserve_regardless(&mut self, work: &Work, now: Instant) -> SubmissionId {
+        self.learn();
+        self.open(work.clone(), now)
     }
 
     fn open(&mut self, work: Work, now: Instant) -> SubmissionId {
@@ -438,14 +442,12 @@ fn admit(
             since = waiter.now();
         }
         waiter.give_way();
-        if let Some(id) = lock(books).reserve(tier, work, false, waiter.now()) {
+        if let Some(id) = lock(books).reserve(tier, work, waiter.now()) {
             return id;
         }
         if waiter.device_lost() {
             // Its submission fails, and the next wait reports the loss.
-            return lock(books)
-                .reserve(tier, work, true, waiter.now())
-                .expect("a reservation made regardless");
+            return lock(books).reserve_regardless(work, waiter.now());
         }
         if waited.is_none() {
             #[cfg(test)]
@@ -607,8 +609,7 @@ impl Ledger {
     pub(super) fn mark(self: &Arc<Self>) -> SubmissionId {
         let id = self
             .books()
-            .reserve(Priority::Viewport, &Work::default(), true, Instant::now())
-            .expect("a reservation made regardless");
+            .reserve_regardless(&Work::default(), Instant::now());
         // Registering can flush pending writes as a submission.
         self.gate.in_queue_order(|outside| {
             self.books().submitted(id, Instant::now(), outside);
