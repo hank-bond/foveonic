@@ -1,4 +1,4 @@
-//! Finds application versions, executables, the preview library and the build commit through Cargo's machine-readable output.
+//! Finds application versions, executables and the preview library through Cargo's machine-readable output.
 
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -64,13 +64,9 @@ pub struct Artifacts {
     pub gui: PathBuf,
     /// Static library linked into the Quick Look preview extension.
     pub preview_library: PathBuf,
-    /// The short commit the build script compiled in, empty when unknown.
-    pub commit: String,
 }
 
 const PREVIEW_LIBRARY_TARGET: &str = "foveonic_quicklook";
-/// Set by the core crate's build script, so the bundle names the commit the app was built from.
-const COMMIT_VARIABLE: &str = "FOVEONIC_BUILD_COMMIT";
 
 pub fn build(root: &Path, package: &str, debug: bool, offline: bool) -> Result<Artifacts> {
     let mut command = command(root);
@@ -109,23 +105,12 @@ pub fn build(root: &Path, package: &str, debug: bool, offline: bool) -> Result<A
 fn artifacts(report: &[u8], package: &str) -> Result<Artifacts> {
     let mut gui = None;
     let mut preview_library = None;
-    let mut commit = None;
     for line in report
         .split(|&byte| byte == b'\n')
         .filter(|line| !line.is_empty())
     {
         let message: serde_json::Value =
             serde_json::from_slice(line).context("Invalid Cargo compiler message")?;
-        if message["reason"] == "build-script-executed" {
-            let reported = message["env"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|pair| pair[0] == COMMIT_VARIABLE)
-                .and_then(|pair| pair[1].as_str());
-            commit = commit.or(reported.map(str::to_owned));
-            continue;
-        }
         if message["reason"] != "compiler-artifact" {
             continue;
         }
@@ -161,7 +146,6 @@ fn artifacts(report: &[u8], package: &str) -> Result<Artifacts> {
     Ok(Artifacts {
         gui: gui.context("Cargo did not report the GUI executable")?,
         preview_library: preview_library.context("Cargo did not report the preview library")?,
-        commit: commit.context("Cargo did not report the build commit")?,
     })
 }
 
@@ -182,15 +166,11 @@ mod tests {
                 "target": {"name": "foveonic_quicklook", "kind": ["staticlib", "rlib"]},
                 "filenames": [format!("/custom target/{profile}/libfoveonic_quicklook.rlib"), library_path],
                 "executable": null, "fresh": true});
-            let other_script = json!({"reason": "build-script-executed", "env": []});
-            let script = json!({"reason": "build-script-executed",
-                "env": [["FOVEONIC_BUILD_PROFILE", profile], [COMMIT_VARIABLE, "1a2b3c4"]]});
-            let report = format!("{other_script}\n{script}\n{message}\n{library}\n");
+            let report =
+                format!("{{\"reason\":\"build-script-executed\"}}\n{message}\n{library}\n");
             let built = artifacts(report.as_bytes(), "gui-id").unwrap();
             assert_eq!(built.gui, PathBuf::from(path));
             assert_eq!(built.preview_library, PathBuf::from(library_path));
-            assert_eq!(built.commit, "1a2b3c4");
-            assert!(artifacts(format!("{message}\n{library}\n").as_bytes(), "gui-id").is_err());
             assert!(artifacts(report.as_bytes(), "other-id").is_err());
             assert!(artifacts(format!("{message}\n").as_bytes(), "gui-id").is_err());
             assert!(artifacts(

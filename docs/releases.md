@@ -54,7 +54,7 @@ CI imports the identity into a temporary keychain and removes it and temporary c
 
 4. Review and commit any remaining changes before creating a tag. Push the reviewed commit to GitHub.
 
-Builds show the first seven characters of their source commit beside the version in the macOS About panel and in support logs, so test builds can be told apart. Builds without a known revision, such as source snapshots, show only the version.
+Builds show the first seven characters of their source commit beside the version in support logs, so test builds can be told apart. Builds without a known revision, such as source snapshots, show only the version.
 
 ## Build the draft
 

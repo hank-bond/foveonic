@@ -204,7 +204,6 @@ fn build_app(root: &Path, build: &Build) -> Result<std::path::PathBuf> {
         &extensions,
         &importer,
         &app.version,
-        &built.commit,
     )?;
     bundle::sign_ad_hoc(&bundle)?;
     Ok(bundle)
