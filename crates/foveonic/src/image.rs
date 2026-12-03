@@ -158,12 +158,38 @@ pub struct Sampling {
     pub origin: [u32; 2],
 }
 
+/// How far past a sample bilinear reads reach.
+const BILINEAR_REACH: u32 = 1;
+
 impl View {
-    /// The storage a render must compute for this view: its crop and the
-    /// neighbour that bilinear reads of its scopes and pickers reach.
+    /// The storage a render must compute for this view: its crop, the
+    /// neighbour bilinear reads of its scopes reach, and the neighbourhoods
+    /// white balance and Color Range picks average. A haze pick needs a
+    /// camera-basis guide, which is never a patch.
     pub(crate) fn reads(self) -> [u32; 4] {
+        use crate::nodes::finish::{color_editor, white_balance};
+        let reach = BILINEAR_REACH
+            .max(white_balance::PICK_REACH)
+            .max(color_editor::PICK_REACH);
         let [l, t, r, b] = self.crop;
-        [l.saturating_sub(1), t.saturating_sub(1), r + 1, b + 1]
+        [
+            l.saturating_sub(reach),
+            t.saturating_sub(reach),
+            r + reach,
+            b + reach,
+        ]
+    }
+
+    /// The rectangle of `storage` a picker's neighbourhood may read: the
+    /// whole view's crop, where this image stores it, so a patch's pick reads
+    /// the samples the whole view's pick reads.
+    pub(crate) fn pick_bounds(self, storage: [u32; 2]) -> [u32; 4] {
+        let whole = self.whole();
+        std::array::from_fn(|i| {
+            whole.crop[i]
+                .saturating_sub(whole.origin[i % 2])
+                .min(storage[i % 2])
+        })
     }
 
     /// The whole view this view is part of, and its place in it. A whole

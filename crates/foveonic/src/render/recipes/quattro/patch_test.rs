@@ -1,6 +1,8 @@
 //! Checks that a Quattro patch equals the same part of the whole view across shared edits.
 
-use super::super::patch_test::{assert_patches_follow_an_authored_rotation, shown};
+use super::super::patch_test::{
+    assert_patches_follow_an_authored_rotation, assert_picks_match, shown, whole_linear,
+};
 use crate::{
     image::Shown,
     inspection::Content,
@@ -74,6 +76,7 @@ fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
             let (expected, expected_pitch) = shown(&engine, &whole);
+            let linear = whole_linear(&engine, &source, &settings, Clone::clone);
             // An edit the recipe drops would leave this gate testing nothing.
             match &plain {
                 None => plain = Some(expected.clone()),
@@ -135,6 +138,14 @@ fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
                         "{name}, {edit}, patch {rect:?}, row {y}"
                     );
                 }
+                assert_picks_match(
+                    &engine,
+                    &mut session,
+                    &settings,
+                    &linear,
+                    rect,
+                    &format!("{name}, {edit}, patch {rect:?}"),
+                );
             }
         }
     }

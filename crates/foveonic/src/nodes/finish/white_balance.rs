@@ -84,6 +84,10 @@ fn multiply(a: [f64; 9], b: [f64; 9]) -> [f64; 9] {
     std::array::from_fn(|i| (0..3).map(|k| a[i / 3 * 3 + k] * b[k * 3 + i % 3]).sum())
 }
 
+/// How far around its pixel a pick averages: the 5x5 neighbourhood of
+/// white_balance_pick.wgsl.
+pub(crate) const PICK_REACH: u32 = 2;
+
 /// Patch sampling is numerical and independent of source metadata and presentation state.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]

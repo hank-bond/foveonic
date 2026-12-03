@@ -1077,6 +1077,11 @@ fn compose(
             rgb_bounds: [0, 0, params.output[0], params.output[1]],
         });
     }
+    // The crop turned the photograph to the camera's orientation and kept
+    // only it, so the images after it show all they store, as stored.
+    let [width, height] = [params.output[0], params.output[1]];
+    params.source[..3].copy_from_slice(&[width, height, 0]);
+    params.crop = [0, 0, width, height];
     if super::linear_edits::active(settings)
         || names
             .iter()
