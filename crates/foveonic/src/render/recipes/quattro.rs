@@ -153,7 +153,7 @@ impl FamilyRecipe for Quattro {
         // whole photograph, which is how the plan is made.
         let mut regional = settings.clone();
         let cut = match settings.parameters.preview_region {
-            Some(rect) if names == ["final"] && fast_available(source.metadata()) => {
+            Some(rect) if names == ["final"] => {
                 let storage = match settings.parameters.patch_storage {
                     Some(storage) => storage,
                     None => {
@@ -841,9 +841,7 @@ fn compose(
     let region = settings
         .parameters
         .preview_region
-        .filter(|_| {
-            !dng && (names == ["final"] || names == ["linear.base"]) && fast_available(metadata)
-        })
+        .filter(|_| !dng && (names == ["final"] || names == ["linear.base"]))
         .map(|rect| {
             // Box contrast without Reference sharpening is the only native color
             // finish whose support fits the smaller patch margin.
