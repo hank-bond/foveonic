@@ -271,7 +271,8 @@ class InventoryTests(unittest.TestCase):
         # These tests compile only on macOS. Elsewhere planning must not expect them.
         for name in ['display::tests::a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks',
                      'previews::tests::generating_a_preview_never_races_a_surface_reconfiguration',
-                     'render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged']:
+                     'render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged',
+                     'gpu::scheduling_tests::a_readback_whose_copy_failed_fails']:
             self.assertEqual(groups[name]['platforms'], ['macos'])
 
 if __name__ == '__main__':

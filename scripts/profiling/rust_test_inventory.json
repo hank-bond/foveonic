@@ -928,9 +928,22 @@
         "gpu::scheduling_tests::lower_tier_work_keeps_at_most_two_submissions_unfinished",
         "gpu::scheduling_tests::a_lower_tier_tick_keeps_its_bound_while_higher_demand_lasts",
         "gpu::completion::tests::a_mapping_wait_fails_once_the_device_is_lost",
-        "gpu::scheduling_tests::a_failed_submission_is_marked_failed_before_it_retires",
-        "gpu::scheduling_tests::a_readback_whose_copy_failed_fails",
         "gpu::scheduling_tests::sensor_uploads_leave_the_device_free_for_a_present"
+      ]
+    },
+    {
+      "id": "core_synthetic-none-macos",
+      "suite": "foveonic",
+      "environment": "none",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "change_gate": true,
+      "platforms": [
+        "macos"
+      ],
+      "tests": [
+        "gpu::scheduling_tests::a_failed_submission_is_marked_failed_before_it_retires",
+        "gpu::scheduling_tests::a_readback_whose_copy_failed_fails"
       ]
     },
     {
