@@ -84,7 +84,7 @@ It runs these steps in order and stops at the first failure:
 - The ignored Rust groups marked `change_gate` in the [inventory](#ignored-rust-test-inventory): the structural GPU groups `core_synthetic-none` and `gui_correctness-standard`. The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.
 - The acceptance catalog's `change_gate` jobs through `acceptance.py --change-gate`. These are the workspace and multi-photo smoke suites, the transition, lifecycle, browser, choice and background-edit journeys, and twelve slider cases. The slider cases cover Classic, Quattro and Merrill, mixed and scrubbed Exposure, the dark theme and both processing qualities.
 
-Each step's command, exit status, duration and log are recorded in `change-gate.json` in the output directory. With the build already current, a run on an M1 Pro took about four minutes: two minutes for the GPU groups and one for the native jobs. A native check that saw foreign pointer input is unverified, so the gate fails and should be rerun.
+Each step's command, exit status, duration and log are recorded in `change-gate.json` in the output directory. With the build already current, a run on an M1 Pro took about four minutes: two minutes for the GPU groups and one for the native jobs.
 
 ## Ignored Rust test inventory
 

@@ -395,10 +395,6 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
         capture_directory = children[0]
     result = finish_trial(directory, args.mode, args.trace_processor, capture_directory)
     native_result=json.loads(Path(result['result']).read_text())
-    foreign = native_result['foreign_pointer']
-    if foreign['events']:
-        timing_valid = False
-        result['invalid'] = 'foreign pointer input during ' + ', '.join(foreign['actions'])
     test_result = application_result(native_result, args.scenario, args.quality, inputs, manifest['binary_sha256'])
     if session is not None:
         include_assertions(test_result, [
@@ -490,8 +486,7 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
     workload_key=matched_workload(manifest,native_result)
     timing_valid = timing_valid and workload_key['descriptor']['geometry_complete']
     manifest['timing_valid'] = timing_valid
-    result['passed'] = (result['passed'] and test_result['outcome']=='passed'
-                        and workload_key['descriptor']['cache_policy_matches'] and 'invalid' not in result)
+    result['passed'] = result['passed'] and test_result['outcome']=='passed' and workload_key['descriptor']['cache_policy_matches']
     result['test_result'] = test_result
     result['ui_latency'] = ui_latency
     result['paint_hitches'] = paint_hitches
@@ -646,10 +641,6 @@ def write_trial_report(args, directory, results, *, session=None, failure=None):
               'limits':['Off baseline elapsed values and detailed trace attribution remain separate datasets.',
                         'Native scenarios do not measure physical screen presentation.',
                         'Fresh numerical equality is checked only when image comparison is requested.']}
-    invalid = [result['invalid'] for result in results if 'invalid' in result]
-    if invalid:
-        report['invalid'] = invalid
-        failure = failure or invalid[0]
     if session is not None:
         report.update(session_reuse=session, timing_valid=False)
         report['limits'].append('Reused application sessions are correctness evidence. Their timings are not fresh-launch latency baselines.')

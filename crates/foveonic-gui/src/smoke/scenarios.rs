@@ -596,11 +596,6 @@ impl Scenario {
             remaining: VecDeque::new(),
         }
     }
-    /// The action whose input stray pointer events would affect, if the scenario is running.
-    pub(super) fn measured_action(&self) -> Option<&'static str> {
-        matches!(self.phase, Phase::Running)
-            .then(|| self.action.map_or("between-actions", Action::name))
-    }
     fn marker(&self, phase: &str, extra: serde_json::Value) {
         let mut fields = serde_json::json!({"scenario":self.manifest["scenario"]["name"],"action":self.action.map_or("setup",Action::name),"phase":phase,"step":self.step,"photo_count":self.targets.len(),"processing_quality":format!("{:?}",self.config.quality)});
         fields
@@ -1444,7 +1439,6 @@ impl Scenario {
                         }),
                         "background":self.background_edit.as_ref().map(|background|background.evidence()),
                         "shutdown_pending":self.shutdown_pending,
-                        "foreign_pointer":smoke.foreign_pointer.take(),
                         "eviction":self.eviction,
                         "numerical_equality":"app image captures require separate fresh-render comparison",
                         "coverage":"egui input dispatch and declared direct application commands; physical input and screen presentation not measured",

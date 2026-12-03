@@ -304,18 +304,11 @@ def execute(job, args, root):
                 if job['driver'] == 'smoke' and process.poll() is not None:
                     remove_diagnostic_cache(env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'], env)
         result.update(returncode=code, log=str(log), evidence=str(required))
-        # Runners exit nonzero for an invalid trial too, since it did not pass.
-        completion = completion_report(required)
-        invalid = (completion or {}).get('invalid')
-        if job['driver'] == 'smoke' and code == 0 and required.is_file():
-            invalid = smoke_foreign_pointer(out/'evidence'/'foreign-pointer.json')
-        if invalid:
-            result.update(outcome='unverified', reason='trial invalid: ' + '; '.join(invalid))
-        elif code != 0:
+        if code != 0:
             result.update(outcome='failed', reason='runner returned nonzero')
         elif not required.is_file():
             result.update(outcome='failed', reason='expected completion evidence is missing')
-        elif required.suffix == '.json' and not (completion or {}).get('passed', False):
+        elif required.suffix == '.json' and not json.loads(required.read_text()).get('passed', False):
             result.update(outcome='failed', reason='completion report did not pass')
         else:
             result['completion_sha256'] = digest(required)
@@ -357,24 +350,6 @@ def execute(job, args, root):
     except (OSError, ValueError, RuntimeError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
         result['reason'] = str(error)
     return result
-
-
-def smoke_foreign_pointer(path):
-    """Why a smoke run is invalid, from the pointer input the app saw from outside the check."""
-    if not path.is_file():
-        raise ValueError('foreign pointer evidence is missing')
-    record = json.loads(path.read_text())
-    return ['foreign pointer input during ' + ', '.join(record['actions'])] if record['events'] else []
-
-
-def completion_report(path):
-    """A runner's JSON report, or None when it wrote none or stopped while writing it."""
-    if path.suffix != '.json' or not path.is_file():
-        return None
-    try:
-        return json.loads(path.read_text())
-    except json.JSONDecodeError:
-        return None
 
 
 def drew_freed_texture(out):

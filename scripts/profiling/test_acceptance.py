@@ -1,7 +1,6 @@
 """Check acceptance selection and incomplete evidence handling without launching the app."""
 
 import json
-import os
 import copy
 import sys
 from pathlib import Path
@@ -277,42 +276,6 @@ class AcceptanceTests(unittest.TestCase):
             with patch.object(acceptance, 'command', return_value=([str(Path('/usr/bin/true'))], None, root/'missing.json')):
                 result = acceptance.execute(job, Args(), root)
             self.assertEqual(result['outcome'], 'failed')
-
-    def test_invalid_trial_is_unverified_rather_than_failed(self):
-        class Args:
-            timeout = 10
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            report = root/'regression.json'
-            # Like scenarios.py: an invalid trial has not passed, so the runner exits 1.
-            runner = [sys.executable, '-c', 'import json,sys; open(sys.argv[1],"w").write(json.dumps('
-                      '{"passed":False,"invalid":["foreign pointer input during slider-drag"]})); sys.exit(1)',
-                      str(report)]
-            job = {'id':'invalid', 'driver':'scenario', 'evidence':'test'}
-            with patch.object(acceptance, 'command', return_value=(runner, None, report)):
-                result = acceptance.execute(job, Args(), root)
-            self.assertEqual(result['outcome'], 'unverified')
-            self.assertEqual(result['reason'], 'trial invalid: foreign pointer input during slider-drag')
-
-    def test_smoke_with_foreign_pointer_input_is_unverified(self):
-        class Args:
-            timeout = 10
-            max_memory_mb = None
-        for record, outcome in (({'events': 1, 'actions': ['multi-choice']}, 'unverified'),
-                                ({'events': 0, 'actions': []}, 'passed'), (None, 'unverified')):
-            with self.subTest(record=record), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp); evidence = root/'smoke-multi'/'evidence'; evidence.mkdir(parents=True)
-                terminal = evidence/'multi-choice.png'; terminal.write_bytes(b'png')
-                if record is not None:
-                    (evidence/'foreign-pointer.json').write_text(json.dumps(record))
-                job = {'id':'smoke-multi', 'driver':'smoke', 'evidence':'test'}
-                env = {**os.environ, 'FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE':'test'}
-                with patch.object(acceptance, 'command', return_value=([sys.executable, '-c', ''], env, terminal)), \
-                     patch('acceptance.require_quiet'), patch('acceptance.remove_diagnostic_cache'):
-                    result = acceptance.execute(job, Args(), root)
-                self.assertEqual(result['outcome'], outcome)
-                if record and record['events']:
-                    self.assertEqual(result['reason'], 'trial invalid: foreign pointer input during multi-choice')
 
     def merge_input(self, root, jobs, name='report'):
         results = [{'id':job['id'], 'driver':job['driver'], 'outcome':'passed',

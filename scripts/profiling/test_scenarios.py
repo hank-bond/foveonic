@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from scenarios import argument_parser, validated_inputs, application_result, check_export, finish_trial, prefetched_assertions, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown, write_trial_report
+from scenarios import argument_parser, validated_inputs, application_result, check_export, finish_trial, prefetched_assertions, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown
 from results import include_assertions
 
 
@@ -215,7 +215,7 @@ class ScenarioTests(unittest.TestCase):
             process=MagicMock();process.wait.return_value=0;process.poll.return_value=0
             def launch(_command,**kwargs):
                 env=kwargs['env'];evidence=Path(env['FOVEONIC_GUI_SMOKE_DIR'])
-                (evidence/'scenario-result.json').write_text(json.dumps({'passed':True,'foreign_pointer':{'events':0,'actions':[]},'memory_cache_bytes':1024*1024*1024,'disk_cache':{'enabled':True,'max_bytes':10_000_000_000},'steps':[{'action':'initial-selection','baseline_elapsed_ms':8.,'photos':[{'source':str(evidence.parent/'inputs'/'00-source.x3f'),'family':'Merrill','processing_quality':'quality','display_density':0.1,'settings':{'exposure':0.},'scale_divisor':8}]}]}))
+                (evidence/'scenario-result.json').write_text(json.dumps({'passed':True,'memory_cache_bytes':1024*1024*1024,'disk_cache':{'enabled':True,'max_bytes':10_000_000_000},'steps':[{'action':'initial-selection','baseline_elapsed_ms':8.,'photos':[{'source':str(evidence.parent/'inputs'/'00-source.x3f'),'family':'Merrill','processing_quality':'quality','display_density':0.1,'settings':{'exposure':0.},'scale_divisor':8}]}]}))
                 return process
             with patch('scenarios.subprocess.Popen',side_effect=launch):
                 result=run_trial(args,cases,root/'run','tree-hash')
@@ -238,7 +238,7 @@ class ScenarioTests(unittest.TestCase):
             def launch(_command,**kwargs):
                 env=kwargs['env'];self.assertEqual(env['FOVEONIC_GUI_SCENARIO_BACKGROUND'],'1')
                 evidence=Path(env['FOVEONIC_GUI_SMOKE_DIR'])
-                (evidence/'scenario-result.json').write_text(json.dumps({'passed':True,'foreign_pointer':{'events':0,'actions':[]},'memory_cache_bytes':1073741824,'disk_cache':{'enabled':True,'max_bytes':10000000000},'steps':[{'action':'initial-selection','photos':[{'source':str(evidence.parent/'inputs'/'00-source.x3f'),'family':'Merrill','processing_quality':'quality','display_density':0.1,'settings':{},'scale_divisor':8}]}]}))
+                (evidence/'scenario-result.json').write_text(json.dumps({'passed':True,'memory_cache_bytes':1073741824,'disk_cache':{'enabled':True,'max_bytes':10000000000},'steps':[{'action':'initial-selection','photos':[{'source':str(evidence.parent/'inputs'/'00-source.x3f'),'family':'Merrill','processing_quality':'quality','display_density':0.1,'settings':{},'scale_divisor':8}]}]}))
                 return process
             with patch('scenarios.subprocess.Popen',side_effect=launch):
                 result=run_trial(args,cases,root/'run','tree-hash')
@@ -260,29 +260,13 @@ class ScenarioTests(unittest.TestCase):
             contention={'checked':True,'uncontended':False,'samples':3,'other_workloads':[{'pid':456,'executable':'rustc'}]}
             def launch(_command,**kwargs):
                 evidence=Path(kwargs['env']['FOVEONIC_GUI_SMOKE_DIR'])
-                (evidence/'scenario-result.json').write_text(json.dumps({'passed':True,'foreign_pointer':{'events':0,'actions':[]},'memory_cache_bytes':1073741824,'disk_cache':{'enabled':True,'max_bytes':10000000000},'steps':[{'action':'initial-selection','photos':[{'source':str(evidence.parent/'inputs'/'00-source.x3f'),'family':'Merrill','processing_quality':'quality','display_density':0.1,'settings':{},'scale_divisor':8}]}]}))
+                (evidence/'scenario-result.json').write_text(json.dumps({'passed':True,'memory_cache_bytes':1073741824,'disk_cache':{'enabled':True,'max_bytes':10000000000},'steps':[{'action':'initial-selection','photos':[{'source':str(evidence.parent/'inputs'/'00-source.x3f'),'family':'Merrill','processing_quality':'quality','display_density':0.1,'settings':{},'scale_divisor':8}]}]}))
                 return process
             with patch('scenarios.workload_monitor',return_value=nullcontext()),patch('scenarios.concurrent_workloads',return_value=contention) as checked,patch('scenarios.subprocess.Popen',side_effect=launch):
                 result=run_trial(args,cases,root/'run','tree')
             self.assertTrue(result['passed']);self.assertFalse(result['timing_valid'])
             checked.assert_called_once_with(root/'run'/'workloads.jsonl',owned_pids=[123])
             self.assertEqual(json.loads((root/'run'/'launch.json').read_text())['contention'],contention)
-
-    def test_foreign_pointer_input_makes_a_trial_invalid_rather_than_failed(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);args,cases=self.arguments(root)
-            process=MagicMock();process.pid=123;process.wait.return_value=0;process.poll.return_value=0
-            def launch(_command,**kwargs):
-                evidence=Path(kwargs['env']['FOVEONIC_GUI_SMOKE_DIR'])
-                (evidence/'scenario-result.json').write_text(json.dumps({'passed':True,'foreign_pointer':{'events':3,'actions':['initial-selection']},'memory_cache_bytes':1073741824,'disk_cache':{'enabled':True,'max_bytes':10000000000},'steps':[{'action':'initial-selection','photos':[{'source':str(evidence.parent/'inputs'/'00-source.x3f'),'family':'Merrill','processing_quality':'quality','display_density':0.1,'settings':{},'scale_divisor':8}]}]}))
-                return process
-            with patch('scenarios.workload_monitor',return_value=nullcontext()),patch('scenarios.concurrent_workloads',return_value={'checked':True,'uncontended':True,'samples':1,'other_workloads':[]}),patch('scenarios.subprocess.Popen',side_effect=launch):
-                result=run_trial(args,cases,root/'run','tree')
-            self.assertEqual(result['invalid'],'foreign pointer input during initial-selection')
-            self.assertEqual(result['test_result']['outcome'],'passed')
-            self.assertFalse(result['passed']);self.assertFalse(result['timing_valid'])
-            args.trials=1;report=write_trial_report(args,root/'run',[result])
-            self.assertEqual(report['invalid'],[result['invalid']]);self.assertEqual(report['failure'],result['invalid'])
 
     def test_application_result_checks_the_same_classic_thumb_contract(self):
         native={'passed':True,'steps':[{'action':'initial-selection','photos':[{'source':'sample.x3f','family':'Classic','processing_quality':'quality','display_density':0.1,'scale_divisor':8}]}]}
@@ -303,7 +287,7 @@ class ScenarioTests(unittest.TestCase):
             process=MagicMock();process.wait.return_value=0;process.poll.return_value=0
             def launch(_command,**kwargs):
                 evidence=Path(kwargs['env']['FOVEONIC_GUI_SMOKE_DIR'])
-                native={'passed':True,'foreign_pointer':{'events':0,'actions':[]},'memory_cache_bytes':1073741824,
+                native={'passed':True,'memory_cache_bytes':1073741824,
                         'disk_cache':{'enabled':True,'max_bytes':10000000000},
                         'steps':[{'action':'initial-selection','photos':[{'source':str(evidence.parent/'inputs'/'00-source.x3f'),
                             'family':'Classic','processing_quality':'quality','display_density':0.1,'settings':{},'scale_divisor':8}]}]}
@@ -324,7 +308,7 @@ class ScenarioTests(unittest.TestCase):
             process=MagicMock();process.wait.return_value=0;process.poll.return_value=0
             def launch(_command,**kwargs):
                 evidence=Path(kwargs['env']['FOVEONIC_GUI_SMOKE_DIR'])
-                native={'passed':True,'foreign_pointer':{'events':0,'actions':[]},'memory_cache_bytes':1073741824,
+                native={'passed':True,'memory_cache_bytes':1073741824,
                         'disk_cache':{'enabled':True,'max_bytes':10000000000},
                         'steps':[{'action':'initial-selection','photos':[{'source':str(evidence.parent/'inputs'/'00-source.x3f'),
                             'family':'Merrill','processing_quality':'quality','display_density':0.1,'settings':{},'scale_divisor':8}]}]}

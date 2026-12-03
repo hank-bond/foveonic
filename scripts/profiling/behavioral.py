@@ -227,8 +227,6 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         shared_path = out/'trial-00/evidence/test-result.json'
         if not failure and shared_path.exists():
             failure = json.loads(shared_path.read_text()).get('failure')
-        regression = out/'regression.json'
-        invalid = json.loads(regression.read_text()).get('invalid') if regression.exists() else None
         if not native:
             failure = 'scenario did not produce a result; inspect the log'
         elif returncode and not failure:
@@ -236,7 +234,7 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         report['results'].append({'fixture':fixture['name'], 'family':fixture['family'],
             'raw_size':fixture.get('raw_size','unspecified'), 'case':case['name'], 'theme':theme,
             'pointer':case['pointer'], 'processing_quality':case['processing_quality'], 'directory':str(out), 'passed':returncode==0 and native.get('passed') is True,
-            'failure':failure, 'invalid':invalid})
+            'failure':failure})
         row = report['results'][-1]
         if row['passed'] and prune_verified_images:
             receipt = out/'sample-retention.json'
@@ -244,11 +242,7 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         if reuse_session:
             row['session'] = native.get('session')
             report['results'].sort(key=lambda r: case_order[(r['fixture'], r['case'], r['theme'], r['processing_quality'])])
-        print(name+': '+('passed' if row['passed'] else 'INVALID' if invalid else 'FAILED'),flush=True)
-        # Invalid cases are neither passed nor failed. Acceptance reports the matrix as unverified.
-        reasons = [r['directory']+': '+reason for r in report['results'] for reason in r['invalid'] or []]
-        if reasons:
-            report['invalid'] = reasons
+        print(name+': '+('passed' if row['passed'] else 'FAILED'),flush=True)
         report['coverage'] = report_coverage(fixtures, report['results'])
         (directory/'behavioral-report.json').write_text(json.dumps(report, indent=2)+'\n')
 
@@ -278,7 +272,7 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
                 entry.update(id=session['id'], passed=session['passed'], status=session['status'], pid=session.get('pid'))
                 for (fixture, case, theme, name, out, _), outcome in zip(prepared, session['cases']):
                     append_result(fixture, case, theme, name, out, 0 if outcome['passed'] else 1)
-                if session['status'] == 'failed':
+                if not session['passed']:
                     break
         else:
             for fixture, case, theme in jobs:

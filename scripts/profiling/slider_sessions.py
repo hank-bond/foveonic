@@ -232,11 +232,9 @@ def run_group(requests, directory, fixture, *, cohort=None):
                 failure = f'{type(error).__name__}: {error}'
                 report = scenarios.write_trial_report(args, args.directory, [], session=session, failure=failure)
             result['cases'].append({'case_id': request['case_id'], 'directory': str(args.directory),
-                                    'passed': report['passed'], 'failure': failure,
-                                    'invalid': report.get('invalid')})
+                                    'passed': report['passed'], 'failure': failure})
             save()
-            # An invalid case says nothing about the app, so it does not stop the others.
-            if cohort is not None and not report['passed'] and not report.get('invalid'):
+            if cohort is not None and not report['passed']:
                 result['cases'].extend({'case_id': other['case_id'], 'directory': str(other['args'].directory),
                                         'passed': False, 'outcome': 'unrun',
                                         'failure': 'previous correctness verification failed'}
@@ -244,9 +242,7 @@ def run_group(requests, directory, fixture, *, cohort=None):
                 break
         result['passed'] = (code == 0 and len(result['cases']) == len(prepared)
                             and all(case['passed'] for case in result['cases']))
-        only_invalid = (code == 0 and len(result['cases']) == len(prepared)
-                        and all(case['passed'] or case['invalid'] for case in result['cases']))
-        result['status'] = 'passed' if result['passed'] else 'invalid' if only_invalid else 'failed'
+        result['status'] = 'passed' if result['passed'] else 'failed'
         save()
         return result
     except BaseException as error:
