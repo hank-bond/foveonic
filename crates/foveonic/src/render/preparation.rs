@@ -19,7 +19,6 @@ use std::sync::{Arc, Weak};
 // table is 256 KiB and a Quattro response 768 KiB.
 const RECENT_PER_PHOTO: usize = 2;
 const PREPARED_SOURCES: usize = 8;
-pub(super) const PREPARED_BYTES: usize = 64 * 1024 * 1024;
 
 /// How long the cache keeps a preparation for its photograph.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,7 +152,6 @@ struct Entry {
     key: Key,
     keep: Keep,
     prepared: Stored,
-    bytes: usize,
 }
 
 fn same_metadata(previous: &Weak<Metadata>, metadata: &Arc<Metadata>) -> bool {
@@ -162,6 +160,10 @@ fn same_metadata(previous: &Weak<Metadata>, metadata: &Arc<Metadata>) -> bool {
         .is_some_and(|old| Arc::ptr_eq(&old, metadata))
 }
 
+/// Holds no byte budget of its own. It counts against the working-set target,
+/// whose trim drops preparation no retained photograph owns. With a separate
+/// byte cap, photographs edited together evict each other's constants on every
+/// value.
 #[derive(Default)]
 pub(super) struct Cache {
     prepared: Vec<Entry>,
@@ -253,16 +255,11 @@ impl Cache {
                 self.prepared.remove(oldest);
             }
         }
-        let stored = Stored::new(prepared.clone());
-        let mut retained = RetainedBytes::default();
-        key.account(&mut retained);
-        stored.account(&mut retained);
         self.prepared.push(Entry {
             metadata: Arc::downgrade(metadata),
             key,
             keep,
-            prepared: stored,
-            bytes: retained.bytes(),
+            prepared: Stored::new(prepared.clone()),
         });
         // Photographs from the most to the least recently used.
         let mut sources = Vec::new();
@@ -275,23 +272,6 @@ impl Cache {
         for cold in sources.drain(PREPARED_SOURCES.min(sources.len())..) {
             self.prepared
                 .retain(|entry| entry.metadata.as_ptr() != cold);
-        }
-        // Keep every preparation of the current photo together. An unusually
-        // large catalogue can exceed the target alone. Retaining that explicitly
-        // accounted bundle avoids rebuilding it on every edit.
-        loop {
-            let bytes: usize = self.prepared.iter().map(|entry| entry.bytes).sum();
-            if bytes <= PREPARED_BYTES {
-                break;
-            }
-            let Some(index) = self
-                .prepared
-                .iter()
-                .position(|entry| !same_metadata(&entry.metadata, metadata))
-            else {
-                break;
-            };
-            self.prepared.remove(index);
         }
         prepared
     }
