@@ -5,7 +5,7 @@ kind: reference
 
 # Acceptance coverage
 
-The [acceptance catalog](../scripts/profiling/acceptance_cases.json) maps user paths to explicit checks. List a domain with `python3 scripts/profiling/acceptance.py --domain browser --list`, or list the full inventory with `--full --list`. The runner requires an explicit domain, job or `--full` and a new output directory. A catalog that repeats a job identifier or a user path fails selection, as does a slider declaration that repeats a fixture or case name. Its JSON report updates after each job with outcomes, evidence locations and counts of covered, partial and missing paths. Overall completion stays false until all selected jobs have returned. A missing selected input, unsupported job, missing completion artifact or failed child makes the run unsuccessful. Job success and coverage completeness are separate report fields. Covered means every mapped job passed the declared checks and the path has no recorded gap. Partial means some evidence exists while a mapped job or behavior remains unchecked. This inventory describes maintained acceptance contracts, not every possible ordering of user input.
+The [acceptance catalog](../scripts/profiling/acceptance_cases.json) maps user paths to explicit checks. List a domain with `python3 scripts/profiling/acceptance.py --domain browser --list`, or list the full inventory with `--full --list`. The runner requires an explicit domain, job, `--full` or `--change-gate` and a new output directory. A catalog that repeats a job identifier or a user path fails selection, as does a slider declaration that repeats a fixture or case name. Its JSON report updates after each job with outcomes, evidence locations and counts of covered, partial and missing paths. Overall completion stays false until all selected jobs have returned. A missing selected input, unsupported job, missing completion artifact or failed child makes the run unsuccessful. Job success and coverage completeness are separate report fields. Covered means every mapped job passed the declared checks and the path has no recorded gap. Partial means some evidence exists while a mapped job or behavior remains unchecked. This inventory describes maintained acceptance contracts, not every possible ordering of user input.
 
 The [Rust smoke modules](../crates/foveonic-gui/src/smoke/AGENTS.md) own native actions, observations and scenario expectations. Feature suites keep their readiness checks with their actions and assertions. Python's [scenario checks](../scripts/profiling/scenario_checks.py) validate intended edits before [image replay](../scripts/profiling/image_replay.py) checks capture identity and compares fresh renders. Shared results stay in `results.py`, isolated input staging in `inputs.py`, and workload identity and UI timing in `interaction_latency.py`. Runnable scripts and adjacent portable tests retain the existing commands and discovery pattern.
 
@@ -69,7 +69,7 @@ The catalog explicitly leaves native file-dialog selection missing and preferenc
 
 ## Change gate
 
-The [change gate](../scripts/change_gate.py) is the smaller set of checks to run on every change. Release checks stay as described elsewhere in this document. Run it on a macOS GPU host with a desktop session, using the shared test interpreter:
+The [change gate](../scripts/change_gate.py) is the smaller set of checks to run on every change. Release checks stay as described elsewhere in this document. The gate supports macOS only. Run it on a macOS GPU host with a desktop session, using the shared test interpreter:
 
 ```sh
 .local/test-python/bin/python scripts/change_gate.py \
@@ -81,10 +81,10 @@ It runs these steps in order and stops at the first failure:
 - The three Python test suites.
 - A release build of the app and the renderer example.
 - Ordinary workspace tests and the renderer example's tests.
-- The structural GPU groups `core_synthetic-none` and `gui_correctness-standard` from the [ignored Rust test inventory](#ignored-rust-test-inventory). The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.
-- The acceptance catalog's `change_gate` jobs through `acceptance.py --change-gate`. These are the workspace and multi-photo smoke suites, the transition, lifecycle, browser, choice and background-edit journeys, and eight slider cases. The slider cases cover Classic and Quattro, mixed and scrubbed Exposure, the dark theme and both processing qualities.
+- The ignored Rust groups marked `change_gate` in the [inventory](#ignored-rust-test-inventory): the structural GPU groups `core_synthetic-none` and `gui_correctness-standard`. The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.
+- The acceptance catalog's `change_gate` jobs through `acceptance.py --change-gate`. These are the workspace and multi-photo smoke suites, the transition, lifecycle, browser, choice and background-edit journeys, and twelve slider cases. The slider cases cover Classic, Quattro and Merrill, mixed and scrubbed Exposure, the dark theme and both processing qualities.
 
-Each step's command, exit status, duration and log are recorded in `change-gate.json` in the output directory. With the build already current, a run on an M1 Pro took about four minutes: two minutes for the GPU groups and one for the native jobs. A native trial with foreign pointer input is unverified, so the gate fails and should be rerun.
+Each step's command, exit status, duration and log are recorded in `change-gate.json` in the output directory. With the build already current, a run on an M1 Pro took about four minutes: two minutes for the GPU groups and one for the native jobs. A native check that saw foreign pointer input is unverified, so the gate fails and should be rerun.
 
 ## Ignored Rust test inventory
 

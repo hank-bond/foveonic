@@ -835,6 +835,8 @@
           "classic-high",
           "--fixture",
           "quattro-high",
+          "--fixture",
+          "merrill-high",
           "--case",
           "exposure-mixed",
           "--case",

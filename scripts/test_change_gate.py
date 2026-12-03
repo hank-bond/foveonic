@@ -12,24 +12,25 @@ from change_gate import Gate, group_commands, native_arguments
 
 
 def plan():
-    command = {'group': 'core_synthetic-none', 'partition': 0, 'argv': ['core-tests', '--ignored'],
+    command = {'group': 'core_synthetic-none', 'partition': 0, 'change_gate': True, 'argv': ['core-tests', '--ignored'],
                'unset_environment': ['FOVEONIC_STALE'], 'environment': {'FIXTURES': '/fixtures'},
                'library_path': ['/target/deps']}
-    return {'commands': [command, {**command, 'group': 'capture_exports'}]}
+    return {'commands': [command, {**command, 'group': 'capture_exports', 'change_gate': False}]}
 
 
 class ChangeGateTests(unittest.TestCase):
     def test_groups_get_the_planned_environment_and_only_selected_groups_run(self):
         with patch.dict(os.environ, {'FOVEONIC_STALE': '1', 'PATH': '/bin'}):
-            commands = list(group_commands(plan(), ['core_synthetic-none']))
+            commands = list(group_commands(plan()))
         self.assertEqual([name for name, _, _ in commands], ['core_synthetic-none-0'])
         _, argv, environment = commands[0]
         self.assertEqual(argv, ['core-tests', '--ignored'])
         self.assertNotIn('FOVEONIC_STALE', environment)
         self.assertEqual(environment['FIXTURES'], '/fixtures')
         self.assertEqual(environment['PATH'], os.pathsep.join(['/target/deps', '/bin']))
-        with self.assertRaisesRegex(ValueError, 'lacks a change-gate group'):
-            list(group_commands(plan(), ['core_synthetic-none', 'gui_correctness-standard']))
+        unmarked = {'commands': [{**command, 'change_gate': False} for command in plan()['commands']]}
+        with self.assertRaisesRegex(ValueError, 'no change-gate group'):
+            list(group_commands(unmarked))
 
     def test_a_failing_step_is_recorded_and_stops_the_gate(self):
         with tempfile.TemporaryDirectory() as temporary, patch('builtins.print'):

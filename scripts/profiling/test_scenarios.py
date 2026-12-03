@@ -1,6 +1,7 @@
 """Check declared native scenario inputs, isolated environment and owned-process cleanup portably."""
 
 from contextlib import nullcontext
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -121,6 +122,7 @@ class ScenarioTests(unittest.TestCase):
             (root/'foveonic'/'0.x3f.foveonic.json').unlink()
             self.assertEqual(shutdown_assertions(native,inputs)[1]['outcome'],'failed')
 
+    @unittest.skipUnless(importlib.util.find_spec('PIL'), 'export decoding needs Pillow from the shared test environment')
     def test_export_is_decoded_and_its_extent_and_pixels_checked(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as temporary:

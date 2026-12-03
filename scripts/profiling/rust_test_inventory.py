@@ -33,7 +33,8 @@ def validate_inventory(document):
         if (not _simple(group['id']) or group['id'] in groups
                 or group['suite'] not in suites or group['resource'] not in RESOURCES
                 or group['environment'] not in document['environments']
-                or not isinstance(group['one_test_per_process'], bool) or not group['tests']):
+                or not isinstance(group['one_test_per_process'], bool) or not group['tests']
+                or not isinstance(group.get('change_gate', False), bool)):
             raise ValueError('invalid required test group')
         groups.add(group['id'])
         for name in group['tests']:
@@ -242,6 +243,7 @@ def command_plan(document, discovered, fixtures, environ=None):
             if group['resource'] in ('exiftool', 'gpu_exiftool'):
                 arguments.append('--nocapture')
             commands.append({'group': group['id'], 'partition': index, 'resource': group['resource'],
+                             'change_gate': group.get('change_gate', False),
                              'serial_per_adapter': True, 'suite': group['suite'],
                              'binary_sha256': artifact['binary_sha256'], 'tests': names,
                              'argv': arguments,

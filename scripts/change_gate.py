@@ -1,4 +1,4 @@
-"""Run the checks required on every change, stopping at the first failure."""
+"""Run the checks required on every change on a macOS GPU host, stopping at the first failure."""
 
 import argparse
 import json
@@ -14,17 +14,18 @@ from setup_tests import cargo_target_directory
 ROOT = Path(__file__).resolve().parents[1]
 PROFILING = ROOT / 'scripts/profiling'
 PYTHON_SUITES = ('crates/foveonic-gui/assets', 'scripts/profiling', 'scripts')
-# Ignored Rust groups with structural GPU checks. The other groups run before a release.
-GPU_GROUPS = ('core_synthetic-none', 'gui_correctness-standard')
 # Matches the stack budget the contributing checks give test workers.
 TEST_STACK = '8388608'
 
 
-def group_commands(plan, groups):
-    """The plan's commands for `groups`, each with the environment Cargo would give it."""
-    selected = [command for command in plan['commands'] if command['group'] in groups]
-    if {command['group'] for command in selected} != set(groups):
-        raise ValueError('the test plan lacks a change-gate group')
+def group_commands(plan):
+    """The plan's change-gate commands, each with the environment Cargo would give it.
+
+    The ignored-test inventory marks which groups run on every change.
+    """
+    selected = [command for command in plan['commands'] if command['change_gate']]
+    if not selected:
+        raise ValueError('the test plan has no change-gate group')
     for command in selected:
         environment = {name: value for name, value in os.environ.items()
                        if name not in command['unset_environment']}
@@ -34,7 +35,10 @@ def group_commands(plan, groups):
 
 
 def native_arguments(inputs, target, trace_processor, directory):
-    """Acceptance arguments for the change-gate jobs, using prepared inputs."""
+    """Acceptance arguments for the change-gate jobs, using prepared inputs.
+
+    The gate runs on macOS, so the app has no executable suffix.
+    """
     cases = inputs / 'scenario-cases.json'
     sources = [argument for case in json.loads(cases.read_text()) for argument in ('--source', case['source'])]
     return [sys.executable, str(PROFILING / 'acceptance.py'), '--change-gate',
@@ -87,19 +91,19 @@ def run(gate, trace_processor):
     gate.run('renderer-tests', [*cargo, 'test', '--release', '--workspace', '--example', 'profile_pipeline',
                                 '--', '--test-threads=1'], stack)
     inputs = directory / 'inputs'
-    gate.run('inputs', [sys.executable, str(PROFILING / 'prepare_inputs.py'), '--offline',
-                        '--rust-fixtures', '--directory', str(inputs)])
     plan = directory / 'plan.json'
     fixtures = inputs / 'rust-fixtures'
     try:
+        gate.run('inputs', [sys.executable, str(PROFILING / 'prepare_inputs.py'), '--offline',
+                            '--rust-fixtures', '--directory', str(inputs)])
         gate.run('plan', [sys.executable, str(PROFILING / 'rust_test_inventory.py'),
                           '--compiler-json', str(compiler), '--fixture-dir', str(fixtures / 'standard'),
                           '--merrill-fixture-dir', str(fixtures / 'merrill_high_only'), '--output', str(plan)])
-        for name, argv, environment in group_commands(json.loads(plan.read_text()), GPU_GROUPS):
+        for name, argv, environment in group_commands(json.loads(plan.read_text())):
             gate.run(name, argv, environment)
     finally:
         # Full-size copies of the originals. The plan keeps their hashes.
-        shutil.rmtree(fixtures)
+        shutil.rmtree(fixtures, ignore_errors=True)
     gate.run('native', native_arguments(inputs, cargo_target_directory(), trace_processor,
                                         directory / 'acceptance'))
 
