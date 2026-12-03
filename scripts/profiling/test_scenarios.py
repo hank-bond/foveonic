@@ -121,20 +121,18 @@ class ScenarioTests(unittest.TestCase):
             (root/'foveonic'/'0.x3f.foveonic.json').unlink()
             self.assertEqual(shutdown_assertions(native,inputs)[1]['outcome'],'failed')
 
-    def test_export_is_decoded_and_its_extent_checked(self):
-        import struct
+    def test_export_is_decoded_and_its_extent_and_pixels_checked(self):
+        from PIL import Image
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);image=root/'export.tiff';image.write_bytes(b'encoded image')
-            decoded=root/'decoded.png'
-            def decode(*_args, **_kwargs):
-                decoded.write_bytes(b'\x89PNG\r\n\x1a\n'+struct.pack('>I',13)+b'IHDR'+struct.pack('>II',640,480))
-                return SimpleNamespace(returncode=0,stderr='')
-            with patch('scenarios.platform.system',return_value='Darwin'), patch('scenarios.subprocess.run',side_effect=decode):
-                self.assertEqual(check_export(image,[640,480],decoded)['outcome'],'passed')
-                self.assertEqual(check_export(image,[640,481],decoded)['outcome'],'failed')
-            with patch('scenarios.platform.system',return_value='Darwin'), patch('scenarios.subprocess.run',return_value=SimpleNamespace(returncode=1,stderr='damaged TIFF')):
-                self.assertEqual(check_export(image,[640,480],decoded)['outcome'],'failed')
-            self.assertEqual(check_export(root/'missing',[640,480],decoded)['outcome'],'failed')
+            root=Path(temporary);image=root/'export.tiff'
+            Image.linear_gradient('L').resize((640,480)).convert('RGB').save(image)
+            self.assertEqual(check_export(image,[640,480])['outcome'],'passed')
+            self.assertEqual(check_export(image,[640,481])['outcome'],'failed')
+            uniform=root/'uniform.tiff';Image.new('RGB',(640,480),(9,9,9)).save(uniform)
+            self.assertEqual(check_export(uniform,[640,480])['failure'],'every exported pixel has the same value')
+            damaged=root/'damaged.tiff';damaged.write_bytes(image.read_bytes()[:4096])
+            self.assertEqual(check_export(damaged,[640,480])['outcome'],'failed')
+            self.assertEqual(check_export(root/'missing',[640,480])['outcome'],'failed')
 
     def test_trace_behavior_and_missing_evidence_reach_the_shared_result(self):
         with tempfile.TemporaryDirectory() as temporary:
