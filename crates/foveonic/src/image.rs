@@ -159,6 +159,13 @@ pub struct Sampling {
 }
 
 impl View {
+    /// The storage a render must compute for this view: its crop and the
+    /// neighbour that bilinear reads of its scopes and pickers reach.
+    pub(crate) fn reads(self) -> [u32; 4] {
+        let [l, t, r, b] = self.crop;
+        [l.saturating_sub(1), t.saturating_sub(1), r + 1, b + 1]
+    }
+
     /// The view kernel's uniform: the whole view's crop, extent, this image's
     /// offset in it and its storage origin. A whole image is its own whole.
     pub(crate) fn sampling_uniform(self) -> [u32; 12] {
@@ -181,10 +188,10 @@ impl View {
 }
 
 impl View {
-    /// The storage rectangle the view reads to show `output`, a rectangle of
-    /// its extent: both bilinear neighbours of every position the view, its
-    /// scopes or its pickers sample there, widened by one sample against
-    /// floating rounding.
+    /// The storage rectangle the view shows for `output`, a rectangle of its
+    /// extent. An axis shown at its stored size shows exactly the matching
+    /// samples. A resampled axis covers both bilinear neighbours of every
+    /// sample position, widened by one sample against floating rounding.
     pub(crate) fn source_rectangle(self, output: [u32; 4]) -> crate::source::Result<[u32; 4]> {
         let [left, top, right, bottom] = self.crop;
         let [x0, y0, x1, y1] = output;
@@ -207,6 +214,9 @@ impl View {
         let [a0, b0, a1, b1] = {
             let axis = |first: u32, end: u32, axis: usize| {
                 let (size, shown) = (oriented[axis], self.extent[axis]);
+                if size == shown {
+                    return (first, end);
+                }
                 let position = |x: f64| {
                     ((x + 0.5) * f64::from(size) / f64::from(shown) - 0.5)
                         .clamp(0., f64::from(size - 1))

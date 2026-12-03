@@ -78,7 +78,7 @@ impl Engine {
                         graph.outputs[id]
                             .view
                             .map_or(crate::graph::Demand::Whole, |view| {
-                                crate::graph::Demand::Region(view.crop)
+                                crate::graph::Demand::Region(view.reads())
                             })
                     } else {
                         crate::graph::Demand::Whole

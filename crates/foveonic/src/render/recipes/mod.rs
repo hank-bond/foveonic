@@ -451,7 +451,7 @@ impl Engine {
         if planned.parameters.preview_region.is_some() {
             if let Some(storage) = built.graph.patch_storage(
                 built.final_id,
-                built.view().crop,
+                built.view().reads(),
                 source.context().extent(),
             )? {
                 let plan = |settings: &Settings| {

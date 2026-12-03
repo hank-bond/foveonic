@@ -100,6 +100,25 @@ impl Graph {
         source: [u32; 2],
     ) -> Result<Vec<Demand>> {
         let extents = self.extents(source);
+        // A request never reaches past its output's extent.
+        let roots: Vec<_> = roots
+            .iter()
+            .map(|&(id, demand)| match (demand, extents.get(id)) {
+                (Demand::Region(_), Some(&extent)) => {
+                    let clamped = input_demand(
+                        Footprint::Halo {
+                            radius: 0,
+                            alignment: 1,
+                        },
+                        demand,
+                        extent,
+                    );
+                    clamped.map(|demand| (id, demand))
+                }
+                _ => Ok((id, demand)),
+            })
+            .collect::<Result<_>>()?;
+        let roots = &roots;
         self.propagate_demands(roots, |input, _, footprint, demand| {
             input_demand(footprint, demand, extents[input])
         })
