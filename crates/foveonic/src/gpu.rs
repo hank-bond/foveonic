@@ -109,8 +109,9 @@ pub(crate) struct OwnWork {
     /// The first submission the unretired work can have made, and its last.
     first: Option<SubmissionId>,
     last: Option<SubmissionId>,
-    /// The tier its work was admitted at, which holds its wait too.
-    tier: crate::priority::Priority,
+    /// The executor's tier. A wait is held by the tier of the work that
+    /// waits, which can outrank the work it waits for.
+    tier: std::sync::Arc<std::sync::Mutex<crate::priority::Priority>>,
 }
 
 /// GPU work did not run to completion, so its results cannot be used. On
@@ -139,7 +140,6 @@ impl OwnWork {
         let result = work();
         let after = gpu.last_submission();
         if after != before {
-            self.tier = gpu.tier();
             self.last = after;
             self.first.get_or_insert(next);
         }
@@ -157,7 +157,7 @@ impl OwnWork {
         let (Some(first), Some(last)) = (self.first, self.last) else {
             return Ok(());
         };
-        let mut waiter = self.ledger.waiter(self.tier);
+        let mut waiter = self.ledger.waiter(tier(&self.tier));
         self.ledger.wait_until(last, "own-work", &mut waiter)?;
         self.first = None;
         self.last = None;
@@ -170,6 +170,13 @@ impl OwnWork {
         }
         Ok(())
     }
+}
+
+/// The tier of the calling thread's work on an executor: its priority
+/// context's, else the executor's own.
+fn tier(executor: &std::sync::Mutex<crate::priority::Priority>) -> crate::priority::Priority {
+    crate::priority::context()
+        .map_or_else(|| *executor.lock().unwrap(), |context| context.priority())
 }
 
 impl Drop for OwnWork {
@@ -371,7 +378,7 @@ pub struct Gpu {
     last: std::sync::Mutex<Option<SubmissionId>>,
     /// The tier of the scheduler's current tick. Work run through the
     /// priority gate states its tier there instead.
-    tier: std::sync::Mutex<crate::priority::Priority>,
+    tier: std::sync::Arc<std::sync::Mutex<crate::priority::Priority>>,
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
     recycler: std::sync::Arc<storage::Recycler>,
     uploads: std::sync::Arc<storage::UploadCache>,
@@ -497,7 +504,7 @@ impl Gpu {
             ledger: self.ledger.clone(),
             first: None,
             last: None,
-            tier: self.tier(),
+            tier: self.tier.clone(),
         }
     }
 
@@ -517,11 +524,10 @@ impl Gpu {
         *self.tier.lock().unwrap() = tier;
     }
 
-    /// The tier of this executor's work: its priority context's, else the
-    /// executor's own. Admission, waits and motion holds all use this one.
+    /// The tier of this executor's work. Admission, waits and motion holds
+    /// all use this one.
     fn tier(&self) -> crate::priority::Priority {
-        crate::priority::context()
-            .map_or_else(|| *self.tier.lock().unwrap(), |context| context.priority())
+        tier(&self.tier)
     }
 
     /// Make the submission `ahead` of the next one on this device fail when
@@ -593,7 +599,7 @@ impl Gpu {
             activity: Default::default(),
             ledger: self.ledger.clone(),
             last: Default::default(),
-            tier: std::sync::Mutex::new(tier),
+            tier: std::sync::Arc::new(std::sync::Mutex::new(tier)),
             diagnostics: self.diagnostics.clone(),
             recycler: self.recycler.clone(),
             uploads: self.uploads.clone(),
@@ -2184,6 +2190,38 @@ mod scheduling_tests {
             thread.join().unwrap();
             assert!(gpu.last_submission().is_some());
         }
+    }
+
+    /// A viewport tick retires the lower-tier jobs it displaces. That wait is
+    /// the viewport tick's, so viewport work's rest, which holds the
+    /// Speculative work being retired, must not hold it.
+    #[test]
+    #[ignore = "requires a working GPU adapter"]
+    fn retiring_lower_tier_work_waits_at_the_tier_of_the_tick() {
+        const STALL_ITERATIONS: u32 = 1 << 20;
+        let gpu = Arc::new(Gpu::new().unwrap());
+        let gate = gpu.priority();
+        gpu.set_tier(Priority::Speculative);
+        let mut own = gpu.own_work();
+        gpu.stall_next_submission(STALL_ITERATIONS);
+        own.record(&gpu, || {
+            gpu.submit(
+                gpu.device.create_command_encoder(&Default::default()),
+                Work::default(),
+            );
+        });
+        gate.viewport_worked();
+        gpu.set_tier(Priority::Viewport);
+        let thread = std::thread::spawn(move || {
+            let _ = own.retire();
+        });
+        while gate.gpu_waiting() == 0 && !thread.is_finished() {
+            std::thread::yield_now();
+        }
+        let held = gate.gpu_waiting();
+        gate.moving_until(Motion::ViewportWork, None);
+        thread.join().unwrap();
+        assert_eq!(held, 0, "the viewport tick's wait was held");
     }
 
     /// A lower-tier tick of the scheduler runs without a priority context,

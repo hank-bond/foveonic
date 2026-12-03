@@ -918,6 +918,7 @@
         "gpu::scheduling_tests::lower_tier_work_keeps_at_most_two_submissions_unfinished",
         "gpu::scheduling_tests::a_lower_tier_tick_keeps_its_bound_while_higher_demand_lasts",
         "gpu::scheduling_tests::a_lower_tier_tick_without_a_context_is_held_by_its_tier",
+        "gpu::scheduling_tests::retiring_lower_tier_work_waits_at_the_tier_of_the_tick",
         "gpu::completion::tests::a_mapping_wait_fails_once_the_device_is_lost",
         "gpu::scheduling_tests::a_failed_submission_is_marked_failed_before_it_retires",
         "gpu::scheduling_tests::a_readback_whose_copy_failed_fails",
