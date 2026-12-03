@@ -84,6 +84,9 @@ pub(super) struct RenderWork {
     task: Arc<Task>,
     /// The reduced working photo's sensor data was stale. Prepare it again from the file.
     refresh: bool,
+    /// The task's time in the queue was logged. A job that waits for its
+    /// original or for room starts several times and logs it once.
+    queue_logged: bool,
     started: Option<Box<Started>>,
 }
 
@@ -264,6 +267,7 @@ impl WorkerHost {
                     work: Work::Render(RenderWork {
                         task: task.clone(),
                         refresh: false,
+                        queue_logged: false,
                         started: None,
                     }),
                 });
@@ -480,7 +484,15 @@ impl WorkerHost {
             "execution_started",
             || serde_json::json!({"has_pixel_seed":task.seed.is_some(), "speculative":task.speculative}),
         );
-        crate::timing::worker_started(request.id.0, task.queued_at, began);
+        if !std::mem::replace(&mut render.queue_logged, true) {
+            crate::timing::worker_started(request.id.0, task.queued_at, began);
+            #[cfg(test)]
+            self.observations
+                .queue_logs
+                .lock()
+                .unwrap()
+                .push(task.stamp.clone());
+        }
         engine.set_noise_calibration(request.calibration.clone());
         if let Some(composed) = self.presented.prepare(request, &self.cache)? {
             reporter.loaded(foveonic::source::LoadStage::Decoded);
