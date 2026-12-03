@@ -714,6 +714,9 @@ impl Engine {
     ) -> Result<EncodedImage> {
         profile.mode.check_gpu_features(self.device().features())?;
         self.check_owner(image)?;
+        if image.view().sampling.is_some() {
+            return Err("a patch is drawn, not exported".into());
+        }
         let mut params = image.params();
         let Space::ToneMappedRgb(space) = image.description.space else {
             return Err("photographic export requires tone-mapped RGB".into());

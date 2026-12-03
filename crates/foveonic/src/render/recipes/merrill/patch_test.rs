@@ -142,6 +142,31 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
                         "{name}, rotation {rotation}, {edit}, patch {rect:?}, row {y}"
                     );
                 }
+                // Scopes and pickers read a patch where the whole view does.
+                let uncropped = whole.without_crop();
+                assert_eq!(
+                    engine
+                        .scopes(patch, None, &mut Profile::default())
+                        .unwrap()
+                        .counts,
+                    engine
+                        .scopes(&uncropped, Some(rect), &mut Profile::default())
+                        .unwrap()
+                        .counts,
+                    "{name}, rotation {rotation}, {edit}, patch {rect:?}: scopes"
+                );
+                let origin = patch.view().sampling.unwrap().origin;
+                for uv in [[0., 0.], [0.37, 0.61], [0.999, 0.998]] {
+                    let at = |axis: usize| {
+                        (rect[axis] as f32 + uv[axis] * extent[axis] as f32) / [w, h][axis] as f32
+                    };
+                    let [x, y] = patch.pixel_at_uv(uv).unwrap();
+                    assert_eq!(
+                        [x + origin[0], y + origin[1]],
+                        uncropped.pixel_at_uv([at(0), at(1)]).unwrap(),
+                        "{name}, rotation {rotation}, {edit}, patch {rect:?}: pick at {uv:?}"
+                    );
+                }
             }
             settings.parameters.preview_region = None;
         }

@@ -29,10 +29,6 @@ fn view_point(id: vec2<u32>, crop: vec4<u32>, output: vec2<u32>) -> vec2<f32> {
     return oriented_point(oriented, crop);
 }
 
-fn sample_oriented(oriented: vec2<f32>) -> vec3<f32> {
-    return sample_storage(oriented_point(oriented, params.crop));
-}
-
 fn oriented_point(oriented: vec2<f32>, crop: vec4<u32>) -> vec2<f32> {
     let size = crop.zw - crop.xy;
     var point = oriented;

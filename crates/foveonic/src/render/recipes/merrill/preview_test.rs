@@ -615,7 +615,9 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
                 expected[3] + 4
             ]
         );
-        assert_eq!(region.encode.crop, [4, 4, 304, 304]);
+        // The view reads one more sample on each side of what it shows.
+        let [l, t, r, b] = region.encode.crop;
+        assert!(l < 4 && t < 4 && r > 304 && b > 304 && r <= 308 && b <= 308);
         assert_eq!(region.rgb_bounds, [0, 0, 308, 308]);
         assert_eq!(region.encode.output[..2], [300, 300]);
         assert_eq!(region.encode.source[2], rotation);
@@ -636,7 +638,7 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
         ]),
     )
     .unwrap();
-    assert_eq!(edge.encode.crop, [4, 4, 104, 104]);
+    assert_eq!(edge.encode.crop, [4, 4, 106, 106]);
     assert_eq!(edge.rgb_bounds, [4, 4, 108, 108]);
 }
 
@@ -1087,7 +1089,7 @@ fn a_patch_stops_at_the_image_frame_and_the_whole_frame_shows_the_photograph() {
     // Without a plan a patch covers the whole frame, which is how its plan is made.
     let planning = Prepared::new(encoding(0), frame, [0, 0, 100, 100], None).unwrap();
     assert_eq!(planning.physical, frame);
-    assert_eq!(planning.encode.crop, [12, 4, 112, 104]);
+    assert_eq!(planning.encode.crop, [12, 4, 114, 106]);
     let sampling = planning.sampling.unwrap();
     assert_eq!(sampling.origin, [0, 0]);
     assert_eq!(sampling.crop, [12, 4, 4716, 3140]);
@@ -1095,7 +1097,7 @@ fn a_patch_stops_at_the_image_frame_and_the_whole_frame_shows_the_photograph() {
     let corner =
         Prepared::new(encoding(0), frame, [0, 0, 100, 100], Some([0, 0, 182, 174])).unwrap();
     assert_eq!(corner.physical, [100, 60, 282, 234]);
-    assert_eq!(corner.encode.crop, [12, 4, 112, 104]);
+    assert_eq!(corner.encode.crop, [12, 4, 114, 106]);
     assert_eq!(corner.rgb_bounds, [12, 4, 182, 174]);
     // A plan that misses the samples the view reads is refused.
     assert!(Prepared::new(

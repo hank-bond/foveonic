@@ -182,9 +182,9 @@ impl View {
 
 impl View {
     /// The storage rectangle the view reads to show `output`, a rectangle of
-    /// its extent. An axis shown at its stored size reads exactly the matching
-    /// samples. A resampled axis reads both bilinear neighbours of every
-    /// sample position, widened by one sample against floating rounding.
+    /// its extent: both bilinear neighbours of every position the view, its
+    /// scopes or its pickers sample there, widened by one sample against
+    /// floating rounding.
     pub(crate) fn source_rectangle(self, output: [u32; 4]) -> crate::source::Result<[u32; 4]> {
         let [left, top, right, bottom] = self.crop;
         let [x0, y0, x1, y1] = output;
@@ -207,17 +207,14 @@ impl View {
         let [a0, b0, a1, b1] = {
             let axis = |first: u32, end: u32, axis: usize| {
                 let (size, shown) = (oriented[axis], self.extent[axis]);
-                if size == shown {
-                    return (first, end);
-                }
-                let position = |x: u32| {
-                    ((f64::from(x) + 0.5) * f64::from(size) / f64::from(shown) - 0.5)
+                let position = |x: f64| {
+                    ((x + 0.5) * f64::from(size) / f64::from(shown) - 0.5)
                         .clamp(0., f64::from(size - 1))
                         .floor() as u32
                 };
                 (
-                    position(first).saturating_sub(1),
-                    (position(end - 1) + 3).min(size),
+                    position(f64::from(first)).saturating_sub(1),
+                    (position(f64::from(end) - 1.) + 3).min(size),
                 )
             };
             let (a0, a1) = axis(x0, x1, 0);
@@ -234,9 +231,29 @@ impl View {
     }
 
     /// Map a picker position in the oriented crop back into physical storage.
+    /// A patch picks the sample the whole view shows there.
     pub(crate) fn pixel_at_uv(self, uv: [f32; 2]) -> crate::source::Result<[u32; 2]> {
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("Pick inside the photograph.".into());
+        }
+        if let Some(sampling) = self.sampling {
+            let whole = View {
+                crop: sampling.crop,
+                rotation: self.rotation,
+                extent: sampling.extent,
+                sampling: None,
+            };
+            let uv = std::array::from_fn(|axis| {
+                ((sampling.offset[axis] as f32 + uv[axis] * self.extent[axis] as f32)
+                    / sampling.extent[axis] as f32)
+                    .min(1.)
+            });
+            let [x, y] = whole.pixel_at_uv(uv)?;
+            let [l, t, r, b] = self.crop;
+            return Ok([
+                (x - sampling.origin[0]).clamp(l, r - 1),
+                (y - sampling.origin[1]).clamp(t, b - 1),
+            ]);
         }
         let [l, t, r, b] = self.crop;
         if l >= r || t >= b {

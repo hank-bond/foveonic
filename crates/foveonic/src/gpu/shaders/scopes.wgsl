@@ -1,6 +1,8 @@
 // Sample a region of the current floating buffer in its oriented view.
 @group(0) @binding(4) var<uniform> signal_white: vec4<f32>;
 @group(0) @binding(3) var<uniform> region: vec4<f32>;
+// A patch's storage origin on the whole image's storage.
+@group(0) @binding(5) var<uniform> origin: vec4<u32>;
 
 fn sample_region(id: vec2<u32>) -> vec3<f32> {
     if params.mapping[0].w != 0. {
@@ -13,7 +15,8 @@ fn sample_region(id: vec2<u32>) -> vec3<f32> {
     let start = region.xy * vec2<f32>(oriented_size);
     let end = region.zw * vec2<f32>(oriented_size);
     let point = start + (vec2<f32>(id) + vec2(0.5)) * (end - start) / vec2<f32>(params.output_size.xy) - vec2(0.5);
-    return sample_oriented(clamp(point, vec2(0.), vec2<f32>(oriented_size) - vec2(1.)));
+    let oriented = clamp(point, vec2(0.), vec2<f32>(oriented_size) - vec2(1.));
+    return sample_within(oriented_point(oriented, params.crop), params.crop, origin.xy);
 }
 @group(0) @binding(2) var<storage, read_write> counts: array<atomic<u32>>;
 const DENSITY: u32 = 1024u;
