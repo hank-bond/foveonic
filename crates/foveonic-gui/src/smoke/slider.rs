@@ -58,6 +58,7 @@ struct Rendered {
 pub(super) struct Drag {
     pointer: String,
     pattern: Pattern,
+    reverse: bool,
     paths: Vec<PathBuf>,
     initial: Vec<f64>,
     inventory: Vec<automation::Control>,
@@ -67,6 +68,7 @@ pub(super) struct Drag {
 }
 
 impl Drag {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         app: &App,
         pointer: &str,
@@ -74,6 +76,7 @@ impl Drag {
         fraction: f32,
         expected_mixed: bool,
         pattern: Pattern,
+        reverse: bool,
         queue: &mut VecDeque<Vec<egui::Event>>,
     ) -> Result<Self, String> {
         let snapshot = automation::snapshot().ok_or("control observation is not enabled")?;
@@ -129,17 +132,19 @@ impl Drag {
         }
         let [left, top, right, bottom] = control.slider;
         let (track_width, span) = track(control);
-        let travel = f64::from((right - left) * fraction / track_width) * span;
-        if initial
-            .iter()
-            .any(|value| control.mapping.control(*value) + travel > control.range[1] + 1e-6)
-        {
+        let direction = if reverse { -1. } else { 1. };
+        let travel = f64::from(direction * (right - left) * fraction / track_width) * span;
+        if initial.iter().any(|value| {
+            !(control.range[0] - 1e-6..=control.range[1] + 1e-6)
+                .contains(&(control.mapping.control(*value) + travel))
+        }) {
             return Err(format!(
-                "{pointer} starts too near its upper limit for this gesture: {initial:?}"
+                "{pointer} starts too near its limit for this gesture: {initial:?}"
             ));
         }
         // Grab the lower handle: a press elsewhere outside the range would move
         // the photos before the drag, and this gesture measures relative travel.
+        // A reverse drag pulls the same handle back so repeated drags stay in range.
         let low = initial
             .iter()
             .map(|value| control.mapping.control(*value))
@@ -149,8 +154,8 @@ impl Drag {
             + crate::multi_edit_controls::HANDLE_RADIUS
             + ((low - control.range[0]) / span) as f32 * track_width;
         let start = egui::pos2(low_x, (top + bottom) * 0.5);
-        let end = start + egui::vec2((right - left) * fraction, 0.);
-        if end.x >= right - 4. {
+        let end = start + egui::vec2(direction * (right - left) * fraction, 0.);
+        if end.x >= right - 4. || end.x <= left + 4. {
             return Err("drag extends beyond the slider".into());
         }
         let button = |pos, pressed| egui::Event::PointerButton {
@@ -178,6 +183,7 @@ impl Drag {
         let mut drag = Self {
             pointer: pointer.into(),
             pattern,
+            reverse,
             paths,
             initial,
             inventory: snapshot.controls,
@@ -244,11 +250,12 @@ impl Drag {
             let travel =
                 f64::from((self.events.last().unwrap()[0] - self.events[0][0]) / track_width)
                     * span;
-            ((travel / step).floor() as usize).clamp(1, 3)
+            ((travel.abs() / step).floor() as usize).clamp(1, 3)
         });
         let mut changes = vec![0usize; self.initial.len()];
         let mut previous = self.initial.clone();
-        let mut previous_pointer = None;
+        // The pointer's position and button state on the previous observed frame.
+        let mut previous_pointer: Option<(f32, bool)> = None;
         let mut drag_started = false;
         let mut expected_travel = 0.;
         for (index, frame) in self.frames.iter().enumerate() {
@@ -273,20 +280,20 @@ impl Drag {
             }
             let mut pointer_movement = 0.;
             if let Some(position) = control.pointer_position {
-                if let Some(previous) = previous_pointer {
+                if let Some((previous, was_down)) = previous_pointer {
                     let movement = position[0] - previous;
-                    if control.dragging {
+                    // Before the press the position is wherever the real cursor was;
+                    // travel starts at the press.
+                    if control.dragging && was_down {
                         drag_started = true;
                         pointer_movement = movement;
-                        expected_travel +=
-                            f64::from(movement / (start_slider[2] - start_slider[0] - 12.).max(1.))
-                                * (first.range[1] - first.range[0]);
+                        expected_travel += f64::from(movement / track_width) * span;
                     } else if drag_started && control.pointer_down && movement.abs() > 0.01 {
                         self.errors
                             .push(format!("frame {index}: slider lost the active drag"));
                     }
                 }
-                previous_pointer = Some(position[0]);
+                previous_pointer = Some((position[0], control.pointer_down));
             }
             for text in &control.text {
                 if text.value != "Multi" && !valid_readout(&text.value) {
@@ -330,12 +337,14 @@ impl Drag {
                 ));
             }
         }
+        let direction = if self.reverse { -1. } else { 1. };
         if previous
             .iter()
             .zip(&self.initial)
-            .any(|(end, start)| end <= &(start + 1e-6))
+            .any(|(end, start)| (end - start) * direction <= 1e-6)
         {
-            self.errors.push("not every selected photo advanced".into());
+            self.errors
+                .push("not every selected photo moved with the drag".into());
         }
         let shifts: Vec<_> = previous
             .iter()
@@ -468,6 +477,7 @@ mod tests {
         Drag {
             pointer: "/exposure".into(),
             pattern: Pattern::Forward,
+            reverse: false,
             paths: vec![],
             initial: vec![0., 0.2],
             inventory: vec![],
@@ -521,6 +531,47 @@ mod tests {
             .unwrap_err()
             .contains("moved against the drag"));
     }
+    #[test]
+    fn gesture_travel_starts_at_the_press_not_the_prior_cursor() {
+        // The real cursor, far from the slider, is observed before the injected press.
+        let mut drag = drag();
+        let mut hover = control(-700., false);
+        hover.pointer_down = false;
+        drag.frames.insert(
+            0,
+            Frame {
+                time_seconds: -1.,
+                revision: 0,
+                worker_busy: false,
+                panel: Some([0., 0., 200., 200.]),
+                control: Some(hover),
+                values: vec![Some(0.), Some(0.2)],
+                rendered: vec![],
+            },
+        );
+        // The press frame already reports the drag at its start position.
+        drag.frames[1].control = Some(control(0., true));
+        assert!(drag.check().is_ok(), "{:?}", drag.errors);
+    }
+
+    #[test]
+    fn gesture_check_follows_a_reverse_drag() {
+        let mut reverse = drag();
+        reverse.reverse = true;
+        reverse.initial = vec![0.3, 0.5];
+        reverse.events = vec![[30., 10.], [0., 10.]];
+        for (frame, i) in reverse.frames.iter_mut().zip((0..=3).rev()) {
+            frame.control = Some(control(i as f32 * 10., i < 3));
+            frame.values = vec![Some(i as f64 / 10.), Some(0.2 + i as f64 / 10.)];
+        }
+        assert!(reverse.check().is_ok(), "{:?}", reverse.errors);
+        reverse.frames[3].values = vec![Some(0.1), Some(0.3)];
+        assert!(reverse
+            .check()
+            .unwrap_err()
+            .contains("pointer movement implies"));
+    }
+
     #[test]
     fn validates_the_display_contract_without_using_the_formatter() {
         for good in ["Multi", "0.00", "-0.01", "1.23", "123", "1e3", "-1.23e4"] {

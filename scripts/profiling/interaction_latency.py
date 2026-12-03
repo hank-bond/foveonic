@@ -310,6 +310,51 @@ def summarize_paint_hitches(
     }
 
 
+def _quantiles(values, **fractions):
+    ordered = sorted(values)
+    return {name: _percentile(ordered, fraction) for name, fraction in fractions.items()}
+
+
+# Settings are single precision, so photos given the same change can differ in
+# the last bits of their requested values.
+SAME_CHANGE = 1e-4
+
+
+def summarize_slider_drag(drag):
+    """Summarize image delivery cadence of one recorded slider drag.
+
+    The window spans the frames on which the render worker was busy, the gesture
+    and its settling tail, plus the next frame, which shows the last delivery. A
+    photo updates when its shown render task changes. Consecutive deliveries
+    showing the same change from the starting value form one round. Frame times
+    are UI updates, not screen presentation.
+    """
+    frames, initial = drag['frames'], drag['initial']
+    busy = [index for index, frame in enumerate(frames) if frame['worker_busy']]
+    window = frames[busy[0]:busy[-1] + 2] if busy else frames[:1]
+    updates = [[] for _ in initial]
+    deliveries = []
+    shown = [rendered and rendered['task'] for rendered in window[0]['rendered']]
+    for frame in window[1:]:
+        for photo, rendered in enumerate(frame['rendered']):
+            if rendered is not None and rendered['task'] != shown[photo]:
+                updates[photo].append(frame['time_seconds'] * 1000)
+                value = rendered['requested_value']
+                deliveries.append(None if value is None else value - initial[photo])
+            shown[photo] = rendered and rendered['task']
+    rounds = sum(1 for previous, change in zip([None, *deliveries], deliveries)
+                 if previous is None or change is None or abs(change - previous) > SAME_CHANGE)
+    times = [frame['time_seconds'] * 1000 for frame in window]
+    gaps = [b - a for photo in updates for a, b in zip(photo, photo[1:])]
+    return {'photos': len(initial), 'reverse': drag.get('reverse', False),
+            'window_ms': times[-1] - times[0], 'rounds': rounds,
+            'updates_per_photo': sum(map(len, updates)) / len(initial) if initial else None,
+            'update_gap_ms': {'mean': sum(gaps) / len(gaps) if gaps else None,
+                              **_quantiles(gaps, p50=0.5, p90=0.9, p99=0.99, max=1.0)},
+            'ui_frame_interval_ms': _quantiles([b - a for a, b in zip(times, times[1:])],
+                                               p50=0.5, p99=0.99, p99_9=0.999, max=1.0)}
+
+
 def summarize_ui_ticks(samples, max_ui_gap_ms=None):
     """Summarize consecutive gaps during the active measurement window.
 

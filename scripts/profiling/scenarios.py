@@ -16,7 +16,7 @@ from trace_analysis import analyze_capture, distribution
 from watch_workloads import require_quiet, concurrent_workloads
 from file_hash import digest
 from results import PROCESSING_QUALITIES, include_assertions, render_result
-from interaction_latency import matched_workload, summarize_ui_ticks, summarize_paint_hitches
+from interaction_latency import matched_workload, summarize_slider_drag, summarize_ui_ticks, summarize_paint_hitches
 from inputs import stage_inputs
 from scenario_checks import checked_scenario_images, pointer_value, same_numeric, validate_choice_recipes, check_cache_workflow
 from image_replay import replay_images
@@ -412,6 +412,12 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
             'expected':'application_exit', 'actual':actions}])
     if manifest['scenario']['exit_with_pending']:
         include_assertions(test_result, shutdown_assertions(native_result, inputs))
+    # Reused sessions are correctness evidence; their drag cadence is not a timing.
+    if args.scenario == 'slider-drag' and session is None:
+        result['slider_drags'] = [
+            {'step': step['step'], 'evidence': step['evidence'], 'baseline_elapsed_ms': step.get('baseline_elapsed_ms'),
+             **summarize_slider_drag(json.loads((evidence/step['evidence']).read_text()))}
+            for step in native_result['steps'] if step['action'] == 'slider-drag']
     ui_latency = summarize_ui_ticks(native_result.get('ui_samples', []), getattr(args, 'max_ui_gap_ms', None))
     if ui_latency['assertion'] is not None:
         include_assertions(test_result, [ui_latency['assertion']])
@@ -493,10 +499,9 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
         files = [directory/'fresh-batch.json', *sorted(directory.glob('fresh-*-terminal.json'))]
         result['artifacts']['fresh_verification_batch'] = [
             {'path': str(path), 'sha256': digest(path)} for path in files if path.is_file()]
-    for name in ('slider-drag.json', 'slider-observation.json', 'slider-failure.png'):
-        path=evidence/name
+    for path in sorted([*evidence.glob('slider-drag*.json'), evidence/'slider-observation.json', evidence/'slider-failure.png']):
         if path.exists():
-            result['artifacts'][name]={'path':str(path),'sha256':digest(path)}
+            result['artifacts'][path.name]={'path':str(path),'sha256':digest(path)}
     result['artifacts']['test_result']={'path':str(test_result_path),'sha256':digest(test_result_path)}
     if args.mode != 'off':
         summary_path=capture_directory/'summary.json'
@@ -544,8 +549,12 @@ def validated_inputs(args):
         raise ValueError('prefetched-selection needs manual exposures between -4 and 3.625')
     if args.memory_cache_bytes < 1:
         raise ValueError('memory cache budget must be positive')
+    if args.repeats is None:
+        args.repeats = 1 if args.scenario == 'slider-drag' else 5
     if args.scenario == 'slider-drag' and (not args.control_pointer.startswith('/') or args.drag_steps < 3 or not 0 < args.drag_fraction < 0.45):
         raise ValueError('slider drag needs a setting pointer, at least three steps, and a fraction between 0 and 0.45')
+    if args.scenario == 'slider-drag' and getattr(args, 'compare_images', None) and args.repeats != 1:
+        raise ValueError('slider image comparison checks one drag; use --repeats 1')
     if args.scenario == 'transition-journey' and (not 0 <= args.seed < 2**64 or not 1 <= args.action_count <= 64):
         raise ValueError('transition seed must be uint64 and action-count must be 1 through 64')
     if args.scenario == 'collection-journey' and any(not isinstance(case.get('settings'), dict) or case['settings'].get('exposure_auto') is not False or type(case['settings'].get('exposure')) not in (int,float) for case in selected):
@@ -664,7 +673,7 @@ def argument_parser():
     parser.add_argument('--mode',choices=['off','wall','gpu'],default='wall')
     parser.add_argument('--trace-processor',type=Path)
     parser.add_argument('--trials',type=int,default=3)
-    parser.add_argument('--repeats',type=int,default=5)
+    parser.add_argument('--repeats',type=int,help='repeated edits, or drags for slider-drag (default: 5; 1 for slider-drag)')
     parser.add_argument('--rapid-edits',type=int,default=12)
     parser.add_argument('--seed',type=int,default=0,help='replay seed for transition-journey')
     parser.add_argument('--action-count',type=int,default=8,help='bounded selection/edit pairs for transition-journey')

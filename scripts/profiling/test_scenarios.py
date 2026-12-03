@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from scenarios import application_result, check_export, finish_trial, prefetched_assertions, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown
+from scenarios import argument_parser, validated_inputs, application_result, check_export, finish_trial, prefetched_assertions, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown
 from results import include_assertions
 
 
@@ -62,6 +62,23 @@ class ScenarioTests(unittest.TestCase):
         altered = json.loads(json.dumps(steps))
         altered[1]['exposure_delta'] = 0.25
         self.assertEqual(outcome(altered), 'failed')
+
+    def test_slider_drag_repeats_default_to_one_drag_and_image_checks_need_one(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); binary=root/'app'; binary.write_bytes(b'app'); cases=root/'cases.json'
+            for name in ('a.x3f','b.x3f'): (root/name).write_bytes(name.encode())
+            cases.write_text(json.dumps([{'source':str(root/name),'settings':{'exposure':0.0,'exposure_auto':False}}
+                                         for name in ('a.x3f','b.x3f')]))
+            def args(*extra):
+                return argument_parser().parse_args(['--binary',str(binary),'--cases',str(cases),
+                                                     '--directory',str(root/'out'),'--mode','off',*extra])
+            for scenario,repeats in (('slider-drag',1),('warm-edit',5)):
+                parsed=args('--scenario',scenario); validated_inputs(parsed)
+                self.assertEqual(parsed.repeats,repeats)
+            parsed=args('--scenario','slider-drag','--repeats','3'); validated_inputs(parsed)
+            self.assertEqual(parsed.repeats,3)
+            with self.assertRaisesRegex(ValueError,'one drag'):
+                validated_inputs(args('--scenario','slider-drag','--repeats','3','--compare-images',str(binary)))
 
     def test_pending_shutdown_options_and_manual_recipe_validation(self):
         args=SimpleNamespace(scenario='initial', folder_mode='browse', save_on_exit=True,

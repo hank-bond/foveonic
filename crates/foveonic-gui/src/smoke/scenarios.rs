@@ -275,6 +275,8 @@ pub(super) struct Scenario {
     ready_time: Option<f64>,
     failed: Option<String>,
     drag: Option<super::slider::Drag>,
+    /// Completed drags, in order; `drag` is the one in progress.
+    drags: Vec<super::slider::Drag>,
     drag_checked: bool,
     drag_reveal_since: Option<Instant>,
     drag_layout: Option<([f32; 4], [f32; 4], usize)>,
@@ -405,8 +407,9 @@ impl Scenario {
                 || (config.photo_count >= 2
                     && config.drag_steps >= 3
                     && (0.0..0.45).contains(&config.drag_fraction)
-                    && config.control_pointer.starts_with('/')),
-            "slider drag requires two photos, a setting pointer and a usable gesture"
+                    && config.control_pointer.starts_with('/')
+                    && (!config.capture_images || config.repeats == 1)),
+            "slider drag requires two photos, a setting pointer, a usable gesture and one drag when capturing images"
         );
         assert!(
             config.repeats > 0 && config.rapid_edits > 0 && config.timeout_seconds > 0,
@@ -561,6 +564,7 @@ impl Scenario {
             ready_time: None,
             failed: None,
             drag: None,
+            drags: Vec::new(),
             drag_checked: false,
             drag_reveal_since: None,
             drag_layout: None,
@@ -815,7 +819,9 @@ impl Scenario {
                         self.actions
                             .extend((0..self.config.repeats).map(|_| Action::Edit(0.01)));
                     }
-                    Case::SliderDrag => self.actions.push_back(Action::SliderDrag),
+                    Case::SliderDrag => self
+                        .actions
+                        .extend((0..self.config.repeats).map(|_| Action::SliderDrag)),
                     Case::SelectionJourney => self.actions.extend([
                         Action::PrepareGrid,
                         Action::SelectionJourney,
@@ -1134,6 +1140,7 @@ impl Scenario {
                         self.config.drag_fraction,
                         self.config.mixed_values,
                         self.config.drag_pattern,
+                        self.drags.len() % 2 == 1,
                         &mut smoke.direct_events,
                     ) {
                         Ok(drag) => {
@@ -1288,6 +1295,14 @@ impl Scenario {
                     self.results.last_mut().unwrap()["exposure_delta"] = 0.125.into();
                 }
                 self.results.last_mut().unwrap()["geometry"] = self.geometry.clone();
+                if matches!(self.action, Some(Action::SliderDrag)) {
+                    self.results.last_mut().unwrap()["evidence"] =
+                        drag_evidence_name(self.drags.len()).into();
+                    self.drags.extend(self.drag.take());
+                    self.drag_checked = false;
+                    self.drag_layout = None;
+                    self.drag_reveal_since = None;
+                }
                 if self.config.name == Case::BackgroundEdit {
                     let batch = app.import.smoke_batch_progress();
                     self.results.last_mut().unwrap()["background"] = serde_json::json!({
@@ -1436,13 +1451,17 @@ impl Scenario {
                         });
                     }
                     std::fs::create_dir_all(&smoke.directory).unwrap();
-                    if let Some(drag) = &self.drag {
+                    for (index, drag) in self.drags.iter().chain(&self.drag).enumerate() {
                         std::fs::write(
-                            smoke.directory.join("slider-drag.json"),
+                            smoke.directory.join(drag_evidence_name(index)),
                             serde_json::to_vec_pretty(drag).unwrap(),
                         )
                         .unwrap();
-                    } else if self.config.name == Case::SliderDrag {
+                    }
+                    if self.config.name == Case::SliderDrag
+                        && self.drag.is_none()
+                        && self.failed.is_some()
+                    {
                         std::fs::write(
                             smoke.directory.join("slider-observation.json"),
                             serde_json::to_vec_pretty(&crate::automation::snapshot()).unwrap(),
@@ -2358,6 +2377,15 @@ pub(super) fn apply_edits(app: &mut App, edits: &[Edit]) {
         "edit changed no photo"
     );
     app.submit_photos();
+}
+
+/// The evidence file of the slider drag at `index`; the first keeps the
+/// single-drag name.
+fn drag_evidence_name(index: usize) -> String {
+    match index {
+        0 => "slider-drag.json".into(),
+        _ => format!("slider-drag-{}.json", index + 1),
+    }
 }
 
 #[cfg(test)]
