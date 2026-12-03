@@ -149,11 +149,7 @@ impl Drop for BackgroundStage<'_> {
                         .bool("blocking_poll", false);
                 },
             );
-            let _ = super::completion::submitted(
-                &self.gpu.device,
-                &self.gpu.queue,
-                Some(&self.gpu.gate),
-            );
+            let _ = super::completion::submitted(&self.gpu.device, &self.gpu.queue, &self.gpu.gate);
             self.complete();
         }
     }
@@ -193,7 +189,10 @@ impl Gpu {
             if slot.as_ref().is_some_and(|(last, _)| *last == submissions) {
                 return Ok(());
             }
-            slot.replace((submissions, super::completion::marker(&self.queue)))
+            slot.replace((
+                submissions,
+                super::completion::marker(&self.queue, &self.gate),
+            ))
         };
         if let Some((_, previous)) = previous {
             let _scope = crate::diagnostics::scope_with(

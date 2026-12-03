@@ -76,6 +76,9 @@ x11 = ["winit?/x11"]
 name = "egui_wgpu"
 path = "src/lib.rs"
 
+[target.'cfg(target_os = "macos")'.dependencies.objc2]
+version = "0.6.5"
+
 [dependencies.ahash]
 version = "0.8.12"
 features = [

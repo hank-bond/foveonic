@@ -962,6 +962,7 @@ dependencies = [
  "epaint",
  "half",
  "log",
+ "objc2 0.6.5",
  "profiling",
  "thiserror 2.0.21",
  "type-map",

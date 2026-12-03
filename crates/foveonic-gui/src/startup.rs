@@ -224,6 +224,7 @@ pub(crate) struct Inputs {
     pub preferences: preferences::AppSettings,
     pub target: display::Target,
     pub path: Option<PathBuf>,
+    pub surface_gate: display::SurfaceGate,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -468,6 +469,7 @@ impl Startup {
         mut capture: Capture,
         observations: Arc<Observations>,
         workspace: egui::ViewportBuilder,
+        surface_gate: display::SurfaceGate,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         observations.record(
             "startup.entry_to_app_creator",
@@ -508,6 +510,7 @@ impl Startup {
             preferences,
             target: display.target,
             path,
+            surface_gate,
         };
         let observed = observations.clone();
         let preparation = Preparation::new(move |progress| {

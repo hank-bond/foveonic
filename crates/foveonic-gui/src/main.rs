@@ -131,6 +131,8 @@ struct App {
     scope_key: Option<worker::ScopeKey>,
     viewports: photo_views::PhotoViews,
     display_motion: display_motion::DisplayMotion,
+    /// The window's size when last seen, to tell a resize from a steady window.
+    window_size: Option<egui::Vec2>,
     navigator: navigator::Navigator,
     previews: previews::Previews,
     busy: bool,
@@ -285,6 +287,7 @@ impl App {
             mut preferences,
             target,
             path,
+            surface_gate,
         } = input;
         let _context = foveonic::diagnostics::enter(foveonic::diagnostics::Context {
             purpose: "startup",
@@ -307,6 +310,7 @@ impl App {
             foveonic::support::report_error("startup.engine", error.as_ref(), Default::default());
             error.to_string()
         })?;
+        surface_gate.attach(engine.priority());
         let engine = if let Some(directory) = std::env::var_os("FOVEONIC_CALIBRATION_RESOURCES") {
             engine
                 .with_calibration_resources(directory)
@@ -400,6 +404,7 @@ impl App {
             scope_key: None,
             viewports: Default::default(),
             display_motion: Default::default(),
+            window_size: None,
             navigator,
             busy: false,
             memory_key: Vec::new(),
@@ -815,6 +820,13 @@ impl App {
             viewport: self.viewports.take_interacted(),
             loupe: self.loupe.take_moved(),
             browser_scrolled: self.browser.take_scrolled(),
+            window_resized: {
+                let size = ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.size()));
+                let resized =
+                    size.is_some() && self.window_size.is_some() && size != self.window_size;
+                self.window_size = size;
+                resized
+            },
         };
         let now = std::time::Instant::now();
         self.display_motion.observe(moved, now);
@@ -2140,6 +2152,7 @@ fn run() -> eframe::Result {
     #[cfg(not(target_os = "macos"))]
     let event_loop_builder = None;
     let workspace_viewport = Arc::new(std::sync::Mutex::new(None));
+    let surface_gate = display::SurfaceGate::default();
     let options = eframe::NativeOptions {
         window_builder: Some({
             let workspace = workspace_viewport.clone();
@@ -2153,29 +2166,32 @@ fn run() -> eframe::Result {
         persistence_path: preferences::storage_directory().map(|d| d.join("app.ron")),
         viewport,
         event_loop_builder,
-        wgpu_options: display::configure(egui_wgpu::WgpuConfiguration {
-            wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
-            on_paint_stage: Some({
-                let observations = startup_observations.clone();
-                Arc::new(move |value| observations.paint(value))
-            }),
-            on_surface_status: {
-                let observations = startup_observations.clone();
-                let upstream = egui_wgpu::WgpuConfiguration::default().on_surface_status;
-                Arc::new(move |status| {
-                    if matches!(status, wgpu::CurrentSurfaceTexture::Occluded) {
-                        observations.occluded();
-                    }
-                    upstream(status)
-                })
+        wgpu_options: display::configure(
+            egui_wgpu::WgpuConfiguration {
+                wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+                on_paint_stage: Some({
+                    let observations = startup_observations.clone();
+                    Arc::new(move |value| observations.paint(value))
+                }),
+                on_surface_status: {
+                    let observations = startup_observations.clone();
+                    let upstream = egui_wgpu::WgpuConfiguration::default().on_surface_status;
+                    Arc::new(move |status| {
+                        if matches!(status, wgpu::CurrentSurfaceTexture::Occluded) {
+                            observations.occluded();
+                        }
+                        upstream(status)
+                    })
+                },
+                on_setup_stage: timing::requested_mode().map(|_| {
+                    let observations = startup_observations.clone();
+                    Arc::new(move |value| observations.setup(value))
+                        as Arc<dyn Fn(egui_wgpu::SetupTiming) + Send + Sync>
+                }),
+                ..Default::default()
             },
-            on_setup_stage: timing::requested_mode().map(|_| {
-                let observations = startup_observations.clone();
-                Arc::new(move |value| observations.setup(value))
-                    as Arc<dyn Fn(egui_wgpu::SetupTiming) + Send + Sync>
-            }),
-            ..Default::default()
-        }),
+            &surface_gate,
+        ),
         ..Default::default()
     };
     startup_observations.record(
@@ -2204,6 +2220,7 @@ fn run() -> eframe::Result {
                 startup_capture,
                 startup_observations,
                 workspace,
+                surface_gate,
             )?))
         }),
     )

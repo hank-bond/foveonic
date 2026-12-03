@@ -115,7 +115,12 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("foveonic-color-probe")
             .with_inner_size([1000., 600.]),
-        wgpu_options: display::configure(Default::default()),
+        wgpu_options: display::configure(Default::default(), &{
+            // The probe has no engine; its own gate still wraps each configuration.
+            let surface = display::SurfaceGate::default();
+            surface.attach(Default::default());
+            surface
+        }),
         ..Default::default()
     };
     eframe::run_native(

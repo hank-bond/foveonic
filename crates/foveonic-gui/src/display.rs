@@ -1,4 +1,4 @@
-//! Declares the window's display encoding and tags its native Metal layer for host color matching.
+//! Declares the window's display encoding and checks that its native Metal layer presents in the matching color space.
 
 use eframe::{egui_wgpu, wgpu};
 use foveonic::source::Result;
@@ -79,11 +79,40 @@ fn failure_change(previous: &mut Option<String>, current: Option<&str>) -> Failu
     }
 }
 
+/// The priority gate of the engine sharing the display device, once it exists.
+/// Every surface configuration runs through it, so no GPU submission races the
+/// configuration's wait for an idle queue. Before the engine starts nothing else
+/// submits.
+#[derive(Clone, Default)]
+pub struct SurfaceGate(
+    std::sync::Arc<std::sync::OnceLock<std::sync::Arc<foveonic::priority::Gate>>>,
+);
+
+impl SurfaceGate {
+    pub fn attach(&self, gate: std::sync::Arc<foveonic::priority::Gate>) {
+        let _ = self.0.set(gate);
+    }
+
+    fn around(&self) -> egui_wgpu::SurfaceConfigure {
+        let gate = self.0.clone();
+        std::sync::Arc::new(move |configure: &mut dyn FnMut()| match gate.get() {
+            Some(gate) => gate.reconfigure(configure),
+            None => configure(),
+        })
+    }
+}
+
 /// Managed macOS windows prefer floating presentation. Unsupported surfaces
 /// retain the ordinary sRGB format and its matching display mapping.
-pub fn configure(mut config: egui_wgpu::WgpuConfiguration) -> egui_wgpu::WgpuConfiguration {
+pub fn configure(
+    mut config: egui_wgpu::WgpuConfiguration,
+    surface: &SurfaceGate,
+) -> egui_wgpu::WgpuConfiguration {
+    config.on_surface_configure = Some(surface.around());
     if cfg!(target_os = "macos") {
         config.preferred_framebuffer_format = Some(wgpu::TextureFormat::Rgba16Float);
+        // The viewport and egui write encoded sRGB, extended beyond 0..1.
+        config.preferred_color_space = wgpu::SurfaceColorSpace::ExtendedSrgb;
     }
     config
 }
@@ -142,8 +171,9 @@ impl Host {
         })
     }
 
-    /// Recreated surfaces need the same tag. ColorSync handles monitor changes
-    /// itself, so there is no monitor-specific image transform to rebuild here.
+    /// wgpu sets the layer's color space on every surface configuration; check
+    /// each frame so a configuration that disagrees is reported. ColorSync
+    /// handles monitor changes itself.
     pub fn refresh(&mut self, frame: &eframe::Frame) -> Result<()> {
         #[cfg(target_os = "macos")]
         let result = self.platform.refresh(frame);
@@ -182,14 +212,16 @@ mod macos {
         msg_send,
         runtime::{AnyClass, AnyObject},
     };
-    use objc2_core_foundation::{CFRetained, CFString};
+    use objc2_core_foundation::CFString;
     use objc2_core_graphics::{kCGColorSpaceExtendedSRGB, kCGColorSpaceSRGB, CGColorSpace};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+    /// Checks that the window's Metal layer presents in the color space the
+    /// display encoding needs. wgpu sets the layer's color space each time it
+    /// configures the surface; this only reports a layer that disagrees.
     pub(super) struct LayerColor {
-        space: CFRetained<CGColorSpace>,
         name: &'static CFString,
-        layer: *mut AnyObject,
+        extended: bool,
     }
     impl LayerColor {
         pub fn new(extended: bool) -> Result<Self> {
@@ -202,13 +234,7 @@ mod macos {
                     kCGColorSpaceSRGB
                 }
             };
-            let space =
-                CGColorSpace::with_name(Some(name)).ok_or("cannot create window color space")?;
-            Ok(Self {
-                space,
-                name,
-                layer: std::ptr::null_mut(),
-            })
+            Ok(Self { name, extended })
         }
 
         pub fn refresh(&mut self, window: &impl HasWindowHandle) -> Result<()> {
@@ -219,7 +245,7 @@ mod macos {
             // SAFETY: NSThread's class method has no object-lifetime requirement.
             let main: bool = unsafe { msg_send![thread, isMainThread] };
             if !main {
-                return Err("window color tagging requires the main thread".into());
+                return Err("window color checks require the main thread".into());
             }
             let class = AnyClass::get(c"CAMetalLayer").ok_or("CAMetalLayer unavailable")?;
             // SAFETY: The borrowed AppKit handle keeps this NSView alive during
@@ -230,21 +256,17 @@ mod macos {
                 find_metal(root, class)
             }
             .ok_or("Metal presentation layer unavailable")?;
-            if layer != self.layer {
-                // SAFETY: find_metal returned a live layer owned by this window.
-                // CAMetalLayer retains its colorspace property independently.
-                unsafe {
-                    let _: () = msg_send![layer, setColorspace: &*self.space];
+            // SAFETY: find_metal returned a live layer owned by this window.
+            let matches = unsafe {
+                let actual: *const CGColorSpace = msg_send![layer, colorspace];
+                match CGColorSpace::name(actual.as_ref()) {
+                    Some(name) => &*name == self.name,
+                    // A layer without a color space treats its contents as sRGB.
+                    None => actual.is_null() && !self.extended,
                 }
-                // SAFETY: Query the property we just set on the same live layer.
-                let matches = unsafe {
-                    let actual: *const CGColorSpace = msg_send![layer, colorspace];
-                    CGColorSpace::name(actual.as_ref()).is_some_and(|name| &*name == self.name)
-                };
-                if !matches {
-                    return Err("Metal layer did not retain its requested color space".into());
-                }
-                self.layer = layer;
+            };
+            if !matches {
+                return Err("Metal layer presents in an unexpected color space".into());
             }
             Ok(())
         }

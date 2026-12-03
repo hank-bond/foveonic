@@ -128,6 +128,9 @@ pub struct RenderState {
     /// The target texture format used for presenting to the window.
     pub target_format: wgpu::TextureFormat,
 
+    /// The color space the window's surface is configured with.
+    pub target_color_space: wgpu::SurfaceColorSpace,
+
     /// Egui renderer responsible for drawing the UI.
     pub renderer: Arc<RwLock<Renderer>>,
 }
@@ -267,18 +270,36 @@ impl RenderState {
 
         log_adapter_info(&adapter.get_info());
 
-        let surface_formats = {
+        let capabilities = {
             profiling::scope!("get_capabilities");
-            compatible_surface.map_or_else(
-                || vec![wgpu::TextureFormat::Rgba8Unorm],
-                |s| s.get_capabilities(&adapter).formats,
-            )
+            compatible_surface.map(|s| s.get_capabilities(&adapter))
         };
-        let target_format = config
-            .preferred_framebuffer_format
-            .filter(|format| surface_formats.contains(format))
+        let surface_formats = capabilities.as_ref().map_or_else(
+            || vec![wgpu::TextureFormat::Rgba8Unorm],
+            |c| c.formats.clone(),
+        );
+        // The preferred format and its color space are one choice: the caller
+        // encodes for both, so use the format only where the surface offers both.
+        let preferred = config.preferred_framebuffer_format.filter(|format| {
+            let space = config.preferred_color_space;
+            match &capabilities {
+                None => surface_formats.contains(format),
+                Some(_) if space == wgpu::SurfaceColorSpace::Auto => {
+                    surface_formats.contains(format)
+                }
+                Some(c) => space
+                    .to_color_spaces()
+                    .is_some_and(|wanted| c.color_spaces(*format).contains(wanted)),
+            }
+        });
+        let target_format = preferred
             .map(Ok)
             .unwrap_or_else(|| crate::preferred_framebuffer_format(&surface_formats))?;
+        let target_color_space = if preferred.is_some() {
+            config.preferred_color_space
+        } else {
+            wgpu::SurfaceColorSpace::Auto
+        };
 
         let renderer = {
             let _setup = config.setup_timer(SetupStage::Renderer);
@@ -296,6 +317,7 @@ impl RenderState {
             device,
             queue,
             target_format,
+            target_color_space,
             renderer: Arc::new(RwLock::new(renderer)),
         })
     }
@@ -406,9 +428,14 @@ impl WgpuConfiguration {
 #[derive(Clone)]
 pub struct WgpuConfiguration {
     /// Prefer this framebuffer format when the surface supports it.
-    /// The caller must configure the platform surface's matching color space.
     /// A float format preserves extended values. Its transfer function is caller-owned.
     pub preferred_framebuffer_format: Option<wgpu::TextureFormat>,
+
+    /// The color space the preferred format's values are encoded in. The preferred
+    /// format is used only where the surface supports this color space for it, and
+    /// the surface is then configured with it, so the platform presents those values
+    /// as the caller encoded them.
+    pub preferred_color_space: wgpu::SurfaceColorSpace,
 
     /// Runtime-mutable configuration for the surface (present mode, frame latency).
     pub surface: SurfaceConfig,
@@ -433,7 +460,15 @@ pub struct WgpuConfiguration {
     /// Optional observer for initialization. Called after each stage, including failures.
     /// Keep the observer nonblocking.
     pub on_setup_stage: Option<Arc<dyn Fn(SetupTiming) + Send + Sync>>,
+
+    /// Optional wrapper around every surface configuration. It must call the given
+    /// function once; it can hold other threads' GPU submissions until it returns,
+    /// since wgpu fails a configuration that a concurrent submission races.
+    pub on_surface_configure: Option<SurfaceConfigure>,
 }
+
+/// Wraps a surface configuration; see [`WgpuConfiguration::on_surface_configure`].
+pub type SurfaceConfigure = Arc<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
 
 // Compile-time check that `WgpuConfiguration` is `Send + Sync`.
 // Deliberately not a `#[test]`: tests never run on wasm, but `cargo check` does.
@@ -455,14 +490,17 @@ impl core::fmt::Debug for WgpuConfiguration {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {
             preferred_framebuffer_format,
+            preferred_color_space,
             surface,
             wgpu_setup,
             on_surface_status: _,
             on_paint_stage: _,
             on_setup_stage: _,
+            on_surface_configure: _,
         } = self;
         f.debug_struct("WgpuConfiguration")
             .field("preferred_framebuffer_format", preferred_framebuffer_format)
+            .field("preferred_color_space", preferred_color_space)
             .field("surface", &surface)
             .field("wgpu_setup", &wgpu_setup)
             .finish_non_exhaustive()
@@ -481,9 +519,11 @@ impl Default for WgpuConfiguration {
     fn default() -> Self {
         Self {
             preferred_framebuffer_format: None,
+            preferred_color_space: wgpu::SurfaceColorSpace::Auto,
             surface: SurfaceConfig::HIGH_THROUGHPUT,
             on_paint_stage: None,
             on_setup_stage: None,
+            on_surface_configure: None,
 
             // No display handle available at this point — callers should replace this with
             // `WgpuSetup::from_display_handle(...)` before creating the instance if one is available.

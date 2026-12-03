@@ -105,7 +105,7 @@ pub(crate) struct Retirement {
 
 impl Retirement {
     pub(crate) fn wait(&self) -> Result<()> {
-        completion::submitted(&self.device, &self.queue, Some(&self.gate))
+        completion::submitted(&self.device, &self.queue, &self.gate)
     }
 }
 
@@ -495,7 +495,7 @@ impl Gpu {
                     .bool("blocking_poll", false);
             },
         );
-        completion::submitted(&self.device, &self.queue, Some(&self.gate))
+        completion::submitted(&self.device, &self.queue, &self.gate)
     }
 
     fn submit(&self, encoder: wgpu::CommandEncoder) {
@@ -530,7 +530,7 @@ impl Gpu {
                         .bool("diagnostic", diagnostic);
                 },
             );
-            self.queue.submit(Some(command));
+            self.gate.submitting(|| self.queue.submit(Some(command)));
         };
         #[cfg(test)]
         if !diagnostic {
@@ -555,7 +555,7 @@ impl Gpu {
                             .bool("blocking_poll", false);
                     },
                 );
-                completion::submitted(&self.device, &self.queue, Some(&self.gate))
+                completion::submitted(&self.device, &self.queue, &self.gate)
                     .expect("GPU submission completion");
             }
         }

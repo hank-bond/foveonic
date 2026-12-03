@@ -19,6 +19,7 @@ kind: reference
 
 ### Behavior changes
 
+- Universal saturation, Color Editor and advanced color saturation change very slightly for colors near the edge of the color gamut, by at most about 1 in 65,000 on well under one percent of samples. The gamut boundary is now found to full precision, so colors already on the edge are no longer pulled slightly inward.
 - Merrill: Color photographs change very slightly along the seams between processing tiles, by at most a few 8-bit codes on a small fraction of one percent of pixels. Color conversion and ColorDQ now run once on the whole image instead of on each tile before the tiles are joined.
 
 ### Breaking changes

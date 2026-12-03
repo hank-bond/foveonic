@@ -45,7 +45,7 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[controls.rs](./controls.rs)** Selects the camera family's editing panel and shares numerical editing widgets.
 - **[crop_tool.rs](./crop_tool.rs)** Owns crop gestures and aspect options within the shared photograph-tool lifecycle.
 - **[diagnostics.rs](./diagnostics.rs)** Controls bounded manual and scripted captures through the shared background recorder.
-- **[display.rs](./display.rs)** Declares the window's display encoding and tags its native Metal layer for host color matching.
+- **[display.rs](./display.rs)** Declares the window's display encoding and checks that its native Metal layer presents in the matching color space.
 - **[display_image.rs](./display_image.rs)** Uploads bounded linear-light photographic previews without clipping them to sRGB.
 - **[display_motion.rs](./display_motion.rs)** Tracks which kinds of display motion are in force and when each rests.
 - **[export.rs](./export.rs)** Shares Quality photographic and DNG exports between interactive and batch workers.

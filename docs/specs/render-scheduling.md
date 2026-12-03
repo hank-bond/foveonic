@@ -108,11 +108,11 @@ Memory serves the photos being edited. The rules below follow from seven stateme
 
 ## Motion
 
-Display motion is part of the one priority order. It adds two entries that hold GPU work alone:
+Display motion is part of the one priority order. It adds three entries that hold GPU work alone:
 
 | Rank | Entry |
 | --- | --- |
-| 1 | The photo view is moving: a pan, a zoom or a loupe sweep |
+| 1 | The window is being resized, or the photo view is moving: a pan, a zoom or a loupe sweep |
 | 2 | Viewport |
 | 3 | Auxiliary |
 | 4 | The browser is scrolling |
@@ -127,6 +127,8 @@ Display motion is part of the one priority order. It adds two entries that hold 
 - Work asks the gate wherever it is about to give the GPU something: before it encodes a dispatch or a batch of dispatches, before it uploads, before it submits, and each time it polls for submitted work to finish. A held tier does none of these, in the middle of a job as at its start.
 - A GPU step already running cannot be recalled. One step submitted just before a motion begins can still land in a frame. This is the accepted cost, and it is why motion stops steps from starting instead of relying on their size.
 - While a photo view moves, the frame being drawn is the photo, so nothing ranks above the motion and Viewport work waits where it is.
+- While the window is resized, its surface is reconfigured at each new size and every frame waits on the whole queue, so the resize ranks with a moving photo view and holds every tier. The app arms it when the window's size changes, through the same rest as the other motions. Presentation is a separate question with one answer: frames are presented through a Core Animation transaction only while AppKit reports a live resize.
+- **A surface configuration must not race a GPU submission.** wgpu 30 waits for the queue to go idle before configuring a surface; a submission landing during that wait fails the configuration and drops, without running, the work-done callbacks it had collected, so a thread waiting on one sees a closed channel. Every surface configuration therefore runs through the gate's reconfiguration: it waits until no thread is inside a queue operation that can create a submission (a submit, or registering a work-done callback, which flushes pending writes), holds new ones, configures, and releases them. Every such queue operation, in the engine and in the app's preview thread, runs through the gate's `submitting`. The drain waits only for operations already under way, not for GPU work.
 - While the browser scrolls, the photo beside it **must** keep rendering. A photo that stopped rendering whenever the grid moved read as a fault. The cost is that a viewport render in flight can delay a scroll frame by up to one submission, which is at most one operation over the photo. The owner accepted that cost, and the release smoothness comparison measures it.
 - A thread that serves several tiers **must not** stay held for a lower tier while work that outranks the motion is wanted. Work that higher demand can cancel waits on the gate, so that demand wakes it and it hands back as at any other checkpoint. The submission it was about to make may still go through. No timer rechecks.
 - The render thread runs each tick at one tier, the highest with work. While a motion holds that tier the tick does not run, and the thread sleeps no longer than until the motion rests. A tick already running when a browser scroll starts finishes that tick.
@@ -146,6 +148,8 @@ Tests in the ordinary plan prove structure and never compare a time against a li
 - A browser scroll arms only the browser's motion, and a pan, zoom or loupe move arms only the photo view's. A browser scroll holds previews and not the navigator or scopes, and a moving photo view holds all three.
 - Each motion holds exactly the tiers below it in the order, checked tier by tier.
 - Neither motion holds CPU work at the Thumbnail or Summary tier.
+- A window resize arms only its own motion, which holds every tier.
+- A reconfiguration waits for a queue operation under way and holds one that starts during it. A surface reconfigured 400 times while another thread submits, each through the gate, fails no configuration and drops no work-done callback; without the gate the same race fails configurations and drops callbacks on wgpu 30.
 - Run-ahead work waiting for a browser scroll gives way when the photo view asks for work. It is woken by that demand; the test would hang if it stayed held.
 - Paced work has at most two submissions unfinished.
 - One submission of an edited render makes at most four shader invocations for each stored sample of the photo, for one original of each family. The largest is the widening of the sensor codes, one invocation for each of a sample's three layers. So a submission is at most one operation over every layer of the photo, and never several operations queued together. This is a bound on work, not on time. Such a submission is far more than a slice of a frame, which is why motion stops submissions instead of relying on their size.

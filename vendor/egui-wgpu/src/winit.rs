@@ -10,7 +10,6 @@ use egui::{Context, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::sync::Arc;
 
 /// Attempts at configuring a surface, the last of which reports its error.
-const SURFACE_CONFIGURE_ATTEMPTS: usize = 4;
 
 struct SurfaceState {
     surface: wgpu::Surface<'static>,
@@ -140,6 +139,7 @@ impl Painter {
         let mut surf_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: render_state.target_format,
+            color_space: render_state.target_color_space,
             present_mode,
             alpha_mode: surface_state.alpha_mode,
             view_formats: vec![render_state.target_format],
@@ -155,33 +155,17 @@ impl Painter {
 
         let _setup = configuration.setup_timer(crate::SetupStage::SurfaceConfiguration);
         // wgpu waits for the device to go idle before reconfiguring, and fails the
-        // configuration when another thread submits during that wait. A worker that
-        // shares the device can do so at any time, so try again.
-        for _ in 1..SURFACE_CONFIGURE_ATTEMPTS {
-            let scope = render_state
-                .device
-                .push_error_scope(wgpu::ErrorFilter::Validation);
+        // configuration (dropping pending work-done callbacks) when another thread
+        // submits during that wait. The caller's wrapper holds those submissions.
+        let mut configure = || {
             surface_state
                 .surface
                 .configure(&render_state.device, &surf_config);
-            // On native the scope's result is ready when it is popped.
-            let mut popped = std::pin::pin!(scope.pop());
-            let waker = std::task::Waker::noop();
-            match popped
-                .as_mut()
-                .poll(&mut std::task::Context::from_waker(waker))
-            {
-                std::task::Poll::Ready(None) => return,
-                std::task::Poll::Ready(Some(error)) => {
-                    log::debug!("Retrying surface configuration: {error}");
-                }
-                std::task::Poll::Pending => return,
-            }
+        };
+        match &configuration.on_surface_configure {
+            Some(around) => around(&mut configure),
+            None => configure(),
         }
-        // The last attempt reports to the device's error handler as usual.
-        surface_state
-            .surface
-            .configure(&render_state.device, &surf_config);
     }
 
     /// Drop the existing [`wgpu::Surface`] for `viewport_id` and create a fresh one for the
@@ -535,6 +519,14 @@ impl Painter {
     ) -> f32 {
         profiling::function_scope!();
 
+        // eframe enters the resize state on a resize and leaves it only on a later
+        // window event, which a programmatic resize may never get. AppKit's live
+        // resize is the one definition: transaction presents are for its duration only.
+        #[cfg(all(target_os = "macos", feature = "macos-window-resize-jitter-fix"))]
+        if self.surfaces.get(&viewport_id).is_some_and(|s| s.resizing) && !in_live_resize(window) {
+            self.on_window_resize_state_change(viewport_id, false);
+        }
+
         /// Guard to ensure that commands are always submitted to the renderer queue
         /// so that calls to [`write_buffer()`](https://docs.rs/wgpu/latest/wgpu/struct.Queue.html#method.write_buffer)
         /// are completed even if we take a codepath which doesn't submit commands and avoids
@@ -868,5 +860,18 @@ impl Painter {
     #[expect(clippy::needless_pass_by_ref_mut, clippy::unused_self)]
     pub fn destroy(&mut self) {
         // TODO(emilk): something here?
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-window-resize-jitter-fix"))]
+fn in_live_resize(window: &winit::window::Window) -> bool {
+    use objc2::{msg_send, runtime::AnyObject};
+    use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else { return false };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return false };
+    // SAFETY: AppKit objects owned by the live window, used on the main thread.
+    unsafe {
+        let ns_window: *mut AnyObject = msg_send![appkit.ns_view.as_ptr().cast::<AnyObject>(), window];
+        !ns_window.is_null() && msg_send![ns_window, inLiveResize]
     }
 }

@@ -10,6 +10,8 @@ pub(crate) struct Moved {
     pub viewport: bool,
     pub loupe: bool,
     pub browser_scrolled: bool,
+    /// The window changed size, so its surface is reconfigured.
+    pub window_resized: bool,
 }
 
 /// Each kind of motion lasts until the display has rested for the settle
@@ -26,6 +28,7 @@ impl DisplayMotion {
         let arms = |motion| match motion {
             Motion::PhotoView => moved.viewport || moved.loupe,
             Motion::BrowserScroll => moved.browser_scrolled,
+            Motion::WindowResize => moved.window_resized,
         };
         for motion in Motion::ALL {
             let until = &mut self.until[motion.index()];
@@ -73,28 +76,35 @@ mod tests {
                     browser_scrolled: true,
                     ..Default::default()
                 },
-                [false, true],
+                [false, true, false],
             ),
             (
                 Moved {
                     viewport: true,
                     ..Default::default()
                 },
-                [true, false],
+                [true, false, false],
             ),
             (
                 Moved {
                     loupe: true,
                     ..Default::default()
                 },
-                [true, false],
+                [true, false, false],
             ),
-            (Moved::default(), [false, false]),
+            (
+                Moved {
+                    window_resized: true,
+                    ..Default::default()
+                },
+                [false, false, true],
+            ),
+            (Moved::default(), [false, false, false]),
         ] {
             let mut motion = DisplayMotion::default();
             motion.observe(moved, now);
             assert_eq!(
-                [Motion::PhotoView, Motion::BrowserScroll].map(|kind| motion.until(kind).is_some()),
+                Motion::ALL.map(|kind| motion.until(kind).is_some()),
                 expected
             );
         }

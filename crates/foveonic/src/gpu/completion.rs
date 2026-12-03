@@ -35,19 +35,18 @@ fn poll_interval(elapsed: Duration) -> Duration {
 
 /// The callback captures work submitted before registration, including any UI
 /// submission that raced with it. Submissions after registration do not extend it.
-pub(super) fn submitted(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    gate: Option<&Gate>,
-) -> Result<()> {
-    wait(device, marker(queue), gate, || Ok(()))
+pub(super) fn submitted(device: &wgpu::Device, queue: &wgpu::Queue, gate: &Gate) -> Result<()> {
+    wait(device, marker(queue, gate), Some(gate), || Ok(()))
 }
 
-/// Signals once the work submitted so far has finished.
-pub(super) fn marker(queue: &wgpu::Queue) -> mpsc::Receiver<()> {
+/// Signals once the work submitted so far has finished. Registering can flush
+/// pending writes as a submission, so it goes through the gate like a submit.
+pub(super) fn marker(queue: &wgpu::Queue, gate: &Gate) -> mpsc::Receiver<()> {
     let (sender, receiver) = mpsc::channel();
-    queue.on_submitted_work_done(move || {
-        let _ = sender.send(());
+    gate.submitting(|| {
+        queue.on_submitted_work_done(move || {
+            let _ = sender.send(());
+        })
     });
     receiver
 }

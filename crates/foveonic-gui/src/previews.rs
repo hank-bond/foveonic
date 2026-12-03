@@ -174,7 +174,7 @@ impl Previews {
                             }
                         }
                         let _generate = trace::scope(trace::Category::Cpu, "preview.generate");
-                        let preview = downsample(&rs, &job.source)
+                        let preview = downsample(&rs, cache.priority(), &job.source)
                             .map_err(|error| {
                                 preview_warning("preview.readback", error.as_ref(), &job)
                             })
@@ -439,13 +439,17 @@ fn scaled_texture(
 
 fn downsample(
     rs: &egui_wgpu::RenderState,
+    gate: &foveonic::priority::Gate,
     source: &ImageTexture,
 ) -> foveonic::source::Result<Preview> {
-    downsample_texture(rs, source.texture(), source.description().space)
+    downsample_texture(rs, gate, source.texture(), source.description().space)
 }
 
+/// `gate` is the engine's: this thread submits on the display device, which
+/// a surface configuration must not race.
 fn downsample_texture(
     rs: &egui_wgpu::RenderState,
+    gate: &foveonic::priority::Gate,
     source: &wgpu::Texture,
     space: foveonic::image::Space,
 ) -> foveonic::source::Result<Preview> {
@@ -479,7 +483,7 @@ fn downsample_texture(
         },
         target.size(),
     );
-    rs.queue.submit(Some(encoder.finish()));
+    gate.submitting(|| rs.queue.submit(Some(encoder.finish())));
     {
         let _wait = trace::scope_with(trace::Category::Gpu, "preview.readback_wait", |fields| {
             fields.str("measurement", "host_wait");
@@ -544,8 +548,13 @@ mod tests {
             },
             source.size(),
         );
-        let preview =
-            downsample_texture(&rs, &source, Space::ToneMappedRgb(ColorSpace::AdobeRgb)).unwrap();
+        let preview = downsample_texture(
+            &rs,
+            &foveonic::priority::Gate::default(),
+            &source,
+            Space::ToneMappedRgb(ColorSpace::AdobeRgb),
+        )
+        .unwrap();
         let prepared = crate::preview_image::PreparedPreview::new(preview, true).unwrap();
         let pixel = prepared.preview.unwrap().rgba[0];
         assert!(half::f16::from_bits(pixel[0]).to_f32() < -0.3);
@@ -581,8 +590,13 @@ mod tests {
             },
             source.size(),
         );
-        let preview =
-            downsample_texture(&rs, &source, Space::ToneMappedRgb(ColorSpace::Srgb)).unwrap();
+        let preview = downsample_texture(
+            &rs,
+            &foveonic::priority::Gate::default(),
+            &source,
+            Space::ToneMappedRgb(ColorSpace::Srgb),
+        )
+        .unwrap();
         assert_eq!(preview.extent, [4, 2]);
         assert_eq!(preview.rgb.len(), 4 * 2 * 3);
         let linear = preview.linear_image().unwrap();
