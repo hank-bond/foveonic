@@ -205,7 +205,7 @@ pub(crate) fn outputs(metadata: Option<&Metadata>) -> Vec<ImageOutput> {
                 name: "phase-detection.blue",
                 channels: Channels::Scalar,
             });
-            if metadata.scalar("CaptureAperture").is_ok_and(|v| v < 6.) {
+            if super::calibration_aperture(metadata).is_ok_and(|v| v < 6.) {
                 outputs.push(ImageOutput {
                     name: "blue-pattern.blue",
                     channels: Channels::Scalar,
@@ -273,7 +273,7 @@ pub(super) fn comparison_input(metadata: &Metadata, output: &str) -> Option<&'st
     }
     let is_sd = super::calibration::is_ordinary_sd(metadata) || super::tiger::supported(metadata);
     let blue = if is_sd {
-        if metadata.scalar("CaptureAperture").is_ok_and(|v| v < 6.) {
+        if super::calibration_aperture(metadata).is_ok_and(|v| v < 6.) {
             "blue-pattern.blue"
         } else {
             "phase-detection.blue"

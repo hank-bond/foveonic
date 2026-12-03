@@ -152,10 +152,7 @@ pub(super) fn luma(m: &Metadata) -> Result<fppd::Prepared> {
 
 /// The reference reads capture metadata here, independently of edit controls.
 pub(super) fn pattern(m: &Metadata) -> Result<Option<blue_pattern::Prepared>> {
-    let aperture = m
-        .matrix("CaptureAperture")
-        .map(|v| v.values[0] as f32)
-        .unwrap_or(8.);
+    let aperture = super::calibration_aperture(m)? as f32;
     if !aperture.is_finite() || aperture <= 0. {
         return Err("invalid blue-pattern capture aperture".into());
     }
