@@ -295,26 +295,20 @@ impl Graph {
                 .collect();
             let storage: Vec<_> = node.inputs.iter().map(|&id| output_storage[id]).collect();
             self.nodes[index].operation.take_input_windows(&storage)?;
-            let output_demands: Vec<_> = self.nodes[index]
-                .outputs
-                .iter()
-                .map(|&id| (self.outputs[id].name, demands[id]))
-                .collect();
-            let rectangle = matches!(
-                self.nodes[index].operation.reach().storage,
-                Storage::Rectangle { .. }
-            );
-            let candidate = if rectangle && self.nodes[index].outputs.iter().all(|&id| compact[id])
-            {
-                self.nodes[index]
-                    .operation
-                    .regional_output(&output_demands)?
-            } else {
-                None
+            let outputs = &self.nodes[index].outputs;
+            let main = outputs[0];
+            // A rectangle of the main output serves only its own demand, so a
+            // node whose side outputs are read keeps its main output whole.
+            let rectangle_allowed = outputs.iter().all(|&id| compact[id])
+                && outputs[1..].iter().all(|&id| demands[id] == Demand::Unused);
+            let candidate = match (self.nodes[index].operation.reach().storage, demands[main]) {
+                (Storage::Rectangle { on, .. }, Demand::Region(bounds)) if rectangle_allowed => {
+                    on(bounds)?
+                }
+                _ => None,
             };
             if let Some(candidate) = candidate {
                 let original = std::mem::replace(&mut self.nodes[index].operation, candidate);
-                let main = self.nodes[index].outputs[0];
                 self.resolve_output_views(index, &storage, &views);
                 if !reusable(self, main) {
                     let candidate = std::mem::replace(&mut self.nodes[index].operation, original);
@@ -333,10 +327,10 @@ impl Graph {
                 Storage::Rectangle {
                     stored: Some(_),
                     restart,
+                    ..
                 } => restart,
                 _ => None,
             };
-            let main = self.nodes[index].outputs[0];
             if !self.sensor_data_outputs.contains(&main) {
                 if let (Some(priority), Some(slot)) = (
                     self.session_outputs.iter().position(|&id| id == main),

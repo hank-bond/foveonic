@@ -182,10 +182,9 @@ fn check_node(
     seed: u64,
 ) -> Option<std::result::Result<Tight, String>> {
     let node = &graph.nodes[index];
-    let reach = node.operation.reach();
+    let inputs = node.operation.reach().inputs;
     if node.inputs.is_empty()
-        || reach
-            .inputs
+        || inputs
             .iter()
             .all(|input| input.footprint == Footprint::Global)
     {
@@ -193,7 +192,7 @@ fn check_node(
     }
     let mut noise = Noise(seed);
     let mut slots = Vec::new();
-    for (&id, input) in node.inputs.iter().zip(&reach.inputs) {
+    for (&id, input) in node.inputs.iter().zip(&inputs) {
         let layout = layout(graph.outputs[id].data, extents[id])?;
         let [width, height] = layout.extent;
         let count = width as usize * height as usize * layout.components;
@@ -208,8 +207,7 @@ fn check_node(
     // An output laid out other than by pixel, such as a compact guide, cannot
     // be compared rectangle by rectangle.
     layout(graph.outputs[node.outputs[0]].data, extent)?;
-    let alignment = reach
-        .inputs
+    let alignment = inputs
         .iter()
         .map(|input| match input.footprint {
             Footprint::Halo { alignment, .. } => alignment,
