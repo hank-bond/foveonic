@@ -24,7 +24,7 @@ Foveonic focuses on fast browsing, culling, previews, and conversion for further
 - A separate bounded batch queue must own snapshots of selected photographs, requested edits, destination, and output choices taken at submission. Later editing and navigation must remain independent of that submitted work.
 - Batch rendering must use the same photographic recipes and output packaging as ordinary export. Batch photos run as Export jobs in the [Scheduler](./render-scheduling.md) queue, with separate per-photo state and profiling counters.
 - Interactive rendering must take priority over batch work. Background I/O and GPU submissions must yield to queued and active foreground work. Already submitted GPU commands finish normally. Batch work must not queue the entire frame ahead of the next interactive request.
-- Requested processing must use the host's utility scheduling class on macOS, while cache and presentation maintenance retain their lower background class. This scheduling choice must preserve the shared foreground gate. Batch rendering must reuse existing decoded sources on a hit, and must not enqueue decoded-cache or preview writes for its cache misses.
+- Requested processing must use the host's utility scheduling class on macOS, while cache and presentation maintenance retain their lower background class. This scheduling choice must preserve the shared foreground gate. Batch rendering decodes its originals and must not enqueue disk-cache or preview writes.
 
 ## Interaction
 

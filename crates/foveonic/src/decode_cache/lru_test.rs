@@ -113,10 +113,9 @@ fn decoded_samples_from_earlier_versions_are_removed() {
     let decoded = selection_path(&root, &photo).with_extension("decode");
     fs::write(&decoded, [0; 1000]).unwrap();
     let record = selection(&root, &photo, 6, 1);
-    let retained = prune(&root, u64::MAX, std::slice::from_ref(&photo)).unwrap();
+    remove_decoded_samples(&root);
     assert!(!decoded.exists());
     assert!(record.exists());
-    assert_eq!(retained.iter().map(|e| e.1).sum::<u64>(), 6);
 }
 
 #[test]

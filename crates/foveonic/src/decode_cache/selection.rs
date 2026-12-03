@@ -119,19 +119,18 @@ fn resize(preview: Preview, side: u32) -> Result<Preview> {
     preview.resized(side)
 }
 
-/// All image sections come from the original buffer already read.
+/// Read a photo's embedded previews and write its record and display preview.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     root: &Path,
     path: &Path,
     identity: &Identity,
     record: &MetadataSummary,
-    original: &[u8],
     settings: &Settings,
     nearby: &[std::path::PathBuf],
     current: &impl Fn() -> bool,
 ) -> Result<()> {
-    let prepared = prepare_assets(path, identity, record, original)?;
+    let prepared = prepare_assets(path, identity, record)?;
     publish(root, path, prepared, settings, nearby, current)
 }
 
@@ -142,31 +141,20 @@ pub(super) struct PreparedSelection {
     record: PreparedRecord,
 }
 
-/// Read the saved recipe on the photo coordinator, then borrow its original
-/// buffer for CPU preparation on the shared host pool.
+/// The embedded images are read by seeking to them, never the whole original.
 pub(super) fn prepare_assets(
     path: &Path,
     identity: &Identity,
     record: &MetadataSummary,
-    original: &[u8],
 ) -> Result<PreparedSelection> {
     let recipe = recorded_recipe(path)?;
-    crate::decode_pool::cpu(|| prepare_assets_cpu(path, identity, record, original, recipe))
-}
-
-fn prepare_assets_cpu(
-    path: &Path,
-    identity: &Identity,
-    record: &MetadataSummary,
-    original: &[u8],
-    recipe: Option<render::Settings>,
-) -> Result<PreparedSelection> {
-    let small = crate::preview::from_original(original, false).ok();
+    let small = crate::preview::read(path).ok();
     crate::priority::checkpoint_or_cancel()?;
-    let large = crate::preview::from_original(original, true)
+    let large = crate::preview::read_full(path)
         .ok()
         .filter(crate::preview::Preview::matches_raw_framing)
         .or_else(|| small.clone());
+    crate::priority::checkpoint_or_cancel()?;
     let thumbnail = small
         .or_else(|| large.clone())
         .map(|p| resize(p, THUMBNAIL_SIDE))

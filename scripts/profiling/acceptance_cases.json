@@ -491,7 +491,7 @@
       "driver": "latency",
       "scenario": "initial",
       "count": 8,
-      "evidence": "Repeated natural group selection with decoded disk caching disabled, after application setup; compares the same eight sources and workload."
+      "evidence": "Repeated natural group selection with disk caching disabled, after application setup; compares the same eight sources and workload."
     }
   ],
   "paths": [
@@ -744,7 +744,7 @@
         "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
         "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
         "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared to a matching explicit baseline.",
-        "Single-photo editing at both processing modes, and eight-photo initial selection with decoded disk caching disabled."
+        "Single-photo editing at both processing modes, and eight-photo initial selection with disk caching disabled."
       ]
     },
     {

@@ -16,7 +16,7 @@ use std::{
 const WORK_POLL_INTERVAL: Duration = Duration::from_millis(100);
 // External source changes and eviction need no per-frame filesystem scan.
 const READINESS_SCAN_INTERVAL: Duration = Duration::from_secs(2);
-// One original may wait while another photo's selection is being written.
+// One photo may wait while another photo's selection is being written.
 // Extra insertions are disposable.
 const PENDING_WRITES: usize = 1;
 
@@ -75,6 +75,7 @@ pub(super) fn start(
                             }
                         }
                     }
+                    super::lru::remove_decoded_samples(&root);
                     initialized = true;
                 }
                 let maintenance = command.is_some() || clear;
@@ -85,7 +86,6 @@ pub(super) fn start(
                     path,
                     identity,
                     record,
-                    original,
                 }) = command
                 {
                     let _context = photo_context(&path, generation, "selection-store");
@@ -103,8 +103,7 @@ pub(super) fn start(
                                 && state.settings == settings
                         };
                         let selection = super::selection::prepare(
-                            &root, &path, &identity, &record, &original, &settings, &nearby,
-                            &current,
+                            &root, &path, &identity, &record, &settings, &nearby, &current,
                         );
                         photo_outcome(&path, generation, "cache.writer.selection", &selection);
                         publish_ready(&root, &path, &settings, &control, &status, generation);
@@ -345,18 +344,17 @@ fn prefetch(
         published();
         return Ok(());
     }
-    let Some((record, original)) =
-        crate::x3f::read_summary_with_original(path, |family| settings.permits(family))?
-    else {
+    let record = crate::render::read_summary(path)?;
+    if !settings.permits(record.family) {
         diag::event(Category::Cache, "cache.prefetch.skipped", |fields| {
             fields.str("source", &path.to_string_lossy());
             fields.str("reason", "processing-policy");
         });
         return Ok(());
-    };
+    }
     crate::priority::checkpoint_or_cancel()?;
-    let selection = super::selection::prepare_assets(path, &identity, &record, &original)?;
-    drop(original);
+    // Publication checks the source still has the identity read above.
+    let selection = super::selection::prepare_assets(path, &identity, &record)?;
     crate::priority::checkpoint_or_cancel()?;
     {
         let _scope = diag::scope_with(Category::Cache, "cache.prefetch.publish", |fields| {

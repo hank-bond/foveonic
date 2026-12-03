@@ -42,7 +42,6 @@ fn evict(entry: &Entry, reason: &'static str, budget: u64) -> bool {
 }
 
 pub(super) fn prune(root: &Path, budget: u64, nearby: &[PathBuf]) -> Result<Vec<Entry>> {
-    remove_decoded_samples(root);
     let entries = entries(root)?;
     let remove = evictions(entries, budget, &priorities(root, nearby)?);
     let mut retained = Vec::new();
@@ -110,8 +109,8 @@ pub(super) fn reserve(
 }
 
 /// Earlier versions stored decoded sensor samples here. Photos are now always
-/// decoded from their originals, so those entries are only removed.
-fn remove_decoded_samples(root: &Path) {
+/// decoded from their originals, so those entries are removed once at startup.
+pub(super) fn remove_decoded_samples(root: &Path) {
     let Ok(listing) = fs::read_dir(root) else {
         return;
     };

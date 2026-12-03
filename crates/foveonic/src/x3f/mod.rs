@@ -49,38 +49,21 @@ const PROPERTY_ENTRY_BYTES: usize = 8;
 const MAXIMUM_PROPERTY_BYTES: usize = 1024 * 1024;
 
 #[cfg(test)]
-pub(crate) use camf::parse as cached_camera_metadata;
+pub(crate) use camf::parse as parse_camera_metadata;
 pub(crate) use exif::color_space as jpeg_color_space;
 pub(crate) use exif::thumbnail as jpeg_thumbnail;
 
-/// Cache preparation also uses the already-read original to build display assets.
-pub(crate) fn read_owned(path: &Path, read_complete: impl FnOnce()) -> Result<(Source, Vec<u8>)> {
+/// The one path that decodes an original.
+pub(crate) fn read_owned(path: &Path, read_complete: impl FnOnce()) -> Result<Source> {
+    crate::source::record_decode(path);
     let identity = crate::source::FileIdentity::read(path)?;
     let (data, read) = read_original(path, read_complete)?;
-    let (mut source, original) = decode_owned(data, read)?;
+    let mut source = decode_owned(data, read)?;
     if crate::source::FileIdentity::read(path)? != identity {
         return Err("X3F file changes during decoding".into());
     }
     source.origin = crate::source::SourceOrigin::File(identity);
-    Ok((source, original))
-}
-
-/// Read an original whole with its summary, without decoding its sensor planes,
-/// when `permits` admits its family. The cache prepares display assets from it.
-pub(crate) fn read_summary_with_original(
-    path: &Path,
-    permits: impl Fn(crate::source::ProcessingFamily) -> bool,
-) -> Result<Option<(crate::source::MetadataSummary, Vec<u8>)>> {
-    let identity = crate::source::FileIdentity::read(path)?;
-    let (data, _) = read_original(path, || {})?;
-    let record = capture::read_metadata(&mut std::io::Cursor::new(&data))?.record;
-    if !permits(record.family) {
-        return Ok(None);
-    }
-    if crate::source::FileIdentity::read(path)? != identity {
-        return Err("X3F file changed while reading".into());
-    }
-    Ok(Some((record, data)))
+    Ok(source)
 }
 
 fn read_original(path: &Path, read_complete: impl FnOnce()) -> Result<(Vec<u8>, Timing)> {
@@ -151,7 +134,7 @@ fn read_original_bytes(file: &mut impl std::io::Read, length: u64) -> Result<Vec
     Ok(data)
 }
 
-fn decode_owned(data: Vec<u8>, read: Timing) -> Result<(Source, Vec<u8>)> {
+fn decode_owned(data: Vec<u8>, read: Timing) -> Result<Source> {
     let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Cpu, "decode.source");
     let start = Instant::now();
     let mut source = decode(&data)?;
@@ -160,7 +143,7 @@ fn decode_owned(data: Vec<u8>, read: Timing) -> Result<(Source, Vec<u8>)> {
     // part of the same decode twice. Metadata parsing is included here too.
     let decode = Timing::elapsed("X3F decode wall", start);
     source.timings.splice(0..0, [read, decode]);
-    Ok((source, data))
+    Ok(source)
 }
 
 fn validate_header(data: &[u8]) -> Result<(u32, Option<[u16; 4]>)> {

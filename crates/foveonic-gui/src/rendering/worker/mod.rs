@@ -491,7 +491,7 @@ impl Worker {
         // The cache and every executor of this device follow one order.
         let gate = engine.priority();
         let cache = Arc::new(foveonic::decode_cache::Cache::sharing(gate.clone()));
-        let decoded_cache = cache.clone();
+        let worker_cache = cache.clone();
         let (sources, loader, source_control) =
             super::source_loader::start(cache.clone(), progress.clone(), pending.clone());
         let repaint = context.clone();
@@ -517,7 +517,7 @@ impl Worker {
                 sources,
                 slot.clone(),
                 tx,
-                decoded_cache,
+                worker_cache,
                 progress_updates,
                 memory_updates,
                 context.clone(),
@@ -2270,6 +2270,7 @@ pub(crate) mod tests {
                 path
             })
             .collect();
+        foveonic::source::watch_decodes(&paths);
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -2328,7 +2329,7 @@ pub(crate) mod tests {
         let decodes: Vec<_> = paths.iter().map(|p| foveonic::source::decodes(p)).collect();
         assert_eq!(
             decodes,
-            [1, 1, 0, 0],
+            [1, 1, 0, 0].map(Some),
             "only the shown photos decode, once each"
         );
         let stored: Vec<_> = std::fs::read_dir(worker.cache.directory())

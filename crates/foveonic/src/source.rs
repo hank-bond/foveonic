@@ -944,15 +944,29 @@ pub struct Source {
     pub(crate) timings: Vec<crate::profile::Timing>,
 }
 
-/// Decode attempts per original path in this process.
-static DECODES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
+/// Decodes of the originals a check watches. Empty unless a check asks, so
+/// ordinary use records nothing.
+static WATCHED_DECODES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// How many times this original has been opened for decoding in this process.
-/// Checks use it to show that nothing decodes a photo before the display or an
-/// export needs it.
-pub fn decodes(path: &Path) -> u64 {
-    DECODES.lock().unwrap().get(path).copied().unwrap_or(0)
+/// Count from zero the decodes of each of `paths`, for checks that nothing
+/// decodes a photo before the display or an export needs it.
+pub fn watch_decodes(paths: &[PathBuf]) {
+    let mut watched = WATCHED_DECODES.lock().unwrap();
+    for path in paths {
+        watched.insert(path.clone(), 0);
+    }
+}
+
+/// How many times a watched original has been decoded since its watch began.
+pub fn decodes(path: &Path) -> Option<u64> {
+    WATCHED_DECODES.lock().unwrap().get(path).copied()
+}
+
+pub(crate) fn record_decode(path: &Path) {
+    if let Some(count) = WATCHED_DECODES.lock().unwrap().get_mut(path) {
+        *count += 1;
+    }
 }
 
 impl Source {
@@ -1010,22 +1024,13 @@ impl Source {
         path: impl AsRef<Path>,
         progress: impl Fn(LoadStage),
     ) -> Result<Self> {
-        Self::open_with_original(path.as_ref(), progress).map(|(source, _)| source)
-    }
-
-    /// Cache population shares decoding, validation and progress with ordinary loading.
-    pub(crate) fn open_with_original(
-        path: &Path,
-        progress: impl Fn(LoadStage),
-    ) -> Result<(Self, Vec<u8>)> {
-        *DECODES.lock().unwrap().entry(path.to_owned()).or_default() += 1;
+        let path = path.as_ref();
         crate::input_error::read(path, || {
             crate::priority::decode_priority();
-            let (source, original) =
-                crate::x3f::read_owned(path, || progress(LoadStage::FileRead))?;
+            let source = crate::x3f::read_owned(path, || progress(LoadStage::FileRead))?;
             source.validate()?;
             progress(LoadStage::Decoded);
-            Ok((source, original))
+            Ok(source)
         })
     }
 

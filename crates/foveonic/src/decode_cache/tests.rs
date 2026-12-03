@@ -128,7 +128,7 @@ impl Fixture {
                 )
                 .calibrated(crate::source::Calibration {
                     processing_version: Some([3, 1, 2, 0]),
-                    matrices: crate::x3f::cached_camera_metadata(&active_area_camf())
+                    matrices: crate::x3f::parse_camera_metadata(&active_area_camf())
                         .unwrap()
                         .0,
                     ..Default::default()
@@ -152,7 +152,6 @@ impl Fixture {
             &self.source,
             &identity,
             &self.image().metadata.record,
-            &fs::read(&self.source).unwrap(),
             &settings,
             &[],
             &|| true,
@@ -297,13 +296,8 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     let original = fs::read(&fixture.source).unwrap();
     let identity = Identity::read(&fixture.source).unwrap();
     let prepare_selection = || {
-        super::selection::prepare_assets(
-            &fixture.source,
-            &identity,
-            &source.metadata.record,
-            &original,
-        )
-        .unwrap()
+        super::selection::prepare_assets(&fixture.source, &identity, &source.metadata.record)
+            .unwrap()
     };
     let selection = prepare_selection();
     assert!(!root.exists(), "CPU preparation must not publish files");
@@ -375,15 +369,10 @@ fn sidecar_change_during_publication_rejects_prepared_selection() {
     let root = fixture.root.join("cache");
     fs::create_dir_all(&root).unwrap();
     let source = fixture.image();
-    let original = fs::read(&fixture.source).unwrap();
     let identity = Identity::read(&fixture.source).unwrap();
-    let prepared = super::selection::prepare_assets(
-        &fixture.source,
-        &identity,
-        &source.metadata.record,
-        &original,
-    )
-    .unwrap();
+    let prepared =
+        super::selection::prepare_assets(&fixture.source, &identity, &source.metadata.record)
+            .unwrap();
     let changed = std::cell::Cell::new(false);
     let updated = crate::render::Settings {
         exposure: 0.75,
@@ -436,7 +425,6 @@ fn background_writes_obey_budget_changes_disable_and_clear() {
             path: fixture.source.clone(),
             identity,
             record: Box::new(fixture.image().metadata.record.clone()),
-            original: fs::read(&fixture.source).unwrap(),
         })
         .unwrap();
     let wait_for = |done: &dyn Fn() -> bool| {
@@ -479,7 +467,6 @@ fn folder_readiness_obeys_foreground_priority_identity_and_policy() {
         &fixture.source,
         &Identity::read(&fixture.source).unwrap(),
         &fixture.image().metadata.record,
-        &fs::read(&fixture.source).unwrap(),
         &Settings::default(),
         &[],
         &|| true,
@@ -539,9 +526,11 @@ fn original_folder_prefetch_waits_for_foreground_and_skips_disabled_families() {
     let classic = root.join("sd15.x3f");
     let foreground = cache.priority().demand(crate::priority::Priority::Viewport);
     cache.configure(Settings::default());
+    crate::source::watch_decodes(&[quattro.clone(), merrill.clone(), classic.clone()]);
+    // Classic is shown, so reading ahead covers the other two.
     cache.prefetch_window(
-        vec![quattro.clone(), merrill.clone(), classic.clone()],
-        Some(quattro.clone()),
+        vec![classic.clone(), quattro.clone(), merrill.clone()],
+        Some(classic.clone()),
     );
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(cache.status().entries, 0);
@@ -571,7 +560,7 @@ fn original_folder_prefetch_waits_for_foreground_and_skips_disabled_families() {
     for path in [&quattro, &merrill, &classic] {
         assert_eq!(
             crate::source::decodes(path),
-            0,
+            Some(0),
             "reading ahead decodes nothing: {}",
             path.display()
         );
@@ -580,7 +569,7 @@ fn original_folder_prefetch_waits_for_foreground_and_skips_disabled_families() {
 }
 
 #[test]
-fn prefetch_from_first_photo_follows_browser_order_for_one_window() {
+fn reading_ahead_follows_browser_order_after_the_shown_photo() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("cache"));
     let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
@@ -592,16 +581,13 @@ fn prefetch_from_first_photo_follows_browser_order_for_one_window() {
     .map(PathBuf::from)
     .to_vec();
     cache.prefetch_window(paths.clone(), paths.first().cloned());
-    let mut state = cache.control.lock().unwrap();
-    assert_eq!(
-        state.queue.iter().collect::<Vec<_>>(),
-        paths.iter().collect::<Vec<_>>()
-    );
-    assert_eq!(state.queue.pop_front(), Some(paths[0].clone()));
+    let state = cache.control.lock().unwrap();
+    // The display reads the shown photo; reading ahead starts after it.
     assert_eq!(
         state.queue.iter().collect::<Vec<_>>(),
         paths[1..].iter().collect::<Vec<_>>()
     );
+    assert_eq!(state.nearby, paths);
     assert_eq!(state.watched, paths);
 }
 
@@ -642,7 +628,6 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
         &fixture.source,
         &Identity::read(&fixture.source).unwrap(),
         &fixture.image().metadata.record,
-        &fs::read(&fixture.source).unwrap(),
         &Settings::default(),
         &[],
         &|| true,
@@ -751,66 +736,54 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
 
 #[test]
 #[ignore = "requires QUATTRO_X3F"]
-fn foreground_open_interrupts_inflight_prefetch_then_resumes_browser_order() {
+fn foreground_open_holds_reading_ahead_then_it_resumes_in_browser_order() {
     let original = PathBuf::from(std::env::var_os("QUATTRO_X3F").unwrap());
     let fixture = Fixture::new();
-    let first = fixture.root.join("a.x3f");
-    let second = fixture.root.join("b.x3f");
-    link_or_copy(&original, &first);
-    link_or_copy(&original, &second);
+    let [shown, first, second] = ["shown", "a", "b"].map(|name| {
+        let path = fixture.root.join(format!("{name}.x3f"));
+        link_or_copy(&original, &path);
+        path
+    });
+    crate::source::watch_decodes(&[shown.clone(), first.clone(), second.clone()]);
     let cache = Cache::at(fixture.root.join("cache"));
     cache.configure(Settings::default());
-    cache.prefetch_window(vec![first.clone(), second.clone()], Some(first.clone()));
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !cache.status().prefetching.contains(&first) {
-        assert!(Instant::now() < deadline, "prefetch did not start");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let cancelling = Instant::now();
     let active = cache.priority().demand(crate::priority::Priority::Viewport);
-    while !cache.status().prefetching.is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "prefetch did not unwind during foreground work"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    eprintln!(
-        "prefetch cancellation acknowledged: {:.1} ms",
-        cancelling.elapsed().as_secs_f64() * 1000.
+    cache.prefetch_window(
+        vec![shown.clone(), first.clone(), second.clone()],
+        Some(shown.clone()),
     );
-    {
-        let state = cache.control.lock().unwrap();
-        assert_eq!(
-            state.queue.iter().cloned().collect::<Vec<_>>(),
-            [first.clone(), second.clone()]
-        );
-    }
-    let began = Instant::now();
-    let selected = cache.open(&second, |_| {}).unwrap();
-    eprintln!(
-        "foreground source open during interrupted prefetch: {:.1} ms",
-        began.elapsed().as_secs_f64() * 1000.
+    let opened = cache.open(&shown, |_| {}).unwrap();
+    assert!(cache.status().prefetching.is_empty());
+    assert_eq!(
+        cache
+            .control
+            .lock()
+            .unwrap()
+            .queue
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        [first.clone(), second.clone()]
     );
-    assert!(!cache.gate.ready(crate::priority::Priority::Speculative));
-    assert_eq!(crate::source::decodes(&first), 0);
     drop(active);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !cache.status().ready.contains(&first) {
+    while ![&shown, &first, &second]
+        .iter()
+        .all(|path| cache.status().ready.contains(*path))
+    {
         assert!(
             Instant::now() < deadline,
-            "prefetch did not resume: {:?}",
+            "reading ahead did not resume: {:?}",
             cache.status()
         );
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
-        crate::source::decodes(&first),
-        0,
-        "reading ahead decodes nothing"
+        [&shown, &first, &second].map(|path| crate::source::decodes(path)),
+        [Some(1), Some(0), Some(0)],
+        "only the shown photo decodes; its entry comes from that open"
     );
-    assert_eq!(crate::source::decodes(&second), 1);
-    drop(selected);
+    drop(opened);
 }
 
 #[test]
@@ -823,8 +796,8 @@ fn selection_replaces_the_window_without_restarting_a_finished_or_cleared_pass()
     cache.prefetch_window(files.clone(), Some(files[10].clone()));
     {
         let mut state = cache.control.lock().unwrap();
-        assert_eq!(state.queue.len(), 11);
-        assert_eq!(state.queue.front(), Some(&files[10]));
+        assert_eq!(state.queue.len(), 10);
+        assert_eq!(state.queue.front(), Some(&files[11]));
         assert_eq!(state.watched, files);
         state.queue.clear(); // The controller has completed this pass.
     }
@@ -833,8 +806,8 @@ fn selection_replaces_the_window_without_restarting_a_finished_or_cleared_pass()
     cache.prefetch_window(files.clone(), Some(files[20].clone()));
     {
         let state = cache.control.lock().unwrap();
-        assert_eq!(state.queue.len(), 11);
-        assert_eq!(state.queue.front(), Some(&files[20]));
+        assert_eq!(state.queue.len(), 10);
+        assert_eq!(state.queue.front(), Some(&files[21]));
         assert!(state.queue.iter().all(|p| files[17..=27].contains(p)));
     }
     cache.clear();
@@ -857,7 +830,7 @@ fn selection_replaces_the_window_without_restarting_a_finished_or_cleared_pass()
             .iter()
             .cloned()
             .collect::<Vec<_>>(),
-        files[20..22]
+        files[21..22]
     );
 }
 

@@ -1,4 +1,4 @@
-//! Runs independent processing CPU work on one host-sized pool in FIFO order.
+//! Runs X3F decoding and other independent CPU work on one host-sized pool.
 
 use crate::{priority, source::Result};
 use std::sync::{Arc, LazyLock};

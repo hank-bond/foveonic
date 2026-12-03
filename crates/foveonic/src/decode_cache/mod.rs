@@ -129,7 +129,8 @@ impl Control {
             self.settings.prefetch_behind,
             self.settings.prefetch_ahead,
         );
-        self.queue = self.nearby.clone().into();
+        // The display decodes the selected photo, which also writes its entry.
+        self.queue = self.nearby.iter().skip(1).cloned().collect();
         self.generation += 1;
     }
 }
@@ -139,11 +140,10 @@ enum Command {
         path: PathBuf,
         identity: Identity,
         record: Box<crate::source::MetadataSummary>,
-        original: Vec<u8>,
     },
 }
 
-/// Foreground insertion allows one selection write and one pending original. A
+/// Foreground insertion allows one selection write and one pending photo. A
 /// full queue drops cache insertion, never an image request.
 pub struct Cache {
     root: PathBuf,
@@ -419,12 +419,13 @@ impl Cache {
     }
 
     /// Decode a photograph from its original. Where the cache admits its family
-    /// and holds no complete entry for it, the original that was just read also
-    /// prepares its selection record and embedded previews in the background.
+    /// and holds no complete entry for it, its selection record and embedded
+    /// previews are written in the background. Reading ahead skips the
+    /// selected photo, so this is how the photo on display gets its entry.
     pub fn open(&self, path: &Path, progress: impl Fn(LoadStage)) -> Result<Arc<Source>> {
         let enabled = self.control.lock().unwrap().settings.enabled;
         let identity = enabled.then(|| Identity::read(path).ok()).flatten();
-        let (source, original) = Source::open_with_original(path, progress)?;
+        let source = Source::open_with_progress(path, progress)?;
         let source = Arc::new(source);
         let Some(identity) = identity else {
             return Ok(source);
@@ -438,7 +439,6 @@ impl Cache {
                 path: path.to_owned(),
                 identity,
                 record: Box::new(source.metadata.record.clone()),
-                original,
             };
             if self.writer.try_send(store).is_ok() {
                 let mut status = self.status.lock().unwrap();
@@ -447,6 +447,10 @@ impl Cache {
                 }
             } else {
                 control.stores.remove(path);
+                // The writer is busy, so read the shown photo's entry like a neighbour's.
+                if control.nearby.iter().any(|near| near == path) {
+                    control.queue.push_front(path.to_owned());
+                }
             }
         }
         Ok(source)
