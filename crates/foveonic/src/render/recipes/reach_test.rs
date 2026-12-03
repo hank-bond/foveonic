@@ -185,18 +185,20 @@ fn check_node(
     if node.inputs.is_empty() {
         return None;
     }
-    let reach = node.operation.reach();
     // Each output's footprint on every slot. A side output that does not
     // read a slot leaves it as it is.
-    let mut reads = vec![reach.inputs.iter().map(|input| input.footprint).collect()];
-    for side in &reach.sides {
-        let mut footprints = vec![Footprint::Global; node.inputs.len()];
-        for &(slot, footprint) in side {
-            footprints[slot] = footprint;
+    let reads: Vec<Vec<Footprint>> = {
+        let reach = node.operation.reach();
+        let mut reads = vec![reach.inputs.iter().map(|input| input.footprint).collect()];
+        for side in &reach.sides {
+            let mut footprints = vec![Footprint::Global; node.inputs.len()];
+            for &(slot, footprint) in side {
+                footprints[slot] = footprint;
+            }
+            reads.push(footprints);
         }
-        reads.push(footprints);
-    }
-    drop(reach);
+        reads
+    };
     let mut noise = Noise(seed);
     let mut slots = Vec::new();
     for &id in &node.inputs {

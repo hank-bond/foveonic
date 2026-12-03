@@ -46,14 +46,14 @@ pub(crate) enum Storage<'a> {
     /// The main output can cover a demanded rectangle. `stored` is the
     /// rectangle once it does. A session that kept the main output keeps
     /// input `restart` instead while it is stored as a rectangle, since a
-    /// rectangle cannot feed a later whole render. `on` is the operation
+    /// rectangle cannot feed a later whole render. `on_rectangle` is the operation
     /// storing the main output on a demanded rectangle, or None when it
     /// would store what it already does. It changes numerical storage, not
     /// the requested semantic domain.
     Rectangle {
         stored: Option<[u32; 4]>,
         restart: Option<usize>,
-        on: Box<dyn Fn([u32; 4]) -> crate::source::Result<Option<Operation>> + 'a>,
+        on_rectangle: Box<dyn Fn([u32; 4]) -> crate::source::Result<Option<Operation>> + 'a>,
     },
 }
 
@@ -323,7 +323,7 @@ impl Operation {
                 storage: Storage::Rectangle {
                     stored: window.output,
                     restart: None,
-                    on: Box::new(move |bounds| {
+                    on_rectangle: Box::new(move |bounds| {
                         let bounds = params.aligned_output(bounds)?;
                         let [width, height] = params.extent();
                         Ok(
@@ -364,7 +364,7 @@ impl Operation {
                     storage: Storage::Rectangle {
                         stored: window.output,
                         restart: None,
-                        on: Box::new(move |bounds| {
+                        on_rectangle: Box::new(move |bounds| {
                             Ok(Some(Self::TonalRanges {
                                 sampling: *sampling,
                                 white: *white,
@@ -389,7 +389,7 @@ impl Operation {
                 storage: Storage::Rectangle {
                     stored: p.compact_bounds(),
                     restart: Some(0),
-                    on: Box::new(move |bounds| {
+                    on_rectangle: Box::new(move |bounds| {
                         if bounds == p.output_bounds() {
                             return Ok(None);
                         }

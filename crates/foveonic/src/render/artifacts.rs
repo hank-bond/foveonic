@@ -35,10 +35,8 @@ impl Engine {
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<ArtifactPlan> {
-        let BuiltRecipe {
-            graph, final_id, ..
-        } = built;
-        let final_id = *final_id;
+        let graph = &mut built.graph;
+        let final_id = built.final_id;
         let targets: Vec<_> = names
             .iter()
             .map(|name| {
@@ -186,8 +184,8 @@ impl Engine {
                         owner: self.owner.clone(),
                         regional: None,
                     };
-                    // A render of a rectangle smaller than the frame is drawn,
-                    // never exported. It keeps the whole view's sampling.
+                    // A patch keeps the whole view's sampling. It is drawn,
+                    // never exported.
                     if image.view.sampling.is_some() {
                         Content::Patch(Box::new(crate::image::Patch(image)))
                     } else {

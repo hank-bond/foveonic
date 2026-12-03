@@ -36,14 +36,7 @@ pub(crate) fn input_demand(
     demand: Demand,
     extent: [u32; 2],
 ) -> Result<Demand> {
-    let clamp = |b: [u32; 4]| {
-        Demand::Region([
-            b[0].min(extent[0]),
-            b[1].min(extent[1]),
-            b[2].min(extent[0]),
-            b[3].min(extent[1]),
-        ])
-    };
+    let clamp = |b| Demand::Region(within(b, extent));
     Ok(match (footprint, demand) {
         (_, Demand::Unused) => Demand::Unused,
         (Footprint::Pointwise, demand) => demand,
@@ -70,6 +63,11 @@ pub(crate) fn input_demand(
                 .map_or(Demand::Whole, Demand::Region)
         }
     })
+}
+
+/// `bounds` with no edge past `extent`.
+fn within(bounds: [u32; 4], extent: [u32; 2]) -> [u32; 4] {
+    std::array::from_fn(|i| bounds[i].min(extent[i % 2]))
 }
 
 /// The least common multiple, the alignment that keeps two grid phases.
@@ -116,15 +114,7 @@ impl Graph {
                 .get_mut(id)
                 .ok_or("requested output does not exist")?;
             let demand = match demand {
-                Demand::Region(b) => {
-                    let [width, height] = extents[id];
-                    Demand::Region([
-                        b[0].min(width),
-                        b[1].min(height),
-                        b[2].min(width),
-                        b[3].min(height),
-                    ])
-                }
+                Demand::Region(b) => Demand::Region(within(b, extents[id])),
                 demand => demand,
             };
             *target = target.union(demand);
@@ -303,8 +293,10 @@ impl Graph {
             let rectangle_allowed = outputs.iter().all(|&id| compact[id])
                 && outputs[1..].iter().all(|&id| demands[id] == Demand::Unused);
             let candidate = match (self.nodes[index].operation.reach().storage, demands[main]) {
-                (Storage::Rectangle { on, .. }, Demand::Region(bounds)) if rectangle_allowed => {
-                    on(bounds)?
+                (Storage::Rectangle { on_rectangle, .. }, Demand::Region(bounds))
+                    if rectangle_allowed =>
+                {
+                    on_rectangle(bounds)?
                 }
                 _ => None,
             };
