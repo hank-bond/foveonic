@@ -1,6 +1,9 @@
 //! Collects requested graph outputs as owned images or diagnostic tables.
 
-use super::{recipes::RecipeInput, Engine, Settings};
+use super::{
+    recipes::{BuiltRecipe, RecipeInput},
+    Engine, Settings,
+};
 use crate::{
     graph::{DataType, Graph},
     image::{RenderedImage, View},
@@ -23,17 +26,19 @@ impl ArtifactPlan {
 }
 
 impl Engine {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_artifacts(
         &self,
         settings: &Settings,
-        source: [u32; 2],
-        graph: &mut Graph,
-        final_id: usize,
+        source: RecipeInput<'_>,
+        built: &mut BuiltRecipe,
         names: &[&str],
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<ArtifactPlan> {
+        let BuiltRecipe {
+            graph, final_id, ..
+        } = built;
+        let final_id = *final_id;
         let targets: Vec<_> = names
             .iter()
             .map(|name| {
@@ -86,7 +91,9 @@ impl Engine {
                     (id, demand)
                 })
                 .collect();
-            graph.resolve_regions(&demands, source, |graph, id| execution.can_reuse(graph, id))
+            graph.resolve_regions(&demands, source.context().extent(), |graph, id| {
+                execution.can_reuse(graph, id)
+            })
         })?;
         profile.measure("plan interactive checkpoints", || {
             execution.plan(graph, &roots)

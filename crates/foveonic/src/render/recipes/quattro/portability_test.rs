@@ -114,9 +114,8 @@ fn compare_portable_tiger_methods_on_ordinary_quattro() {
             let plan = engine
                 .plan_artifacts(
                     &settings,
-                    input.context().extent(),
-                    &mut built.graph,
-                    built.final_id,
+                    input,
+                    &mut built,
                     &["final"],
                     &mut profile,
                     &mut execution,

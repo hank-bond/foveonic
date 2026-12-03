@@ -17,7 +17,9 @@ fn stride(level: u32, scale: f32) -> u32 {
 
 /// The levels run one after another, each reaching two strides.
 pub(crate) fn support(p: &Params) -> u32 {
-    (0..LEVELS).map(|level| 2 * stride(level, p.values[1])).sum()
+    (0..LEVELS)
+        .map(|level| 2 * stride(level, p.values[1]))
+        .sum()
 }
 
 pub(crate) const LEVELS: u32 = 6;
