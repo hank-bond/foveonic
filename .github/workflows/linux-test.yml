@@ -27,7 +27,10 @@ jobs:
       # Software centers show the newest release entry, so a release must add its own.
       - name: Require release notes for the released version
         if: ${{ github.ref_type == 'tag' }}
-        run: cargo xtask release-notes --tag "$GITHUB_REF_NAME" > /dev/null
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo xtask release-notes --tag "$GITHUB_REF_NAME" > /dev/null
 
   linux:
     name: Linux x64 test archive
