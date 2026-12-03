@@ -517,3 +517,93 @@ fn trimming_frees_only_the_spare_over_the_target() {
     drop(engine.gpu.output_storage("next render", BUFFER).unwrap());
     assert_eq!(engine.gpu.activity().reused_bytes, reused + BUFFER);
 }
+
+/// Photos each holding a patch and a whole image from several edits, so a
+/// trim has many optional versions, restart inputs and photos to release.
+fn edited_photos(engine: &Engine, photos: u64) -> WorkingSet {
+    let mut working = WorkingSet::new();
+    let base = super::super::driver::tests::settings();
+    for photo in 1..=photos {
+        let source = super::super::driver::tests::fixture();
+        working
+            .insert_native(
+                photo,
+                NativePhoto::new(source.clone()),
+                engine,
+                Purpose::Edit,
+            )
+            .unwrap();
+        let super::super::ReducedPreparation::Prepared(session) = engine
+            .prepare_reduced_photo(source, &base, || false, &mut Profile::default())
+            .unwrap()
+        else {
+            panic!("preparation")
+        };
+        working
+            .insert_reduced(photo, session, engine, Purpose::Edit)
+            .unwrap();
+        for chroma in 0..3 {
+            let mut whole = base.clone();
+            whole.exposure = chroma as f32 * 0.1;
+            whole.reconstruction.as_mut().unwrap().chroma = chroma;
+            let mut patch = whole.clone();
+            patch.parameters.working_scale = super::super::Scale::NATIVE;
+            patch.parameters.preview_region = Some([600, 600, 1200, 900]);
+            engine
+                .render_native(
+                    &mut working,
+                    photo,
+                    &patch,
+                    &["final"],
+                    Purpose::Edit,
+                    || false,
+                    &mut Profile::default(),
+                    |_| {},
+                )
+                .unwrap();
+            working
+                .render_reduced(
+                    engine,
+                    photo,
+                    &whole,
+                    Purpose::Edit,
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap();
+        }
+    }
+    working
+}
+
+/// The owner's traces showed trims of 100-700 ms on the render thread: every
+/// step walked everything retained again. A trim walks memory a few times,
+/// however many steps it takes, and still stops at the limit.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_trim_walks_memory_a_few_times_however_many_steps_it_takes() {
+    let engine = Engine::new().unwrap();
+    let mut working = edited_photos(&engine, 4);
+    let empty = MemoryReservation::default();
+    let before = engine.memory_resources(&working, &empty).total_bytes;
+    let buffers = working.memory_buffers().count();
+    let limit = before / 3;
+    let walks = WALKS.with(|walks| walks.get());
+    let trim = engine.trim_memory(&mut working, limit, &empty);
+    let walked = WALKS.with(|walks| walks.get()) - walks;
+    let released = buffers - working.memory_buffers().count();
+    assert!(trim.resources.total_bytes <= limit);
+    assert_eq!(
+        trim.resources,
+        engine.memory_resources(&working, &empty),
+        "the trim reports what is retained"
+    );
+    // Walking after every step took a walk per released buffer and more.
+    // Steps near the limit still walk when their bound exceeds what they
+    // free, as a restart input whose storage is shared does.
+    assert!(released > 20, "the trim took many steps: {released}");
+    assert!(
+        walked * 2 < released as u64,
+        "{walked} walks for {released} released buffers"
+    );
+}

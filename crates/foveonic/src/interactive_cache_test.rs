@@ -101,7 +101,7 @@ fn checkpoint_in_a_larger_recycled_buffer_counts_and_frees_what_it_holds() {
     // The budget must see the memory the checkpoint keeps resident.
     assert_eq!(cache.bytes(), 3 * MIB);
     assert_eq!(cache.optional_bytes(), 3 * MIB);
-    assert!(cache.trim_optional(true));
+    assert!(cache.trim_optional(true).is_some());
     assert_eq!(cache.bytes(), 0);
     gpu.drop_spare();
     assert_eq!(gpu.spare_bytes(), 0);
@@ -143,15 +143,15 @@ fn restart_inputs_are_not_optional_and_carry_their_edits_use() {
     let mut cache = restart_inputs(&gpu, &["old", "newer"], 5);
 
     assert!(
-        !cache.trim_optional(true),
+        !cache.trim_optional(true).is_some(),
         "restart inputs are not optional"
     );
     assert_eq!(cache.restart_use(), Some(5));
-    assert!(cache.drop_restart_input());
+    assert!(cache.drop_restart_input().is_some());
     assert_eq!(cache.restart_use(), Some(5));
-    assert!(cache.drop_restart_input());
+    assert!(cache.drop_restart_input().is_some());
     assert_eq!(cache.restart_use(), None);
-    assert!(!cache.drop_restart_input());
+    assert!(!cache.drop_restart_input().is_some());
 }
 
 #[test]
@@ -183,8 +183,11 @@ fn each_image_keeps_one_version_and_its_own_restart_stages() {
     cache.commit(false, None);
     assert!(cache.is_restart_input(old) && cache.is_restart_input(newer));
     assert!(!cache.is_restart_input(higher));
-    assert!(cache.trim_optional(true), "the stage no edit restarts from");
-    assert!(!cache.trim_optional(true));
+    assert!(
+        cache.trim_optional(true).is_some(),
+        "the stage no edit restarts from"
+    );
+    assert!(!cache.trim_optional(true).is_some());
     assert!(held(&cache, old) && held(&cache, newer) && !held(&cache, higher));
 
     // A new version of a stage stays beside the old one only until every
@@ -280,12 +283,12 @@ fn pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs() {
     }
     assert_eq!(cache.entries.len(), 2);
     assert!(
-        cache.trim_optional(true),
+        cache.trim_optional(true).is_some(),
         "previous grid is optional under pressure"
     );
     assert_eq!(cache.entries.len(), 1);
     assert!(
-        !cache.trim_optional(true),
+        !cache.trim_optional(true).is_some(),
         "the latest committed sensor data is protected"
     );
     let (graph, source, sensor, target) = source_graph("new-scope", 15);
