@@ -34,7 +34,7 @@ One `Priority` type in core **must** define the order and govern both the queue 
 | --- | --- |
 | Viewport | Images shown in the editor's photo viewports, including zoomed regions and Before/After. |
 | Auxiliary | Navigator images and scopes. |
-| Thumbnail | Browser thumbnails needed to use the app, and larger previews of browser items on screen. |
+| Thumbnail | Browser thumbnails needed to use the app, and larger previews of browser items on screen. While either is queued it holds Summary and Export work, which a frame never waits on; the reads are short and only for items being drawn. |
 | Summary | Capture summaries the browser lists, sorts and filters by, read for every photograph of an opened folder. |
 | Export | User-requested file output from the app or CLI. |
 | Speculative | Run-ahead work: decoding neighbors into the disk cache, preparing reduced working photos ahead of use and full-image completion after a zoomed region. |
