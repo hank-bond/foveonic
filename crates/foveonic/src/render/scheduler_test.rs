@@ -13,6 +13,10 @@ struct TestJob {
     purpose: Purpose,
     exclusive: bool,
     rank: usize,
+    /// A whole image, which waits behind a patch short of room.
+    whole: bool,
+    /// The host completes the job itself without rendering.
+    finishes: bool,
 }
 
 impl Job for TestJob {
@@ -31,6 +35,9 @@ impl Job for TestJob {
     }
     fn photo(&self) -> Option<&Path> {
         Some(&self.photo)
+    }
+    fn waits_behind(&self, ahead: &Self) -> bool {
+        self.whole && !ahead.whole
     }
 }
 
@@ -73,6 +80,9 @@ impl Host<TestJob> for RecordingHost {
         self.starts.push((job.target, alone));
         if self.waiting == Some(job.target) {
             return Start::Waiting;
+        }
+        if job.finishes {
+            return Start::Finished;
         }
         if job.loads && !alone {
             return Start::Deferred;
@@ -149,6 +159,8 @@ fn job(target: &'static str, photo: u64, loads: bool) -> TestJob {
         purpose: Purpose::Edit,
         exclusive: false,
         rank: 0,
+        whole: false,
+        finishes: false,
     }
 }
 
@@ -874,4 +886,34 @@ fn running_out_of_gpu_memory_releases_editing_photos_optional_stages() {
         0,
         "the retry kept another editing photo's optional stage"
     );
+}
+
+/// A Speculative job runs only when its result fits free memory. One that
+/// did not, with nothing admitted, waits for room no admitted job will free,
+/// so it must hold nothing back: whole images and idle preparation behind it
+/// still run.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_lone_speculative_job_short_of_free_memory_holds_nothing_back() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.set_target(1);
+    scheduler.submit(TestJob {
+        purpose: Purpose::Speculative,
+        ..job("patch", 1, false)
+    });
+    scheduler.submit(TestJob {
+        purpose: Purpose::Speculative,
+        rank: 1,
+        whole: true,
+        finishes: true,
+        ..job("whole", 2, false)
+    });
+    while scheduler.tick(&mut host) {}
+    assert_eq!(
+        scheduler.abandoned(),
+        1,
+        "the patch did not fit free memory"
+    );
+    assert!(host.starts.iter().any(|(target, _)| *target == "whole"));
 }

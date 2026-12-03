@@ -29,6 +29,11 @@ pub trait Job {
     fn rank(&self) -> usize {
         0
     }
+    /// Whether this job waits while `ahead`, which did not fit beside the
+    /// admitted jobs, waits for room. Whole images wait behind a patch.
+    fn waits_behind(&self, _ahead: &Self) -> bool {
+        false
+    }
 }
 
 /// What starting a job needs next.
@@ -713,7 +718,9 @@ impl<J: Job> Scheduler<J> {
             &mut profile,
         );
         queued.deferred = true;
-        queued.short_of_room = true;
+        // A first job that missed free memory waits for room no admitted
+        // job will free, so it holds nothing back.
+        queued.short_of_room = !self.admitted.is_empty();
         self.queue.put_back(queued);
     }
 

@@ -13,7 +13,7 @@ pub(super) struct Queued<J> {
     /// memory is freed, or the limit changes.
     pub deferred: bool,
     /// Deferred because it did not fit beside the admitted jobs. Until it
-    /// retries, jobs of a later rank in its tier wait behind it, so a whole
+    /// retries, jobs of its tier that wait behind it do not start, so a whole
     /// image never takes the room a patch is waiting for.
     pub short_of_room: bool,
 }
@@ -41,15 +41,20 @@ impl<J: Job> Queue<J> {
 
     /// A newer job for a queued target replaces it and keeps its place in line.
     /// A deferred target stays deferred: what it waits for is memory, which a
-    /// newer value does not change. Any other job joins the back, including one
-    /// for a target that is running, so targets still waiting are served
-    /// before that target runs again.
+    /// newer value does not change. A new tier is admitted by its own rules,
+    /// so it tries again. Any other job joins the back, including one for a
+    /// target that is running, so targets still waiting are served before
+    /// that target runs again.
     pub fn submit(&mut self, job: J) {
         if let Some(queued) = self
             .entries
             .iter_mut()
             .find(|queued| queued.job.target() == job.target())
         {
+            if queued.job.purpose().priority() != job.purpose().priority() {
+                queued.deferred = false;
+                queued.short_of_room = false;
+            }
             queued.job = job;
             queued.waiting = false;
             return;
@@ -102,7 +107,7 @@ impl<J: Job> Queue<J> {
     }
 
     /// The first job of this tier, by rank then submission order, that can start
-    /// now. Jobs ranked after one waiting for room do not start.
+    /// now. A job that waits behind one short of room does not start.
     pub fn next(
         &self,
         tier: Priority,
@@ -113,14 +118,11 @@ impl<J: Job> Queue<J> {
                 .iter()
                 .filter(move |queued| queued.job.purpose().priority() == tier)
         };
-        let held_after = in_tier()
-            .filter(|queued| queued.short_of_room)
-            .map(|queued| queued.job.rank())
-            .min();
         in_tier()
             .filter(|queued| {
                 !queued.deferred
-                    && held_after.is_none_or(|rank| queued.job.rank() <= rank)
+                    && !in_tier()
+                        .any(|ahead| ahead.short_of_room && queued.job.waits_behind(&ahead.job))
                     && can_start(queued)
             })
             .min_by_key(|queued| (queued.job.rank(), queued.order))
