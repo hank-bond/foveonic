@@ -293,6 +293,7 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
             let plan = engine
                 .plan_artifacts(
                     &settings,
+                    input.context().extent(),
                     &mut recipe.graph,
                     recipe.final_id,
                     &["phase-detection.blue", "extraction.blue"],

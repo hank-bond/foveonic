@@ -26,7 +26,8 @@ fn shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing(
     let uniform = |amount: f32| {
         let mut bytes = Vec::new();
         bytes.extend(bytemuck::bytes_of(&[24_u32, 20, 0, 0]));
-        bytes.extend(bytemuck::bytes_of(&[amount, 0., 0., 0.]));
+        let margin = crate::nodes::finish::sharpen::signal_margin(amount) as f32;
+        bytes.extend(bytemuck::bytes_of(&[amount, margin, 0., 0.]));
         gpu.uniform(&<[u8; 32]>::try_from(bytes).unwrap())
     };
     let mut signal = gpu
@@ -257,7 +258,8 @@ fn small_high_pass_preserves_native_quadratic_support_and_scaled_borders() {
                 .unwrap();
             let mut bytes = Vec::new();
             bytes.extend(bytemuck::bytes_of(&[extent[0], extent[1], 0, 0]));
-            bytes.extend(bytemuck::bytes_of(&[scale, 0., 0., 0.]));
+            let margin = crate::nodes::finish::sharpen::signal_margin(scale) as f32;
+            bytes.extend(bytemuck::bytes_of(&[scale, margin, 0., 0.]));
             let uniform = gpu.uniform(&<[u8; 32]>::try_from(bytes).unwrap());
             gpu.dispatch(
                 Kernel::SharpSignal,

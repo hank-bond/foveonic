@@ -1,6 +1,6 @@
 //! Resolves output demands backward through declared footprints, then selects regional storage that every consumer can take.
 
-use super::{Graph, Operation};
+use super::{Footprint, Graph, Operation, Window};
 use crate::source::Result;
 
 /// Bounds use the coordinate domain of the output they request.
@@ -28,56 +28,80 @@ impl Demand {
     }
 }
 
-/// How one input's samples reach an operation's output samples. Every
-/// operation declares one per output and input slot, without a default, so a
-/// patch's demand reaches each input by the operation's own support.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Footprint {
-    /// Each output sample reads only the same input sample.
-    Pointwise,
-    /// Each output sample reads input samples up to `radius` away on the same
-    /// grid. The read rectangle widens outward to multiples of `alignment`,
-    /// the grid phase the computation depends on.
-    Halo { radius: u32, alignment: u32 },
-    /// The operation maps its output rectangle onto its input itself: another
-    /// grid, a resample or a fixed rectangle of the input.
-    Mapped,
-    /// An output sample can depend on any input sample, or the output is a
-    /// table rather than an image.
-    Global,
-}
-
-impl Footprint {
-    pub(crate) fn halo(radius: u32) -> Self {
-        Self::Halo {
-            radius,
-            alignment: 1,
+/// The rectangle of an input that a demand on an output needs, by the
+/// output's footprint on that input. A neighbourhood never reaches past the
+/// input's `extent`.
+pub(crate) fn input_demand(
+    footprint: Footprint,
+    demand: Demand,
+    extent: [u32; 2],
+) -> Result<Demand> {
+    let clamp = |b: [u32; 4]| {
+        Demand::Region([
+            b[0].min(extent[0]),
+            b[1].min(extent[1]),
+            b[2].min(extent[0]),
+            b[3].min(extent[1]),
+        ])
+    };
+    Ok(match (footprint, demand) {
+        (_, Demand::Unused) => Demand::Unused,
+        (Footprint::Pointwise, demand) => demand,
+        (Footprint::Fixed(rectangle), _) => Demand::Region(rectangle),
+        (Footprint::Global, _) | (_, Demand::Whole) => Demand::Whole,
+        (Footprint::Halo { radius, alignment }, Demand::Region(b)) => clamp([
+            b[0].saturating_sub(radius) / alignment * alignment,
+            b[1].saturating_sub(radius) / alignment * alignment,
+            b[2].saturating_add(radius)
+                .div_ceil(alignment)
+                .saturating_mul(alignment),
+            b[3].saturating_add(radius)
+                .div_ceil(alignment)
+                .saturating_mul(alignment),
+        ]),
+        (Footprint::Rows { radius }, Demand::Region(b)) => clamp([
+            0,
+            b[1].saturating_sub(radius),
+            extent[0],
+            b[3].saturating_add(radius),
+        ]),
+        (Footprint::Resample(params), Demand::Region(b)) => {
+            crate::nodes::finish::resize::input_bounds(&params, Some(b))?
+                .map_or(Demand::Whole, Demand::Region)
         }
-    }
-}
-
-/// How an operation takes an input stored as a rectangle of its domain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InputStorage {
-    /// The input must cover its whole domain.
-    Whole,
-    /// The operation reads the rectangle; its output starts its own domain.
-    Window,
-    /// The output keeps the input's rectangle.
-    Inherited,
+    })
 }
 
 impl Graph {
-    pub(crate) fn demands(&self, roots: &[(usize, Demand)]) -> Result<Vec<Demand>> {
-        self.propagate_demands(roots, |operation, output, demand, slot| {
-            operation.input_demand(output, demand, slot)
+    /// Each output's extent, from the graph's source extent forward.
+    pub(crate) fn extents(&self, source: [u32; 2]) -> Vec<[u32; 2]> {
+        let mut extents = vec![source; self.outputs.len()];
+        for node in &self.nodes {
+            let inherited = node.inputs.first().map_or(source, |&id| extents[id]);
+            let extent = node.operation.extent(inherited);
+            for &id in &node.outputs {
+                extents[id] = extent;
+            }
+        }
+        extents
+    }
+
+    pub(crate) fn demands(
+        &self,
+        roots: &[(usize, Demand)],
+        source: [u32; 2],
+    ) -> Result<Vec<Demand>> {
+        let extents = self.extents(source);
+        self.propagate_demands(roots, |input, _, footprint, demand| {
+            input_demand(footprint, demand, extents[input])
         })
     }
 
+    /// Each output reads the slots its node's reach declares for it.
     fn propagate_demands(
         &self,
         roots: &[(usize, Demand)],
-        input_demand: impl Fn(&Operation, &str, Demand, usize) -> Result<Demand>,
+        input_demand: impl Fn(usize, usize, Footprint, Demand) -> Result<Demand>,
     ) -> Result<Vec<Demand>> {
         let mut demands = vec![Demand::Unused; self.outputs.len()];
         for &(id, demand) in roots {
@@ -87,25 +111,39 @@ impl Graph {
             *target = target.union(demand);
         }
         for node in self.nodes.iter().rev() {
-            for &id in &node.outputs {
+            let reach = node.operation.reach();
+            for (index, &id) in node.outputs.iter().enumerate() {
                 if demands[id] == Demand::Unused {
                     continue;
                 }
-                let output = &self.outputs[id];
-                // Dependencies identify upstream outputs. When one output is bound
-                // to several slots, visit every matching slot conservatively.
-                for (slot, &input) in node
-                    .inputs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, input)| output.dependencies.contains(input))
-                {
-                    let required = input_demand(&node.operation, output.name, demands[id], slot)?;
+                let reads: Vec<(usize, Footprint)> = match index {
+                    0 => reach
+                        .inputs
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, input)| (slot, input.footprint))
+                        .collect(),
+                    side => reach.sides[side - 1].clone(),
+                };
+                for (slot, footprint) in reads {
+                    let input = node.inputs[slot];
+                    let required = input_demand(input, slot, footprint, demands[id])?;
                     demands[input] = demands[input].union(required);
                 }
             }
         }
         Ok(demands)
+    }
+
+    /// The rectangle an output inherits from the input its node keeps.
+    fn kept_storage(operation: &Operation, storage: &[Option<[u32; 4]>]) -> Option<[u32; 4]> {
+        operation
+            .reach()
+            .inputs
+            .iter()
+            .zip(storage)
+            .find(|(input, _)| input.window == Window::Keeps)
+            .and_then(|(_, bounds)| *bounds)
     }
 
     /// Views participate in cache identity, so each storage candidate must be
@@ -121,7 +159,7 @@ impl Graph {
             let bounds = node
                 .operation
                 .output_storage(self.outputs[id].name)
-                .or_else(|| node.operation.inherited_storage(storage));
+                .or_else(|| Self::kept_storage(&node.operation, storage));
             self.outputs[id].view = match (view, bounds) {
                 (Some(view), Some(bounds)) => {
                     Some(crate::nodes::finish::image_region::map_view(view, bounds))
@@ -142,11 +180,11 @@ impl Graph {
                 continue;
             }
             let kept = node.outputs.iter().all(|&id| allowed[id]);
-            for (slot, &input) in node.inputs.iter().enumerate() {
-                allowed[input] &= match node.operation.input_storage(slot) {
-                    InputStorage::Whole => false,
-                    InputStorage::Window => true,
-                    InputStorage::Inherited => kept,
+            for (input, declared) in node.inputs.iter().zip(node.operation.reach().inputs) {
+                allowed[*input] &= match declared.window {
+                    Window::Whole => false,
+                    Window::Reads => true,
+                    Window::Keeps => kept,
                 };
             }
         }
@@ -159,9 +197,10 @@ impl Graph {
     pub(crate) fn resolve_regions(
         &mut self,
         roots: &[(usize, Demand)],
+        source: [u32; 2],
         reusable: impl Fn(&Self, usize) -> bool,
     ) -> Result<Vec<Demand>> {
-        let demands = self.demands(roots)?;
+        let demands = self.demands(roots, source)?;
         let compact = self.compact_storage(&demands);
         let mut output_storage = vec![None; self.outputs.len()];
         for index in 0..self.nodes.len() {
@@ -175,9 +214,7 @@ impl Graph {
                 .map(|&id| self.outputs[id].view)
                 .collect();
             let storage: Vec<_> = node.inputs.iter().map(|&id| output_storage[id]).collect();
-            self.nodes[index]
-                .operation
-                .resolve_input_storage(&storage)?;
+            self.nodes[index].operation.take_input_windows(&storage)?;
             let output_demands: Vec<_> = self.nodes[index]
                 .outputs
                 .iter()
@@ -207,7 +244,7 @@ impl Graph {
             for &id in &self.nodes[index].outputs {
                 let bounds = operation
                     .output_storage(self.outputs[id].name)
-                    .or_else(|| operation.inherited_storage(&storage));
+                    .or_else(|| Self::kept_storage(operation, &storage));
                 output_storage[id] = bounds;
             }
             let main = self.nodes[index].outputs[0];

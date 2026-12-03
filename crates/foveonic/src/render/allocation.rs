@@ -121,10 +121,7 @@ pub(super) fn estimate(
             },
         ),
         (Operation::Color { .. }, [true]) => GpuAllocation::new(
-            image_bytes(
-                super::execute::operation_extent(operation, input_extent?),
-                3,
-            )?,
+            image_bytes(operation.extent(input_extent?), 3)?,
             uploaded_bytes::<crate::nodes::sensor::calibration::ColorUniform>(1)?,
         ),
         (Operation::ColorDq { table, .. }, [true]) => GpuAllocation::new(

@@ -289,29 +289,9 @@ pub enum Operation {
     },
 }
 
-// Footprint radii in native samples, taken at each kernel's widest settings.
-/// Mono FPPD searches ten samples around a site, then reads a -1..+2 patch.
-const FPPD_MONO_SUPPORT: u32 = 12;
-/// Three multiscale stages (scales 16, 4 and 1) reach about 160 + 40 + 6
-/// samples. Their cells align to the coarsest scale.
-const MULTISCALE_SUPPORT: u32 = 208;
-const MULTISCALE_ALIGNMENT: u32 = 16;
-/// Two sequential box passes of radius up to seven.
-const BOX_CONTRAST_SUPPORT: u32 = 14;
-/// Six 5/3 lifting levels forward and back plus the coarsest 3x3 band, an
-/// estimate from the transform's structure. Levels keep a 64-sample phase.
-const WAVELET_SUPPORT: u32 = 316;
-const WAVELET_ALIGNMENT: u32 = 64;
-/// A Gaussian of radius up to four at three sigmas, plus a 3x3 extrema clamp.
-const UNIVERSAL_SHARPEN_SUPPORT: u32 = 13;
-/// Four texture steps of up to 2 * 8 * 2 + 1 samples at native scale.
-const MONO_TEXTURE_SUPPORT: u32 = 64;
-/// The chroma support selector of the recursive filter, which scans whole rows and columns.
-const RECURSIVE_CHROMA: u32 = 2;
-
 /// Native encoding reads only its crop. Resizing and affine sampling retain
 /// their complete input until their numerical support is declared separately.
-fn native_encoding(params: &EncodeParams) -> bool {
+pub(super) fn native_encoding(params: &EncodeParams) -> bool {
     let [l, t, r, b] = params.crop;
     if l >= r || t >= b || params.mapping[0][3] != 0. {
         return false;
@@ -411,332 +391,47 @@ impl Operation {
         Some(())
     }
 
-    /// Each operation owns the coordinate mapping and support of its inputs.
-    pub(crate) fn input_demand(
-        &self,
-        output: &str,
-        demand: super::Demand,
-        slot: usize,
-    ) -> crate::source::Result<super::Demand> {
-        use super::{Demand, Footprint};
-        Ok(match (self.footprint(output, slot), demand) {
-            (_, Demand::Unused) => Demand::Unused,
-            (Footprint::Pointwise, demand) => demand,
-            (Footprint::Halo { radius, alignment }, Demand::Region(bounds)) => Demand::Region([
-                bounds[0].saturating_sub(radius) / alignment * alignment,
-                bounds[1].saturating_sub(radius) / alignment * alignment,
-                bounds[2]
-                    .saturating_add(radius)
-                    .div_ceil(alignment)
-                    .saturating_mul(alignment),
-                bounds[3]
-                    .saturating_add(radius)
-                    .div_ceil(alignment)
-                    .saturating_mul(alignment),
-            ]),
-            (Footprint::Halo { .. } | Footprint::Global, _) => Demand::Whole,
-            (Footprint::Mapped, demand) => self.mapped_demand(output, demand, slot)?,
-        })
-    }
-
-    /// The input rectangle of an operation whose footprint is [`Footprint::Mapped`].
-    ///
-    /// [`Footprint::Mapped`]: super::Footprint::Mapped
-    fn mapped_demand(
-        &self,
-        output: &str,
-        demand: super::Demand,
-        slot: usize,
-    ) -> crate::source::Result<super::Demand> {
-        use super::Demand;
-        let bounds = match demand {
-            Demand::Region(bounds) => Some(bounds),
-            Demand::Whole => None,
-            Demand::Unused => return Ok(Demand::Unused),
-        };
-        Ok(match self {
-            Self::Encode { params, .. } if native_encoding(params) => Demand::Region(params.crop),
-            Self::Encode { params, .. } | Self::ResampleRgb { params, .. } => {
-                crate::nodes::finish::resize::input_bounds(params, bounds)?
-                    .map_or(Demand::Whole, Demand::Region)
-            }
-            // Color conversion reads only the rectangle it converts.
-            Self::Color {
-                rectangle: Some(rectangle),
-                ..
-            } => Demand::Region(*rectangle),
-            // Extraction still materializes its complete authored rectangle.
-            Self::ImageRegion { prepared, .. } => Demand::Region(prepared.input_bounds(None)?),
-            Self::ToneMask { guide, .. } => match bounds {
-                Some(bounds) => Demand::Region(guide.required_input_bounds(bounds)?),
-                None => Demand::Whole,
-            },
-            Self::NoiseBase(p) if !p.uses_global_context() => {
-                Demand::Region(p.required_sensor_bounds())
-            }
-            Self::Column { params, .. } => Demand::Region(params.required_sensor_bounds()),
-            Self::Banding(p) => match bounds {
-                Some(bounds) => Demand::Region(p.required_input_bounds(p.clamp(bounds))?),
-                None => Demand::Whole,
-            },
-            // A doubled guide reads half-resolution cells.
-            Self::ExpandBrightnessGuide { .. } => match bounds {
-                Some(b) => Demand::Region([b[0] / 2, b[1] / 2, b[2].div_ceil(2), b[3].div_ceil(2)]),
-                None => Demand::Whole,
-            },
-            // Grid changes, tile atlases and mapped guides whose mapping is not
-            // declared yet read their whole input.
-            Self::TonalRanges { .. }
-            | Self::AdaptiveTone { .. }
-            | Self::AdaptiveToneGuide { .. }
-            | Self::HighlightEvidence(_)
-            | Self::PoolSignal(_)
-            | Self::ReduceLayers { .. }
-            | Self::DirectionalBanding { .. }
-            | Self::ByteMaskDouble(_)
-            | Self::BlueGuidedReconstruct(_)
-            | Self::CodeCrop(_)
-            | Self::PhaseExtraction(_)
-            | Self::BlueRefresh(_)
-            | Self::HlpCalibration(_)
-            | Self::StitchLayers { .. }
-            | Self::NoiseBase(_)
-            | Self::Ratio(_)
-            | Self::Texture { .. } => Demand::Whole,
-            _ => {
-                return Err(format!(
-                    "{} declares no mapped input {slot} for {output}",
-                    self.label()
-                )
-                .into())
-            }
-        })
-    }
-
-    /// The spatial footprint of each input on each output. There is no
-    /// default: a new operation must state how far its output reads. Several
-    /// pointwise and local operations depend on absolute position (phase grids,
-    /// sensor tables, repair sites); their windows will need a shader origin.
-    pub(crate) fn footprint(&self, output: &str, slot: usize) -> super::Footprint {
-        use super::Footprint::{self, Global, Mapped, Pointwise};
-        use crate::nodes::finish::{
-            adaptive_tone, color_editor, photographic::local_contrast, shadow_neutralize,
-            tone_equalizer,
-        };
-        let halo = Footprint::halo;
-        let first = |footprint, rest| if slot == 0 { footprint } else { rest };
+    /// The extent of the operation's outputs, given its first input's.
+    pub(crate) fn extent(&self, inherited: [u32; 2]) -> [u32; 2] {
         match self {
-            Self::LinearCodeBase
-            | Self::LinearCodeRgb { .. }
-            | Self::CodeChannelMap(_)
-            | Self::ExtractBlue(_)
-            | Self::ColumnGain(_)
-            | Self::PackedLab(_)
-            | Self::ProportionalSharpen(_)
-            | Self::CellGain(_)
-            | Self::SpatialColorGain { .. }
-            | Self::SectorColor(_)
-            | Self::MaskImage { .. }
-            | Self::ResidualRgb { .. }
-            | Self::PhaseGain(_)
-            | Self::FixedPointColor(_)
-            | Self::CodeGain(_)
-            | Self::SignedLinearDetail(_)
-            | Self::SignedPhotographic(_)
-            | Self::LinearSignedResponse(_)
-            | Self::LinearCodeResponse { .. }
-            | Self::CodeResponse { .. }
-            | Self::MonoSharpen { .. }
-            | Self::ColorDq { .. }
-            | Self::Saturation { .. }
-            | Self::Sharpen { .. }
-            | Self::ImageAlias { .. }
-            | Self::PhotographicTone { .. }
-            | Self::ShadowNeutralize { .. }
-            | Self::PerceptualGrade { .. }
-            | Self::AdvancedColor { .. }
-            | Self::LinearBasis { .. }
-            | Self::LinearWhiteBalance { .. }
-            | Self::TransferLinearGain { .. }
-            | Self::LinearBrightness { .. }
-            | Self::Tone { .. } => Pointwise,
-            Self::Color { rectangle, .. } => match rectangle {
-                Some(_) => Mapped,
-                None => Pointwise,
-            },
-            Self::Fppd(p) => match p.mono() {
-                true => halo(FPPD_MONO_SUPPORT),
-                false => Pointwise,
-            },
-            // The black-level table reaches every sample.
-            Self::Calibrate(_) => first(Pointwise, Global),
-            Self::ShieldNoise(_) => first(Pointwise, Global),
-            Self::RowGuard(p) => match p.grid() {
-                Some(_) => first(Pointwise, Global),
-                None => Global,
-            },
-            Self::Multiscale(_) => match slot {
-                0 => Footprint::Halo {
-                    radius: MULTISCALE_SUPPORT,
-                    alignment: MULTISCALE_ALIGNMENT,
-                },
-                1 => Pointwise,
-                _ => Global,
-            },
-            Self::RootDetail(_) => match output {
-                "detail.signal" => halo(2),
-                _ => Pointwise,
-            },
-            Self::BlueRefresh(_) | Self::HlpCalibration(_) => first(Pointwise, Mapped),
-            Self::Dehaze { .. } => first(Pointwise, Global),
-            Self::LinearColorEditor { .. } => first(Pointwise, halo(color_editor::NATIVE_RADIUS)),
-            Self::CalibratedDefects(_) => halo(2),
-            Self::RawColorBlend(_) => match output {
-                "raw-color.neutralized" | "raw-color.response" => Pointwise,
-                _ => halo(3),
-            },
-            Self::PurpleFringe(_) | Self::ColorSharpen(_) | Self::SharpSignal { .. } => halo(1),
-            Self::ResidualDetail(_) => match slot {
-                2 => Pointwise,
-                _ => halo(1),
-            },
-            Self::BoxContrast(_) => halo(BOX_CONTRAST_SUPPORT),
-            Self::WaveletContrast(_) => Footprint::Halo {
-                radius: WAVELET_SUPPORT,
-                alignment: WAVELET_ALIGNMENT,
-            },
-            Self::LinearUniversalSharpen { .. } => halo(UNIVERSAL_SHARPEN_SUPPORT),
-            Self::ShadowNeutralGuide { .. } => halo(shadow_neutralize::NATIVE_RADIUS),
-            Self::LinearLocalContrast { .. } => halo(local_contrast::SUPPORT),
-            Self::RedDetail(_) => halo(3),
-            Self::RgbDespeckle(_) => halo(2),
-            Self::BlueMismatch(_) => Footprint::Halo {
-                radius: 5,
-                alignment: 2,
-            },
-            Self::BlueDespeckle(p) => {
-                use crate::nodes::sensor::blue_despeckle::Stage;
-                match p.stage() {
-                    Stage::DarkPairs => Footprint::Halo {
-                        radius: 6,
-                        alignment: 2,
-                    },
-                    Stage::General => halo(2),
-                    Stage::NeighborRange => halo(1),
-                }
+            Self::HighlightEvidence(prepared) => prepared.grid().output_extent(),
+            Self::PoolSignal(prepared) => prepared.output_extent(),
+            Self::ReduceLayers { prepared, .. } => prepared.output_extent(),
+            Self::ResampleRgb { params, .. } => [params.output[0], params.output[1]],
+            Self::ToneMask { guide, .. }
+            | Self::AdaptiveToneGuide { guide, .. }
+            | Self::ExpandBrightnessGuide { guide, .. } => guide.extent(),
+            Self::ImageRegion { prepared, .. } => prepared.extent(),
+            // An inverted rectangle has no extent here and is refused when it runs.
+            Self::Color {
+                rectangle: Some([left, top, right, bottom]),
+                ..
+            } => [right.saturating_sub(*left), bottom.saturating_sub(*top)],
+            Self::AdaptiveTone { window, .. } | Self::TonalRanges { window, .. }
+                if window.output.is_some() =>
+            {
+                let bounds = window.output.expect("regional output bounds");
+                [bounds[2] - bounds[0], bounds[3] - bounds[1]]
             }
-            // Compact despeckle reads rings up to its maximum radius. Native
-            // extrema repair runs in order and replays its repairs.
-            Self::Despeckle(p) => match p.params.detector[0] {
-                1 => first(halo(p.params.detector[1]), halo(1)),
-                _ => Global,
-            },
-            Self::ChromaSmooth(p) | Self::CodeChromaSmooth(p) => {
-                match p.params.shape[2] == RECURSIVE_CHROMA {
-                    true => Global,
-                    false => halo(2),
-                }
+            Self::StitchLayers { params } => params.output_extent(),
+            Self::NoiseContext(p) => crate::nodes::color::reconstruction::context_extent(*p),
+            Self::Banding(p) => {
+                let [l, t, r, b] = p.output_bounds();
+                [r - l, b - t]
             }
-            Self::Monochrome {
-                stage, prepared, ..
-            } => {
-                use crate::nodes::monochrome::Stage;
-                match stage {
-                    Stage::Mix | Stage::Expand => Pointwise,
-                    Stage::Directional => halo(prepared.directional_support()),
-                    Stage::Histogram => first(halo(prepared.histogram_support()), Pointwise),
-                    Stage::Despeckle => first(Pointwise, halo(2)),
-                    Stage::Signal => halo(1),
-                    // Column means over blocks whose phase follows the image height.
-                    Stage::Column => Global,
-                }
-            }
-            Self::MonoTexture { .. } => halo(MONO_TEXTURE_SUPPORT),
-            Self::AdaptiveToneGuide { .. } => Footprint::Halo {
-                radius: tone_equalizer::support(),
-                alignment: tone_equalizer::GUIDE_ALIGNMENT,
-            },
-            // The fit table reaches every sample; the application guide may be
-            // on another grid.
-            Self::AdaptiveTone { .. } => match slot {
-                0 => Footprint::Halo {
-                    radius: adaptive_tone::REGIONAL_SUPPORT,
-                    alignment: 2,
-                },
-                1 => Mapped,
-                _ => Global,
-            },
-            Self::TonalRanges { sampling, .. } => match (sampling, slot) {
-                (None, 0) => Pointwise,
-                (None, _) => halo(2),
-                (Some(_), 0) => Footprint::Halo {
-                    radius: 2,
-                    alignment: 2,
-                },
-                (Some(_), _) => Mapped,
-            },
-            Self::DirectionalBanding { stage, .. } => {
-                use crate::nodes::color::directional_banding::Stage;
-                match stage {
-                    Stage::Tiles | Stage::Window => Mapped,
-                    Stage::Correct(..) => first(Pointwise, Global),
-                    Stage::Measure(..) => Global,
-                }
-            }
-            Self::Banding(_) => match output {
-                "banding.layers" => Mapped,
-                _ => Global,
-            },
-            Self::NoiseBase(_) => Mapped,
-
-            // Another grid, a resample, a tile atlas or a fixed rectangle.
-            Self::Encode { .. }
-            | Self::ResampleRgb { .. }
-            | Self::ImageRegion { .. }
-            | Self::ToneMask { .. }
-            | Self::ExpandBrightnessGuide { .. }
-            | Self::Column { .. }
-            | Self::HighlightEvidence(_)
-            | Self::PoolSignal(_)
-            | Self::ReduceLayers { .. }
-            | Self::ByteMaskDouble(_)
-            | Self::BlueGuidedReconstruct(_)
-            | Self::CodeCrop(_)
-            | Self::PhaseExtraction(_)
-            | Self::StitchLayers { .. }
-            | Self::Ratio(_)
-            | Self::Texture { .. } => Mapped,
-
-            // Whole-image statistics, ordered or recursive scans, fits, tables
-            // and sources without inputs.
-            Self::Source
-            | Self::SourcePhaseCells
-            | Self::EmptyDefectFlags(_)
-            | Self::HighlightDensity(_)
-            | Self::RenderedInput { .. }
-            | Self::BluePattern(_)
-            | Self::TwoScaleNoise(_)
-            | Self::ChannelNoise(_)
-            | Self::OrderedBlueRepair(_)
-            | Self::HighlightRestoration(_)
-            | Self::LumaClusters(_)
-            | Self::SparseRepair(_)
-            | Self::ChromaClusters(_)
-            | Self::ChromaRepair { .. }
-            | Self::FixedPointCalibration(_)
-            | Self::SignedRepair(_)
-            | Self::SignedDespeckle(_)
-            | Self::HighlightStream(_)
-            | Self::LogReconstruct(_)
-            | Self::RangeReconstruct(_)
-            | Self::Black(_)
-            | Self::Repair(_)
-            | Self::Highlights(_)
-            | Self::ColorField(_)
-            | Self::NoiseContext(_)
-            | Self::Pattern { .. }
-            | Self::DehazeEstimate { .. }
-            | Self::AdaptiveToneFit { .. } => Global,
+            Self::PackedLab(p) => p.extent(),
+            Self::CodeCrop(p) => p.extent(),
+            Self::WaveletContrast(p) => p.extent(),
+            Self::CodeChannelMap(p) => p.extent(),
+            Self::ChannelNoise(p) => p.extent(),
+            Self::Multiscale(p) => p.extent(),
+            Self::ShieldNoise(p) => p.extent(),
+            Self::RowGuard(p) => p.extent(),
+            Self::ColorSharpen(p) => p.extent(),
+            Self::ProportionalSharpen(p) => p.extent(),
+            Self::Encode { params, .. } => [params.output[0], params.output[1]],
+            Self::BlueGuidedReconstruct(p) => p.output_extent(),
+            _ => inherited,
         }
     }
 
@@ -834,106 +529,76 @@ impl Operation {
         }
     }
 
-    /// Only operations whose sampling preserves image coordinates keep a
-    /// compact input's rectangle. Extraction and encoding start a new domain.
-    /// Operations not listed have no window yet and process whole inputs.
-    pub(crate) fn input_storage(&self, slot: usize) -> super::InputStorage {
-        use super::InputStorage::{Inherited, Whole, Window};
-        match self {
-            Self::ImageAlias { .. }
-            | Self::Tone { .. }
-            | Self::Saturation { .. }
-            | Self::PhotographicTone { .. }
-            | Self::LinearBrightness { .. }
-            | Self::LinearWhiteBalance { .. }
-            | Self::PerceptualGrade { .. }
-            | Self::ToneMask { .. }
-                if slot == 0 =>
-            {
-                Inherited
-            }
-            // An unmapped guide shares the RGB's rectangle.
-            Self::TonalRanges { sampling, .. } if slot == 0 || sampling.is_none() => Inherited,
-            Self::ImageRegion { .. } | Self::Column { .. } if slot == 0 => Window,
-            Self::Color {
-                rectangle: Some(_), ..
-            } if slot == 0 => Window,
-            Self::Encode { params, .. } if slot == 0 && native_encoding(params) => Window,
-            Self::NoiseBase(p) if slot == 0 && !p.uses_global_context() => Window,
-            _ => Whole,
-        }
-    }
-
-    pub(crate) fn inherited_storage(&self, storage: &[Option<[u32; 4]>]) -> Option<[u32; 4]> {
-        (self.input_storage(0) == super::InputStorage::Inherited)
-            .then(|| storage.first().copied().flatten())
-            .flatten()
-    }
-
-    pub(crate) fn resolve_input_storage(
+    /// Tell an operation which rectangle of each input it receives. Whether
+    /// it can take one is declared in its reach; only operations that read
+    /// their rectangle need their parameters moved onto it.
+    pub(crate) fn take_input_windows(
         &mut self,
         storage: &[Option<[u32; 4]>],
     ) -> crate::source::Result<()> {
-        if let Self::TonalRanges {
-            window, sampling, ..
-        } = self
-        {
-            if let Some(mapping) = sampling {
-                if storage.get(1).copied().flatten().is_some() {
-                    return Err("mapped HDR guide requires whole guide storage".into());
+        use super::Window;
+        let reach = self.reach();
+        let mut kept = None;
+        for (input, bounds) in reach.inputs.iter().zip(storage) {
+            match (input.window, bounds) {
+                (_, None) => {}
+                (Window::Whole, Some(_)) => {
+                    return Err("operation requires whole input storage".into())
                 }
-                if let Some(bounds) = storage.first().copied().flatten() {
+                (Window::Reads, Some(_)) => {}
+                (Window::Keeps, Some(bounds)) => {
+                    if kept.is_some_and(|kept| kept != *bounds) {
+                        return Err("inputs kept together require one rectangle".into());
+                    }
+                    kept = Some(*bounds);
+                }
+            }
+        }
+        let Some(bounds) = storage.first().copied().flatten() else {
+            return Ok(());
+        };
+        match self {
+            Self::ToneMask { guide, .. } => *guide = guide.with_input_bounds(bounds)?,
+            Self::ImageRegion { prepared, .. } => *prepared = prepared.with_input_bounds(bounds)?,
+            Self::TonalRanges {
+                window, sampling, ..
+            } => {
+                if let Some(mapping) = sampling {
                     *mapping = mapping.with_input_origin([bounds[0], bounds[1]]);
                 }
-            } else if storage.first() != storage.get(1) {
-                return Err("HDR RGB and guide require matching available bounds".into());
+                window.input = Some(bounds);
             }
-            window.input = storage.first().copied().flatten();
-            return Ok(());
-        }
-        if storage.iter().enumerate().any(|(slot, bounds)| {
-            bounds.is_some() && self.input_storage(slot) == super::InputStorage::Whole
-        }) {
-            return Err("operation requires whole input storage".into());
-        }
-        if let Some(bounds) = storage.first().copied().flatten() {
-            match self {
-                Self::ToneMask { guide, .. } => *guide = guide.with_input_bounds(bounds)?,
-                Self::ImageRegion { prepared, .. } => {
-                    *prepared = prepared.with_input_bounds(bounds)?
+            Self::Color {
+                rectangle: Some(rectangle),
+                ..
+            } => {
+                if rectangle[0] < bounds[0]
+                    || rectangle[1] < bounds[1]
+                    || rectangle[2] > bounds[2]
+                    || rectangle[3] > bounds[3]
+                {
+                    return Err("color conversion rectangle exceeds its available input".into());
                 }
-                Self::Color {
-                    rectangle: Some(rectangle),
-                    ..
-                } => {
-                    if rectangle[0] < bounds[0]
-                        || rectangle[1] < bounds[1]
-                        || rectangle[2] > bounds[2]
-                        || rectangle[3] > bounds[3]
-                    {
-                        return Err("color conversion rectangle exceeds its available input".into());
-                    }
-                    *rectangle = std::array::from_fn(|i| rectangle[i] - bounds[i % 2]);
-                }
-                Self::Encode { params, .. } if native_encoding(params) => {
-                    if params.crop[0] < bounds[0]
-                        || params.crop[1] < bounds[1]
-                        || params.crop[2] > bounds[2]
-                        || params.crop[3] > bounds[3]
-                    {
-                        return Err("encoding crop exceeds its available RGB input".into());
-                    }
-                    params.source[..2]
-                        .copy_from_slice(&[bounds[2] - bounds[0], bounds[3] - bounds[1]]);
-                    params.crop = std::array::from_fn(|i| params.crop[i] - bounds[i % 2]);
-                }
-                Self::NoiseBase(p) if !p.uses_global_context() => {
-                    *p = p.with_input_bounds(bounds)?
-                }
-                Self::Column { params, .. } => *params = params.with_input_bounds(bounds)?,
-                // Inherited storage needs no conversion.
-                _ => {}
+                *rectangle = std::array::from_fn(|i| rectangle[i] - bounds[i % 2]);
             }
+            Self::Encode { params, .. } => {
+                if params.crop[0] < bounds[0]
+                    || params.crop[1] < bounds[1]
+                    || params.crop[2] > bounds[2]
+                    || params.crop[3] > bounds[3]
+                {
+                    return Err("encoding crop exceeds its available RGB input".into());
+                }
+                params.source[..2].copy_from_slice(&[bounds[2] - bounds[0], bounds[3] - bounds[1]]);
+                params.crop = std::array::from_fn(|i| params.crop[i] - bounds[i % 2]);
+            }
+            Self::NoiseBase(p) => *p = p.with_input_bounds(bounds)?,
+            Self::Column { params, .. } => *params = params.with_input_bounds(bounds)?,
+            _ if reach.inputs[0].window == Window::Reads => {
+                return Err("operation reads a rectangle it does not move onto".into())
+            }
+            // Operations that keep their input's rectangle need no conversion.
+            _ => {}
         }
         Ok(())
     }
@@ -1692,62 +1357,37 @@ impl Operation {
 }
 
 impl Operation {
-    pub(super) fn side_outputs(&self) -> Vec<(&'static str, DataType, Vec<usize>)> {
+    /// Named side outputs in the order `Operation::reach` declares their reads.
+    pub(super) fn side_outputs(&self) -> Vec<(&'static str, DataType)> {
         use DataType::*;
         match self {
-            Self::RawColorBlend(p) => {
-                let dependencies = if p.requires_highlight_mask() {
-                    vec![0, 1]
-                } else {
-                    vec![0]
-                };
-                vec![
-                    (
-                        "raw-color.neutralized",
-                        CorrectedSensorRgb,
-                        dependencies.clone(),
-                    ),
-                    ("raw-color.response", CorrectedSensorRgb, dependencies),
-                ]
-            }
-            Self::BlueGuidedReconstruct(_) => {
-                vec![("reconstruction.residual", LuminanceRatio, vec![0, 1, 2, 3])]
-            }
+            Self::RawColorBlend(_) => vec![
+                ("raw-color.neutralized", CorrectedSensorRgb),
+                ("raw-color.response", CorrectedSensorRgb),
+            ],
+            Self::BlueGuidedReconstruct(_) => vec![("reconstruction.residual", LuminanceRatio)],
             Self::TwoScaleNoise(_) | Self::ChannelNoise(_) => {
-                vec![("noise.source-after", CorrectedSensorRgb, vec![0])]
+                vec![("noise.source-after", CorrectedSensorRgb)]
             }
             Self::HighlightRestoration(p) => {
-                let dependencies = if p.requires_evidence() {
-                    vec![0, 1, 2]
-                } else {
-                    vec![0]
-                };
-                let mut outputs = vec![(
-                    "highlight-restoration.mask",
-                    HighlightMask,
-                    dependencies.clone(),
-                )];
+                let mut outputs = vec![("highlight-restoration.mask", HighlightMask)];
                 if p.has_recovery_mask() {
-                    outputs.push((
-                        "highlight-restoration.recovery-flags",
-                        HighlightMask,
-                        dependencies,
-                    ));
+                    outputs.push(("highlight-restoration.recovery-flags", HighlightMask));
                 }
                 outputs
             }
             Self::OrderedBlueRepair(p)
                 if p.stage() == crate::nodes::sensor::ordered_blue_repair::Stage::Directional =>
             {
-                vec![("luma-repair.defects", DefectFlags, vec![0])]
+                vec![("luma-repair.defects", DefectFlags)]
             }
             Self::SparseRepair(_) => vec![
-                ("hlp-repair.blue", CorrectedSensorBlue, vec![0, 1]),
-                ("hlp-repair.defects", DefectFlags, vec![0, 1]),
+                ("hlp-repair.blue", CorrectedSensorBlue),
+                ("hlp-repair.defects", DefectFlags),
             ],
             Self::HlpCalibration(_) => vec![
-                ("hlp.blue", CorrectedSensorBlue, vec![0, 1]),
-                ("hlp.scratch", CorrectedSensorRgb, vec![0, 1]),
+                ("hlp.blue", CorrectedSensorBlue),
+                ("hlp.scratch", CorrectedSensorRgb),
             ],
             Self::PhaseExtraction(p) => vec![(
                 if p.is_calibrated() {
@@ -1760,26 +1400,18 @@ impl Operation {
                 } else {
                     SensorBlue
                 },
-                vec![0],
             )],
-            Self::FixedPointColor(_) => vec![("color.corrected-layers", CalibratedLayers, vec![0])],
-            Self::RootDetail(_) => vec![("detail.signal", SignedDetail, vec![0])],
-            Self::Black(_) => vec![("black.histogram", Histogram, vec![0])],
-            Self::Banding(_) => vec![("banding.rows", RowTable, vec![0])],
-            Self::NoiseContext(_) => vec![("noise.global-edges", ScalarField, vec![0])],
-            Self::NoiseBase(p) => {
-                let inputs = if p.uses_global_context() {
-                    vec![0, 1]
-                } else {
-                    vec![0]
-                };
-                vec![
-                    ("noise.layers", CalibratedLayers, inputs.clone()),
-                    ("noise.edges", ScalarField, inputs.clone()),
-                    ("noise.pattern-seed-tiles", PatternSeedTiles, inputs),
-                ]
-            }
-            Self::Column { .. } => vec![("column.layers", CalibratedLayers, vec![0])],
+            Self::FixedPointColor(_) => vec![("color.corrected-layers", CalibratedLayers)],
+            Self::RootDetail(_) => vec![("detail.signal", SignedDetail)],
+            Self::Black(_) => vec![("black.histogram", Histogram)],
+            Self::Banding(_) => vec![("banding.rows", RowTable)],
+            Self::NoiseContext(_) => vec![("noise.global-edges", ScalarField)],
+            Self::NoiseBase(_) => vec![
+                ("noise.layers", CalibratedLayers),
+                ("noise.edges", ScalarField),
+                ("noise.pattern-seed-tiles", PatternSeedTiles),
+            ],
+            Self::Column { .. } => vec![("column.layers", CalibratedLayers)],
             Self::DirectionalBanding {
                 stage:
                     crate::nodes::color::directional_banding::Stage::Correct(
@@ -1787,17 +1419,13 @@ impl Operation {
                         crate::nodes::color::directional_banding::Axis::Rows,
                     ),
                 ..
-            } => vec![("column.layers", CalibratedLayers, vec![0, 1])],
-            Self::Ratio(_) => vec![("detail.raw-ratio", LuminanceRatio, vec![0, 1])],
+            } => vec![("column.layers", CalibratedLayers)],
+            Self::Ratio(_) => vec![("detail.raw-ratio", LuminanceRatio)],
             Self::Pattern { .. } => vec![
-                ("detail.ratio", LuminanceRatio, vec![0, 1]),
-                ("pattern.mask", ScalarField, vec![0, 1]),
+                ("detail.ratio", LuminanceRatio),
+                ("pattern.mask", ScalarField),
             ],
-            Self::Texture { .. } => vec![(
-                "texture.change",
-                LuminanceRatio,
-                (0..self.types().0.len()).collect(),
-            )],
+            Self::Texture { .. } => vec![("texture.change", LuminanceRatio)],
             _ => Vec::new(),
         }
     }

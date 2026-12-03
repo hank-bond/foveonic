@@ -8,6 +8,9 @@ use crate::{
     profile::Profile,
     source::Result,
 };
+
+/// The detail signal is a separable five-tap filter (root_detail.wgsl).
+pub(crate) const SIGNAL_SUPPORT: u32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {

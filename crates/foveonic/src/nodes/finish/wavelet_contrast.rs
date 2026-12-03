@@ -104,6 +104,17 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[2], self.params.shape[3]]
     }
+    /// A level-l coefficient reads 2^(l+1) - 2 samples each side through the
+    /// forward 5/3 lifting, the coarsest band adds a 3x3 kernel of 2^L, and the
+    /// inverse reaches as far as the forward transform.
+    pub(crate) fn support(&self) -> u32 {
+        let coarsest = 1 << self.params.levels[0];
+        5 * coarsest - 4
+    }
+    /// Levels keep the transform's global phase.
+    pub(crate) fn alignment(&self) -> u32 {
+        TRANSFORM_DIVISOR
+    }
     /// Preserve global lifting phase and physical-edge padding in a cropped plane.
     pub(crate) fn on_region(mut self, rect: [u32; 4]) -> Result<Self> {
         let [left, top, right, bottom] = rect;

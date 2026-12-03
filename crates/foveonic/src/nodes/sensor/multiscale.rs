@@ -154,6 +154,21 @@ impl Prepared {
         [self.params.source[0], self.params.source[1]]
     }
 
+    /// Each stage box-filters moments and then coefficients at its radius in
+    /// cells of its scale; a reduced stage also averages a cell and samples
+    /// its neighbours back. Stages run one after another.
+    pub(crate) fn support(&self) -> u32 {
+        self.stages()
+            .iter()
+            .map(|stage| stage.scale * (2 * stage.radius + if stage.scale > 1 { 2 } else { 0 }))
+            .sum()
+    }
+
+    /// The coarsest stage's cells.
+    pub(crate) fn alignment(&self) -> u32 {
+        self.stages()[0].scale
+    }
+
     pub(crate) fn key(&self) -> Key {
         let key = Key::pod(&self.params);
         match &self.working {

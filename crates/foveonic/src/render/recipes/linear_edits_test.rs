@@ -136,6 +136,7 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
                 let plan = engine
                     .plan_artifacts(
                         &settings,
+                        input.context().extent(),
                         &mut built.graph,
                         built.final_id,
                         &["dehaze.analysis", "final"],
@@ -1412,6 +1413,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         let plan = engine
                             .plan_artifacts(
                                 &settings,
+                                input.context().extent(),
                                 &mut built.graph,
                                 built.final_id,
                                 &[

@@ -60,27 +60,10 @@ impl Description {
         self.params.output = bounds;
         Ok(self)
     }
-    /// The part of `bounds` inside the layers, for a demand that a neighbourhood widened past them.
-    pub(crate) fn clamp(&self, bounds: [u32; 4]) -> [u32; 4] {
-        let [width, height] = [self.params.source[0], self.params.source[1]];
-        [
-            bounds[0].min(width),
-            bounds[1].min(height),
-            bounds[2].min(width),
-            bounds[3].min(height),
-        ]
-    }
-    /// Patch evidence spans the active width. Keep a conservative vertical halo
-    /// for the largest complete patch contributing to any requested row.
-    pub(crate) fn required_input_bounds(&self, bounds: [u32; 4]) -> Result<[u32; 4]> {
-        self.clone().for_region(bounds)?;
-        let side = (151_u32.div_ceil(self.scale.divisor()) | 1).max(3);
-        Ok([
-            0,
-            bounds[1].saturating_sub(side),
-            self.params.source[0],
-            bounds[3].saturating_add(side).min(self.params.source[1]),
-        ])
+    /// Patch evidence spans the active width. Rows within the largest
+    /// complete patch side contribute to any requested row.
+    pub(crate) fn patch_side(&self) -> u32 {
+        (151_u32.div_ceil(self.scale.divisor()) | 1).max(3)
     }
     pub(crate) fn compact_bounds(&self) -> Option<[u32; 4]> {
         (self.params.output != [0, 0, self.params.source[0], self.params.source[1]])

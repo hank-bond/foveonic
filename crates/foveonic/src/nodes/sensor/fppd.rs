@@ -10,6 +10,9 @@ use crate::{
     source::Result,
 };
 
+/// Mono repair searches ten samples around a site, then compares a -1..+2 patch (fppd.wgsl).
+pub(crate) const MONO_SUPPORT: u32 = 12;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {

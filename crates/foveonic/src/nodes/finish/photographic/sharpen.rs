@@ -10,6 +10,15 @@ use crate::{
     source::Result,
 };
 
+fn blur_radius(p: &Params) -> u32 {
+    (GAUSSIAN_SUPPORT_SIGMAS * p.values[3]).ceil() as u32
+}
+
+/// The separable blur's radius, plus the 3x3 extrema clamp on the source.
+pub(crate) fn support(p: &Params) -> u32 {
+    blur_radius(p) + 1
+}
+
 pub(crate) fn apply(
     gpu: &Gpu,
     source: &ReadGuard,
@@ -39,7 +48,7 @@ pub(crate) fn apply(
     let mut horizontal = gpu.output_storage("Sharpen horizontal base", count * 4)?;
     let mut base = gpu.output_storage("Sharpen base", count * 4)?;
     let mut blur = p;
-    blur.shape[2] = (GAUSSIAN_SUPPORT_SIGMAS * p.values[3]).ceil() as u32;
+    blur.shape[2] = blur_radius(&p);
     blur.values[0] = p.values[3];
     let uniform = gpu.uniform(&blur);
     gpu.dispatch(

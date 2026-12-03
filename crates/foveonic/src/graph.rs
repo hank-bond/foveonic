@@ -2,9 +2,11 @@
 
 use crate::{color_space::ColorSpace, source::Result};
 mod operation;
+mod reach;
 mod regions;
 pub use operation::Operation;
-pub(crate) use regions::{Demand, Footprint, InputStorage};
+pub(crate) use reach::{Footprint, Window};
+pub(crate) use regions::Demand;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataType {
@@ -228,6 +230,17 @@ impl Graph {
             if inputs.len() != expected.len() {
                 return Err("wrong number of node inputs".into());
             }
+            let reach = operation.reach();
+            if reach.inputs.len() != expected.len()
+                || reach.sides.len() != operation.side_outputs().len()
+                || reach
+                    .sides
+                    .iter()
+                    .flatten()
+                    .any(|(slot, _)| *slot >= expected.len())
+            {
+                return Err("operation reach does not match its ports".into());
+            }
             for (&input, expected) in inputs.iter().zip(expected) {
                 let output = self.outputs.get(input).ok_or("node input does not exist")?;
                 if output.data != expected {
@@ -257,14 +270,15 @@ impl Graph {
             view: None,
         });
         let mut outputs = vec![id];
-        for (name, data, slots) in operation.side_outputs() {
+        let reads = operation.reach().sides;
+        for ((name, data), slots) in operation.side_outputs().into_iter().zip(reads) {
             outputs.push(self.outputs.len());
             self.outputs.push(Output {
                 producer,
                 data,
                 name,
                 cache_scope: String::new(),
-                dependencies: slots.iter().map(|slot| inputs[*slot]).collect(),
+                dependencies: slots.iter().map(|(slot, _)| inputs[*slot]).collect(),
                 view: None,
             });
         }

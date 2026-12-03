@@ -91,6 +91,10 @@ impl Params {
     pub(crate) fn key(self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self)
     }
+    /// The guide's bilateral radius, horizontal then vertical.
+    pub(crate) fn guide_radius(self) -> u32 {
+        self.guide_radius
+    }
     pub(crate) fn guide_key(self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.guide_radius).with(&self.to_srgb)
     }

@@ -9,6 +9,9 @@ use crate::{
     recipe::Key,
     source::Result,
 };
+
+/// Dark pairs on even rows are judged over an 11x12 window (blue_despeckle.wgsl).
+pub(crate) const DARK_PAIR_SUPPORT: u32 = 6;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Stage {

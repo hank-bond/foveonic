@@ -151,6 +151,13 @@ impl Prepared {
         Ok(self)
     }
 
+    pub(crate) fn support(&self) -> Support {
+        match self.params.shape[2] {
+            0 => Support::Binomial3,
+            1 => Support::Box5,
+            _ => Support::Recursive,
+        }
+    }
     pub(crate) fn key(&self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.params).slice(&self.tables)
     }

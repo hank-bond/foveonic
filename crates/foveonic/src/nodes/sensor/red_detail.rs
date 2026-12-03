@@ -9,6 +9,9 @@ use crate::{
     source::Result,
 };
 
+/// A five-tap horizontal filter, then mixing of neighbouring columns (red_detail.wgsl).
+pub(crate) const SUPPORT: u32 = 3;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Params {

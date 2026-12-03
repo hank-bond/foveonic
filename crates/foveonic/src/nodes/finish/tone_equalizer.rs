@@ -180,28 +180,6 @@ impl Guide {
         })
     }
 
-    pub(crate) fn required_input_bounds(self, bounds: [u32; 4]) -> Result<[u32; 4]> {
-        if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
-            return Err("invalid requested HDR bounds".into());
-        }
-        let margin = support();
-        let alignment = GUIDE_ALIGNMENT;
-        Ok([
-            bounds[0].saturating_sub(margin) / alignment * alignment,
-            bounds[1].saturating_sub(margin) / alignment * alignment,
-            bounds[2]
-                .saturating_add(margin)
-                .div_ceil(alignment)
-                .saturating_mul(alignment)
-                .min(self.shape[0]),
-            bounds[3]
-                .saturating_add(margin)
-                .div_ceil(alignment)
-                .saturating_mul(alignment)
-                .min(self.shape[1]),
-        ])
-    }
-
     pub(crate) fn storage_extent(self) -> [u32; 2] {
         [self.shape[2], self.shape[3]]
     }

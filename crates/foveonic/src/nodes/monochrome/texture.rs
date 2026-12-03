@@ -9,6 +9,29 @@ use crate::{
     profile::Profile,
     source::Result,
 };
+
+fn step_size(index: usize, step: u32, controls: TextureControls, scale: f32) -> f32 {
+    step as f32
+        * scale
+        * if index <= FINE_BOUNDARY_STEP {
+            controls.fine_size
+        } else {
+            controls.coarse_size
+        }
+}
+
+/// Each step blurs both axes with five taps two steps apart, interpolated
+/// between neighbouring samples. Neutral controls return the input.
+pub(crate) fn support(controls: TextureControls, scale: f32) -> u32 {
+    if controls.is_neutral() {
+        return 0;
+    }
+    NATIVE_STEPS
+        .into_iter()
+        .enumerate()
+        .map(|(index, step)| (2. * step_size(index, step, controls, scale)).floor() as u32 + 1)
+        .sum()
+}
 /// Scalar texture uniforms. Size is expressed in native sensor pixels.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -76,13 +99,7 @@ pub(crate) fn apply(
     let mut current = log.clone();
     let mut fine = log.clone();
     for (index, step) in NATIVE_STEPS.into_iter().enumerate() {
-        p.values[2] = step as f32
-            * scale
-            * if index <= FINE_BOUNDARY_STEP {
-                controls.fine_size
-            } else {
-                controls.coarse_size
-            };
+        p.values[2] = step_size(index, step, controls, scale);
         for axis in 0..2 {
             p.shape[3] = axis;
             current = pass(gpu, Kernel::MonoTextureBlur, &[&current], p, profile)?;

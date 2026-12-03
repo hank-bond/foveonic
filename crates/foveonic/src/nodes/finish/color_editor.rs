@@ -114,6 +114,10 @@ pub(crate) struct Params {
     protection: [f32; 4],
 }
 impl Params {
+    /// The clean guide's bilateral radius, horizontal then vertical.
+    pub(crate) fn guide_radius(&self) -> u32 {
+        self.shape[2]
+    }
     pub fn new(
         extent: [u32; 2],
         controls: Controls,

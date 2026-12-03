@@ -280,49 +280,6 @@ pub(crate) struct Value {
     pub(crate) description: Option<Description>,
 }
 
-pub(super) fn operation_extent(operation: &Operation, inherited: [u32; 2]) -> [u32; 2] {
-    match operation {
-        Operation::HighlightEvidence(prepared) => prepared.grid().output_extent(),
-        Operation::PoolSignal(prepared) => prepared.output_extent(),
-        Operation::ReduceLayers { prepared, .. } => prepared.output_extent(),
-        Operation::ResampleRgb { params, .. } => [params.output[0], params.output[1]],
-        Operation::ToneMask { guide, .. }
-        | Operation::AdaptiveToneGuide { guide, .. }
-        | Operation::ExpandBrightnessGuide { guide, .. } => guide.extent(),
-        Operation::ImageRegion { prepared, .. } => prepared.extent(),
-        // An inverted rectangle has no extent here and is refused when it runs.
-        Operation::Color {
-            rectangle: Some([left, top, right, bottom]),
-            ..
-        } => [right.saturating_sub(*left), bottom.saturating_sub(*top)],
-        Operation::AdaptiveTone { window, .. } | Operation::TonalRanges { window, .. }
-            if window.output.is_some() =>
-        {
-            let bounds = window.output.expect("regional output bounds");
-            [bounds[2] - bounds[0], bounds[3] - bounds[1]]
-        }
-        Operation::StitchLayers { params } => params.output_extent(),
-        Operation::NoiseContext(p) => reconstruction::context_extent(*p),
-        Operation::Banding(p) => {
-            let [l, t, r, b] = p.output_bounds();
-            [r - l, b - t]
-        }
-        Operation::PackedLab(p) => p.extent(),
-        Operation::CodeCrop(p) => p.extent(),
-        Operation::WaveletContrast(p) => p.extent(),
-        Operation::CodeChannelMap(p) => p.extent(),
-        Operation::ChannelNoise(p) => p.extent(),
-        Operation::Multiscale(p) => p.extent(),
-        Operation::ShieldNoise(p) => p.extent(),
-        Operation::RowGuard(p) => p.extent(),
-        Operation::ColorSharpen(p) => p.extent(),
-        Operation::ProportionalSharpen(p) => p.extent(),
-        Operation::Encode { params, .. } => [params.output[0], params.output[1]],
-        Operation::BlueGuidedReconstruct(p) => p.output_extent(),
-        _ => inherited,
-    }
-}
-
 pub(super) fn report_failure(
     error: Box<dyn std::error::Error + Send + Sync>,
     phase: &str,
@@ -560,7 +517,7 @@ impl Traversal {
                 .iter()
                 .find_map(|id| extents[*id])
                 .unwrap_or_else(|| context.extent());
-            let extent = operation_extent(&node.operation, input_extent);
+            let extent = node.operation.extent(input_extent);
             let mut output_bytes = 0_u64;
             for (&id, required) in node.outputs.iter().zip(&outputs) {
                 if *required {
@@ -796,7 +753,7 @@ impl Traversal {
                 }
                 _ => inherited_scale,
             };
-            let extent = operation_extent(&node.operation, inherited);
+            let extent = node.operation.extent(inherited);
             let inherited_view = reads[node_index]
                 .iter()
                 .find_map(|id| values[*id].as_ref().and_then(|value| value.view));
@@ -2481,9 +2438,10 @@ impl Traversal {
                         "Native signed mono high-pass",
                         u64::from(inherited[0]) * u64::from(inherited[1]) * 4,
                     )?;
+                    let margin = crate::nodes::finish::sharpen::signal_margin(*scale);
                     let uniform = gpu.uniform(&ScalarParams {
                         source: dimensions,
-                        value: [*scale, 0., 0., 0.],
+                        value: [*scale, margin as f32, 0., 0.],
                     });
                     dispatch(
                         Kernel::SharpSignal,

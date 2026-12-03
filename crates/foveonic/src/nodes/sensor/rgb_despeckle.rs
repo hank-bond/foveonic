@@ -54,6 +54,9 @@ impl Prepared {
             projection: super::chroma_repair::projection(matrix)?,
         })
     }
+    pub(crate) fn radius(&self) -> u32 {
+        self.params.radius
+    }
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.params.extent
     }

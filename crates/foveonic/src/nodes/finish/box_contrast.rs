@@ -53,6 +53,11 @@ impl Prepared {
             }),
         })
     }
+    /// Two passes one after the other, each a box of its radius. Samples
+    /// within a radius of the edge keep their source.
+    pub(crate) fn support(&self) -> u32 {
+        self.passes.iter().map(|pass| pass.shape[2]).sum()
+    }
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.passes[0].shape[0], self.passes[0].shape[1]]
     }

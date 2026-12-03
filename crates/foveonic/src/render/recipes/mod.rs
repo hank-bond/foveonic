@@ -11,9 +11,6 @@ use crate::{
 
 pub(super) mod classic;
 mod finishing;
-#[cfg(test)]
-#[path = "footprint_test.rs"]
-mod footprint_tests;
 mod handover;
 mod linear_edits;
 pub(super) mod merrill;

@@ -8,6 +8,9 @@ use crate::{
     recipe::Key,
     source::Result,
 };
+
+/// Column scans over every second row and column reach five samples (blue_mismatch.wgsl).
+pub(crate) const SUPPORT: u32 = 5;
 const MAXIMUM_NEIGHBOR_DEFICIT: f32 = 2000.;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]

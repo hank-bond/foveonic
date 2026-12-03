@@ -48,7 +48,7 @@ pub(crate) struct ColorUniform {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct EncodeParams {
     /// Optional output-to-storage affine rows. A nonzero fourth slot enables them.
     pub mapping: [[f32; 4]; 2],

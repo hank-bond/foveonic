@@ -23,9 +23,11 @@ impl ArtifactPlan {
 }
 
 impl Engine {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_artifacts(
         &self,
         settings: &Settings,
+        source: [u32; 2],
         graph: &mut Graph,
         final_id: usize,
         names: &[&str],
@@ -84,7 +86,7 @@ impl Engine {
                     (id, demand)
                 })
                 .collect();
-            graph.resolve_regions(&demands, |graph, id| execution.can_reuse(graph, id))
+            graph.resolve_regions(&demands, source, |graph, id| execution.can_reuse(graph, id))
         })?;
         profile.measure("plan interactive checkpoints", || {
             execution.plan(graph, &roots)

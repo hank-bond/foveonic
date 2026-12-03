@@ -11,6 +11,9 @@ use crate::{
     source::Result,
 };
 
+/// The chroma outlier clamp reads a 7x7 window (raw_color_blend_chroma.wgsl).
+pub(crate) const CHROMA_SUPPORT: u32 = 3;
+
 // Channel-relative neutralization knees interpolate with the recovery-strength control.
 const MASKED_NEUTRAL_LOW: [f32; 2] = [0.58, 0.4];
 const MASKED_NEUTRAL_HIGH: [f32; 2] = [0.8, 0.2];
