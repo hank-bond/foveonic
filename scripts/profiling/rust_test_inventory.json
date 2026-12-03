@@ -463,6 +463,9 @@
         "render::interactive_tests::texture_edits_reuse_filtering_and_match_fresh_images",
         "render::interactive_tests::white_balance_patch_samples_linear_input_and_rejects_invalid_samples",
         "render::memory::tests::target_evicts_the_least_recent_photo_first",
+        "render::memory::tests::a_trim_walks_memory_a_few_times_however_many_steps_it_takes",
+        "render::memory::tests::every_trim_step_states_at_least_what_it_frees_and_the_trim_stops_where_walking_each_step_would",
+        "render::scheduler::tests::a_lone_speculative_job_short_of_free_memory_holds_nothing_back",
         "render::memory::tests::storage_evicted_while_a_job_runs_does_not_stay_as_spare",
         "render::memory::tests::native_fine_edits_keep_their_restart_frontier_under_memory_pressure",
         "render::memory::tests::shared_reservations_and_processing_owners_are_counted_once",
@@ -665,6 +668,7 @@
         "gpu::storage::tests::spare_stays_within_the_jobs_own_high_water_mark",
         "gpu::storage::tests::random_storage_traffic_follows_the_recycling_rules",
         "render::memory::tests::trimming_over_target_drops_spare_and_within_target_keeps_it",
+        "render::memory::tests::a_reservation_bounds_what_releasing_it_frees",
         "gpu_test::activity_counts_engine_owned_transfers_and_not_device_copies_as_readbacks",
         "gpu_test::shader_black_calibration_and_orientation",
         "image::composition_tests::composition_shares_samples_and_rejects_regional_or_resized_results",
@@ -990,6 +994,7 @@
         "rendering::worker::tests::a_trim_asked_for_during_motion_waits_for_it_to_end",
         "rendering::worker::tests::the_cache_and_the_device_follow_one_gate",
         "rendering::worker::tests::kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is",
+        "rendering::worker::tests::a_patch_that_waits_for_its_original_logs_its_queue_time_once",
         "batch::tests::a_finished_export_has_the_render_thread_trim_what_it_left"
       ]
     },
