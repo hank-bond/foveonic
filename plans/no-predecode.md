@@ -28,13 +28,15 @@ Owner decision, 2026-12-03: decoding ahead of use has run its course. Decoding a
 
 - Whole renders: `render_fingerprints.py` against a93d3ff, 104 of 104 float and TIFF hashes identical.
 - Workspace tests, clippy, fmt, docs-index and Python tests pass. Focused ignored tests pass, including the structural decode test and the decode-cache original-file tests.
-- MacBook M1 Pro, 3 alternating launches each, disk cache 10 GB, memory 6 GiB, Wall traces:
+- MacBook M1 Pro, 3 alternating launches each, disk cache 10 GB, memory 6 GiB, Wall traces, at bb8afa8 against a93d3ff:
 
 | Run | Peak footprint (median) | Patch desired to image_accepted p50 / p95 | First render of a newly selected photo p50 / max |
 |---|---|---|---|
-| 6 Merrill HI cache workflow, before | 5500 MiB | 84 / 1396 ms | 389 / 614 ms |
-| 6 Merrill HI cache workflow, after | 4742 MiB | 85 / 1432 ms | 437 / 653 ms |
-| 8 Merrill browser journey, before | 2449 MiB | none | 470 / 808 ms |
-| 8 Merrill browser journey, after | 1345 MiB | none | 527 / 892 ms |
+| 6 Merrill HI cache workflow, before | 5499 MiB | 84 / 1383 ms | 407 / 610 ms |
+| 6 Merrill HI cache workflow, after | 4730 MiB | 83 / 1462 ms | 447 / 653 ms |
+| 8 Merrill browser journey (Import mode), before | 2435 MiB | none | 511 / 817 ms |
+| 8 Merrill browser journey (Import mode), after | 1278 MiB | none | 542 / 864 ms |
 
-The browser journey stops at its step 2 ("did not settle") on both builds; footprint and first renders come from the part that ran. First renders cost about 50 ms more because they decode instead of reading stored samples; that is the trade the owner chose.
+Both builds complete the browser journey in Import mode; it rates and picks, so Browse mode now fails fast. First renders cost about 40 ms more because they decode instead of reading stored samples; that is the trade the owner chose.
+
+- Reading ahead one selection change (the shown photo plus 7 Merrill neighbours, counted at the source readers): 79 MB, about 11 MB a neighbour (15 KB thumbnail, 8.5 MB large JPEG, 1.9 MB summary). Before, reading ahead read every original whole: 355 MB for the 7 neighbours plus 51 MB for the shown photo.
