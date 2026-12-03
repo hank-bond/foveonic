@@ -28,6 +28,9 @@ mod tiger;
 mod portability_tests;
 
 #[cfg(test)]
+#[path = "quattro/patch_test.rs"]
+mod patch_tests;
+#[cfg(test)]
 #[path = "quattro/preview_test.rs"]
 mod preview_tests;
 
@@ -145,10 +148,36 @@ impl FamilyRecipe for Quattro {
         profile: &mut crate::profile::Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
+        // A patch is built on the rectangle of the photograph its footprints
+        // plan, then cut to the requested one. Without a plan it covers the
+        // whole photograph, which is how the plan is made.
         let mut regional = settings.clone();
-        let crop = region::expand_shared_edits(source.metadata(), &mut regional, names)?;
+        let cut = match settings.parameters.preview_region {
+            Some(rect) if names == ["final"] && fast_available(source.metadata()) => {
+                let storage = match settings.parameters.patch_storage {
+                    Some(storage) => storage,
+                    None => {
+                        let encode = calibration::encode(
+                            source.metadata(),
+                            crate::color_space::ColorSpace::Srgb,
+                        )?;
+                        [0, 0, encode.output[0], encode.output[1]]
+                    }
+                };
+                regional.parameters.preview_region = Some(storage);
+                (rect != storage).then(|| {
+                    [
+                        rect[0] - storage[0],
+                        rect[1] - storage[1],
+                        rect[2] - storage[0],
+                        rect[3] - storage[1],
+                    ]
+                })
+            }
+            _ => None,
+        };
         let mut recipe = compose(engine, source, &regional, names, profile, execution, false)?;
-        region::crop_shared_edits(&mut recipe, crop)?;
+        region::crop_shared_edits(&mut recipe, cut)?;
         Ok(recipe)
     }
 
@@ -1019,7 +1048,13 @@ fn compose(
             rgb_to_native[axis][2] -= 0.5;
         }
     }
+    let patch = regional_origin.is_some();
     let cropped = graph.add(Operation::CodeCrop(crop), &[sharpened])?;
+    // The shared edits after the crop plan how much of the photograph a
+    // patch needs around its rectangle.
+    if patch {
+        graph.mark_patch_input(cropped);
+    }
     finish!(cropped);
     validate_photographic(settings)?;
     let response_input = if settings.is_monochrome() {

@@ -19,10 +19,6 @@ use crate::{
 /// The broad probe samples an independently prepared whole-photo guide.
 pub(crate) const REGIONAL_SUPPORT: u32 = 2 + 2;
 
-pub(crate) fn support() -> u32 {
-    tone_equalizer::support() + 8 + 2
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {

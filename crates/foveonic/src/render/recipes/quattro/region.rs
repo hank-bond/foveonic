@@ -3,8 +3,7 @@
 use super::stage2::Signals;
 use crate::{
     graph::{Graph, Operation},
-    nodes::finish::{code_crop, image_region, tone_equalizer},
-    render::Settings,
+    nodes::finish::{code_crop, image_region},
     source::{Metadata, Result},
 };
 
@@ -91,47 +90,7 @@ impl Prepared {
     }
 }
 
-/// Extend the output tile for shared pre-curve filters; sensor context is planned separately.
-pub(super) fn expand_shared_edits(
-    metadata: &Metadata,
-    settings: &mut Settings,
-    names: &[&str],
-) -> Result<Option<[u32; 4]>> {
-    if names != ["final"] {
-        return Ok(None);
-    }
-    let Some(rect) = settings.parameters.preview_region else {
-        return Ok(None);
-    };
-    let margin = super::super::linear_edits::support(settings);
-    if margin == 0 {
-        return Ok(None);
-    }
-    let encode = super::calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
-    let alignment = tone_equalizer::GUIDE_ALIGNMENT;
-    let expanded = [
-        rect[0].saturating_sub(margin) / alignment * alignment,
-        rect[1].saturating_sub(margin) / alignment * alignment,
-        rect[2]
-            .saturating_add(margin)
-            .div_ceil(alignment)
-            .saturating_mul(alignment)
-            .min(encode.output[0]),
-        rect[3]
-            .saturating_add(margin)
-            .div_ceil(alignment)
-            .saturating_mul(alignment)
-            .min(encode.output[1]),
-    ];
-    settings.parameters.preview_region = Some(expanded);
-    Ok(Some([
-        rect[0] - expanded[0],
-        rect[1] - expanded[1],
-        rect[2] - expanded[0],
-        rect[3] - expanded[1],
-    ]))
-}
-
+/// Cut a patch built on its planned rectangle to the requested one.
 pub(super) fn crop_shared_edits(
     recipe: &mut super::BuiltRecipe,
     rect: Option<[u32; 4]>,

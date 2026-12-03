@@ -68,6 +68,7 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
     supported.parameters.working_scale = settings.parameters.working_scale;
     supported.parameters.processing_quality = settings.parameters.processing_quality;
     supported.parameters.preview_region = settings.parameters.preview_region;
+    supported.parameters.patch_storage = settings.parameters.patch_storage;
     supported.rendering = settings.rendering;
     supported.monochrome.noise = settings.monochrome.noise;
     supported.monochrome.detail_enabled = settings.monochrome.detail_enabled;

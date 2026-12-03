@@ -5,11 +5,7 @@ use crate::{
     color_space::ColorSpace,
     graph::{DataType, Graph, Operation},
     interactive::Execution,
-    nodes::finish::{
-        color_editor, perceptual_grade,
-        photographic::{local_contrast, Params},
-        tone_equalizer,
-    },
+    nodes::finish::{color_editor, perceptual_grade, photographic::Params, tone_equalizer},
     profile::Profile,
     render::{Engine, Rendering, Scale, Settings},
     source::Result,
@@ -1115,52 +1111,6 @@ pub(super) fn prioritize_cache(graph: &mut Graph) {
     for input in boundaries.into_iter().chain(editor_inputs) {
         graph.prioritize_for_session(input);
     }
-}
-
-/// Native support for shared spatial edits, in physical image coordinates.
-pub(super) fn support(settings: &Settings) -> u32 {
-    let sharp = if settings.sharpening_enabled && settings.photographic.sharpening.is_active() {
-        settings.photographic.sharpening.support(1.)
-    } else {
-        0
-    };
-    let local = if settings.tone_enabled && settings.photographic.local_contrast != 0. {
-        local_contrast::support_at(1.)
-    } else {
-        0
-    };
-    let editor = if settings.color_editor_enabled
-        && settings
-            .photographic
-            .color_editor
-            .basic_active(settings.is_monochrome())
-    {
-        color_editor::guide_radius_at(1.)
-    } else {
-        0
-    };
-    let shadows = if !settings.is_monochrome() && !settings.neutralize_shadows.is_neutral() {
-        crate::nodes::finish::shadow_neutralize::guide_radius_at(1.)
-    } else {
-        0
-    };
-    let adaptive = if settings.adaptive_tone_active() {
-        if settings.parameters.preview_region.is_some() {
-            crate::nodes::finish::adaptive_tone::REGIONAL_SUPPORT
-        } else {
-            crate::nodes::finish::adaptive_tone::support()
-        }
-    } else {
-        0
-    };
-    let tonal = if settings.tonal_ranges.is_neutral() {
-        0
-    } else if settings.parameters.preview_region.is_some() {
-        2
-    } else {
-        tone_equalizer::support()
-    };
-    sharp + local + editor + shadows + adaptive + tonal
 }
 
 pub(super) fn bake(
