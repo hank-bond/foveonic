@@ -1,15 +1,29 @@
-//! Tracks every engine submission on one device from admission to retirement.
+//! Tracks every engine submission on one device from admission to retirement, admits each against its tier's allowance and learns what work costs.
 
 use crate::priority::{Gate, Priority};
 use crate::source::Result;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// GPU time Viewport work may keep queued ahead of the next frame. A declared
+/// policy: on an M1 Pro at 120 Hz, heavy slider drags missed refreshes with
+/// 16 ms queued and none with 8 ms, and 4 to 12 ms cost no throughput. To be
+/// checked on a 240 Hz display.
+pub(crate) const VIEWPORT_QUEUED_GPU_TIME: Duration = Duration::from_millis(8);
 /// Unfinished submissions lower-tier work lets queue ahead of its own: one,
 /// so the GPU does not idle while the next is encoded, and at most two are
 /// ever unfinished.
 const LOWER_TIER_AHEAD: usize = 1;
+/// Weight of the newest measurement in an operation's cost.
+const LEARNING_RATE: f64 = 0.3;
+/// A completion seen within this of the previous poll is taken to have
+/// happened when it was seen. One seen later was found by a poll after a gap,
+/// such as encoding or a motion hold, and its time would charge the gap.
+const PROMPT: Duration = Duration::from_millis(2);
+/// Completions seen this close together were found by one poll, so the time
+/// between them says nothing about which took longer.
+const SAME_POLL: Duration = Duration::from_micros(50);
 /// Bytes of a copy or clear counted as one unit, as a workgroup is for a kernel.
 const TRANSFER_BYTES_PER_UNIT: u64 = 4096;
 
@@ -17,18 +31,24 @@ const TRANSFER_BYTES_PER_UNIT: u64 = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubmissionId(u64);
 
-/// One operation in a submission.
-// Only the test observer reads work until costs are learned from it.
-#[allow(dead_code)]
+/// One operation in a submission, which costs are learned by.
 #[derive(Clone, Copy)]
 pub(crate) enum Operation {
     Kernel(super::Kernel),
     Transfer(&'static str),
 }
 
+impl Operation {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Kernel(kernel) => kernel.label(),
+            Self::Transfer(label) => label,
+        }
+    }
+}
+
 /// What one submission asks of the GPU: each operation and its size, in
 /// workgroups for a kernel and in units of bytes for a transfer.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Default)]
 pub(crate) struct Work(pub(super) Vec<(Operation, u64)>);
 
@@ -43,6 +63,43 @@ impl Work {
             bytes.div_ceil(TRANSFER_BYTES_PER_UNIT),
         )])
     }
+
+    fn units(&self) -> u64 {
+        self.0.iter().map(|&(_, units)| units.max(1)).sum()
+    }
+}
+
+/// An operation and the power-of-two size class of its dispatch. Small
+/// dispatches carry fixed costs that would overstate large ones.
+type CostKey = (&'static str, u32);
+
+fn cost_key(operation: Operation, units: u64) -> CostKey {
+    (operation.label(), units.max(1).ilog2())
+}
+
+fn nanoseconds(duration: Duration) -> f64 {
+    duration.as_nanos() as f64
+}
+
+struct Entry {
+    work: Work,
+    /// Predicted GPU time in nanoseconds, if every operation has been measured.
+    estimate: Option<f64>,
+    submitted: Instant,
+}
+
+/// A retired submission's GPU time, from when it could start to when it was seen done.
+struct Charge {
+    work: Work,
+    estimate: Option<f64>,
+    start: Instant,
+    done: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    at: Instant,
+    prompt: bool,
 }
 
 /// Whether a submission has finished.
@@ -54,12 +111,21 @@ pub(super) enum Status {
     Lost,
 }
 
-/// The ledger's books, apart from the device, so a test can drive them.
+/// The ledger's books. Every method takes the time it acts at, so a test can
+/// drive them with a clock of its own.
 #[derive(Default)]
 pub(super) struct Books {
     next: u64,
-    unfinished: BTreeSet<u64>,
+    unfinished: BTreeMap<u64, Entry>,
     lost: BTreeSet<u64>,
+    /// Nanoseconds per unit of work.
+    costs: HashMap<CostKey, f64>,
+    charges: Vec<Charge>,
+    last_done: Option<Seen>,
+    last_poll: Option<Instant>,
+    /// When work the ledger does not track was last submitted. Intervals that
+    /// may include it are not charged.
+    untracked: Option<Instant>,
     /// Waits for submissions to finish, and admissions that waited for room.
     #[cfg(test)]
     pub(super) waits: u64,
@@ -68,44 +134,160 @@ pub(super) struct Books {
 }
 
 impl Books {
+    /// Predicted nanoseconds, or `None` while an operation is unmeasured.
+    fn estimate(&self, work: &Work) -> Option<f64> {
+        work.0
+            .iter()
+            .map(|&(operation, units)| {
+                self.costs
+                    .get(&cost_key(operation, units))
+                    .map(|cost| cost * units.max(1) as f64)
+            })
+            .sum()
+    }
+
+    /// Predicted GPU time of unfinished work. Unmeasured work counts as the
+    /// whole allowance, so it runs only on an otherwise empty queue.
+    pub(super) fn queued(&self) -> Duration {
+        let allowance = nanoseconds(VIEWPORT_QUEUED_GPU_TIME);
+        Duration::from_nanos(
+            self.unfinished
+                .values()
+                .map(|entry| entry.estimate.unwrap_or(allowance))
+                .sum::<f64>() as u64,
+        )
+    }
+
     #[cfg(test)]
     pub(super) fn unfinished(&self) -> usize {
         self.unfinished.len()
     }
 
-    /// Whether work of this tier may join the queue now. Viewport work is
-    /// bounded by the tick alone.
-    pub(super) fn fits(&self, tier: Priority) -> bool {
-        tier == Priority::Viewport || self.unfinished.len() <= LOWER_TIER_AHEAD
+    /// Whether `work` may join the queue now.
+    pub(super) fn fits(&self, tier: Priority, work: &Work) -> bool {
+        if self.unfinished.is_empty() {
+            return true;
+        }
+        if tier != Priority::Viewport {
+            return self.unfinished.len() <= LOWER_TIER_AHEAD;
+        }
+        let allowance = nanoseconds(VIEWPORT_QUEUED_GPU_TIME);
+        let own = self.estimate(work).unwrap_or(allowance);
+        nanoseconds(self.queued()) + own <= allowance
     }
 
-    /// Take a place in the queue if the tier's work fits, or regardless.
-    pub(super) fn reserve(&mut self, tier: Priority, regardless: bool) -> Option<SubmissionId> {
-        (regardless || self.fits(tier)).then(|| {
-            self.next += 1;
-            self.unfinished.insert(self.next);
-            SubmissionId(self.next)
-        })
+    /// Take a place in the queue for `work` if it fits, or whatever the queue
+    /// holds when `regardless`.
+    pub(super) fn reserve(
+        &mut self,
+        tier: Priority,
+        work: &Work,
+        regardless: bool,
+        now: Instant,
+    ) -> Option<SubmissionId> {
+        self.learn();
+        (regardless || self.fits(tier, work)).then(|| self.open(work.clone(), now))
     }
 
-    /// The submission's work-done callback ran.
-    pub(super) fn retired(&mut self, id: SubmissionId) {
-        self.unfinished.remove(&id.0);
+    fn open(&mut self, work: Work, now: Instant) -> SubmissionId {
+        self.next += 1;
+        let estimate = self.estimate(&work);
+        self.unfinished.insert(
+            self.next,
+            Entry {
+                work,
+                estimate,
+                submitted: now,
+            },
+        );
+        SubmissionId(self.next)
+    }
+
+    /// The work reached the queue at `now`; its GPU time can start no sooner.
+    pub(super) fn submitted(&mut self, id: SubmissionId, now: Instant) {
+        if let Some(entry) = self.unfinished.get_mut(&id.0) {
+            entry.submitted = now;
+        }
+    }
+
+    /// Engine work the ledger does not track reached the queue.
+    pub(super) fn untracked(&mut self, now: Instant) {
+        self.untracked = Some(now);
+    }
+
+    /// The engine polled the device for completions, ending at `now`.
+    pub(super) fn polled(&mut self, now: Instant) {
+        self.last_poll = Some(now);
+    }
+
+    /// The submission's work-done callback ran at `now`. Callbacks run in
+    /// queue order, so the previous one marks when this work could start. It
+    /// is charged only when both ends were seen promptly.
+    pub(super) fn retired(&mut self, id: SubmissionId, now: Instant) {
+        let Some(entry) = self.unfinished.remove(&id.0) else {
+            return;
+        };
+        let prompt = self
+            .last_poll
+            .is_some_and(|poll| now.saturating_duration_since(poll) <= PROMPT);
+        let (start, start_seen) = match self.last_done {
+            Some(done) if done.at > entry.submitted => (done.at, done.prompt),
+            _ => (entry.submitted, true),
+        };
+        let untracked = self.untracked.is_some_and(|at| at >= start);
+        if prompt && start_seen && !untracked && !entry.work.0.is_empty() {
+            self.charges.push(Charge {
+                work: entry.work,
+                estimate: entry.estimate,
+                start,
+                done: now,
+            });
+        }
+        self.last_done = Some(Seen { at: now, prompt });
     }
 
     pub(super) fn lost(&mut self, id: SubmissionId) {
-        if self.unfinished.remove(&id.0) {
+        if self.unfinished.remove(&id.0).is_some() {
             self.lost.insert(id.0);
         }
     }
 
     pub(super) fn status(&self, id: SubmissionId) -> Status {
-        if self.unfinished.contains(&id.0) {
+        if self.unfinished.contains_key(&id.0) {
             Status::Unfinished
         } else if self.lost.contains(&id.0) {
             Status::Lost
         } else {
             Status::Retired
+        }
+    }
+
+    /// Learn costs from charged submissions. A poll can find several done at
+    /// once; their combined time is split by prediction, or by size while any
+    /// part is unmeasured.
+    fn learn(&mut self) {
+        let charges = std::mem::take(&mut self.charges);
+        for batch in charges.chunk_by(|a, b| b.done.saturating_duration_since(a.done) <= SAME_POLL)
+        {
+            let elapsed = nanoseconds(
+                batch[batch.len() - 1]
+                    .done
+                    .saturating_duration_since(batch[0].start),
+            );
+            let weight = |charge: &Charge| match batch.iter().all(|c| c.estimate.is_some()) {
+                true => charge.estimate.unwrap_or_default().max(1.),
+                false => charge.work.units() as f64,
+            };
+            let total: f64 = batch.iter().map(weight).sum();
+            for charge in batch {
+                let per_unit = elapsed * weight(charge) / total / charge.work.units() as f64;
+                for &(operation, units) in &charge.work.0 {
+                    self.costs
+                        .entry(cost_key(operation, units))
+                        .and_modify(|cost| *cost += LEARNING_RATE * (per_unit - *cost))
+                        .or_insert(per_unit);
+                }
+            }
         }
     }
 }
@@ -117,6 +299,10 @@ pub(super) trait Waiter {
     fn hold(&mut self) -> bool;
     /// Waits while higher demand pauses this work, if it can pause.
     fn give_way(&mut self);
+    /// Higher demand or cancellation has made the work stale, so it no longer
+    /// waits for room: a submission already encoded cannot be withdrawn, and
+    /// waiting would only delay the work that superseded it.
+    fn stale(&self) -> bool;
     /// Runs completion callbacks.
     fn poll(&mut self) -> Result<()>;
     /// Sleeps between polls. `waited` is how long this wait has polled.
@@ -145,7 +331,7 @@ struct Retire {
 impl Retire {
     fn run(mut self) {
         self.ran = true;
-        self.ledger.books().retired(self.id);
+        self.ledger.books().retired(self.id, Instant::now());
     }
 }
 
@@ -157,8 +343,13 @@ impl Drop for Retire {
     }
 }
 
-/// Wait until work of this tier fits, then take its place.
-fn admit(books: &Mutex<Books>, tier: Priority, waiter: &mut impl Waiter) -> SubmissionId {
+/// Wait until `work` fits its tier's allowance, then take its place.
+fn admit(
+    books: &Mutex<Books>,
+    tier: Priority,
+    work: &Work,
+    waiter: &mut impl Waiter,
+) -> SubmissionId {
     let mut since = waiter.now();
     let mut waited = None;
     loop {
@@ -166,7 +357,8 @@ fn admit(books: &Mutex<Books>, tier: Priority, waiter: &mut impl Waiter) -> Subm
             since = waiter.now();
         }
         waiter.give_way();
-        if let Some(id) = lock(books).reserve(tier, false) {
+        let stale = waiter.stale();
+        if let Some(id) = lock(books).reserve(tier, work, stale, waiter.now()) {
             return id;
         }
         if waited.is_none() {
@@ -188,7 +380,7 @@ fn admit(books: &Mutex<Books>, tier: Priority, waiter: &mut impl Waiter) -> Subm
             waiter.pause(waiter.now().saturating_duration_since(since));
         }
         // A failed poll is reported by the next wait for this work.
-        let _ = waiter.poll();
+        let _ = poll(books, waiter);
     }
 }
 
@@ -232,8 +424,14 @@ fn wait_until(
             // Time held for a display motion does not count toward backoff.
             since = waiter.now();
         }
-        waiter.poll()?;
+        poll(books, waiter)?;
     }
+}
+
+fn poll(books: &Mutex<Books>, waiter: &mut impl Waiter) -> Result<()> {
+    let polled = waiter.poll();
+    lock(books).polled(waiter.now());
+    polled
 }
 
 fn lock(books: &Mutex<Books>) -> MutexGuard<'_, Books> {
@@ -257,9 +455,14 @@ impl Ledger {
         lock(&self.books)
     }
 
-    /// Wait until work of this tier fits, then take its place.
-    pub(super) fn admit(&self, tier: Priority, waiter: &mut impl Waiter) -> SubmissionId {
-        admit(&self.books, tier, waiter)
+    /// Wait until `work` fits its tier's allowance, then take its place.
+    pub(super) fn admit(
+        &self,
+        tier: Priority,
+        work: &Work,
+        waiter: &mut impl Waiter,
+    ) -> SubmissionId {
+        admit(&self.books, tier, work, waiter)
     }
 
     /// Wait until the submission and everything before it have finished.
@@ -277,13 +480,18 @@ impl Ledger {
         self.gate.submitting(|| {
             let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
             self.queue.submit(Some(command));
+            self.books().submitted(id, Instant::now());
             self.register(id);
         });
     }
 
     /// Engine work the ledger does not track, such as diagnostic readbacks.
     pub(super) fn submit_untracked(&self, command: wgpu::CommandBuffer) {
-        self.gate.submitting(|| self.queue.submit(Some(command)));
+        self.gate.submitting(|| {
+            let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
+            self.queue.submit(Some(command));
+            self.books().untracked(Instant::now());
+        });
     }
 
     /// A submission that finishes once everything on the queue now has,
@@ -291,7 +499,7 @@ impl Ledger {
     pub(super) fn mark(self: &Arc<Self>) -> SubmissionId {
         let id = self
             .books()
-            .reserve(Priority::Viewport, true)
+            .reserve(Priority::Viewport, &Work::default(), true, Instant::now())
             .expect("a reservation made regardless");
         // Registering can flush pending writes as a submission.
         self.gate.submitting(|| {
@@ -310,10 +518,12 @@ impl Ledger {
         self.queue.on_submitted_work_done(move || retire.run());
     }
 
-    pub(super) fn waiter(&self) -> DeviceWaiter<'_> {
+    pub(super) fn waiter(&self, tier: Priority) -> DeviceWaiter<'_> {
         DeviceWaiter {
             device: &self.device,
             gate: &self.gate,
+            tier,
+            context: crate::priority::context(),
         }
     }
 }
@@ -322,6 +532,8 @@ impl Ledger {
 pub(super) struct DeviceWaiter<'a> {
     device: &'a wgpu::Device,
     gate: &'a Gate,
+    tier: Priority,
+    context: Option<crate::priority::Context>,
 }
 
 impl Waiter for DeviceWaiter<'_> {
@@ -335,6 +547,14 @@ impl Waiter for DeviceWaiter<'_> {
 
     fn give_way(&mut self) {
         crate::priority::checkpoint();
+    }
+
+    fn stale(&self) -> bool {
+        !self.gate.ready(self.tier)
+            || self
+                .context
+                .as_ref()
+                .is_some_and(crate::priority::Context::interrupted)
     }
 
     fn poll(&mut self) -> Result<()> {

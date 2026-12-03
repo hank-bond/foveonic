@@ -129,7 +129,7 @@ impl OwnWork {
     pub(crate) fn retire(&mut self) -> Result<()> {
         match self.last {
             Some(id) => {
-                let mut waiter = self.ledger.waiter();
+                let mut waiter = self.ledger.waiter(crate::priority::Priority::Viewport);
                 self.ledger.wait_until(id, "own-work", &mut waiter)?;
                 self.last = None;
                 Ok(())
@@ -302,6 +302,9 @@ pub struct Gpu {
     ledger: std::sync::Arc<ledger::Ledger>,
     /// This executor's latest submission.
     last: std::sync::Mutex<Option<SubmissionId>>,
+    /// The tier of the scheduler's current tick. Work run through the
+    /// priority gate states its tier there instead.
+    tier: std::sync::Mutex<crate::priority::Priority>,
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
     recycler: std::sync::Arc<storage::Recycler>,
     uploads: std::sync::Arc<storage::UploadCache>,
@@ -431,8 +434,19 @@ impl Gpu {
 
     /// Wait until the submission and everything before it have finished.
     pub(crate) fn wait_until(&self, id: SubmissionId, reason: &'static str) -> Result<()> {
-        self.ledger
-            .wait_until(id, reason, &mut self.ledger.waiter())
+        let mut waiter = self.ledger.waiter(self.tier());
+        self.ledger.wait_until(id, reason, &mut waiter)
+    }
+
+    /// The scheduler states the tier of the tick it runs next.
+    pub(crate) fn set_tier(&self, tier: crate::priority::Priority) {
+        *self.tier.lock().unwrap() = tier;
+    }
+
+    /// The tier this executor's submissions are admitted at.
+    fn tier(&self) -> crate::priority::Priority {
+        crate::priority::context()
+            .map_or_else(|| *self.tier.lock().unwrap(), |context| context.priority())
     }
 
     /// Waits for submissions to finish on this device so far.
@@ -476,6 +490,7 @@ impl Gpu {
             activity: Default::default(),
             ledger: self.ledger.clone(),
             last: Default::default(),
+            tier: std::sync::Mutex::new(crate::priority::Priority::Viewport),
             diagnostics: self.diagnostics.clone(),
             recycler: self.recycler.clone(),
             uploads: self.uploads.clone(),
@@ -570,7 +585,6 @@ impl Gpu {
 
     /// Admit the work at this executor's tier, then submit it. Admission is
     /// the only wait a submission has.
-    #[cfg_attr(not(test), allow(unused_variables))]
     fn submit_buffer(&self, encoder: wgpu::CommandEncoder, work: Work) -> u64 {
         let trace_id = self.diagnostics.submission();
         let command = {
@@ -578,9 +592,10 @@ impl Gpu {
                 crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.encode.finish");
             encoder.finish()
         };
-        let tier = crate::priority::context()
-            .map_or(crate::priority::Priority::Viewport, |c| c.priority());
-        let id = self.ledger.admit(tier, &mut self.ledger.waiter());
+        let tier = self.tier();
+        let id = self
+            .ledger
+            .admit(tier, &work, &mut self.ledger.waiter(tier));
         self.activity
             .lock()
             .expect("GPU activity counter")

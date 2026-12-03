@@ -285,6 +285,8 @@ impl<J: Job> Scheduler<J> {
         let Some(tier) = self.best_tier() else {
             return progressed;
         };
+        // The tick's submissions are admitted at its tier.
+        self.engine.gpu.set_tier(tier);
         let lower = self
             .admitted
             .iter()
