@@ -17,6 +17,12 @@ read_when: "Read before writing documentation or source summaries."
 
 Create additional document categories when work needs them. Give each fact one home and link instead of duplicating it. Keep documentation lean, plain, and grounded in actual discussions and work. User-facing copy uses camera names such as **Quattro H**. **Tiger** is an internal architecture name for code and developer documentation.
 
+### Where planning lives
+
+- Local notes under `.local/`, which are untracked, hold everything leading up to a change: exploration, release sequencing and version targets, conversation scratch, and handoffs between sessions and agents.
+- The repository holds what has landed or been decided, recorded in the same change. Requirements go in `docs/specs/`. A plan in `plans/` holds its decisions, progress, discoveries and remaining steps. Plans are named by topic, never by version.
+- Release information lives with the release: its changelog section and the GitHub release description. The repository keeps no per-release plans.
+
 ## Keep documentation portable
 
 Use repository-relative paths or clearly marked placeholders in examples, not personal absolute paths or private checkout locations. Historical evidence references must point to checked-in files or public sources. Summarize findings and limitations instead of citing machine-only captures, logs, scripts, or binaries. Directory conventions and reproducible command examples may use ignored cache and output paths.

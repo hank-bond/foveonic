@@ -46,7 +46,7 @@ Follow [`docs/contributing.md`](./docs/contributing.md) when writing comments, d
 
 Host-specific notes, such as the owner's test machines and how to reach and use them, live in the main checkout's git-ignored `.local/environment/`. Read them before using another machine and record what you learn there, not in the repository.
 
-Record agreed requirements in `docs/specs/`. Use small plans to track implementation progress, discoveries, and corrected assumptions. Capture project-specific knowledge from owner discussions and implementation experience.
+Record agreed requirements in `docs/specs/`. Use small plans to track implementation progress, discoveries, and corrected assumptions ([where planning lives](./docs/contributing.md#where-planning-lives)). Capture project-specific knowledge from owner discussions and implementation experience.
 
 After changing indexed documents or source summaries, regenerate indexes and run the checks in [`docs/contributing.md`](./docs/contributing.md#run-checks). Keep handwritten guidance outside generated markers.
 
