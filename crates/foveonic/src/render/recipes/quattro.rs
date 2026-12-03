@@ -151,7 +151,6 @@ impl FamilyRecipe for Quattro {
         // A patch is built on the rectangle of the photograph its footprints
         // plan, and shows the requested one from it. Without a plan it covers
         // the whole photograph, which is how the plan is made.
-        let mut regional = settings.clone();
         let patch = match settings.parameters.preview_region {
             Some(rect) if names == ["final"] || names == ["linear.base"] => {
                 let whole =
@@ -162,11 +161,14 @@ impl FamilyRecipe for Quattro {
                     .parameters
                     .patch_storage
                     .unwrap_or([0, 0, whole[0], whole[1]]);
-                regional.parameters.preview_region = Some(storage);
                 Some((rect, storage, whole))
             }
             _ => None,
         };
+        // The rest of the recipe sees a patch as the rectangle it stores, and
+        // any other request as the whole photograph.
+        let mut regional = settings.clone();
+        regional.parameters.preview_region = patch.map(|(_, storage, _)| storage);
         let mut recipe = compose(engine, source, &regional, names, profile, execution, false)?;
         if let Some((rect, storage, whole)) = patch {
             region::show(&mut recipe, rect, storage, whole);
@@ -834,7 +836,6 @@ fn compose(
     let region = settings
         .parameters
         .preview_region
-        .filter(|_| !dng && (names == ["final"] || names == ["linear.base"]))
         .map(|rect| {
             // Box contrast without Reference sharpening is the only native color
             // finish whose support fits the smaller patch margin.
@@ -1039,11 +1040,10 @@ fn compose(
             rgb_to_native[axis][2] -= 0.5;
         }
     }
-    let patch = regional_origin.is_some();
     let cropped = graph.add(Operation::CodeCrop(crop), &[sharpened])?;
     // The shared edits after the crop plan how much of the photograph a
     // patch needs around its rectangle.
-    if patch {
+    if regional_origin.is_some() {
         graph.mark_patch_input(cropped);
     }
     finish!(cropped);
@@ -1077,6 +1077,12 @@ fn compose(
             rgb_bounds: [0, 0, params.output[0], params.output[1]],
         });
     }
+    // The crop turned the photograph to the camera's orientation and kept
+    // only it, so the images after it show all they store, as stored, with
+    // no orientation, the third entry of `source`.
+    let [width, height] = [params.output[0], params.output[1]];
+    params.source[..3].copy_from_slice(&[width, height, 0]);
+    params.crop = [0, 0, width, height];
     if super::linear_edits::active(settings)
         || names
             .iter()

@@ -289,8 +289,9 @@ pub enum Operation {
     },
 }
 
-/// Native encoding reads only its crop. Resizing and affine sampling retain
-/// their complete input until their numerical support is declared separately.
+/// Native encoding reads only its crop, so it can run on a rectangle holding
+/// it. Resizing and affine sampling declare how far they read but still take
+/// their whole input.
 pub(super) fn native_encoding(params: &EncodeParams) -> bool {
     let [l, t, r, b] = params.crop;
     if l >= r || t >= b || params.mapping[0][3] != 0. {
@@ -524,204 +525,16 @@ impl Operation {
         }
     }
 
-    /// A candidate that stores only the demanded rectangle of the main output,
-    /// for the operations whose reach declares one. It changes numerical
-    /// storage, not the requested semantic domain.
-    pub(crate) fn regional_output(
-        &self,
-        demands: &[(&str, super::Demand)],
-    ) -> crate::source::Result<Option<Self>> {
-        use super::Demand;
-        match self {
-            Self::AdaptiveTone {
-                params,
-                curve,
-                space,
-                window,
-            } => {
-                if let Some((_, Demand::Region(bounds))) = demands.first() {
-                    let bounds = params.aligned_output(*bounds)?;
-                    if bounds != [0, 0, params.extent()[0], params.extent()[1]] {
-                        return Ok(Some(Self::AdaptiveTone {
-                            params: *params,
-                            curve: curve.clone(),
-                            space: *space,
-                            window: crate::nodes::finish::image_region::Window {
-                                output: Some(bounds),
-                                ..*window
-                            },
-                        }));
-                    }
-                }
-                Ok(None)
-            }
-            Self::TonalRanges {
-                sampling,
-                white,
-                controls,
-                pivot,
-                space,
-                window,
-            } => {
-                if let Some((_, Demand::Region(bounds))) = demands.first() {
-                    Ok(Some(Self::TonalRanges {
-                        sampling: *sampling,
-                        white: *white,
-                        controls: *controls,
-                        pivot: *pivot,
-                        space: *space,
-                        window: crate::nodes::finish::image_region::Window {
-                            output: Some(*bounds),
-                            ..*window
-                        },
-                    }))
-                } else {
-                    Ok(None)
-                }
-            }
-            Self::Banding(p) => {
-                if demands
-                    .iter()
-                    .any(|(name, demand)| *name == "banding.rows" && *demand != Demand::Unused)
-                {
-                    return Ok(None);
-                }
-                if let Some((_, Demand::Region(bounds))) =
-                    demands.iter().find(|(name, _)| *name == "banding.layers")
-                {
-                    if *bounds != p.output_bounds() {
-                        return Ok(Some(Self::Banding(p.clone().for_region(*bounds)?)));
-                    }
-                }
-                Ok(None)
-            }
-            // Reach declares every other main output whole.
-            Self::HighlightEvidence(_)
-            | Self::PoolSignal(_)
-            | Self::ReduceLayers { .. }
-            | Self::ResampleRgb { .. }
-            | Self::ImageRegion { .. }
-            | Self::LinearCodeBase
-            | Self::LinearCodeRgb { .. }
-            | Self::CodeChannelMap(_)
-            | Self::ChannelNoise(_)
-            | Self::ExtractBlue(_)
-            | Self::BoxContrast(_)
-            | Self::ColumnGain(_)
-            | Self::CalibratedDefects(_)
-            | Self::Multiscale(_)
-            | Self::ShieldNoise(_)
-            | Self::RowGuard(_)
-            | Self::DirectionalBanding { .. }
-            | Self::BluePattern(_)
-            | Self::Fppd(_)
-            | Self::PurpleFringe(_)
-            | Self::PackedLab(_)
-            | Self::WaveletContrast(_)
-            | Self::ColorSharpen(_)
-            | Self::ProportionalSharpen(_)
-            | Self::CellGain(_)
-            | Self::SpatialColorGain { .. }
-            | Self::RawColorBlend(_)
-            | Self::SectorColor(_)
-            | Self::ByteMaskDouble(_)
-            | Self::MaskImage { .. }
-            | Self::BlueGuidedReconstruct(_)
-            | Self::ResidualRgb { .. }
-            | Self::ResidualDetail(_)
-            | Self::Source
-            | Self::SourcePhaseCells
-            | Self::CodeCrop(_)
-            | Self::EmptyDefectFlags(_)
-            | Self::TwoScaleNoise(_)
-            | Self::PhaseExtraction(_)
-            | Self::PhaseGain(_)
-            | Self::BlueRefresh(_)
-            | Self::HlpCalibration(_)
-            | Self::OrderedBlueRepair(_)
-            | Self::BlueMismatch(_)
-            | Self::HighlightRestoration(_)
-            | Self::BlueDespeckle(_)
-            | Self::LumaClusters(_)
-            | Self::SparseRepair(_)
-            | Self::RgbDespeckle(_)
-            | Self::ChromaClusters(_)
-            | Self::ChromaRepair { .. }
-            | Self::RenderedInput { .. }
-            | Self::FixedPointCalibration(_)
-            | Self::FixedPointColor(_)
-            | Self::ChromaSmooth(_)
-            | Self::CodeChromaSmooth(_)
-            | Self::SignedRepair(_)
-            | Self::SignedDespeckle(_)
-            | Self::RedDetail(_)
-            | Self::HighlightStream(_)
-            | Self::LogReconstruct(_)
-            | Self::CodeGain(_)
-            | Self::RangeReconstruct(_)
-            | Self::RootDetail(_)
-            | Self::SignedLinearDetail(_)
-            | Self::SignedPhotographic(_)
-            | Self::LinearSignedResponse(_)
-            | Self::LinearCodeResponse { .. }
-            | Self::CodeResponse { .. }
-            | Self::Black(_)
-            | Self::Calibrate(_)
-            | Self::Color { .. }
-            | Self::Repair(_)
-            | Self::Despeckle(_)
-            | Self::Highlights(_)
-            | Self::HighlightDensity(_)
-            | Self::ColorField(_)
-            | Self::Monochrome { .. }
-            | Self::MonoTexture { .. }
-            | Self::MonoSharpen { .. }
-            | Self::NoiseContext(_)
-            | Self::NoiseBase(_)
-            | Self::Column { .. }
-            | Self::Ratio(_)
-            | Self::Pattern { .. }
-            | Self::Texture { .. }
-            | Self::StitchLayers { .. }
-            | Self::ColorDq { .. }
-            | Self::Saturation { .. }
-            | Self::SharpSignal { .. }
-            | Self::Sharpen { .. }
-            | Self::ImageAlias { .. }
-            | Self::PhotographicTone { .. }
-            | Self::LinearUniversalSharpen { .. }
-            | Self::ShadowNeutralGuide { .. }
-            | Self::ShadowNeutralize { .. }
-            | Self::LinearColorEditor { .. }
-            | Self::PerceptualGrade { .. }
-            | Self::AdvancedColor { .. }
-            | Self::DehazeEstimate { .. }
-            | Self::Dehaze { .. }
-            | Self::LinearBasis { .. }
-            | Self::LinearWhiteBalance { .. }
-            | Self::TransferLinearGain { .. }
-            | Self::LinearBrightness { .. }
-            | Self::LinearLocalContrast { .. }
-            | Self::AdaptiveToneGuide { .. }
-            | Self::AdaptiveToneFit { .. }
-            | Self::ExpandBrightnessGuide { .. }
-            | Self::ToneMask { .. }
-            | Self::Tone { .. }
-            | Self::Encode { .. } => Ok(None),
-        }
-    }
-
     /// Tell an operation which rectangle of each input it receives. Whether
-    /// it can take one is declared in its reach; only operations that read
-    /// their rectangle need their parameters moved onto it.
+    /// it can take one is declared in its reach; an operation whose
+    /// parameters address its input moves them onto the rectangle.
     pub(crate) fn take_input_windows(
         &mut self,
         storage: &[Option<[u32; 4]>],
     ) -> crate::source::Result<()> {
         use super::Window;
-        let reach = self.reach();
         let mut kept = None;
-        for (input, bounds) in reach.inputs.iter().zip(storage) {
+        for (input, bounds) in self.reach().inputs.iter().zip(storage) {
             match (input.window, bounds) {
                 (_, None) => {}
                 (Window::Whole, Some(_)) => {
@@ -776,12 +589,11 @@ impl Operation {
             }
             Self::NoiseBase(p) => *p = p.with_input_bounds(bounds)?,
             Self::Column { params, .. } => *params = params.with_input_bounds(bounds)?,
-            // A whole-frame colour conversion keeps its input's rectangle.
+            // The rest keep their input's rectangle, or take none.
             Self::Color {
                 rectangle: None, ..
-            } => {}
-            // The rest keep their input's rectangle, or take none.
-            Self::HighlightEvidence(_)
+            }
+            | Self::HighlightEvidence(_)
             | Self::PoolSignal(_)
             | Self::ReduceLayers { .. }
             | Self::ResampleRgb { .. }

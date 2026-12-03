@@ -268,9 +268,8 @@ fn capture_views(adaptive_variants: bool) {
             let plan = engine
                 .plan_artifacts(
                     &settings,
-                    input.context().extent(),
-                    &mut built.graph,
-                    built.final_id,
+                    input,
+                    &mut built,
                     &["final"],
                     &mut profile,
                     &mut execution,

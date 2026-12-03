@@ -1,6 +1,8 @@
 //! Checks that a Merrill patch equals the same part of the whole view across edits, sizes and orientations.
 
-use super::super::patch_test::{assert_patches_follow_an_authored_rotation, shown};
+use super::super::patch_test::{
+    assert_patches_follow_an_authored_rotation, assert_picks_match, shown, whole_linear,
+};
 use crate::{
     image::Shown,
     inspection::Content,
@@ -104,6 +106,7 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
             }
             // A patch is placed on the camera view, before the authored crop.
             let (expected, expected_pitch) = shown(&engine, &whole.without_crop());
+            let linear = whole_linear(&engine, &source, &settings, |image| image.without_crop());
             let [w, h] = whole.uncropped_view().extent;
             let mut session = NativePhoto::new(source.clone());
             // A central patch crosses tile seams; corners meet the frame.
@@ -172,6 +175,14 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
                         "{name}, rotation {rotation}, {edit}, patch {rect:?}: pick at {uv:?}"
                     );
                 }
+                assert_picks_match(
+                    &engine,
+                    &mut session,
+                    &settings,
+                    &linear,
+                    rect,
+                    &format!("{name}, rotation {rotation}, {edit}, patch {rect:?}"),
+                );
             }
             settings.parameters.preview_region = None;
         }

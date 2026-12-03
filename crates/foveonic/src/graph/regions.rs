@@ -36,14 +36,7 @@ pub(crate) fn input_demand(
     demand: Demand,
     extent: [u32; 2],
 ) -> Result<Demand> {
-    let clamp = |b: [u32; 4]| {
-        Demand::Region([
-            b[0].min(extent[0]),
-            b[1].min(extent[1]),
-            b[2].min(extent[0]),
-            b[3].min(extent[1]),
-        ])
-    };
+    let clamp = |b| Demand::Region(within(b, extent));
     Ok(match (footprint, demand) {
         (_, Demand::Unused) => Demand::Unused,
         (Footprint::Pointwise, demand) => demand,
@@ -72,7 +65,13 @@ pub(crate) fn input_demand(
     })
 }
 
-fn lcm(a: u32, b: u32) -> u32 {
+/// `bounds` with no edge past `extent`.
+fn within(bounds: [u32; 4], extent: [u32; 2]) -> [u32; 4] {
+    std::array::from_fn(|i| bounds[i].min(extent[i % 2]))
+}
+
+/// The least common multiple, the alignment that keeps two grid phases.
+pub(crate) fn lcm(a: u32, b: u32) -> u32 {
     let (mut x, mut y) = (a, b);
     while y != 0 {
         (x, y) = (y, x % y);
@@ -99,42 +98,25 @@ impl Graph {
         roots: &[(usize, Demand)],
         source: [u32; 2],
     ) -> Result<Vec<Demand>> {
-        let extents = self.extents(source);
-        // A request never reaches past its output's extent.
-        let roots: Vec<_> = roots
-            .iter()
-            .map(|&(id, demand)| match (demand, extents.get(id)) {
-                (Demand::Region(_), Some(&extent)) => {
-                    let clamped = input_demand(
-                        Footprint::Halo {
-                            radius: 0,
-                            alignment: 1,
-                        },
-                        demand,
-                        extent,
-                    );
-                    clamped.map(|demand| (id, demand))
-                }
-                _ => Ok((id, demand)),
-            })
-            .collect::<Result<_>>()?;
-        let roots = &roots;
-        self.propagate_demands(roots, |input, _, footprint, demand| {
-            input_demand(footprint, demand, extents[input])
-        })
+        self.propagate_demands(roots, &self.extents(source))
     }
 
-    /// Each output reads the slots its node's reach declares for it.
+    /// Each output reads the slots its node's reach declares for it, never
+    /// past an input's extent. A request never reaches past its output's.
     fn propagate_demands(
         &self,
         roots: &[(usize, Demand)],
-        input_demand: impl Fn(usize, usize, Footprint, Demand) -> Result<Demand>,
+        extents: &[[u32; 2]],
     ) -> Result<Vec<Demand>> {
         let mut demands = vec![Demand::Unused; self.outputs.len()];
         for &(id, demand) in roots {
             let target = demands
                 .get_mut(id)
                 .ok_or("requested output does not exist")?;
+            let demand = match demand {
+                Demand::Region(b) => Demand::Region(within(b, extents[id])),
+                demand => demand,
+            };
             *target = target.union(demand);
         }
         for node in self.nodes.iter().rev() {
@@ -154,7 +136,7 @@ impl Graph {
                 };
                 for (slot, footprint) in reads {
                     let input = node.inputs[slot];
-                    let required = input_demand(input, slot, footprint, demands[id])?;
+                    let required = input_demand(footprint, demands[id], extents[input])?;
                     demands[input] = demands[input].union(required);
                 }
             }
@@ -176,8 +158,8 @@ impl Graph {
         if self.patch_inputs.is_empty() {
             return Ok(None);
         }
-        let demands = self.demands(&[(root, Demand::Region(view))], source)?;
         let extents = self.extents(source);
+        let demands = self.propagate_demands(&[(root, Demand::Region(view))], &extents)?;
         let mut after = vec![false; self.outputs.len()];
         let mut alignment = 1;
         for &id in &self.patch_inputs {
@@ -304,26 +286,22 @@ impl Graph {
                 .collect();
             let storage: Vec<_> = node.inputs.iter().map(|&id| output_storage[id]).collect();
             self.nodes[index].operation.take_input_windows(&storage)?;
-            let output_demands: Vec<_> = self.nodes[index]
-                .outputs
-                .iter()
-                .map(|&id| (self.outputs[id].name, demands[id]))
-                .collect();
-            let rectangle = matches!(
-                self.nodes[index].operation.reach().storage,
-                Storage::Rectangle { .. }
-            );
-            let candidate = if rectangle && self.nodes[index].outputs.iter().all(|&id| compact[id])
-            {
-                self.nodes[index]
-                    .operation
-                    .regional_output(&output_demands)?
-            } else {
-                None
+            let outputs = &self.nodes[index].outputs;
+            let main = outputs[0];
+            // A rectangle of the main output serves only its own demand, so a
+            // node whose side outputs are read keeps its main output whole.
+            let rectangle_allowed = outputs.iter().all(|&id| compact[id])
+                && outputs[1..].iter().all(|&id| demands[id] == Demand::Unused);
+            let candidate = match (self.nodes[index].operation.reach().storage, demands[main]) {
+                (Storage::Rectangle { on_rectangle, .. }, Demand::Region(bounds))
+                    if rectangle_allowed =>
+                {
+                    on_rectangle(bounds)?
+                }
+                _ => None,
             };
             if let Some(candidate) = candidate {
                 let original = std::mem::replace(&mut self.nodes[index].operation, candidate);
-                let main = self.nodes[index].outputs[0];
                 self.resolve_output_views(index, &storage, &views);
                 if !reusable(self, main) {
                     let candidate = std::mem::replace(&mut self.nodes[index].operation, original);
@@ -342,10 +320,10 @@ impl Graph {
                 Storage::Rectangle {
                     stored: Some(_),
                     restart,
+                    ..
                 } => restart,
                 _ => None,
             };
-            let main = self.nodes[index].outputs[0];
             if !self.sensor_data_outputs.contains(&main) {
                 if let (Some(priority), Some(slot)) = (
                     self.session_outputs.iter().position(|&id| id == main),

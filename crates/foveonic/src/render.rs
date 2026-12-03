@@ -397,7 +397,7 @@ impl Engine {
                 space,
                 white,
                 pixel,
-                view.crop,
+                view.pick_bounds(guide.description().extent),
             ),
         )
     }
@@ -423,7 +423,7 @@ impl Engine {
                 space,
                 image.description().linear_white as f32,
                 image.pixel_at_uv(uv)?,
-                view.crop,
+                view.pick_bounds(image.description().extent),
             ),
         )
     }
@@ -449,7 +449,7 @@ impl Engine {
             image.description().linear_white as f32,
             image.settings.is_monochrome(),
             pixel,
-            view.crop,
+            view.pick_bounds(image.description().extent),
         );
         let result = crate::nodes::finish::dehaze::estimate(
             &self.gpu,

@@ -273,9 +273,8 @@ impl RecipeExecution {
                 engine.prepare_recipe(source, settings, recipe, profile, execution)?;
             let plan = engine.plan_artifacts(
                 &prepared.settings,
-                source.context().extent(),
-                &mut prepared.built.graph,
-                prepared.built.final_id,
+                source,
+                &mut prepared.built,
                 names,
                 profile,
                 execution,

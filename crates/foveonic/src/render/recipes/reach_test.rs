@@ -17,6 +17,25 @@ const RECTANGLE: [u32; 2] = [13, 9];
 /// whose real reach exceeds its declaration by less than this is caught.
 const REDRAWN: u32 = 96;
 
+/// How a check reports an operation that refuses its noise inputs.
+const CANNOT_RUN: &str = "cannot run on noise";
+
+/// Quattro blue-plane operations that cannot run alone on noise: the graph
+/// gives Quattro's two sensor grids one extent, so their noise inputs have
+/// the RGB grid's size. This is the open gap in the view-planning
+/// specification's "Rendering a rectangle"; each must still fail to run, so
+/// the list shrinks when the gap closes.
+const BLUE_PLANE_EXTENT_GAP: &[&str] = &[
+    "blue-mismatch.blue",
+    "blue-refresh.rgb",
+    "hlp.rgb",
+    "luma-despeckle.blue",
+    "luma-despeckle.dark-pairs",
+    "phase-detection.blue",
+    "phase-gain.blue",
+    "shading.blue",
+];
+
 /// SplitMix64, so a failure can be replayed from its seed.
 struct Noise(u64);
 impl Noise {
@@ -77,10 +96,9 @@ fn layout(data: DataType, extent: [u32; 2]) -> Option<NoiseLayout> {
     })
 }
 
-/// One input slot: its layout, footprint and noise.
+/// One input slot: its layout and noise.
 struct Slot {
     layout: NoiseLayout,
-    footprint: Footprint,
     samples: Vec<f32>,
 }
 
@@ -171,8 +189,9 @@ fn same_inside(extent: [u32; 2], a: &[u8], b: &[u8], rectangle: [u32; 4]) -> boo
     })
 }
 
-/// Check node `index` of `graph` alone on noise. Returns what was found:
-/// None when the node has nothing a rectangle can be checked on.
+/// Check node `index` of `graph` alone on noise: its main output and each
+/// side output, through the footprints each declares. Returns what was
+/// found: None when the node has nothing a rectangle can be checked on.
 fn check_node(
     engine: &Engine,
     source: &Source,
@@ -182,41 +201,46 @@ fn check_node(
     seed: u64,
 ) -> Option<std::result::Result<Tight, String>> {
     let node = &graph.nodes[index];
-    let reach = node.operation.reach();
-    if node.inputs.is_empty()
-        || reach
-            .inputs
-            .iter()
-            .all(|input| input.footprint == Footprint::Global)
-    {
+    if node.inputs.is_empty() {
         return None;
     }
+    // Each output's footprint on every slot. A side output that does not
+    // read a slot leaves it as it is.
+    let reads: Vec<Vec<Footprint>> = {
+        let reach = node.operation.reach();
+        let mut reads = vec![reach.inputs.iter().map(|input| input.footprint).collect()];
+        for side in &reach.sides {
+            let mut footprints = vec![Footprint::Global; node.inputs.len()];
+            for &(slot, footprint) in side {
+                footprints[slot] = footprint;
+            }
+            reads.push(footprints);
+        }
+        reads
+    };
     let mut noise = Noise(seed);
     let mut slots = Vec::new();
-    for (&id, input) in node.inputs.iter().zip(&reach.inputs) {
+    for &id in &node.inputs {
         let layout = layout(graph.outputs[id].data, extents[id])?;
         let [width, height] = layout.extent;
         let count = width as usize * height as usize * layout.components;
         let samples = (0..count).map(|_| noise.sample(layout.range)).collect();
-        slots.push(Slot {
-            layout,
-            footprint: input.footprint,
-            samples,
-        });
+        slots.push(Slot { layout, samples });
     }
     let extent = extents[node.outputs[0]];
-    // An output laid out other than by pixel, such as a compact guide, cannot
-    // be compared rectangle by rectangle.
-    layout(graph.outputs[node.outputs[0]].data, extent)?;
-    let alignment = reach
-        .inputs
-        .iter()
-        .map(|input| match input.footprint {
-            Footprint::Halo { alignment, .. } => alignment,
-            _ => 1,
+    // An output laid out other than by pixel, such as a compact guide or a
+    // table, cannot be compared rectangle by rectangle.
+    let checked: Vec<usize> = (0..node.outputs.len())
+        .filter(|&output| {
+            reads[output]
+                .iter()
+                .any(|footprint| *footprint != Footprint::Global)
+                && layout(graph.outputs[node.outputs[output]].data, extent).is_some()
         })
-        .max()
-        .unwrap_or(1);
+        .collect();
+    if checked.is_empty() {
+        return None;
+    }
     let data: Vec<_> = node
         .inputs
         .iter()
@@ -237,70 +261,90 @@ fn check_node(
                 .unwrap()
         })
         .collect();
-    let output = match alone.add(operation, &inputs) {
-        Ok(output) => output,
-        Err(error) => return Some(Err(format!("cannot run alone: {error}"))),
-    };
-    // An operation that refuses noise cannot be checked this way.
-    let base = run(engine, source, &alone, &inputs, &slots, output).ok()?;
-    let again = run(engine, source, &alone, &inputs, &slots, output).ok()?;
-    if again != base {
-        return Some(Err("is not deterministic on noise".into()));
+    if let Err(error) = alone.add(operation, &inputs) {
+        return Some(Err(format!("cannot run alone: {error}")));
     }
-    // The output after redrawing every input outside what `rectangle` reads
-    // through each slot's footprint, as `footprint` adjusts it.
-    let mut redrawn = |rectangle: [u32; 4], footprint: &dyn Fn(Footprint) -> Footprint| {
-        let mut redrawn: Vec<Slot> = slots
+    let outputs = alone.nodes.last().unwrap().outputs.clone();
+    let mut tight = Tight::Pointwise;
+    for output in checked {
+        let footprints = &reads[output];
+        let name = alone.outputs[outputs[output]].name;
+        let output_of = |slots: &[Slot]| {
+            run(engine, source, &alone, &inputs, slots, outputs[output])
+                .map_err(|error| format!("{name}: {error}"))
+        };
+        let base = match output_of(&slots) {
+            Ok(base) => base,
+            Err(error) => return Some(Err(format!("{CANNOT_RUN}: {error}"))),
+        };
+        match output_of(&slots) {
+            Ok(again) if again == base => {}
+            Ok(_) => return Some(Err(format!("{name} is not deterministic on noise"))),
+            Err(error) => return Some(Err(error)),
+        }
+        // The output after redrawing every input outside what `rectangle`
+        // reads through each slot's footprint, as `adjust` changes it.
+        let mut redrawn = |rectangle: [u32; 4], adjust: &dyn Fn(Footprint) -> Footprint| {
+            let mut redrawn: Vec<Slot> = slots
+                .iter()
+                .map(|slot| Slot {
+                    samples: slot.samples.clone(),
+                    ..*slot
+                })
+                .collect();
+            for (slot, &footprint) in redrawn.iter_mut().zip(footprints) {
+                let read = adjust(footprint);
+                match crate::graph::input_demand(
+                    read,
+                    Demand::Region(rectangle),
+                    slot.layout.extent,
+                ) {
+                    Ok(Demand::Region(kept)) => redraw(slot, kept, &mut noise),
+                    Ok(_) => {}
+                    Err(error) => return Err(format!("{name} {rectangle:?}: {error}")),
+                }
+            }
+            output_of(&redrawn).map_err(|error| format!("{rectangle:?}: {error}"))
+        };
+        // Every phase the footprints depend on together, as a patch aligns.
+        let alignment = footprints
             .iter()
-            .map(|slot| Slot {
-                samples: slot.samples.clone(),
-                ..*slot
-            })
-            .collect();
-        for slot in &mut redrawn {
-            let read = footprint(slot.footprint);
-            match crate::graph::input_demand(read, Demand::Region(rectangle), slot.layout.extent) {
-                Ok(Demand::Region(kept)) => redraw(slot, kept, &mut noise),
-                Ok(_) => {}
-                Err(error) => return Err(format!("{rectangle:?}: {error}")),
+            .fold(1, |alignment, footprint| match footprint {
+                Footprint::Halo { alignment: a, .. } => crate::graph::lcm(alignment, *a),
+                _ => alignment,
+            });
+        let rectangles = rectangles(extent, alignment);
+        for &rectangle in &rectangles {
+            let changed = match redrawn(rectangle, &|footprint| footprint) {
+                Ok(changed) => changed,
+                Err(error) => return Some(Err(error)),
+            };
+            if !same_inside(extent, &base, &changed, rectangle) {
+                return Some(Err(format!(
+                    "{name}: {rectangle:?} of {extent:?} changed when samples outside {footprints:?} did"
+                )));
             }
         }
-        run(engine, source, &alone, &inputs, &redrawn, output)
-            .map_err(|error| format!("{rectangle:?}: {error}"))
-    };
-    let rectangles = rectangles(extent, alignment);
-    for &rectangle in &rectangles {
-        let changed = match redrawn(rectangle, &|footprint| footprint) {
-            Ok(changed) => changed,
+        // Whether a main output's halo one sample narrower would already
+        // miss a read, on noise.
+        let narrower = |footprint| match footprint {
+            Footprint::Halo { radius, alignment } if radius > 0 => Footprint::Halo {
+                radius: radius - 1,
+                alignment,
+            },
+            footprint => footprint,
+        };
+        if output != 0 || footprints.iter().all(|&f| narrower(f) == f) {
+            continue;
+        }
+        let interior = rectangles[rectangles.len() / 2];
+        tight = match redrawn(interior, &narrower) {
+            Ok(changed) if same_inside(extent, &base, &changed, interior) => Tight::Unread,
+            Ok(_) => Tight::Read,
             Err(error) => return Some(Err(error)),
         };
-        if !same_inside(extent, &base, &changed, rectangle) {
-            let footprints: Vec<_> = slots.iter().map(|slot| slot.footprint).collect();
-            return Some(Err(format!(
-                "{rectangle:?} of {extent:?} changed when samples outside {footprints:?} did"
-            )));
-        }
     }
-    // Whether a halo one sample narrower would already miss a read, on noise.
-    let narrower = |footprint| match footprint {
-        Footprint::Halo { radius, alignment } if radius > 0 => Footprint::Halo {
-            radius: radius - 1,
-            alignment,
-        },
-        footprint => footprint,
-    };
-    if slots
-        .iter()
-        .all(|slot| narrower(slot.footprint) == slot.footprint)
-    {
-        return Some(Ok(Tight::Pointwise));
-    }
-    let interior = rectangles[rectangles.len() / 2];
-    Some(match redrawn(interior, &narrower) {
-        Ok(changed) if same_inside(extent, &base, &changed, interior) => Ok(Tight::Unread),
-        Ok(_) => Ok(Tight::Read),
-        Err(error) => Err(error),
-    })
+    Some(Ok(tight))
 }
 
 /// Whether a halo's outermost ring is read on noise.
@@ -351,6 +395,7 @@ fn every_operation_reads_no_further_than_its_footprints() {
     monochrome.rendering = Rendering::Monochrome;
     monochrome.monochrome.texture.fine = 1.5;
     let mut checked: Vec<(&'static str, crate::recipe::Key)> = Vec::new();
+    let mut refused = Vec::new();
     let (mut passed, mut failed, mut skipped, mut unread, mut unbuilt) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for name in [
@@ -409,6 +454,12 @@ fn every_operation_reads_no_further_than_its_footprints() {
                         }
                         passed.push(label);
                     }
+                    Some(Err(error))
+                        if error.starts_with(CANNOT_RUN)
+                            && BLUE_PLANE_EXTENT_GAP.contains(&output) =>
+                    {
+                        refused.push(output)
+                    }
                     Some(Err(error)) => failed.push(format!("{label}: {error}")),
                     None => skipped.push(label),
                 }
@@ -417,10 +468,21 @@ fn every_operation_reads_no_further_than_its_footprints() {
     }
     eprintln!("checked alone on noise: {}", passed.join(", "));
     eprintln!("not checkable on noise: {}", skipped.join(", "));
-    eprintln!("recipes that do not build: {}", unbuilt.join("; "));
     // An overstated radius costs work, not correctness, and noise cannot
     // prove a radius is too large, so this is reported rather than asserted.
     eprintln!("outermost halo ring unread on noise: {}", unread.join(", "));
+    assert!(
+        unbuilt.is_empty(),
+        "recipes that do not build: {}",
+        unbuilt.join("; ")
+    );
+    assert!(!passed.is_empty(), "no operation was checked");
+    for known in BLUE_PLANE_EXTENT_GAP {
+        assert!(
+            refused.contains(known) && !passed.iter().any(|label| label.ends_with(known)),
+            "{known} runs on noise; remove it from BLUE_PLANE_EXTENT_GAP"
+        );
+    }
     assert!(
         failed.is_empty(),
         "{} of {}:\n{}",

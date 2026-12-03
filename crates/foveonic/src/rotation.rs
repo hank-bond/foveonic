@@ -133,12 +133,13 @@ impl Rotation {
                 }
             }
         }
-        // One extra pixel on each side also absorbs floating point rounding at boundaries.
+        // Both bilinear neighbours of every position. The patch's storage
+        // reaches past them against floating rounding, as every view's does.
         let camera_region = [
-            (lower[0].floor() as i64 - 1).clamp(0, i64::from(camera[0] - 1)) as u32,
-            (lower[1].floor() as i64 - 1).clamp(0, i64::from(camera[1] - 1)) as u32,
-            (upper[0].floor() as i64 + 3).clamp(1, i64::from(camera[0])) as u32,
-            (upper[1].floor() as i64 + 3).clamp(1, i64::from(camera[1])) as u32,
+            (lower[0].floor() as i64).clamp(0, i64::from(camera[0] - 1)) as u32,
+            (lower[1].floor() as i64).clamp(0, i64::from(camera[1] - 1)) as u32,
+            (upper[0].floor() as i64 + 2).clamp(1, i64::from(camera[0])) as u32,
+            (upper[1].floor() as i64 + 2).clamp(1, i64::from(camera[1])) as u32,
         ];
         Ok(Regional {
             camera: camera_region,

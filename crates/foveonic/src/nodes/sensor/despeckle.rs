@@ -36,6 +36,11 @@ impl Prepared {
         self.params.detector[0] == 1
     }
 
+    /// The largest ring radius the detector reads.
+    pub(crate) fn max_radius(&self) -> u32 {
+        self.params.detector[1]
+    }
+
     /// Keep detector support and noise thresholds in the supplied image's units.
     pub(crate) fn on_grid(mut self, grid: Option<crate::render::WorkingGrid>) -> Self {
         if let Some(grid) = grid {

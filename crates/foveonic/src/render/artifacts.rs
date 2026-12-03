@@ -1,6 +1,9 @@
 //! Collects requested graph outputs as owned images or diagnostic tables.
 
-use super::{recipes::RecipeInput, Engine, Settings};
+use super::{
+    recipes::{BuiltRecipe, RecipeInput},
+    Engine, Settings,
+};
 use crate::{
     graph::{DataType, Graph},
     image::{RenderedImage, View},
@@ -23,17 +26,17 @@ impl ArtifactPlan {
 }
 
 impl Engine {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_artifacts(
         &self,
         settings: &Settings,
-        source: [u32; 2],
-        graph: &mut Graph,
-        final_id: usize,
+        source: RecipeInput<'_>,
+        built: &mut BuiltRecipe,
         names: &[&str],
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<ArtifactPlan> {
+        let graph = &mut built.graph;
+        let final_id = built.final_id;
         let targets: Vec<_> = names
             .iter()
             .map(|name| {
@@ -86,7 +89,9 @@ impl Engine {
                     (id, demand)
                 })
                 .collect();
-            graph.resolve_regions(&demands, source, |graph, id| execution.can_reuse(graph, id))
+            graph.resolve_regions(&demands, source.context().extent(), |graph, id| {
+                execution.can_reuse(graph, id)
+            })
         })?;
         profile.measure("plan interactive checkpoints", || {
             execution.plan(graph, &roots)
@@ -179,8 +184,9 @@ impl Engine {
                         owner: self.owner.clone(),
                         regional: None,
                     };
-                    // A render of a rectangle smaller than the frame is drawn, never exported.
-                    if settings.parameters.preview_region.is_some() {
+                    // A patch keeps the whole view's sampling. It is drawn,
+                    // never exported.
+                    if image.view.sampling.is_some() {
                         Content::Patch(Box::new(crate::image::Patch(image)))
                     } else {
                         Content::Image(Box::new(image))

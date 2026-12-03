@@ -1,7 +1,7 @@
 //! Checks shared by every family's patch gate: what a patch shows, and that it follows an authored rotation.
 
 use crate::{
-    image::Shown,
+    image::{RenderedImage, Shown},
     inspection::Content,
     profile::Profile,
     render::{Engine, NativePhoto, Settings},
@@ -21,6 +21,75 @@ pub(super) fn shown(engine: &Engine, image: &(impl Shown + ?Sized)) -> (Vec<u8>,
         .readback_texture(texture.texture(), extent, pitch)
         .unwrap();
     (bytes, pitch as usize)
+}
+
+/// The whole linear base of `settings`, which picks read, placed as `place`
+/// places the whole view a patch is compared with.
+pub(super) fn whole_linear(
+    engine: &Engine,
+    source: &Source,
+    settings: &Settings,
+    place: impl Fn(&RenderedImage) -> RenderedImage,
+) -> RenderedImage {
+    let artifact = engine
+        .render_artifacts(source, settings, &["linear.base"], &mut Profile::default())
+        .unwrap()
+        .remove(0);
+    place(&artifact.content.into_image().expect("a whole linear base"))
+}
+
+/// White balance and Color Range picks on a patch of the linear base read
+/// what the whole render's picks read at the same place, also at the
+/// patch's edges, and refuse the same places. `settings` requests the
+/// patch, `shown` is its rectangle of `whole`'s view.
+pub(super) fn assert_picks_match(
+    engine: &Engine,
+    session: &mut NativePhoto,
+    settings: &Settings,
+    whole: &RenderedImage,
+    shown: [u32; 4],
+    label: &str,
+) {
+    let artifacts = engine
+        .render_native_photo(
+            session,
+            settings,
+            &["linear.base"],
+            || false,
+            &mut Profile::default(),
+        )
+        .unwrap()
+        .unwrap();
+    let Content::Patch(patch) = &artifacts[0].content else {
+        panic!("{label}: expected a patch of the linear base")
+    };
+    let extent = [shown[2] - shown[0], shown[3] - shown[1]];
+    assert_eq!(patch.view().extent, extent, "{label}: linear base patch");
+    let [w, h] = whole.view().extent;
+    for uv in [[0., 0.], [0.37, 0.61], [0.999, 0.998]] {
+        let at = |axis: usize| {
+            (shown[axis] as f32 + uv[axis] * extent[axis] as f32) / [w, h][axis] as f32
+        };
+        let at = [at(0), at(1)];
+        assert_eq!(
+            engine
+                .pick_white_balance(patch, uv)
+                .map_err(|e| e.to_string()),
+            engine
+                .pick_white_balance(whole, at)
+                .map_err(|e| e.to_string()),
+            "{label}: white balance pick at {uv:?}"
+        );
+        assert_eq!(
+            engine
+                .pick_color_range(patch, uv)
+                .map_err(|e| e.to_string()),
+            engine
+                .pick_color_range(whole, at)
+                .map_err(|e| e.to_string()),
+            "{label}: Color Range pick at {uv:?}"
+        );
+    }
 }
 
 /// An authored rotation renders a patch of the rotated view: quarter turns,
@@ -50,6 +119,13 @@ pub(super) fn assert_patches_follow_an_authored_rotation(cases: &[(&str, u8, f64
             whole
         };
         let (expected, expected_pitch) = shown(&engine, &whole);
+        let linear = whole_linear(&engine, &source, &settings, |image| {
+            if degrees == 0. {
+                image.without_crop()
+            } else {
+                image.clone()
+            }
+        });
         let [w, h] = whole.view().extent;
         // Patches are placed in the rotated frame, offset by the crop's window.
         let window = if degrees == 0. {
@@ -124,6 +200,14 @@ pub(super) fn assert_patches_follow_an_authored_rotation(cases: &[(&str, u8, f64
                     "{label}: pick at {uv:?}"
                 );
             }
+            assert_picks_match(
+                &engine,
+                &mut session,
+                &settings,
+                &linear,
+                shown_rect,
+                &label,
+            );
         }
     }
 }

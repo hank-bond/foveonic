@@ -39,18 +39,21 @@ pub(crate) enum Window {
 
 /// Whether an operation can store only the demanded rectangle of its main
 /// output, for consumers that read rectangles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Storage {
+pub(crate) enum Storage<'a> {
     /// The main output covers its whole domain, or the rectangle the
     /// operation keeps from its inputs.
     Whole,
     /// The main output can cover a demanded rectangle. `stored` is the
     /// rectangle once it does. A session that kept the main output keeps
     /// input `restart` instead while it is stored as a rectangle, since a
-    /// rectangle cannot feed a later whole render.
+    /// rectangle cannot feed a later whole render. `on_rectangle` is the operation
+    /// storing the main output on a demanded rectangle, or None when it
+    /// would store what it already does. It changes numerical storage, not
+    /// the requested semantic domain.
     Rectangle {
         stored: Option<[u32; 4]>,
         restart: Option<usize>,
+        on_rectangle: Box<dyn Fn([u32; 4]) -> crate::source::Result<Option<Operation>> + 'a>,
     },
 }
 
@@ -64,10 +67,10 @@ pub(crate) struct Input {
 /// each input slot, each side output's footprint on the slots it reads, in
 /// `Operation::side_outputs` order, and whether the main output can be stored
 /// as a rectangle. Lengths are checked when a node is added.
-pub(crate) struct Reach {
+pub(crate) struct Reach<'a> {
     pub inputs: Vec<Input>,
     pub sides: Vec<Vec<(usize, Footprint)>>,
-    pub storage: Storage,
+    pub storage: Storage<'a>,
 }
 
 fn whole(footprint: Footprint) -> Input {
@@ -98,11 +101,11 @@ fn aligned(radius: u32, alignment: u32) -> Footprint {
     Footprint::Halo { radius, alignment }
 }
 /// A main output only, stored whole.
-fn main(inputs: Vec<Input>) -> Reach {
+fn main(inputs: Vec<Input>) -> Reach<'static> {
     sided(inputs, Vec::new())
 }
 /// A main output stored whole, and side outputs.
-fn sided(inputs: Vec<Input>, sides: Vec<Vec<(usize, Footprint)>>) -> Reach {
+fn sided(inputs: Vec<Input>, sides: Vec<Vec<(usize, Footprint)>>) -> Reach<'static> {
     Reach {
         inputs,
         sides,
@@ -126,8 +129,10 @@ impl Operation {
     /// pointwise and local operations depend on absolute position (phase
     /// grids, sensor tables, repair sites); their windows will need a shader
     /// origin as well as a rectangle.
-    pub(crate) fn reach(&self) -> Reach {
-        use crate::nodes::finish::{adaptive_tone, photographic, tone_equalizer};
+    pub(crate) fn reach(&self) -> Reach<'_> {
+        use crate::nodes::finish::{
+            adaptive_tone, image_region::Window, photographic, tone_equalizer,
+        };
         match self {
             // Pointwise on one input, with no window yet.
             Self::LinearCodeBase
@@ -265,7 +270,7 @@ impl Operation {
             // extrema repair runs in order and replays its repairs.
             Self::Despeckle(p) => main(match p.needs_sensor_codes() {
                 true => vec![
-                    whole(halo(p.params.detector[1])),
+                    whole(halo(p.max_radius())),
                     whole(halo(crate::nodes::sensor::despeckle::SENSOR_CODE_REACH)),
                 ],
                 false => global(1),
@@ -309,10 +314,30 @@ impl Operation {
             }
             // The fit table reaches every sample. The application guide may lie
             // on another grid whose mapping is not declared yet.
-            Self::AdaptiveTone { window, .. } => Reach {
+            Self::AdaptiveTone {
+                window,
+                params,
+                curve,
+                space,
+            } => Reach {
                 storage: Storage::Rectangle {
                     stored: window.output,
                     restart: None,
+                    on_rectangle: Box::new(move |bounds| {
+                        let bounds = params.aligned_output(bounds)?;
+                        let [width, height] = params.extent();
+                        Ok(
+                            (bounds != [0, 0, width, height]).then(|| Self::AdaptiveTone {
+                                params: *params,
+                                curve: curve.clone(),
+                                space: *space,
+                                window: Window {
+                                    output: Some(bounds),
+                                    ..*window
+                                },
+                            }),
+                        )
+                    }),
                 },
                 ..main(vec![
                     whole(aligned(
@@ -327,13 +352,31 @@ impl Operation {
             // another grid whose mapping is not declared yet. Gains interpolate
             // between cells of at most a guide cell of samples.
             Self::TonalRanges {
-                sampling, window, ..
+                sampling,
+                window,
+                white,
+                controls,
+                pivot,
+                space,
             } => {
                 let cell = tone_equalizer::GUIDE_SCALE;
                 Reach {
                     storage: Storage::Rectangle {
                         stored: window.output,
                         restart: None,
+                        on_rectangle: Box::new(move |bounds| {
+                            Ok(Some(Self::TonalRanges {
+                                sampling: *sampling,
+                                white: *white,
+                                controls: *controls,
+                                pivot: *pivot,
+                                space: *space,
+                                window: Window {
+                                    output: Some(bounds),
+                                    ..*window
+                                },
+                            }))
+                        }),
                     },
                     ..main(match sampling {
                         None => vec![kept(Pointwise), kept(halo(cell))],
@@ -346,6 +389,12 @@ impl Operation {
                 storage: Storage::Rectangle {
                     stored: p.compact_bounds(),
                     restart: Some(0),
+                    on_rectangle: Box::new(move |bounds| {
+                        if bounds == p.output_bounds() {
+                            return Ok(None);
+                        }
+                        Ok(Some(Self::Banding(p.clone().for_region(bounds)?)))
+                    }),
                 },
                 ..sided(
                     vec![whole(Footprint::Rows {

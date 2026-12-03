@@ -92,9 +92,12 @@ impl Controls {
 }
 /// Native-pixel support of the separable color-adjustment filter.
 const NATIVE_RADIUS: u32 = 8;
+/// How far around its pixel a pick averages: the 3x3 neighbourhood of
+/// color_editor_pick.wgsl.
+pub(crate) const PICK_REACH: u32 = 1;
 
 /// The clean guide's bilateral radius at a working scale.
-pub(crate) fn guide_radius_at(scale: f32) -> u32 {
+fn guide_radius_at(scale: f32) -> u32 {
     (NATIVE_RADIUS as f32 * scale).ceil().max(1.) as u32
 }
 
