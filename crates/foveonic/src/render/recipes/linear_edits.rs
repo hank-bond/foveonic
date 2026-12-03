@@ -1012,14 +1012,22 @@ fn aligned_color_guide(
 }
 
 /// Where the main image's grid lies inside the guide's, when the guide covers it
-/// on the same sample lattice.
+/// on the same sample lattice. A lattice may be turned by quarter turns, as a
+/// camera orientation that a recipe bakes turns it: each native axis then
+/// follows the other sample axis.
 fn grid_window(guide: &BuiltRecipe, main: &BuiltRecipe) -> Option<[u32; 4]> {
     let [[gx, gxy, gox], [gyx, gy, goy]] = guide.rgb_to_native;
     let [[mx, mxy, mox], [myx, my, moy]] = main.rgb_to_native;
-    if [gx, gxy, gyx, gy] != [mx, mxy, myx, my] || gxy != 0. || gyx != 0. {
+    if [gx, gxy, gyx, gy] != [mx, mxy, myx, my] {
         return None;
     }
-    let [left, top] = [(mox - gox) / gx, (moy - goy) / gy];
+    let [left, top] = if gxy == 0. && gyx == 0. {
+        [(mox - gox) / gx, (moy - goy) / gy]
+    } else if gx == 0. && gy == 0. {
+        [(moy - goy) / gyx, (mox - gox) / gxy]
+    } else {
+        return None;
+    };
     let [right, bottom] = [
         left + f64::from(main.rgb_extent[0]),
         top + f64::from(main.rgb_extent[1]),

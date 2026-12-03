@@ -1553,3 +1553,29 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
         eprintln!("{quality:?} exposure={exposure}: {total} completed stages, pixels unchanged");
     }
 }
+
+/// A Quattro recipe bakes the camera orientation, so a portrait photograph's
+/// grid is turned against the sensor. The colour editor's guide shares that
+/// turned grid, and the edit renders.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn the_colour_editor_renders_a_portrait_quattro() {
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let source = Source::open(root.join("dp3-quattro-iso800.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    crate::render::family_of(&source.metadata)
+        .unwrap()
+        .normalize(&mut settings);
+    settings.color_editor_enabled = true;
+    settings.photographic.color_editor.bands[0].lightness = 0.5;
+    for scale in [
+        crate::render::Scale::NATIVE,
+        crate::render::Scale::new(2).unwrap(),
+    ] {
+        settings.parameters.working_scale = scale;
+        engine
+            .render(&source, &settings, &mut crate::profile::Profile::default())
+            .unwrap_or_else(|error| panic!("scale {scale:?}: {error}"));
+    }
+}
