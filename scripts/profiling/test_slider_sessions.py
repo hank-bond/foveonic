@@ -85,6 +85,7 @@ class SliderSessionTests(unittest.TestCase):
                            'scale_divisor': 8, 'settings': item['settings']} for item in case['inputs']]
                 failed = stop_after is not None and index == stop_after
                 native = {'passed': not failed, 'failure': 'controlled failure' if failed else None,
+                          'foreign_pointer': {'events': 0, 'actions': []},
                           'memory_cache_bytes': case['scenario']['memory_cache_bytes'],
                           'disk_cache': {'enabled': False, 'max_bytes': 0}, 'session': proof,
                           'scenario': copy.deepcopy(case['scenario']),

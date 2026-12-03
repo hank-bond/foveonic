@@ -16,6 +16,7 @@ mod capture;
 mod choices;
 mod collection;
 mod damaged;
+mod foreign_pointer;
 mod journey;
 mod lifecycle;
 mod loupe;
@@ -517,6 +518,9 @@ impl Smoke {
             .is_some_and(|scenario| scenario.expects_failure(path))
     }
     pub fn inject_direct_color(&mut self, input: &mut egui::RawInput, ctx: &egui::Context) {
+        if let Some(scenario) = &mut self.scenario {
+            scenario.observe_os_pointer(&input.events);
+        }
         if self.targets == WHITE_BALANCE_TARGETS
             || self.targets == DIRECT_COLOR_TARGETS
             || self.targets == DEHAZE_TARGETS

@@ -251,6 +251,19 @@ class AcceptanceTests(unittest.TestCase):
                 result = acceptance.execute(job, Args(), root)
             self.assertEqual(result['outcome'], 'failed')
 
+    def test_invalid_trial_is_unverified_rather_than_failed(self):
+        class Args:
+            timeout = 1
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root/'regression.json'
+            report.write_text(json.dumps({'passed':False, 'invalid':['foreign pointer input during slider-drag']}))
+            job = {'id':'invalid', 'driver':'scenario', 'evidence':'test'}
+            with patch.object(acceptance, 'command', return_value=([str(Path('/usr/bin/true'))], None, report)):
+                result = acceptance.execute(job, Args(), root)
+            self.assertEqual(result['outcome'], 'unverified')
+            self.assertEqual(result['reason'], 'trial invalid: foreign pointer input during slider-drag')
+
     def merge_input(self, root, jobs, name='report'):
         results = [{'id':job['id'], 'driver':job['driver'], 'outcome':'passed',
                     'returncode':0, 'command':['remote-runner', job['id']],

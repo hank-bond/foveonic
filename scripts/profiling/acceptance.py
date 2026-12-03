@@ -288,11 +288,15 @@ def execute(job, args, root):
                 if job['driver'] == 'smoke' and process.poll() is not None:
                     remove_diagnostic_cache(env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'], env)
         result.update(returncode=code, log=str(log), evidence=str(required))
+        completion = (json.loads(required.read_text())
+                      if code == 0 and required.is_file() and required.suffix == '.json' else None)
         if code != 0:
             result.update(outcome='failed', reason='runner returned nonzero')
         elif not required.is_file():
             result.update(outcome='failed', reason='expected completion evidence is missing')
-        elif required.suffix == '.json' and not json.loads(required.read_text()).get('passed', False):
+        elif completion is not None and completion.get('invalid'):
+            result.update(outcome='unverified', reason='trial invalid: ' + '; '.join(completion['invalid']))
+        elif completion is not None and not completion.get('passed', False):
             result.update(outcome='failed', reason='completion report did not pass')
         else:
             result['completion_sha256'] = digest(required)
