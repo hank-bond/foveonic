@@ -607,3 +607,61 @@ fn a_trim_walks_memory_a_few_times_however_many_steps_it_takes() {
         "{walked} walks for {released} released buffers"
     );
 }
+
+/// Trim to `limit`, recording what each step stated and freed.
+fn observed_trim(engine: &Engine, working: &mut WorkingSet, limit: u64) -> (u64, Vec<super::Step>) {
+    super::PER_STEP.with(|steps| *steps.borrow_mut() = Some(Vec::new()));
+    let trim = engine.trim_memory(working, limit, &MemoryReservation::default());
+    let steps = super::PER_STEP.with(|steps| steps.borrow_mut().take().unwrap());
+    (trim.resources.total_bytes, steps)
+}
+
+/// A trim walks memory again only once the bounds its steps state could
+/// have met the limit. A bound below what its step frees lets the trim take
+/// one step more than walking after every step would: a restart input or a
+/// photo that should have stayed.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn every_trim_step_states_at_least_what_it_frees_and_the_trim_stops_where_walking_each_step_would()
+{
+    for share in [3, 2] {
+        let engine = Engine::new().unwrap();
+        let mut working = edited_photos(&engine, 3);
+        let start = engine
+            .memory_resources(&working, &MemoryReservation::default())
+            .total_bytes;
+        let limit = start / share;
+        let (total, steps) = observed_trim(&engine, &mut working, limit);
+        assert!(steps.len() > 10, "{} steps", steps.len());
+        for step in &steps {
+            assert!(step.bound >= step.freed, "{step:?}");
+        }
+        let (last, earlier) = steps.split_last().unwrap();
+        assert!(
+            earlier.iter().all(|step| step.after > limit),
+            "a step before the last already met the limit"
+        );
+        assert_eq!(total, last.after);
+        assert!(total <= limit);
+    }
+}
+
+/// A cached image's reservation bounds what dropping it frees, which the
+/// scheduler subtracts before walking memory again.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_reservation_bounds_what_releasing_it_frees() {
+    let engine = Engine::test_executor();
+    let working = WorkingSet::new();
+    let mut reservation = MemoryReservation::default();
+    let buffer = engine.gpu.upload("cached image", &[1_f32; 64]).unwrap();
+    reservation.add_buffer(&buffer);
+    let empty = MemoryReservation::default();
+    let freed = engine.memory_resources(&working, &reservation).total_bytes
+        - engine.memory_resources(&working, &empty).total_bytes;
+    assert!(
+        reservation.bytes() >= freed,
+        "{} < {freed}",
+        reservation.bytes()
+    );
+}

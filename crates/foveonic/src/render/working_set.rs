@@ -444,7 +444,11 @@ impl WorkingSet {
         }
         let (_, index) = photo?;
         let session = &self.entries[index].session;
-        let freed = session.cached_bytes() + session.retained_cpu_bytes();
+        let buffers: usize = session
+            .buffers()
+            .map(|buffer| buffer.owned_cpu_bytes())
+            .sum();
+        let freed = session.cached_bytes() + session.retained_cpu_bytes() + buffers as u64;
         Some((Trimmed::Photo(self.evict(index)), freed))
     }
     /// Trim until a whole working photo leaves, for tests about photo order.

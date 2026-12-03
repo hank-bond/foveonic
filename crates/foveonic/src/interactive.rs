@@ -1129,12 +1129,13 @@ impl Cache {
         self.prune_identities();
         Some(freed)
     }
-    /// What removing an entry can free: its storage, and at most every
-    /// recipe and bookkeeping byte this cache holds.
+    /// What removing an entry can free: its storage and the storage's own
+    /// bookkeeping, and at most every recipe and bookkeeping byte this cache holds.
     fn removal_bound(&self, index: usize) -> u64 {
         let mut retained = crate::recipe::RetainedBytes::default();
         let keys = self.account_keys(&mut retained);
-        self.entries[index].value.buffer.capacity() + (keys + retained.bytes()) as u64
+        let buffer = &self.entries[index].value.buffer;
+        buffer.capacity() + (buffer.owned_cpu_bytes() + keys + retained.bytes()) as u64
     }
     fn restart_input(&self) -> Option<usize> {
         self.entries.iter().position(|entry| {

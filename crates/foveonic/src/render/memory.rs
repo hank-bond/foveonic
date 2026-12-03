@@ -27,7 +27,11 @@ impl MemoryReservation {
     /// An upper estimate of the memory described: storage shared with other
     /// owners is counted in full.
     pub(super) fn bytes(&self) -> u64 {
-        let buffers: u64 = self.buffers.iter().map(|buffer| buffer.capacity()).sum();
+        let buffers: u64 = self
+            .buffers
+            .iter()
+            .map(|buffer| buffer.capacity() + buffer.owned_cpu_bytes() as u64)
+            .sum();
         let metadata: u64 = self
             .metadata
             .iter()
@@ -302,6 +306,20 @@ impl Engine {
             let Some(freed) = step(self, working) else {
                 break;
             };
+            #[cfg(test)]
+            PER_STEP.with(|steps| {
+                if let Some(steps) = steps.borrow_mut().as_mut() {
+                    let before = steps
+                        .last()
+                        .map_or(walked.resources.total_bytes, |step| step.after);
+                    let after = self.memory_resources(working, reservation).total_bytes;
+                    steps.push(Step {
+                        bound: freed,
+                        freed: before.saturating_sub(after),
+                        after,
+                    });
+                }
+            });
             walked.at_most = walked.at_most.saturating_sub(freed);
             walked.stale = true;
             if walked.at_most <= limit {
@@ -335,6 +353,19 @@ impl Walked {
 thread_local! {
     /// Memory walks on this thread, for tests that bound trimming's cost.
     static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// When set, trimming also walks after every step to record it, without
+    /// changing what it decides, so tests can check bounds and the stop point.
+    static PER_STEP: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One trimming step: the bound it stated, what a walk shows it freed, and
+/// the total retained after it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    bound: u64,
+    freed: u64,
+    after: u64,
 }
 
 #[cfg(test)]
