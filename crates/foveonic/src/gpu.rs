@@ -707,15 +707,12 @@ impl Gpu {
         let Some(size) = wgpu::BufferSize::new(buffer.size()) else {
             return Ok(None);
         };
-        match self.allocate(label, size.get(), |_| {
+        // `allocate` reports running out of memory; wgpu returns none only
+        // for an invalid write or a lost device, which a retry cannot fix.
+        let staged = self.allocate(label, size.get(), |_| {
             self.queue.write_buffer_with(buffer, 0, size)
-        })? {
-            Some(staged) => Ok(Some(staged)),
-            None => Err(Box::new(OutOfGpuMemory {
-                label: label.into(),
-                bytes: size.get(),
-            })),
-        }
+        })?;
+        Ok(Some(staged.ok_or("staging an upload failed")?))
     }
 
     /// Upload an immutable shared table once and reuse its GPU buffer while the
@@ -815,6 +812,7 @@ impl Gpu {
             }
         }
         staged.slice(offset..).fill(0);
+        // Dropping the staging queues its copy, which must precede the widening.
         drop(staged);
         let codes = ReadGuard::new(codes, PACKED_SENSOR_LABEL);
         let mut output = self.storage(label, bytes)?;
