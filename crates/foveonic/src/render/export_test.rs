@@ -710,22 +710,29 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                     270 => [32 - b, l, 32 - t, r],
                     _ => [l, t, r, b],
                 };
-                let storage = [pr - pl + 4, pb - pt + 6];
-                let mut data = vec![0.; (storage[0] * storage[1] * 3) as usize];
-                for y in pt..pb {
-                    for x in pl..pr {
-                        let src = ((y * 32 + x) * 3) as usize;
-                        let dst = (((y - pt + 3) * storage[0] + x - pl + 2) * 3) as usize;
-                        data[dst..dst + 3].copy_from_slice(&pixels[src..src + 3]);
-                    }
+                // The patch stores its camera rectangle and a margin of the
+                // whole image, and keeps the whole view's sampling.
+                let [sl, st] = [pl.saturating_sub(2), pt.saturating_sub(3)];
+                let [sr, sb] = [(pr + 2).min(32), (pb + 3).min(24)];
+                let storage = [sr - sl, sb - st];
+                let mut data = Vec::new();
+                for y in st..sb {
+                    data.extend_from_slice(
+                        &pixels[((y * 32 + sl) * 3) as usize..((y * 32 + sr) * 3) as usize],
+                    );
                 }
                 let mut detail = whole.clone();
                 detail.buffer = engine.gpu.upload("Rotation region", &data).unwrap();
                 detail.description =
                     Description::new(storage, Space::ToneMappedRgb(ColorSpace::Srgb));
                 detail.view = crate::image::View {
-                    sampling: None,
-                    crop: [2, 3, pr - pl + 2, pb - pt + 3],
+                    sampling: Some(crate::image::Sampling {
+                        crop: [0, 0, 32, 24],
+                        extent: camera,
+                        offset: [0; 2],
+                        origin: [sl, st],
+                    }),
+                    crop: [pl - sl, pt - st, pr - sl, pb - st],
                     rotation: camera_rotation,
                     extent: [r - l, b - t],
                 };

@@ -1,5 +1,6 @@
 //! Checks that a Quattro patch equals the same part of the whole view across shared edits.
 
+use super::super::patch_test::{assert_patches_follow_an_authored_rotation, shown};
 use crate::{
     image::Shown,
     inspection::Content,
@@ -8,20 +9,6 @@ use crate::{
     source::Source,
 };
 use std::sync::Arc;
-
-/// What a tile draws: the view texture's bytes and their row pitch.
-fn shown(engine: &Engine, image: &(impl Shown + ?Sized)) -> (Vec<u8>, usize) {
-    let extent = image.view().extent;
-    let texture = engine
-        .view_texture(image, None, &mut Profile::default())
-        .unwrap();
-    let pitch = (extent[0] * 16).div_ceil(256) * 256;
-    let bytes = engine
-        .gpu
-        .readback_texture(texture.texture(), extent, pitch)
-        .unwrap();
-    (bytes, pitch as usize)
-}
 
 /// Every shared edit whose operations read a neighbourhood after the crop,
 /// one at a time so a failure names its operation. Shadow neutralization is
@@ -151,4 +138,21 @@ fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
             }
         }
     }
+}
+
+/// An authored rotation renders a patch of the rotated view, on a landscape
+/// and a portrait Quattro, whose recipe bakes the camera orientation.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn patches_follow_an_authored_rotation() {
+    let cropped = [0.1, 0.15, 0.85, 0.9];
+    let full = crate::crop::Crop::default().bounds;
+    assert_patches_follow_an_authored_rotation(&[
+        ("dp2-quattro.x3f", 1, 0., full),
+        ("dp2-quattro.x3f", 2, 0., full),
+        ("dp2-quattro.x3f", 0, 3., full),
+        ("dp2-quattro.x3f", 1, -7., cropped),
+        ("dp3-quattro-iso800.x3f", 3, 0., full),
+        ("dp3-quattro-iso800.x3f", 0, -4., cropped),
+    ]);
 }

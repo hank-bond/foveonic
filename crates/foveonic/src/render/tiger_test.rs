@@ -210,10 +210,14 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
             }
             let bytes = engine.readback_image(&tile).unwrap();
             assert_eq!(tile.view().extent, [480, 320]);
-            for (row, actual) in bytes.as_chunks::<{ 480 * 12 }>().0.iter().enumerate() {
+            // The patch is stored on its planned rectangle and shows its crop of it.
+            let [left, top, ..] = tile.view().crop.map(|v| v as usize);
+            let stored = tile.description().extent[0] as usize;
+            for row in 0..320 {
+                let at = ((top + row) * stored + left) * 12;
                 let start = (((y as usize + row) * width as usize + x as usize) * 3) * 4;
                 assert_eq!(
-                    actual,
+                    &bytes[at..at + 480 * 12],
                     &expected[start..start + 480 * 12],
                     "Tiger regional Full differs at {x},{y}, rotation {rotation}"
                 );

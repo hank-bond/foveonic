@@ -137,13 +137,15 @@ impl Engine {
                     let image = RenderedImage {
                         buffer: value.buffer,
                         description,
+                        // A baked image shows all of its storage, unless its
+                        // recipe states a view, as a patch does.
                         view: if description.view_baked {
-                            View {
+                            output.view.unwrap_or(View {
                                 sampling: None,
                                 crop: [0, 0, description.extent[0], description.extent[1]],
                                 rotation: 0,
                                 extent: description.extent,
-                            }
+                            })
                         } else if description.space.uses_full_sensor_view() {
                             let extent = description.extent;
                             let rotation = value

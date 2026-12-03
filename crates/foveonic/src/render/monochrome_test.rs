@@ -95,12 +95,16 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
                 settings.parameters.preview_region = Some([x, y, x + 480, y + 320]);
                 let tile = session_image(&engine, &mut session, &settings);
                 assert_eq!(tile.view().extent, [480, 320]);
-                assert_eq!(tile.description().extent, [480, 320]);
+                // The patch is stored on its planned rectangle and shows its
+                // crop of it.
+                let [left, top, ..] = tile.view().crop.map(|v| v as usize);
+                let stored = tile.description().extent[0] as usize;
                 let bytes = engine.readback_image(&tile).unwrap();
-                for (row, actual) in bytes.as_chunks::<{ 480 * 12 }>().0.iter().enumerate() {
+                for row in 0..320 {
+                    let at = ((top + row) * stored + left) * 12;
                     let start = (((y as usize + row) * width as usize + x as usize) * 3) * 4;
                     assert_eq!(
-                        actual,
+                        &bytes[at..at + 480 * 12],
                         &expected[start..start + 480 * 12],
                         "regional monochrome at {x},{y}, noise {noise}"
                     );

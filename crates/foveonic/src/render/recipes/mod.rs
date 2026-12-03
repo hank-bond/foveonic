@@ -15,6 +15,8 @@ mod handover;
 mod linear_edits;
 pub(super) mod merrill;
 #[cfg(test)]
+mod patch_test;
+#[cfg(test)]
 #[path = "preview_test.rs"]
 mod preview_tests;
 pub(super) mod quattro;

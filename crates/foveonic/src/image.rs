@@ -420,40 +420,22 @@ impl RenderedImage {
     /// The affine map from positions in the whole view, normalised to it, to
     /// whole storage, when the view shows a finely rotated composition, and
     /// None when it reads its crop. This is the one choice between the two:
-    /// the view kernel, scopes and picks follow it. A patch keeping the whole
-    /// photograph's sampling reads through the whole view's map; one without
-    /// it maps its own samples.
+    /// the view kernel, scopes and picks follow it. A patch keeps the whole
+    /// photograph's sampling and reads through the whole view's map.
     pub(crate) fn affine_mapping(&self) -> Option<[[f32; 4]; 2]> {
         let rotation = self.settings.rotation;
         if rotation.degrees == 0. {
             return None;
         }
-        if let Some(region) = self.regional {
-            if let Some(sampling) = self.view.sampling {
-                let whole = View {
-                    crop: sampling.crop,
-                    rotation: self.view.rotation,
-                    extent: sampling.extent,
-                    sampling: None,
-                };
-                return Some(rotation.mapping(whole, self.settings.crop));
-            }
-            let mut map = region.mapping;
-            map[0][2] -= region.camera[0] as f32;
-            map[1][2] -= region.camera[1] as f32;
-            let [l, t, r, b] = self.view.crop.map(|v| v as f32);
-            let [x, y] = map;
-            let neg = |v: [f32; 4], offset: f32| [-v[0], -v[1], offset - v[2], 1.];
-            let add = |mut v: [f32; 4], offset: f32| {
-                v[2] += offset;
-                v
+        if self.regional.is_some() {
+            let whole = self.view.whole();
+            let whole = View {
+                crop: whole.crop,
+                rotation: self.view.rotation,
+                extent: whole.extent,
+                sampling: None,
             };
-            return Some(match self.view.rotation {
-                90 => [add(y, l), neg(x, b - 1.)],
-                180 => [neg(x, r - 1.), neg(y, b - 1.)],
-                270 => [neg(y, r - 1.), add(x, t)],
-                _ => [add(x, l), add(y, t)],
-            });
+            return Some(rotation.mapping(whole, self.settings.crop));
         }
         if self.description.space.uses_full_sensor_view()
             || self.settings.parameters.preview_region.is_some()

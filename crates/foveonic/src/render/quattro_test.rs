@@ -1430,7 +1430,14 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
                 regional.settings().parameters.preview_region,
                 settings.parameters.preview_region
             );
-            let actual = engine.readback_image(&regional).unwrap();
+            // The patch is stored on its planned rectangle and shows its crop of it.
+            let stored = engine.readback_image(&regional).unwrap();
+            let [left, top, ..] = regional.view().crop.map(|v| v as usize);
+            let stride = regional.description().extent[0] as usize * 12;
+            let actual: Vec<u8> = (top..top + 320)
+                .flat_map(|row| &stored[row * stride + left * 12..][..480 * 12])
+                .copied()
+                .collect();
             let mut expected = Vec::with_capacity(actual.len());
             for row in y..y + 320 {
                 let start = ((row * width + x) * 12) as usize;
