@@ -23,6 +23,7 @@ from pathlib import Path
 
 from file_hash import digest
 from pipeline_benchmark import build
+from render_matrix import render_arguments
 
 RESOLUTIONS = ('full', 'fast')
 QUALITIES = ('quality', 'speed')
@@ -31,9 +32,10 @@ QUALITIES = ('quality', 'speed')
 def fingerprint(binary, case, resolution, quality, directory):
     work = Path(tempfile.mkdtemp(dir=directory))
     try:
+        arguments = render_arguments({**case, 'resolution': resolution, 'processing_quality': quality},
+                                     work / 'settings.json')
         run = subprocess.run([str(binary), case['source'], str(work / 'out'), '--warm', '0',
-                              '--goldens', str(work / 'floats'), '--resolution', resolution,
-                              '--processing-quality', quality, '--profile', 'off', *case['options']],
+                              '--goldens', str(work / 'floats'), *arguments],
                              capture_output=True, text=True)
         files = sorted((work / 'floats').glob('*.f32')) + sorted((work / 'out').glob('*.tif*'))
         if run.returncode or len(files) < 2:
