@@ -11,4 +11,4 @@ Metal: macOS aborts command buffers under GPU contention ("Execution of the comm
 
 DX12: a removed device reports every fence value as reached (`UINT64_MAX`), so wgpu-core would retire every pending submission and run its callbacks before anything reports the loss. `get_fence_value` now returns `DeviceError::Lost` for that value, so wgpu-core loses the device instead. Vulkan already reports `VK_ERROR_DEVICE_LOST` from the fence query.
 
-Each change is marked with a `Foveonic:` comment. Drop this patch once upstream reports failed command buffers; the draft issue is kept with the owner's notes.
+Each change is marked with a `Foveonic:` comment. Drop this patch once upstream reports failed command buffers. The draft issue, for the owner to file, is in [upstream wgpu issues](../../plans/upstream-wgpu-issues.md).
