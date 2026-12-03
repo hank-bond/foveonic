@@ -1,7 +1,7 @@
-//! Checks destination color encoding, shadow preservation and automatic/manual sharpening equivalence.
+//! Checks destination color encoding, shadow preservation, automatic/manual sharpening equivalence and that only whole renders reach exports.
 
 use super::*;
-use crate::{image::ColorSpace, inspection::Content};
+use crate::image::ColorSpace;
 
 struct Directory(std::path::PathBuf);
 impl Directory {
@@ -485,9 +485,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(image) = artifact.content else {
-            panic!("expected image");
-        };
+        let image = Box::new(artifact.content.into_image().expect("image"));
         *image
     };
     for route in 0..3 {
@@ -792,5 +790,58 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                 }
             }
         }
+    }
+}
+
+/// A render of a rectangle is a patch, its own type, for every camera
+/// family that renders rectangles: it can be shown but never reaches an
+/// export, which takes a whole render. Classic renders the whole frame for a
+/// rectangle, and that stays a whole image.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn every_family_renders_a_rectangle_as_a_patch() {
+    use crate::inspection::Content;
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let engine = Engine::test_executor();
+    for (name, rectangles) in [
+        ("blue-parking-sign.x3f", true),
+        ("dp2-quattro.x3f", true),
+        ("sd14.x3f", false),
+    ] {
+        let source = std::sync::Arc::new(Source::open(root.join(name)).unwrap());
+        let mut settings = Settings::new("Sunlight", "Standard");
+        crate::render::family_of(&source.metadata)
+            .unwrap()
+            .normalize(&mut settings);
+        let mut session = NativePhoto::new(source.clone());
+        for region in [None, Some([64, 48, 320, 240])] {
+            settings.parameters.preview_region = region;
+            assert_eq!(
+                settings.regional_preview_available(&source.metadata),
+                rectangles,
+                "{name}"
+            );
+            let artifacts = engine
+                .render_native_photo(
+                    &mut session,
+                    &settings,
+                    &["final"],
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap()
+                .unwrap();
+            let patch = matches!(artifacts[0].content, Content::Patch(_));
+            assert_eq!(patch, rectangles && region.is_some(), "{name}, {region:?}");
+            assert!(artifacts[0].content.shown().is_some(), "{name}");
+        }
+        // The whole-render entry point never returns a patch.
+        assert_eq!(
+            engine
+                .render(&source, &settings, &mut Profile::default())
+                .is_err(),
+            rectangles,
+            "{name}"
+        );
     }
 }

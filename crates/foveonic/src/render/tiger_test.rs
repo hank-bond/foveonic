@@ -1,7 +1,7 @@
 //! Checks Tiger's complete recipe, channel masks, supported looks and immutable session results.
 
 use super::*;
-use crate::{inspection::Content, source::Source};
+use crate::source::Source;
 use std::hash::{Hash, Hasher};
 
 fn fingerprint(bytes: &[u8]) -> u64 {
@@ -38,14 +38,10 @@ fn original_tiger_modes_masks_and_retained_results() {
         )
         .unwrap()
         .unwrap();
-    let Content::Image(retained) = &results[0].content else {
-        panic!("expected photograph")
-    };
+    let retained = results[0].content.image().expect("image");
     assert_eq!(retained.view().extent, [600, 400]);
     let original = engine.readback_image(retained).unwrap();
-    let Content::Image(mask) = &results[1].content else {
-        panic!("expected channel mask")
-    };
+    let mask = results[1].content.image().expect("image");
     assert_eq!(mask.description().extent, [3328, 2240]);
     assert_eq!(mask.view().crop, [0, 0, 3328, 2240]);
     assert_eq!(mask.view().extent, [3328, 2240]);
@@ -72,9 +68,7 @@ fn original_tiger_modes_masks_and_retained_results() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(image) = image.content else {
-            panic!("expected photograph")
-        };
+        let image = Box::new(image.content.into_image().expect("image"));
         let bytes = engine.readback_image(&image).unwrap();
         assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
             .iter()
@@ -103,9 +97,7 @@ fn session_image(
         .unwrap()
         .pop()
         .unwrap();
-    let Content::Image(image) = artifact.content else {
-        panic!("expected photograph")
-    };
+    let image = Box::new(artifact.content.into_image().expect("image"));
     *image
 }
 

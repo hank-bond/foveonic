@@ -16,7 +16,7 @@ use super::{
 use crate::rendering::request::RequestId;
 use eframe::egui;
 use foveonic::{
-    image::{ImageTexture, RenderedImage},
+    image::ImageTexture,
     inspection::{Artifact, Content},
     profile::Profile,
     render::{
@@ -258,7 +258,8 @@ pub struct ScopeKey {
 }
 pub struct ScopeRequest {
     pub key: ScopeKey,
-    pub image: RenderedImage,
+    /// The drawn image, a whole render or a patch.
+    pub image: Content,
     pub photo: u64,
     pub parent_render_task: u64,
     pub parent_render_revision: u64,
@@ -681,7 +682,7 @@ impl Worker {
     /// Diagnostic readback of an immutable frame after the measured interaction.
     pub fn capture_image(
         &self,
-        image: RenderedImage,
+        image: Content,
         destination: PathBuf,
     ) -> crossbeam_channel::Receiver<Result<(), String>> {
         self.diagnostics.capture(image, destination)
@@ -797,8 +798,11 @@ fn memory_inventory(
     for snapshot in retained.iter() {
         snapshot.memory_resources(&mut inventory);
     }
-    if let Some(scopes) = scopes {
-        inventory.image(&scopes.request.image);
+    if let Some(image) = scopes
+        .as_ref()
+        .and_then(|scopes| scopes.request.image.shown())
+    {
+        inventory.image(image);
     }
     presented.memory_resources(&mut inventory);
     pending_images.retain(|image| image.reserve(&target.frontend, &mut inventory));
@@ -852,28 +856,27 @@ fn pick_color(
     if cancel() {
         return Err("color selection canceled".into());
     }
-    let Some(Artifact {
-        content: Content::Image(guide),
-        ..
-    }) = artifacts.into_iter().next()
-    else {
+    let Some(artifact) = artifacts.into_iter().next() else {
+        return Err("color selection requires a guide image".into());
+    };
+    let Some(guide) = artifact.content.shown() else {
         return Err("color selection requires a guide image".into());
     };
     if request.tool == ColorPickTool::WhiteBalance {
-        let balance = engine.pick_white_balance(&guide, request.uv)?;
+        let balance = engine.pick_white_balance(guide, request.uv)?;
         let xyz = balance.neutral.ok_or("missing sampled neutral")?;
         Ok(foveonic::render::ColorRangeSample {
             weights: [0.; 8],
             color: [xyz[0], xyz[1], xyz[2], 1.],
         })
     } else if request.tool == ColorPickTool::Dehaze {
-        let rgb = engine.pick_haze_color(&guide, request.uv)?;
+        let rgb = engine.pick_haze_color(guide, request.uv)?;
         Ok(foveonic::render::ColorRangeSample {
             weights: [0.; 8],
             color: [rgb[0], rgb[1], rgb[2], 1.],
         })
     } else {
-        engine.pick_color_range(&guide, request.uv)
+        engine.pick_color_range(guide, request.uv)
     }
 }
 
@@ -918,8 +921,11 @@ fn analyze_scopes(
     let before = crate::timing::enabled().then(|| engine.gpu_activity());
     let mut profile = Profile::new(crate::timing::mode());
     let span = crate::timing::Span::new(request.key.request_id.0, "scopes");
-    let result = engine
-        .scopes(&request.image, request.key.region, &mut profile)
+    let result = request
+        .image
+        .shown()
+        .ok_or_else(|| Box::from("scopes need an image"))
+        .and_then(|image| engine.scopes(image, request.key.region, &mut profile))
         .map_err(|error| {
             foveonic::support::report_error("render.scopes",error.as_ref(),foveonic::support::OperationContext {
                 component:Some("scopes".into()),revision:Some(request.key.request_id.to_string()),
@@ -1765,15 +1771,12 @@ pub(crate) mod tests {
         frame: &super::RenderResult,
         region: Option<foveonic::scopes::Region>,
     ) {
-        let foveonic::inspection::Content::Image(image) = &frame.artifact.content else {
-            panic!("expected image");
-        };
         worker.submit_scopes(super::ScopeRequest {
             key: super::ScopeKey {
                 request_id: frame.request.id,
                 region,
             },
-            image: (**image).clone(),
+            image: frame.artifact.content.clone(),
             photo: foveonic::diagnostics::photo_id(&frame.request.path),
             parent_render_task: frame.diagnostic_task.id,
             parent_render_revision: frame.diagnostic_task.revision,
@@ -1967,12 +1970,9 @@ pub(crate) mod tests {
             let Content::Image(expected) = fresh.content else {
                 panic!("fresh photograph")
             };
-            let Content::Image(actual) = &frame.artifact.content else {
-                panic!("retained photograph")
-            };
             let captured = captures.path().join(format!("{}.f32", frame.request.id));
             worker
-                .capture_image(actual.as_ref().clone(), captured.clone())
+                .capture_image(frame.artifact.content.clone(), captured.clone())
                 .recv_timeout(std::time::Duration::from_secs(20))
                 .unwrap()
                 .unwrap();
@@ -2385,13 +2385,10 @@ pub(crate) mod tests {
     ];
 
     fn captured_pixels(worker: &TestWorker, frame: &super::RenderResult) -> Vec<u8> {
-        let foveonic::inspection::Content::Image(image) = &frame.artifact.content else {
-            panic!("image frame")
-        };
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pixels.f32");
         worker
-            .capture_image(image.as_ref().clone(), path.clone())
+            .capture_image(frame.artifact.content.clone(), path.clone())
             .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap()
             .unwrap();

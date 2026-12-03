@@ -1501,7 +1501,7 @@ impl TransitionJourney {
                         .ok_or("missing scope sampling bounds")?;
                     Some(pixels.bounds())
                 };
-                let foveonic::inspection::Content::Image(image) = &source.artifact.content else {
+                let Some(image) = source.artifact.content.shown() else {
                     return Err("scope source is not photographic samples".into());
                 };
                 if let Some([left, top, right, bottom]) = region {

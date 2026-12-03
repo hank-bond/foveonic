@@ -329,6 +329,7 @@ fn check_real_inputs(full: bool) {
                     bytemuck::cast_slice::<u8, f32>(&engine.readback_image(image).unwrap()).to_vec()
                 }
                 Content::Table { values, .. } => values.clone(),
+                Content::Patch(_) => panic!("{name} is a whole render"),
             }
         };
         let source_samples = source.samples();

@@ -358,9 +358,9 @@ impl PreparedRecipe {
         if let Some(region) = self.regional {
             for artifact in artifacts {
                 artifact.settings = self.requested.clone();
-                if let crate::inspection::Content::Image(image) = &mut artifact.content {
-                    image.settings = self.requested.clone();
-                    image.regional = Some(region);
+                if let crate::inspection::Content::Patch(patch) = &mut artifact.content {
+                    patch.0.settings = self.requested.clone();
+                    patch.0.regional = Some(region);
                 }
             }
         }

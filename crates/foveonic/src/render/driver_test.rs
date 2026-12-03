@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::{
-    inspection::Content,
     profile::{Mode, Timing},
     render::{ReducedPhoto, ReducedPreparation, Scale},
     source::Source,
@@ -82,9 +81,7 @@ pub(super) fn image(result: PhotoRender) -> crate::image::RenderedImage {
         panic!("completed reduced render")
     };
     assert_eq!(artifacts.len(), 1);
-    let Content::Image(image) = artifacts.remove(0).content else {
-        panic!("photographic image")
-    };
+    let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     *image
 }
 

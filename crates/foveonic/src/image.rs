@@ -326,6 +326,58 @@ fn picker_coordinates_follow_crop_rotation_and_inclusive_uv_edges() {
     }
 }
 
+/// Lets only this crate reach the image a shown value holds.
+pub struct Token(());
+
+/// An image that can be shown: a whole render or a patch. Views, scopes and
+/// picks take either. Exports take a whole render, which a patch never is.
+pub trait Shown {
+    #[doc(hidden)]
+    fn rendered(&self, token: Token) -> &RenderedImage;
+    fn view(&self) -> View {
+        self.rendered(Token(())).view()
+    }
+    fn description(&self) -> Description {
+        self.rendered(Token(())).description
+    }
+    fn settings(&self) -> &Settings {
+        &self.rendered(Token(())).settings
+    }
+    fn source_metadata(&self) -> &Metadata {
+        &self.rendered(Token(())).metadata
+    }
+}
+impl Shown for RenderedImage {
+    fn rendered(&self, _: Token) -> &RenderedImage {
+        self
+    }
+}
+impl<T: Shown + ?Sized> Shown for Box<T> {
+    fn rendered(&self, token: Token) -> &RenderedImage {
+        (**self).rendered(token)
+    }
+}
+impl<T: Shown + ?Sized> Shown for &T {
+    fn rendered(&self, token: Token) -> &RenderedImage {
+        (**self).rendered(token)
+    }
+}
+
+/// The image a shown value holds, for the views, scopes and picks of this crate.
+pub(crate) fn rendered(shown: &(impl Shown + ?Sized)) -> &RenderedImage {
+    shown.rendered(Token(()))
+}
+
+/// Part of a whole render, for drawing: it can be shown, measured and
+/// picked like the whole render it is part of, and never exported.
+#[derive(Clone)]
+pub struct Patch(pub(crate) RenderedImage);
+impl Shown for Patch {
+    fn rendered(&self, _: Token) -> &RenderedImage {
+        &self.0
+    }
+}
+
 /// An immutable GPU snapshot with source metadata and rendering settings.
 /// Its read claim keeps the samples unchanged even when later renders reuse storage.
 #[derive(Clone)]

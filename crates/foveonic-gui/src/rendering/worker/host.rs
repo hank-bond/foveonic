@@ -8,6 +8,7 @@ use super::{
 use crate::rendering::coordinator::{PickTask, ScopeTask, Stamp, Target, Task};
 use eframe::egui;
 use foveonic::{
+    image::Shown,
     inspection::{Artifact, Content},
     priority::Priority,
     profile::Profile,
@@ -668,7 +669,7 @@ impl WorkerHost {
         let view_before = crate::timing::enabled().then(|| engine.gpu_activity());
         let comparison = if let Some(input) = started.input {
             let baseline = artifacts.pop().ok_or("missing comparison input")?;
-            let Content::Image(image) = baseline.content else {
+            let Some(image) = baseline.content.shown() else {
                 return Err("comparison input must be an image".into());
             };
             let _span = crate::timing::Span::new(request.id.0, "comparison_view_prepare_host");
@@ -677,31 +678,40 @@ impl WorkerHost {
                 texture: if let Some(display) = &reused_display {
                     display.comparison.as_ref().unwrap().texture.clone()
                 } else {
-                    Arc::new(engine.view_texture(&image, None, &mut profile)?)
+                    Arc::new(engine.view_texture(image, None, &mut profile)?)
                 },
             })
         } else {
             None
         };
         let artifact = artifacts.pop().ok_or("missing requested artifact")?;
-        let Content::Image(image) = &artifact.content else {
+        let Some(image) = artifact.content.shown() else {
             return Err(
                 "GUI inspection requires a visual image buffer; node-data diagnostics are deferred"
                     .into(),
             );
         };
-        let native_extent = if root == "final" {
-            artifact.metadata.record.extent.shown()
-        } else {
-            image.uncropped_view().extent
+        // Patches are of the final photograph.
+        let native_extent = match &artifact.content {
+            Content::Image(whole) if root != "final" => whole.uncropped_view().extent,
+            _ => artifact.metadata.record.extent.shown(),
         };
         let texture = {
             let _span = crate::timing::Span::new(request.id.0, "view_prepare_host");
             if let Some(display) = &reused_display {
                 display.texture.clone()
             } else {
-                let uncropped = request.framing_preview.then(|| image.without_composition());
-                let shown = uncropped.as_ref().unwrap_or(image.as_ref());
+                // The crop and rotation plane shows a whole render uncomposed.
+                let uncropped = match &artifact.content {
+                    Content::Image(whole) if request.framing_preview => {
+                        Some(whole.without_composition())
+                    }
+                    _ => None,
+                };
+                let shown: &dyn Shown = match &uncropped {
+                    Some(uncropped) => uncropped,
+                    None => image,
+                };
                 // See `Engine::display_texture` for why only a lone photograph is half float.
                 Arc::new(if root == "final" && comparison.is_none() {
                     engine.display_texture(shown, None, &mut profile)?

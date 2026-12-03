@@ -2,7 +2,7 @@
 
 use crate::rendering::worker;
 use eframe::egui;
-use foveonic::{image::ImageTexture, inspection::Content, render::MemoryReservation};
+use foveonic::{image::ImageTexture, render::MemoryReservation};
 use std::sync::{Arc, Weak};
 
 #[derive(Clone, Default)]
@@ -42,12 +42,12 @@ impl Inventory {
     pub fn source(&mut self, source: &Arc<foveonic::source::Source>) {
         self.reservation.add_source(source);
     }
-    pub fn image(&mut self, image: &foveonic::image::RenderedImage) {
+    pub fn image(&mut self, image: &(impl foveonic::image::Shown + ?Sized)) {
         self.reservation.add_image(image);
     }
     pub fn frame(&mut self, frame: &worker::RenderResult) {
         self.metadata(&frame.artifact.metadata);
-        if let Content::Image(image) = &frame.artifact.content {
+        if let Some(image) = frame.artifact.content.shown() {
             self.reservation.add_image(image);
         }
         self.image_texture(&frame.texture);
@@ -79,7 +79,7 @@ impl PendingImage {
     pub fn new(frame: &worker::RenderResult) -> Self {
         let mut shared = MemoryReservation::default();
         shared.add_metadata(&frame.artifact.metadata);
-        if let Content::Image(image) = &frame.artifact.content {
+        if let Some(image) = frame.artifact.content.shown() {
             shared.add_image(image);
         }
         Self {

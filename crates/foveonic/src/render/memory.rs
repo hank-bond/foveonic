@@ -59,7 +59,8 @@ impl MemoryReservation {
         self.extend_shared(other);
         self.exclusive_bytes = self.exclusive_bytes.saturating_add(other.exclusive_bytes);
     }
-    pub fn add_image(&mut self, image: &crate::image::RenderedImage) {
+    pub fn add_image(&mut self, image: &(impl crate::image::Shown + ?Sized)) {
+        let image = crate::image::rendered(image);
         self.add_buffer(&image.buffer);
         self.add_metadata(&image.metadata);
     }

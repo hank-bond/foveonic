@@ -34,9 +34,6 @@ impl Engine {
         {
             return Err("DNG requires a linear technical base".into());
         }
-        if image.view().sampling.is_some() {
-            return Err("a patch is drawn, not exported".into());
-        }
         let params = image.params();
         let [w, h, _, _] = params.output;
         let size = u64::from(w) * u64::from(h);

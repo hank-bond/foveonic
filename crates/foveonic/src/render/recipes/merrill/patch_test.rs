@@ -1,7 +1,7 @@
 //! Checks that a Merrill patch equals the same part of the whole view across edits, sizes and orientations.
 
 use crate::{
-    image::RenderedImage,
+    image::Shown,
     inspection::Content,
     profile::Profile,
     render::{BaseResponse, Engine, NativePhoto, PhotographicMethod, Rendering, Settings},
@@ -10,7 +10,7 @@ use crate::{
 use std::sync::Arc;
 
 /// What a tile draws: the view texture's bytes and their row pitch.
-fn shown(engine: &Engine, image: &RenderedImage) -> (Vec<u8>, usize) {
+fn shown(engine: &Engine, image: &(impl Shown + ?Sized)) -> (Vec<u8>, usize) {
     let extent = image.view().extent;
     let texture = engine
         .view_texture(image, None, &mut Profile::default())
@@ -121,7 +121,7 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
                     )
                     .unwrap()
                     .unwrap();
-                let Content::Image(patch) = &artifacts[0].content else {
+                let Content::Patch(patch) = &artifacts[0].content else {
                     panic!("expected a patch")
                 };
                 let extent = [rect[2] - rect[0], rect[3] - rect[1]];
@@ -163,7 +163,7 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
                     let at = |axis: usize| {
                         (rect[axis] as f32 + uv[axis] * extent[axis] as f32) / [w, h][axis] as f32
                     };
-                    let [x, y] = patch.pixel_at_uv(uv).unwrap();
+                    let [x, y] = patch.0.pixel_at_uv(uv).unwrap();
                     assert_eq!(
                         [x + origin[0], y + origin[1]],
                         uncropped.pixel_at_uv([at(0), at(1)]).unwrap(),
@@ -264,7 +264,7 @@ fn patches_follow_an_authored_rotation() {
                 )
                 .unwrap()
                 .unwrap();
-            let Content::Image(patch) = &artifacts[0].content else {
+            let Content::Patch(patch) = &artifacts[0].content else {
                 panic!("expected a patch")
             };
             let extent = [rect[2] - rect[0], rect[3] - rect[1]];
@@ -301,7 +301,7 @@ fn patches_follow_an_authored_rotation() {
                 let at = |axis: usize| {
                     (shown_rect[axis] as f32 + uv[axis] * extent[axis] as f32) / [w, h][axis] as f32
                 };
-                let [x, y] = patch.pixel_at_uv(uv).unwrap();
+                let [x, y] = patch.0.pixel_at_uv(uv).unwrap();
                 assert_eq!(
                     [x + origin[0], y + origin[1]],
                     whole.pixel_at_uv([at(0), at(1)]).unwrap(),

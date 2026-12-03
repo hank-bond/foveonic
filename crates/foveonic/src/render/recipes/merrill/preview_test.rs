@@ -303,7 +303,6 @@ fn native_regions_support_color_monochrome_and_camera_rotations() {
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_native() {
     use crate::{
-        inspection::Content,
         profile::{Mode, Profile},
         render::{Engine, NativePhoto, Scale, Settings},
         source::Source,
@@ -393,9 +392,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
             )
             .unwrap()
             .unwrap();
-        let Content::Image(cached) = artifacts.remove(0).content else {
-            panic!("RGB")
-        };
+        let cached = Box::new(artifacts.remove(0).content.into_image().expect("image"));
         let fresh = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -415,9 +412,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
             &mut Profile::default(),
         )
         .unwrap();
-    let Content::Image(inspection) = artifacts.remove(0).content else {
-        panic!("layers")
-    };
+    let inspection = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     let native_extent = source.metadata.record.extent.stored;
     assert_eq!(inspection.description().extent, native_extent);
     settings.reconstruction.as_mut().unwrap().texture.coarse = 0.25;
@@ -644,7 +639,6 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inputs() {
     use crate::{
-        inspection::Content,
         profile::{Mode, Profile},
         render::{Engine, NativePhoto, Scale, Settings},
         source::Source,
@@ -740,9 +734,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                     )
                     .unwrap()
                     .unwrap();
-                let Content::Image(detail) = &artifacts[0].content else {
-                    panic!("expected detail")
-                };
+                let detail = artifacts[0].content.image().expect("image");
                 // Where the patch's storage lies on the whole image frame.
                 let origin = detail.view().sampling.unwrap().origin;
                 assert_eq!(detail.view().extent, [rect[2] - rect[0], rect[3] - rect[1]]);
@@ -786,9 +778,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                     "continuation repeated prerequisites: {:?}",
                     continuation.host
                 );
-                let Content::Image(refined) = &artifacts[0].content else {
-                    panic!("expected Full")
-                };
+                let refined = artifacts[0].content.image().expect("image");
                 assert_eq!(engine.readback_image(refined).unwrap(), full_bytes);
                 assert_eq!(
                     engine.readback_image(detail).unwrap(),
@@ -805,7 +795,6 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn independent_groups_match_neutral_bypass_and_cached_refinement() {
     use crate::{
-        inspection::Content,
         profile::{Mode, Profile},
         render::{Engine, NativePhoto, Settings},
         source::Source,
@@ -887,9 +876,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(cached) = &artifacts[0].content else {
-            panic!("expected image")
-        };
+        let cached = artifacts[0].content.image().expect("image");
         assert!(
             fresh == engine.readback_image(cached).unwrap(),
             "cached groups noise={noise}, detail={detail}"
@@ -908,7 +895,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
         if !noise && detail {
             settings.parameters.preview_region = Some([1000, 900, 1300, 1200]);
             let region = engine
-                .render(&source, &settings, &mut Profile::default())
+                .render_samples(&source, &settings, &mut Profile::default())
                 .unwrap();
             // Where the patch's storage lies on the whole image frame.
             let origin = region.view().sampling.unwrap().origin;
@@ -939,7 +926,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
     settings.tone_enabled = false;
     settings.sharpening_enabled = false;
     let image = engine
-        .render(&source, &settings, &mut Profile::default())
+        .render_samples(&source, &settings, &mut Profile::default())
         .unwrap();
     assert_eq!(image.settings(), &settings);
     let mut neutral = settings

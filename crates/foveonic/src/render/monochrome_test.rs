@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     image::{Layout, Space},
-    inspection::{Artifact, Content},
+    inspection::Artifact,
     profile::Mode,
 };
 
@@ -22,9 +22,7 @@ fn settings() -> Settings {
     s
 }
 fn image(artifact: Artifact) -> RenderedImage {
-    let Content::Image(image) = artifact.content else {
-        panic!("expected an image")
-    };
+    let image = Box::new(artifact.content.into_image().expect("image"));
     *image
 }
 fn session_image(engine: &Engine, session: &mut NativePhoto, settings: &Settings) -> RenderedImage {

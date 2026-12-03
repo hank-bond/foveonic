@@ -134,7 +134,7 @@ impl Engine {
                 actual.parameters.working_scale = value.working_scale;
                 let settings = &actual;
                 let content = if let Some(description) = value.description {
-                    Content::Image(Box::new(RenderedImage {
+                    let image = RenderedImage {
                         buffer: value.buffer,
                         description,
                         view: if description.view_baked {
@@ -176,7 +176,13 @@ impl Engine {
                         },
                         owner: self.owner.clone(),
                         regional: None,
-                    }))
+                    };
+                    // A render of a rectangle smaller than the frame is drawn, never exported.
+                    if settings.parameters.preview_region.is_some() {
+                        Content::Patch(Box::new(crate::image::Patch(image)))
+                    } else {
+                        Content::Image(Box::new(image))
+                    }
                 } else {
                     let bytes = self.gpu.readback(&value.buffer)?;
                     let values = match output.data {

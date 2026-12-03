@@ -4,7 +4,6 @@ use super::super::BuiltRecipe;
 use crate::{
     graph::Operation,
     image::RenderedImage,
-    inspection::Content,
     interactive::Execution,
     profile::Profile,
     render::{Engine, MerrillNoiseMethod, NativePhoto, Rendering, Scale, Settings},
@@ -43,9 +42,7 @@ fn cached(engine: &Engine, session: &mut NativePhoto, settings: &Settings) -> Re
         )
         .unwrap()
         .unwrap();
-    let Content::Image(image) = artifacts.remove(0).content else {
-        panic!("expected final image")
-    };
+    let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     *image
 }
 
@@ -597,9 +594,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
             | "measure fine column bands"
             | "correct fine column bands"
     )));
-    let crate::inspection::Content::Image(edited) = &edited[0].content else {
-        panic!("expected image")
-    };
+    let edited = edited[0].content.image().expect("image");
     assert_same(
         "cached band strength",
         &engine.readback_image(edited).unwrap(),
@@ -622,9 +617,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
             | "measure fine column bands"
             | "correct fine column bands"
     )));
-    let crate::inspection::Content::Image(edited) = &edited[0].content else {
-        panic!("expected image")
-    };
+    let edited = edited[0].content.image().expect("image");
     assert_same(
         "cached band support",
         &engine.readback_image(edited).unwrap(),
@@ -673,12 +666,12 @@ fn multiscale_regional_views_match_whole_frame() {
         settings.neutralize_shadows.strength = if banding { 0.8 } else { 0. };
         settings.parameters.preview_region = None;
         let full = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let full_bytes = engine.readback_image(&full).unwrap();
         settings.parameters.preview_region = Some(rect);
         let regional = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let local_bytes = engine.readback_image(&regional).unwrap();
         // Where the patch's storage lies on the whole image frame.

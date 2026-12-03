@@ -2,7 +2,6 @@
 
 use crate::{
     image::RenderedImage,
-    inspection::Content,
     profile::{Mode, Profile},
     render::{Engine, NativePhoto, Scale, Settings},
     source::Source,
@@ -19,9 +18,7 @@ fn session_image(
         .render_native_photo(session, settings, &["final"], || false, profile)
         .unwrap()
         .unwrap();
-    let Content::Image(image) = artifacts.remove(0).content else {
-        panic!("expected image")
-    };
+    let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     *image
 }
 
@@ -70,7 +67,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
         let rect = [600, 800, 1100, 1300];
         settings.parameters.preview_region = Some(rect);
         let regional = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let bytes = engine.readback_image(&regional).unwrap();
         let local: &[f32] = bytemuck::cast_slice(&bytes);
@@ -100,7 +97,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
         let shifted_rect = [620, 820, 1120, 1320];
         settings.parameters.preview_region = Some(shifted_rect);
         let shifted = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let shifted_bytes = engine.readback_image(&shifted).unwrap();
         let shifted_pixels: &[f32] = bytemuck::cast_slice(&shifted_bytes);
@@ -163,9 +160,7 @@ fn gpu_tonal_ranges_keep_monochrome_neutral_and_expose_the_mask() {
         )
         .unwrap();
     for artifact in artifacts {
-        let Content::Image(image) = artifact.content else {
-            panic!("expected image")
-        };
+        let image = Box::new(artifact.content.into_image().expect("image"));
         let bytes = engine.readback_image(&image).unwrap();
         let pixels: &[f32] = bytemuck::cast_slice(&bytes);
         assert!(pixels.iter().all(|v| v.is_finite()));

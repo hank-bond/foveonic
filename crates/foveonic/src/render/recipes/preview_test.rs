@@ -1,7 +1,6 @@
 //! Checks working-grid framing through exposure and reconstruction edits.
 
 use crate::{
-    inspection::Content,
     profile::Profile,
     render::{Engine, NativePhoto, Rendering, Scale, Settings},
     source::Source,
@@ -81,9 +80,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
                 .unwrap()
                 .pop()
                 .unwrap();
-            let Content::Image(image) = artifact.content else {
-                panic!("expected image")
-            };
+            let image = Box::new(artifact.content.into_image().expect("image"));
             assert_eq!(artifact.settings.parameters.working_scale, quality);
             assert_eq!(image.view().extent, reduced_extent(&metadata, quality));
             let texture = engine
@@ -195,9 +192,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                 .unwrap()
                 .pop()
                 .unwrap();
-            let Content::Image(neutral) = neutral.content else {
-                panic!("expected image")
-            };
+            let neutral = Box::new(neutral.content.into_image().expect("image"));
             let neutral_bytes = engine.readback_image(&neutral).unwrap();
             for advanced in [false, true] {
                 for saturation in [-0.3, 0.4] {
@@ -231,9 +226,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                         .pop()
                         .unwrap();
                     assert_eq!(artifact.settings.parameters.working_scale, quality);
-                    let Content::Image(image) = artifact.content else {
-                        panic!("expected image")
-                    };
+                    let image = Box::new(artifact.content.into_image().expect("image"));
                     assert_eq!(
                         image.view().extent,
                         reduced_extent(&source.metadata, quality)
@@ -267,9 +260,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                 .pop()
                 .unwrap();
             assert_eq!(inspection.settings.parameters.working_scale, quality);
-            let Content::Image(image) = inspection.content else {
-                panic!("expected image")
-            };
+            let image = Box::new(inspection.content.into_image().expect("image"));
             let mut native_request = base.clone();
             native_request.parameters.working_scale = Scale::NATIVE;
             let native = verifier
@@ -283,9 +274,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                 .pop()
                 .unwrap();
             assert_eq!(native.settings.parameters.working_scale, Scale::NATIVE);
-            let Content::Image(native) = native.content else {
-                panic!("expected image")
-            };
+            let native = Box::new(native.content.into_image().expect("image"));
             assert!(native.description().extent[0] > image.description().extent[0]);
             eprintln!("{name} {quality:?}: cached/fresh color edits exact, explicit native inspection preserved");
         }
