@@ -418,12 +418,18 @@ impl Gate {
         let context = context();
         let tier = tier();
         let interrupted = || context.as_ref().is_some_and(Context::interrupted);
-        {
+        let held_by = {
             let mut motions = self.lock.lock().unwrap();
             if self.holding(&mut motions, tier).is_none() || interrupted() {
                 return false;
             }
-        }
+            Motion::ALL
+                .into_iter()
+                .filter(|motion| motion.holds(tier) && motions[motion.index()].is_some())
+                .map(|motion| format!("{motion:?}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         // Demand wakes this wait only through the gate the motion is on.
         debug_assert!(
             context
@@ -432,8 +438,13 @@ impl Gate {
             "GPU work runs at a tier of another gate than its device's"
         );
         // The trace is written outside the lock that demand and motion take.
-        let _scope =
-            crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.motion_wait");
+        let _scope = crate::diagnostics::scope_with(
+            crate::diagnostics::Category::Gpu,
+            "gpu.motion_wait",
+            |fields| {
+                fields.str("held_by", &held_by);
+            },
+        );
         self.gpu_waiting.fetch_add(1, Ordering::AcqRel);
         let _waiting = GpuWaiting(&self.gpu_waiting);
         let mut motions = self.lock.lock().unwrap();

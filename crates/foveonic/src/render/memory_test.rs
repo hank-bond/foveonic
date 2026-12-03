@@ -665,3 +665,112 @@ fn a_reservation_bounds_what_releasing_it_frees() {
         reservation.bytes()
     );
 }
+
+/// The process's physical footprint and its peak so far. On macOS it counts
+/// Metal memory, so it covers both the CPU and GPU sides of the target.
+#[cfg(target_os = "macos")]
+fn footprint() -> (u64, u64) {
+    // SAFETY: the buffer is a zeroed rusage_info_v4, which this flavor fills.
+    unsafe {
+        let mut info: libc::rusage_info_v4 = std::mem::zeroed();
+        let read = libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            (&mut info as *mut libc::rusage_info_v4).cast(),
+        );
+        assert_eq!(read, 0, "proc_pid_rusage");
+        (info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint)
+    }
+}
+
+/// What the engine counts against the target matches what the process holds
+/// once trimming has settled, to within [`UNCOUNTED_ALLOWANCE`]. Native photos
+/// are edited in turn past a 3 GiB target, so trimming evicts. The peak during
+/// a render is printed: it is a measurement, not a limit.
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR; run alone, since it reads the process footprint"]
+fn counted_memory_matches_the_process_footprint() {
+    const GIB: f64 = (1u64 << 30) as f64;
+    const TARGET: u64 = 3 << 30;
+    /// Metal gives freed memory back a little after its buffers are released.
+    const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+    /// Footprint the engine may hold beyond what it counts: allocator and
+    /// driver bookkeeping. Measured 0.00-0.17 GiB on an M1 Pro.
+    const UNCOUNTED_ALLOWANCE: u64 = 256 << 20;
+    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let photos = [
+        "blue-parking-sign.x3f",
+        "glossy-leaves-and-buds.x3f",
+        "merrill-hazy-coast.x3f",
+        "rocks-and-tree-shadows.x3f",
+        "sunlit-metal-latch.x3f",
+        "turquoise-still-life.x3f",
+    ];
+    let engine = Engine::new().unwrap();
+    let mut working = WorkingSet::new();
+    let mut settings = super::super::Settings::new("Sunlight", "Standard");
+    settings.sharpen_amount = Some(0.75);
+    let mut images = Vec::new();
+    let mut baseline = None;
+    for (index, name) in photos.iter().enumerate() {
+        let photo = index as u64 + 1;
+        let source = Arc::new(Source::open(directory.join(name)).unwrap());
+        working
+            .insert_native(photo, NativePhoto::new(source), &engine, Purpose::Edit)
+            .unwrap();
+        let key = PhotoKey {
+            photo,
+            resolution: Resolution::Native,
+        };
+        working.set_eviction_protected([key]);
+        let Some(super::super::PhotoRender::Rendered(mut artifacts)) =
+            super::super::driver::render_working_photo(
+                &engine,
+                &mut working,
+                key,
+                &settings,
+                &["final"],
+                Purpose::Edit,
+                &|| false,
+                &mut Profile::default(),
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("render")
+        };
+        let Content::Image(image) = artifacts.remove(0).content else {
+            panic!("image")
+        };
+        images.push(image);
+        let mut reservation = MemoryReservation::default();
+        for image in &images {
+            reservation.add_image(image);
+        }
+        let trim = engine.trim_memory(&mut working, TARGET, &reservation);
+        let counted = trim.resources.total_bytes + engine.gpu.kept_for_reuse_bytes();
+        engine.gpu.wait_for_submitted_work().unwrap();
+        std::thread::sleep(SETTLE);
+        let (now, peak) = footprint();
+        // The device, its pipelines and the code are not the engine's to
+        // count. Measure from the footprint after the first render less what
+        // that render counted.
+        let base = *baseline.get_or_insert(now.saturating_sub(counted));
+        let held = now.saturating_sub(base);
+        eprintln!(
+            "{name}: counted {:.2} GiB (spare and uploads {:.2}), held {:.2}, peak {:.2}, evicted {:?}",
+            counted as f64 / GIB,
+            engine.gpu.kept_for_reuse_bytes() as f64 / GIB,
+            held as f64 / GIB,
+            peak.saturating_sub(base) as f64 / GIB,
+            trim.evicted_photos,
+        );
+        assert!(
+            held <= counted + UNCOUNTED_ALLOWANCE,
+            "{name}: the process holds {:.2} GiB, but {:.2} GiB is counted",
+            held as f64 / GIB,
+            counted as f64 / GIB
+        );
+    }
+}

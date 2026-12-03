@@ -2097,6 +2097,13 @@
       "reason": "Reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin in the test inputs yet.",
       "requirements": "GPU and FOVEONIC_FIXTURE_DIR holding the standard set plus dp3-quattro-iso800.x3f",
       "source": "crates/foveonic/src/render/recipes/reach_test.rs"
+    },
+    {
+      "suite": "foveonic",
+      "test": "render::memory::tests::counted_memory_matches_the_process_footprint",
+      "reason": "macOS-only memory check that must run alone in its own process. The plan runs a group in one shared process, and the inventory cannot yet mark a test as one platform's.",
+      "requirements": "macOS (reads the process footprint, which counts Metal memory), GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example; run by name with --ignored --exact",
+      "source": "crates/foveonic/src/render/memory_test.rs"
     }
   ]
 }

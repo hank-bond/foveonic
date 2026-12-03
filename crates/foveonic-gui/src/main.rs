@@ -832,7 +832,21 @@ impl App {
             window_resized: self.window_resized(ctx),
         };
         let now = std::time::Instant::now();
+        let resting =
+            foveonic::priority::Motion::ALL.map(|kind| self.display_motion.until(kind).is_none());
         self.display_motion.observe(moved, now);
+        // Name what arms each display motion, since only pointer moves are traced.
+        for kind in foveonic::priority::Motion::ALL {
+            if resting[kind.index()] && self.display_motion.until(kind).is_some() {
+                foveonic::diagnostics::event(
+                    foveonic::diagnostics::Category::Ui,
+                    "display.motion_armed",
+                    |fields| {
+                        fields.str("motion", &format!("{kind:?}"));
+                    },
+                );
+            }
+        }
         if let Some(rest) = self.display_motion.next_rest() {
             ctx.request_repaint_after(rest.saturating_duration_since(now));
         }
