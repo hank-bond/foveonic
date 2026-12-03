@@ -161,7 +161,7 @@ pub struct Preferences {
     /// Several displayed photographs share equal tiles instead of the
     /// arrangement that shows them largest.
     pub equal_viewport_grid: bool,
-    pub decode_cache: foveonic::decode_cache::Settings,
+    pub disk_cache: foveonic::disk_cache::Settings,
     pub memory_cache_bytes: u64,
     pub background_full_image_completion: bool,
     pub multi_edit_limit: usize,
@@ -193,7 +193,7 @@ impl Default for Preferences {
             processing_quality: ProcessingQuality::Quality,
             white_viewport_background: false,
             equal_viewport_grid: false,
-            decode_cache: Default::default(),
+            disk_cache: Default::default(),
             memory_cache_bytes: DEFAULT_MEMORY_CACHE_BYTES,
             background_full_image_completion: true,
             multi_edit_limit: DEFAULT_MULTI_EDIT_LIMIT,
@@ -625,25 +625,13 @@ mod tests {
     #[test]
     fn unknown_fields_do_not_reset_other_saved_settings() {
         let restored = Storage::holding(
-            r#"{"organizer":"List","unknown":6,"decode_cache":{"max_bytes":5,"unknown":true}}"#,
+            r#"{"organizer":"List","unknown":6,"disk_cache":{"max_bytes":5,"unknown":true}}"#,
         )
         .load();
         assert_eq!(restored.organizer, Organizer::List);
-        assert_eq!(restored.decode_cache.max_bytes, 5);
-    }
-    #[test]
-    fn cache_family_choices_survive_storage() {
-        use foveonic::source::ProcessingFamily::{Classic, Merrill, Quattro};
-        let mut preferences = Preferences::default();
-        preferences.decode_cache.family_choices = [(Classic, true), (Quattro, false)].into();
-        let mut store = Storage::default();
-        store.save(&preferences);
-        let cache = store.load().decode_cache;
-        assert_eq!(
-            [Classic, Merrill, Quattro].map(|family| cache.permits(family)),
-            [true, true, false],
-            "a choice overrides the family's default either way, and Merrill keeps its default"
-        );
+        assert_eq!(restored.disk_cache.max_bytes, 5);
+        let earlier = Storage::holding(r#"{"decode_cache":{"max_bytes":5}}"#).load();
+        assert_eq!(earlier.disk_cache, Preferences::default().disk_cache);
     }
     #[test]
     fn background_completion_setting_survives_restart_and_preserves_existing_default() {
@@ -717,7 +705,7 @@ mod tests {
         let restored = store.load();
         assert_eq!(restored, prefs);
         assert_eq!(restored.thumbnail_cache_bytes(), DEFAULT_THUMBNAIL_BYTES);
-        assert_eq!(restored.decode_cache, Preferences::default().decode_cache);
+        assert_eq!(restored.disk_cache, Preferences::default().disk_cache);
         store = Storage::holding(r#"{"multi_edit_limit":0}"#);
         assert_eq!(store.load().multi_edit_limit, 1);
     }
@@ -1035,16 +1023,11 @@ mod preview_tests {
     fn processing_and_cache_configuration_roundtrip_without_changing_photo_settings() {
         let prefs = Preferences {
             processing_quality: ProcessingQuality::Speed,
-            decode_cache: foveonic::decode_cache::Settings {
+            disk_cache: foveonic::disk_cache::Settings {
                 enabled: false,
                 max_bytes: 5_000_000_000,
                 prefetch_behind: 2,
                 prefetch_ahead: 5,
-                family_choices: [
-                    (foveonic::source::ProcessingFamily::Classic, true),
-                    (foveonic::source::ProcessingFamily::Merrill, false),
-                ]
-                .into(),
             },
             ..Default::default()
         };
@@ -1057,7 +1040,7 @@ mod preview_tests {
         assert!(
             !String::from_utf8(foveonic::sidecar::encode(&settings).unwrap())
                 .unwrap()
-                .contains("decode_cache")
+                .contains("disk_cache")
         );
     }
 }

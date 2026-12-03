@@ -2,7 +2,7 @@
 
 use crate::{preferences, widgets};
 use eframe::egui;
-use foveonic::decode_cache::Cache;
+use foveonic::disk_cache::Cache;
 
 const BYTES_PER_GB: f64 = 1_000_000_000.;
 const CACHE_BUDGET_GB: std::ops::RangeInclusive<f64> = 0.1..=1000.;
@@ -25,7 +25,7 @@ pub fn show(
     let ctx = ui.ctx();
     let available = ui.available_rect_before_wrap();
     let mut capture_action = None;
-    let settings = &mut preferences.decode_cache;
+    let settings = &mut preferences.disk_cache;
     let gamut = &mut preferences.display_gamut;
     egui::Window::new("Settings")
         .open(open)
@@ -108,16 +108,9 @@ pub fn show(
                 })
                 .response
                 .on_hover_text(concat!(
-                    "Keep these nearby photos decoded around the selected image, ",
-                    "following the visible browser order. Zero disables prefetch in that direction.",
+                    "Read capture details and previews of these nearby photos ahead, ",
+                    "following the visible browser order. Zero disables reading ahead in that direction.",
                 ));
-                for family in foveonic::source::ProcessingFamily::ALL {
-                    let mut cached = settings.caches(family);
-                    let name = foveonic::render::family(family).name();
-                    if widgets::checkbox(ui, &mut cached, name).changed() {
-                        settings.family_choices.insert(family, cached);
-                    }
-                }
             });
             ui.separator();
             let status = cache.status();
@@ -127,14 +120,14 @@ pub fn show(
                 "photographs"
             };
             let activity = if !status.prefetching.is_empty() {
-                " · decoding neighbors"
+                " · reading neighbors"
             } else if status.writing {
                 " · writing"
             } else {
                 ""
             };
             ui.label(format!(
-                "{:.2} GB · {} decoded {noun}{activity}",
+                "{:.2} GB · {} {noun}{activity}",
                 status.bytes as f64 / BYTES_PER_GB,
                 status.entries,
             ));
@@ -143,11 +136,8 @@ pub fn show(
             }
             ui.weak("Temporary storage only. Entries expire after reboot.")
                 .on_hover_text(cache.directory().display().to_string());
-            ui.weak("Decoded sources and display previews share this space limit.");
-            ui.weak(concat!(
-                "Nearby photos are decoded in the background. ",
-                "Dots beside filenames show cache readiness.",
-            ));
+            ui.weak("Capture details and display previews share this space limit.");
+            ui.weak("Nearby photos' capture details and previews are read ahead in the background.");
             // Only macOS has the Finder preview extension that reads these.
             if cfg!(target_os = "macos") {
                 ui.separator();

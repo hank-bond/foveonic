@@ -7,7 +7,7 @@ status: archived
 
 The owner reported a cached green photo waiting about five seconds at an early loading percentage in Import mode after the preceding photo had finished. The exact stall has not been reproduced. Investigation found duplicate source capture-property reads before render submission and synchronous source identity/sidecar checks in cache and preview lookups.
 
-The owner approved caching capture metadata and requested one ahead-of-time original read that also prepares thumbnails and larger previews. The [decoded cache specification](../../docs/specs/decode-cache.md) records the resulting contract.
+The owner approved caching capture metadata and requested one ahead-of-time original read that also prepares thumbnails and larger previews. The [decoded cache specification](../../docs/specs/disk-cache.md) records the resulting contract.
 
 - [x] Derive previews from the same compressed original buffer used for RAW decoding.
 - [x] Publish a complete browsing/rendering readiness state, including capture metadata and available embedded previews.

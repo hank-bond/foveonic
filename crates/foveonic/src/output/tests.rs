@@ -851,7 +851,7 @@ fn jpeg_rejects_oversized_exif_without_writing_a_corrupt_segment() {
 #[test]
 fn x3f_embedded_capture_reaches_every_photographic_encoder() {
     use image::ImageDecoder;
-    let original = crate::decode_cache::tests::small_x3f_with_exif();
+    let original = crate::disk_cache::tests::small_x3f_with_exif();
     let properties = crate::x3f::capture::read_with_embedded(&mut Cursor::new(original)).unwrap();
     assert!(properties.contains_key("EXIF_CAPTURE_TAGS"));
     let mut metadata = metadata();

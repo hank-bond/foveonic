@@ -8,8 +8,12 @@ fn source(folder: &Path, name: &str) -> PathBuf {
     fs::write(&path, b"original identity").unwrap();
     path
 }
-fn decoded(root: &Path, source: &Path, bytes: usize, age: u64) -> PathBuf {
-    let path = root.join(Identity::read(source).unwrap().name());
+fn selection_path(root: &Path, source: &Path) -> PathBuf {
+    root.join(Identity::read(source).unwrap().name())
+        .with_extension("metadata")
+}
+fn selection(root: &Path, source: &Path, bytes: usize, age: u64) -> PathBuf {
+    let path = selection_path(root, source);
     fs::write(&path, vec![0; bytes]).unwrap();
     fs::File::options()
         .write(true)
@@ -28,9 +32,9 @@ fn old_nearby_data_survives_newer_unrelated_entries() {
     let selected = source(folder.path(), "selected.x3f");
     let neighbor = source(folder.path(), "neighbor.x3f");
     let unrelated = source(folder.path(), "unrelated.x3f");
-    let selected_entry = decoded(&root, &selected, 6, 1);
-    let unrelated_entry = decoded(&root, &unrelated, 6, 100);
-    let incoming = root.join(Identity::read(&neighbor).unwrap().name());
+    let selected_entry = selection(&root, &selected, 6, 1);
+    let unrelated_entry = selection(&root, &unrelated, 6, 100);
+    let incoming = selection_path(&root, &neighbor);
     let nearby = [selected, neighbor];
     assert!(reserve(&root, &incoming, 6, 12, &nearby).unwrap());
     assert!(selected_entry.exists());
@@ -50,10 +54,10 @@ fn rejected_far_insertion_does_not_evict_any_existing_data() {
     let neighbor = source(folder.path(), "neighbor.x3f");
     let far = source(folder.path(), "far.x3f");
     let unrelated = source(folder.path(), "unrelated.x3f");
-    let selected_entry = decoded(&root, &selected, 6, 1);
-    let neighbor_entry = decoded(&root, &neighbor, 6, 2);
-    let unrelated_entry = decoded(&root, &unrelated, 2, 3);
-    let incoming = root.join(Identity::read(&far).unwrap().name());
+    let selected_entry = selection(&root, &selected, 6, 1);
+    let neighbor_entry = selection(&root, &neighbor, 6, 2);
+    let unrelated_entry = selection(&root, &unrelated, 2, 3);
+    let incoming = selection_path(&root, &far);
     assert!(!reserve(&root, &incoming, 6, 14, &[selected, neighbor, far]).unwrap());
     assert!(selected_entry.exists());
     assert!(neighbor_entry.exists());
@@ -62,12 +66,12 @@ fn rejected_far_insertion_does_not_evict_any_existing_data() {
 }
 
 #[test]
-fn shared_budget_keeps_decoded_raw_before_its_preview_and_counts_replacements_once() {
+fn shared_budget_keeps_a_selection_before_its_preview_and_counts_replacements_once() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("cache");
     fs::create_dir(&root).unwrap();
     let selected = source(folder.path(), "selected.x3f");
-    let raw = decoded(&root, &selected, 100, 1);
+    let raw = selection(&root, &selected, 100, 1);
     let preview = previews::location(&root, &selected).unwrap();
     assert!(!reserve(&root, &preview, 10, 100, std::slice::from_ref(&selected)).unwrap());
     assert!(raw.exists());
@@ -81,28 +85,23 @@ fn shared_budget_keeps_decoded_raw_before_its_preview_and_counts_replacements_on
 }
 
 #[test]
-fn complete_nearby_bundles_take_priority_over_a_distant_decode() {
+fn complete_nearby_bundles_take_priority_over_a_distant_one() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("cache");
     fs::create_dir(&root).unwrap();
     let selected = source(folder.path(), "selected.x3f");
     let distant = source(folder.path(), "distant.x3f");
-    let raw = decoded(&root, &selected, 100, 1);
-    let companions = [("metadata", 10), ("preview", 5)].map(|(extension, size)| {
-        let path = raw.with_extension(extension);
-        fs::write(&path, vec![0; size]).unwrap();
-        path
-    });
-    let incoming = root.join(Identity::read(&distant).unwrap().name());
+    let record = selection(&root, &selected, 100, 1);
+    let preview = previews::location(&root, &selected).unwrap();
+    fs::write(&preview, [0; 5]).unwrap();
+    let incoming = selection_path(&root, &distant);
     let nearby = [selected, distant];
-    assert!(!reserve(&root, &incoming, 100, 115, &nearby).unwrap());
-    assert!(companions.iter().all(|path| path.exists()));
-    let retained = prune(&root, 115, &nearby).unwrap();
-    assert_eq!(retained.iter().map(|entry| entry.1).sum::<u64>(), 115);
+    assert!(!reserve(&root, &incoming, 100, 105, &nearby).unwrap());
+    assert!(record.exists() && preview.exists());
     let retained = prune(&root, 100, &nearby).unwrap();
     assert_eq!(retained.len(), 1);
-    assert_eq!(retained[0].0, raw);
-    assert!(companions.iter().all(|path| !path.exists()));
+    assert_eq!(retained[0].0, record);
+    assert!(!preview.exists());
 }
 
 #[test]
@@ -113,9 +112,9 @@ fn smaller_budget_evicts_farther_neighbors_and_selection_changes_release_old_pre
     let selected = source(folder.path(), "selected.x3f");
     let neighbor = source(folder.path(), "neighbor.x3f");
     let far = source(folder.path(), "far.x3f");
-    let selected_entry = decoded(&root, &selected, 6, 1);
-    let neighbor_entry = decoded(&root, &neighbor, 6, 2);
-    let far_entry = decoded(&root, &far, 6, 3);
+    let selected_entry = selection(&root, &selected, 6, 1);
+    let neighbor_entry = selection(&root, &neighbor, 6, 2);
+    let far_entry = selection(&root, &far, 6, 3);
     let retained = prune(&root, 12, &[selected, neighbor.clone(), far]).unwrap();
     assert_eq!(retained.len(), 2);
     assert!(selected_entry.exists());
@@ -152,9 +151,9 @@ fn many_insertions_keep_the_directory_within_budget_and_match_the_count() {
         // Some entries are larger than the whole budget and must be refused.
         let bytes = 50 + (state >> 33) % 1100;
         let photo = source(folder.path(), &format!("{index}.x3f"));
-        let incoming = root.join(Identity::read(&photo).unwrap().name());
+        let incoming = selection_path(&root, &photo);
         if reserve(&root, &incoming, bytes, BUDGET, &[]).unwrap() {
-            decoded(&root, &photo, bytes as usize, index + 1);
+            selection(&root, &photo, bytes as usize, index + 1);
             admitted += 1;
         } else {
             assert!(bytes > BUDGET, "only an entry over the budget is refused");
@@ -177,10 +176,10 @@ fn eviction_continues_past_an_entry_it_cannot_remove() {
     let root = folder.path().join("cache");
     fs::create_dir(&root).unwrap();
     // A directory with an entry's name is listed and cannot be removed as a file.
-    let stuck = root.join("stuck.decode");
+    let stuck = root.join("stuck.metadata");
     fs::create_dir(&stuck).unwrap();
-    let older = decoded(&root, &source(folder.path(), "older.x3f"), 6, 2);
-    let newer = decoded(&root, &source(folder.path(), "newer.x3f"), 6, 3);
+    let older = selection(&root, &source(folder.path(), "older.x3f"), 6, 2);
+    let newer = selection(&root, &source(folder.path(), "newer.x3f"), 6, 3);
     let budget = fs::metadata(&stuck).unwrap().len() + 6;
     let retained = prune(&root, budget, &[]).unwrap();
     assert!(stuck.exists());
@@ -193,10 +192,6 @@ fn eviction_continues_past_an_entry_it_cannot_remove() {
         "eviction went on to the next entry"
     );
     // Room that depends on the stuck entry leaving cannot be promised.
-    let incoming = root.join(
-        Identity::read(&source(folder.path(), "next.x3f"))
-            .unwrap()
-            .name(),
-    );
+    let incoming = selection_path(&root, &source(folder.path(), "next.x3f"));
     assert!(!reserve(&root, &incoming, budget, budget, &[]).unwrap());
 }

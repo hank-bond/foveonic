@@ -22,7 +22,7 @@ The [public renderer](../render.rs) owns the engine and display/export entry poi
 - **[driver.rs](./driver.rs)** Drives every render through one resumable recipe execution that steps its graph traversal with a tick wait after each step.
 - **[edits.rs](./edits.rs)** Shares scoped recipes, user defaults and camera-derived numeric editing values.
 - **[execute.rs](./execute.rs)** Executes typed graph operations with selective outputs and guarded GPU storage.
-- **[family.rs](./family.rs)** Declares what the editor, shared rendering and the decode cache ask of a camera family.
+- **[family.rs](./family.rs)** Declares what the editor, shared rendering and the disk cache ask of a camera family.
 - **[image_cache.rs](./image_cache.rs)** Holds images the application may show again, so the scheduler can drop them before working photos.
 - **[memory.rs](./memory.rs)** Inventories shared processing owners and trims retained memory back to one caller-set target.
 - **[preparation.rs](./preparation.rs)** Reuses bounded preparation per photograph, keyed by its other inputs, independently of decoded sensor ownership.

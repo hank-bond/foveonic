@@ -1,6 +1,6 @@
-//! Stores bounded display previews under the decoded cache's identity, recipe, and shared LRU budget.
+//! Stores bounded display previews under the cache's source identity, recipe, and shared LRU budget.
 
-use super::{lru, Cache, Command, Control, Identity, Settings, MAX_HEADER, TEMP_SEQUENCE};
+use super::{lru, Cache, Command, Control, Identity, Settings, TEMP_SEQUENCE};
 use crate::{
     preview::Preview,
     sidecar,
@@ -19,7 +19,8 @@ pub const MAX_SIDE: u32 = 2048;
 const PREVIEW_MAGIC: &[u8; 8] = b"FOVPRE26";
 // Allow the largest RGB16 image plus its TIFF and compression overhead.
 const MAX_ENCODED: u64 = 32 * 1024 * 1024;
-// Signature, JSON length, and JSON CRC32 share the decoded source prefix layout.
+const MAX_HEADER: u64 = 1024 * 1024;
+// Signature, JSON length, and JSON CRC32 precede the header.
 const HEADER_LENGTH_OFFSET: usize = PREVIEW_MAGIC.len();
 const HEADER_CHECKSUM_OFFSET: usize = HEADER_LENGTH_OFFSET + size_of::<u64>();
 const PREVIEW_PREFIX_BYTES: u64 = (HEADER_CHECKSUM_OFFSET + size_of::<u32>()) as u64;
@@ -167,18 +168,13 @@ impl Cache {
     }
 
     /// Check storage policy without reading a source or recipe. Publication still verifies both.
-    pub fn permits_preview_storage(
-        &self,
-        settings: &crate::render::Settings,
-        metadata: &Metadata,
-    ) -> Result<bool> {
+    pub fn permits_preview_storage(&self, settings: &crate::render::Settings) -> bool {
         // Shared Adaptive tuning has no persistent preview identity yet.
         if settings.adaptive_tone_active() {
-            return Ok(false);
+            return false;
         }
-        let family = metadata.record.family;
         let control = self.control.lock().unwrap();
-        Ok(control.settings.permits(family) && !control.clear)
+        control.settings.active() && !control.clear
     }
 
     /// Queue the newest whole-photo RGB16 display preview with its declared primaries. Recipe checks happen on
@@ -191,7 +187,7 @@ impl Cache {
         preview: Preview,
         calibration: Option<&str>,
     ) -> Result<()> {
-        if !self.permits_preview_storage(settings, metadata)? {
+        if !self.permits_preview_storage(settings) {
             return Ok(());
         }
         let key = self.preview_key(path)?;
@@ -213,7 +209,7 @@ impl Cache {
             return Ok(()); // An unsaved or superseded render cannot label the disk recipe.
         }
         let mut control = self.control.lock().unwrap();
-        if control.settings.permits(family) && !control.clear {
+        if control.settings.active() && !control.clear {
             control.preview = Some(PendingPreview {
                 path: path.to_owned(),
                 header: PreviewHeader {
@@ -269,7 +265,7 @@ fn read_file(
         || header.key.recipe != key.recipe
         || (header.rendered && header.key.calibration != key.calibration)
         || (check_defaults && header.rendered && header.key.default_recipe != key.default_recipe)
-        || !settings.permits(header.family)
+        || !settings.active()
         || header.extent.iter().any(|n| *n == 0 || *n > MAX_SIDE)
         || header.native_extent.contains(&0)
         || ![0, 90, 180, 270].contains(&header.rotation)
@@ -415,7 +411,7 @@ fn write_checked(
     nearby: &[PathBuf],
     current: &impl Fn() -> bool,
 ) -> Result<()> {
-    if !current() || !settings.permits(write.header.family) {
+    if !current() || !settings.active() {
         return Ok(());
     }
     crate::priority::checkpoint_or_cancel()?;
@@ -498,7 +494,7 @@ pub(super) fn publish(
         header_checksum,
         encoded,
     } = prepared;
-    if !current() || !settings.permits(header.family) {
+    if !current() || !settings.active() {
         return Ok(());
     }
     crate::priority::checkpoint_or_cancel()?;

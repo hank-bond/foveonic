@@ -1,4 +1,4 @@
-//! Applies the shared disk budget while favoring nearby source bundles and display previews.
+//! Applies the shared disk budget while favoring nearby selection records and display previews.
 
 use super::{previews, Identity};
 use crate::source::Result;
@@ -12,10 +12,9 @@ use std::{
 
 pub(super) type Entry = (PathBuf, u64, SystemTime);
 
-// Lower priorities survive longer. Prefer a photo's decode over its preview.
+// Lower priorities survive longer. Prefer a photo's selection record over its preview.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum EntryKind {
-    Decoded,
     Metadata,
     Preview,
 }
@@ -119,7 +118,7 @@ fn entries(root: &Path) -> Result<Vec<Entry>> {
             let path = entry.path();
             if !path
                 .extension()
-                .is_some_and(|s| s == "decode" || s == "preview" || s == "metadata")
+                .is_some_and(|s| s == "preview" || s == "metadata")
             {
                 return None;
             }
@@ -134,7 +133,6 @@ fn priorities(root: &Path, nearby: &[PathBuf]) -> Result<HashMap<PathBuf, Priori
     for (rank, path) in nearby.iter().enumerate() {
         crate::priority::checkpoint_or_cancel()?;
         if let Ok(identity) = Identity::read(path) {
-            priorities.insert(root.join(identity.name()), (rank, EntryKind::Decoded));
             priorities.insert(
                 root.join(identity.name()).with_extension("metadata"),
                 (rank, EntryKind::Metadata),

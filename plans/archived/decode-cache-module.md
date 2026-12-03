@@ -5,7 +5,7 @@ status: archived
 
 # Organize decode cache
 
-Requirements: [decoded source cache](../../docs/specs/decode-cache.md).
+Requirements: [decoded source cache](../../docs/specs/disk-cache.md).
 
 - [x] Move the cache root, private children and adjacent tests into `decode_cache/`.
 - [x] Preserve the public API, module visibility, storage format and scheduling behavior.

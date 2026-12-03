@@ -23,7 +23,7 @@ impl PreparedPreview {
     ) -> foveonic::source::Result<Self> {
         let (color_space, native_extent) = (preview.color_space, preview.upright_native_extent());
         let image = preview.upright_linear(if large {
-            foveonic::decode_cache::PREVIEW_MAX_SIDE
+            foveonic::disk_cache::PREVIEW_MAX_SIDE
         } else {
             THUMBNAIL_SIDE
         })?;

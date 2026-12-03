@@ -6,7 +6,7 @@ use crate::{
     processing, sidecars,
 };
 use eframe::egui;
-use foveonic::{decode_cache::Cache, importing::Disposition, render::Engine};
+use foveonic::{disk_cache::Cache, importing::Disposition, render::Engine};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 const STATUS_POLL: std::time::Duration = std::time::Duration::from_millis(150);

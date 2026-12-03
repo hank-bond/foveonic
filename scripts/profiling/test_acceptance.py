@@ -184,7 +184,7 @@ class AcceptanceTests(unittest.TestCase):
                 budget=job.get('disk_cache_bytes',0)
                 self.assertIsInstance(budget, int)
                 self.assertGreaterEqual(budget, 0)
-                if job['scenario'] in ('warm-disk','prefetched-selection'):
+                if job['scenario'] == 'warm-disk':
                     self.assertGreater(budget, 0)
             for name in ('scenario-warm-disk','latency-warm-disk-8','latency-initial-1'):
                 job=next(j for j in self.catalog['jobs'] if j['id']==name)

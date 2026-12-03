@@ -128,7 +128,7 @@ fn save_json(directory: &Path, name: &str, value: &impl Serialize) -> foveonic::
 
 pub(super) fn visit(
     mut paths: Vec<PathBuf>,
-    cache: &foveonic::decode_cache::Cache,
+    cache: &foveonic::disk_cache::Cache,
     mut loaded: impl FnMut(Result<(Capture, Properties), String>) -> bool,
 ) {
     let mut seen = HashSet::new();
@@ -194,7 +194,7 @@ impl Availability {
     pub fn refresh(
         &mut self,
         captures: &[Capture],
-        cache: &Arc<foveonic::decode_cache::Cache>,
+        cache: &Arc<foveonic::disk_cache::Cache>,
         ctx: &egui::Context,
     ) {
         const CHECK_INTERVAL: Duration = Duration::from_secs(2);

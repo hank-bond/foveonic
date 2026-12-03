@@ -1,11 +1,10 @@
 //! Paints aspect-preserving browser images and shared selectable metadata rows with star controls.
 
-use super::{query::Field, Browser, Mark, STATUS_GUTTER, STATUS_INSET};
+use super::{query::Field, Browser, Mark};
 use eframe::egui;
 use std::path::Path;
 
 const IMAGE_MARGIN: f32 = 6.;
-const GRID_STATUS_INSET: f32 = 7.;
 pub(super) const PICK_BORDER: egui::Color32 = egui::Color32::from_rgb(103, 190, 126);
 const CAPTION_HEIGHT: f32 = 36.;
 const CAPTION_LINE: f32 = 18.;
@@ -38,7 +37,7 @@ impl ListColumns {
             .filter(|(field, _)| self.ratings || *field != Field::Rating)
     }
     pub fn width(&self) -> f32 {
-        LIST_LEAD + self.columns().map(|(_, width)| width).sum::<f32>() + STATUS_GUTTER
+        LIST_LEAD + self.columns().map(|(_, width)| width).sum::<f32>()
     }
     fn name_gutter(&self) -> f32 {
         if self.import {
@@ -191,14 +190,6 @@ impl Browser {
                     egui::StrokeKind::Inside,
                 );
             }
-            self.cache_badge(
-                ui,
-                path,
-                egui::pos2(
-                    rect.right() - GRID_STATUS_INSET,
-                    rect.bottom() - STATUS_INSET,
-                ),
-            );
             self.file_menu(&response, path);
             return response.on_hover_text(self.file_help(path));
         }
@@ -210,7 +201,7 @@ impl Browser {
         self.stars(ui, path, rating);
         let caption = egui::Rect::from_min_max(
             egui::pos2(rect.left() + IMAGE_MARGIN, rect.bottom() - CAPTION_LINE),
-            egui::pos2(rect.right() - STATUS_GUTTER, rect.bottom()),
+            egui::pos2(rect.right() - IMAGE_MARGIN, rect.bottom()),
         );
         ui.painter().with_clip_rect(caption).text(
             caption.center(),
@@ -218,11 +209,6 @@ impl Browser {
             path.file_stem().unwrap_or_default().to_string_lossy(),
             egui::FontId::proportional(CAPTION_FONT),
             egui::Color32::LIGHT_GRAY,
-        );
-        self.cache_badge(
-            ui,
-            path,
-            egui::pos2(rect.right() - STATUS_INSET, caption.center().y),
         );
         self.file_menu(&response, path);
         response.on_hover_text(self.file_help(path))
@@ -345,7 +331,6 @@ impl Browser {
             }
             left += width;
         }
-        self.cache_badge(ui, path, rect.right_center() - egui::vec2(STATUS_INSET, 0.));
         self.file_menu(&response, path);
         response.on_hover_text(self.file_help(path))
     }

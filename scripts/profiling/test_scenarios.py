@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from scenarios import argument_parser, validated_inputs, application_result, check_background_overlap, check_export, finish_trial, prefetched_assertions, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown
+from scenarios import argument_parser, validated_inputs, application_result, check_background_overlap, check_export, finish_trial, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown
 from results import include_assertions
 
 
@@ -42,26 +42,6 @@ class ScenarioTests(unittest.TestCase):
             result = check_background_overlap(background(**changes))
             self.assertEqual(result['outcome'], 'failed')
             self.assertIn('progress after', result['failure'])
-
-    def test_prefetched_setup_and_all_warm_edits_match_declared_recipes(self):
-        inputs = [{'staged_source': path, 'settings': {'exposure': value}}
-                  for path, value in [('a', 0.), ('b', 0.5)]]
-        def step(index, action, values):
-            result = {'step':index, 'action':action, 'photos':[
-                {'source':path, 'settings':{'exposure':value, 'exposure_auto':False}}
-                for path, value in zip(('a', 'b'), values)]}
-            if action == 'prepare-demand-grid': result['exposure_delta'] = 0.125
-            return result
-        steps = [step(1,'initial-selection',(0.,0.5)), step(2,'prepare-demand-grid',(0.125,0.625)),
-                 step(3,'warm-edit',(0.375,0.875)), step(4,'warm-edit',(0.125,0.625))]
-        def outcome(rows):
-            return prefetched_assertions({'steps':rows}, inputs, 2)[0]['outcome']
-        self.assertEqual(outcome(steps), 'passed')
-        self.assertEqual(outcome(steps[:1] + steps[2:]), 'failed')
-        self.assertEqual(outcome(steps[:-1]), 'failed')
-        altered = json.loads(json.dumps(steps))
-        altered[1]['photos'][1]['settings']['exposure'] = 0.5
-        self.assertEqual(outcome(altered), 'failed')
 
     def test_selection_grid_setup_checks_recipes_and_complete_action_sequence(self):
         inputs = [{'staged_source':path,'settings':{'exposure':value}}
@@ -120,6 +100,9 @@ class ScenarioTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate_shutdown(args,cases[:1])
         args.scenario='background-edit';args.exit_with_pending=False
         with self.assertRaises(ValueError):validate_shutdown(args,cases)
+        args.scenario='browser-journey'
+        with self.assertRaisesRegex(ValueError,'import mode'):validate_shutdown(args,cases)
+        args.folder_mode='import';validate_shutdown(args,cases)
 
     def test_pending_shutdown_requires_proof_and_latest_saved_sidecars(self):
         import struct

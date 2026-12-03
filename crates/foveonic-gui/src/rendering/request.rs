@@ -110,8 +110,7 @@ impl RenderRequest {
     }
 }
 
-/// Foreground requests and idle preparation use the same camera scale policy.
-/// Camera interpretation remains owned by the camera family.
+/// The camera family owns how a preview scale applies to its photos.
 pub(crate) fn camera_preview_scale(scale: Scale, metadata: &Metadata) -> Result<Scale> {
     Ok(super::quality::camera_scale(scale, metadata.record.family))
 }

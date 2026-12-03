@@ -4,7 +4,7 @@ use super::query::Entry;
 use eframe::egui;
 use foveonic::diagnostics as trace;
 use foveonic::{
-    decode_cache::Cache,
+    disk_cache::Cache,
     priority::{Demand, Gate, Priority},
     review::{self, Rating},
 };
@@ -28,7 +28,7 @@ struct State {
     queue: VecDeque<PathBuf>,
     /// Background reads in progress.
     active: usize,
-    /// Held while the folder pass has work, so run-ahead decoding waits for it.
+    /// Held while the folder pass has work, so reading ahead waits for it.
     demand: Option<Demand>,
     /// Photos the app needs now, read without yielding to rendering.
     needed: VecDeque<PathBuf>,
@@ -417,9 +417,7 @@ fn read_entry(
             );
         })
         .ok();
-    let bytes = cache
-        .and_then(|cache| cache.source_bytes(&request.path))
-        .or_else(|| std::fs::metadata(&request.path).ok().map(|info| info.len()));
+    let bytes = std::fs::metadata(&request.path).ok().map(|info| info.len());
     Some(Reply::Loaded {
         generation: request.generation,
         path: request.path.clone(),
@@ -492,7 +490,7 @@ impl super::Browser {
             self.invalidate_organizer();
             self.query_dirty = false;
             // Metadata arrivals cannot change a filename sort. Avoid rebuilding
-            // the whole decode neighborhood as each thumbnail acquires metadata.
+            // the whole read-ahead neighborhood as each thumbnail acquires metadata.
             if self.sort != self.applied_sort || self.sort.field != super::query::Field::Name {
                 super::query::sort(&mut self.files, &self.records, self.sort);
                 self.reindex_files();

@@ -3,8 +3,8 @@
 //! Adapted from the reference implementation's source types and camera checks.
 
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 /// Completed source-load boundaries, observed without changing decoded samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -753,7 +753,7 @@ pub struct MetadataSummary {
     pub capture: CaptureFacts,
 }
 
-/// A summary as the decode cache keeps it. The capture details are resolved
+/// A summary as the disk cache keeps it. The capture details are resolved
 /// again from the properties when it is read. The choices are kept, because
 /// naming them took the calibration.
 #[derive(serde::Deserialize)]
@@ -830,7 +830,7 @@ pub enum SourceStorage {
     PackedRgbBluePhases,
 }
 
-/// The existing decoded-cache freshness contract, shared by every source loader.
+/// The disk cache's freshness contract for a source file, shared by every source loader.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize, Hash)]
 pub struct FileIdentity {
     pub(crate) location: Vec<u8>,
@@ -944,6 +944,31 @@ pub struct Source {
     pub(crate) timings: Vec<crate::profile::Timing>,
 }
 
+/// Decodes of the originals a check watches. Empty unless a check asks, so
+/// ordinary use records nothing.
+static WATCHED_DECODES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Count from zero the decodes of each of `paths`, for checks that nothing
+/// decodes a photo before the display or an export needs it.
+pub fn watch_decodes(paths: &[PathBuf]) {
+    let mut watched = WATCHED_DECODES.lock().unwrap();
+    for path in paths {
+        watched.insert(path.clone(), 0);
+    }
+}
+
+/// How many times a watched original has been decoded since its watch began.
+pub fn decodes(path: &Path) -> Option<u64> {
+    WATCHED_DECODES.lock().unwrap().get(path).copied()
+}
+
+pub(crate) fn record_decode(path: &Path) {
+    if let Some(count) = WATCHED_DECODES.lock().unwrap().get_mut(path) {
+        *count += 1;
+    }
+}
+
 impl Source {
     /// Decoded codes, retained CAMF and source bookkeeping. Metadata may have
     /// other shared owners and is inventoried independently.
@@ -999,21 +1024,13 @@ impl Source {
         path: impl AsRef<Path>,
         progress: impl Fn(LoadStage),
     ) -> Result<Self> {
-        Self::open_with_original(path.as_ref(), progress).map(|(source, _)| source)
-    }
-
-    /// Cache population shares decoding, validation and progress with ordinary loading.
-    pub(crate) fn open_with_original(
-        path: &Path,
-        progress: impl Fn(LoadStage),
-    ) -> Result<(Self, Vec<u8>)> {
+        let path = path.as_ref();
         crate::input_error::read(path, || {
             crate::priority::decode_priority();
-            let (source, original) =
-                crate::x3f::read_owned(path, || progress(LoadStage::FileRead))?;
+            let source = crate::x3f::read_owned(path, || progress(LoadStage::FileRead))?;
             source.validate()?;
             progress(LoadStage::Decoded);
-            Ok((source, original))
+            Ok(source)
         })
     }
 

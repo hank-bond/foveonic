@@ -15,42 +15,6 @@ fn capture_defaults(summary: MetadataSummary) -> foveonic::source::Result<Settin
     foveonic::render::RecipeDefaults::default().for_record(&summary)
 }
 
-#[test]
-fn idle_recipe_snapshot_uses_requested_then_saved_then_camera_defaults_without_io() {
-    let path = PathBuf::from("unavailable-card/photo.x3f");
-    let saved = Settings {
-        exposure: 1.,
-        ..Default::default()
-    };
-    let requested = Settings {
-        exposure: -1.,
-        ..Default::default()
-    };
-    let summary = MetadataSummary::new(
-        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-        Default::default(),
-    )
-    .unwrap();
-    let selection = || foveonic::decode_cache::Selection {
-        record: summary.clone(),
-        settings: Some(saved.clone()),
-        thumbnail: None,
-    };
-    let mut recipes = CachedRecipes {
-        defaults: Default::default(),
-        enabled: true,
-        recent: Default::default(),
-    };
-    assert_eq!(recipes.resolve(&path, selection()).unwrap(), saved);
-    recipes.recent.insert(path.clone(), requested.clone());
-    assert_eq!(recipes.resolve(&path, selection()).unwrap(), requested);
-    recipes.recent.clear();
-    recipes.enabled = false;
-    assert_eq!(
-        recipes.resolve(&path, selection()).unwrap(),
-        capture_defaults(summary).unwrap()
-    );
-}
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
@@ -117,7 +81,7 @@ fn session(enabled: bool) -> Session {
     Session::new(
         egui::Context::default(),
         enabled,
-        Arc::new(foveonic::decode_cache::Cache::new()),
+        Arc::new(foveonic::disk_cache::Cache::new()),
     )
 }
 
@@ -476,7 +440,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     let mut session = Session::new(
         egui::Context::default(),
         true,
-        Arc::new(foveonic::decode_cache::Cache::new()),
+        Arc::new(foveonic::disk_cache::Cache::new()),
     );
     session.resolve_settings(std::slice::from_ref(&a));
     session.resolve_settings(std::slice::from_ref(&b));

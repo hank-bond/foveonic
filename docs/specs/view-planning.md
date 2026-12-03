@@ -174,7 +174,7 @@ Research to do before choosing a policy: whether a reduced whole image or a down
 
 ## Migration
 
-One step moves all displayed-photo rendering to this model, so no photo has two owners at any point. The old paths are deleted in the same step. Export, scopes, colour picks, idle preparation and browser thumbnail loading keep their own owners.
+One step moves all displayed-photo rendering to this model, so no photo has two owners at any point. The old paths are deleted in the same step. Export, scopes, colour picks and browser thumbnail loading keep their own owners.
 
 ## Testing
 

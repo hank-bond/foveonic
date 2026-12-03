@@ -5,13 +5,13 @@ use super::coordinator::TaskId;
 use super::{
     coordinator::{Photos, RenderCoordinator, WorkPlan},
     view_plan::{ImageState, Planned},
-    worker::{ColorPickRequest, MemoryTarget, Pending, PreparationConfig, ScopeRequest, Update},
+    worker::{ColorPickRequest, MemoryTarget, Pending, ScopeRequest, Update},
 };
 use crate::rendering::request::RequestId;
 use crossbeam_channel::{Receiver, Select, Sender};
 use eframe::egui;
 use foveonic::priority::Priority;
-use foveonic::{decode_cache::Cache, source::SourceOrigin};
+use foveonic::{disk_cache::Cache, source::SourceOrigin};
 use std::{
     cell::{Cell, RefCell},
     sync::{Arc, Condvar, Mutex},
@@ -27,7 +27,6 @@ enum Command {
     Pick(Box<ColorPickRequest>, RequestId, Option<SourceOrigin>),
     WholeDelivered(RequestId),
     Memory(MemoryTarget),
-    Preparation(Arc<PreparationConfig>),
     Stop,
 }
 
@@ -50,7 +49,6 @@ pub(super) struct Handle {
     ui_queue: Receiver<Update>,
     /// The last published planned photos and images in use, to skip unchanged publication.
     planned: RefCell<(Photos, Vec<Planned>)>,
-    preparation: RefCell<Option<Arc<PreparationConfig>>>,
 }
 
 impl Handle {
@@ -94,7 +92,6 @@ impl Handle {
                 observed: Default::default(),
                 ui_queue: updates.clone(),
                 planned: Default::default(),
-                preparation: Default::default(),
             },
             updates,
         )
@@ -212,14 +209,6 @@ impl Handle {
     }
     pub fn memory(&self, bytes: u64, frontend: crate::memory::Inventory) {
         self.send(Command::Memory(MemoryTarget { bytes, frontend }), false);
-    }
-    pub fn preparation(&self, config: PreparationConfig) {
-        let mut previous = self.preparation.borrow_mut();
-        if previous.as_deref() != Some(&config) {
-            let config = Arc::new(config);
-            *previous = Some(config.clone());
-            self.send(Command::Preparation(config), false);
-        }
     }
 }
 
@@ -407,12 +396,6 @@ impl Runtime {
             }
             Command::WholeDelivered(request_id) => self.coordinator.whole_delivered(request_id),
             Command::Memory(target) => self.slot.0.lock().unwrap().memory = Some(target),
-            Command::Preparation(config) => {
-                let mut pending = self.slot.0.lock().unwrap();
-                if pending.preparation.as_deref() != Some(&config) {
-                    pending.preparation = Some(config);
-                }
-            }
             Command::Stop => return false,
         }
         true

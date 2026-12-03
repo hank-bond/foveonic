@@ -25,7 +25,6 @@ const SLIDER_REVEAL_TIMEOUT: Duration = Duration::from_secs(2);
 enum Case {
     Initial,
     WarmDisk,
-    PrefetchedSelection,
     WarmEdit,
     CachedSwitch,
     RapidSupersession,
@@ -161,7 +160,7 @@ fn default_memory_cache_bytes() -> u64 {
     crate::preferences::DEFAULT_MEMORY_CACHE_BYTES
 }
 fn default_disk_cache_bytes() -> u64 {
-    foveonic::decode_cache::Settings::default().max_bytes
+    foveonic::disk_cache::Settings::default().max_bytes
 }
 fn read_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Mode, D::Error> {
     String::deserialize(input)?
@@ -287,7 +286,6 @@ pub(super) struct Scenario {
     final_images: Vec<(serde_json::Value, foveonic::inspection::Content)>,
     image_captures: Option<Vec<ImageCapture>>,
     journey: Option<super::selection::SelectionJourney>,
-    prefetched_exposure: Option<super::journey::ExposureJourney>,
     background_edit: Option<super::background::BackgroundEdit>,
     transitions: Option<super::transitions::TransitionJourney>,
     choices: Option<super::choices::ChoiceJourney>,
@@ -416,8 +414,9 @@ impl Scenario {
             "scenario repetition and timeout values must be positive"
         );
         assert!(
-            config.name != Case::BackgroundEdit || config.folder_mode == FolderMode::Import,
-            "background-edit requires Import mode"
+            !matches!(config.name, Case::BackgroundEdit | Case::BrowserJourney)
+                || config.folder_mode == FolderMode::Import,
+            "background-edit and browser-journey require Import mode, which has picks"
         );
         assert!(!config.exit_with_pending || (config.folder_mode == FolderMode::Browse && config.save_on_exit && config.mode != Mode::Off && !config.capture_images && (2..=8).contains(&config.photo_count) && matches!(config.name, Case::Initial | Case::WarmDisk)), "pending shutdown requires Browse, a saved capture, two to eight photos and an initial or warm-disk case");
         let shutdown_exposures = if config.exit_with_pending {
@@ -447,41 +446,30 @@ impl Scenario {
                 || config.name.manual_exposure_journey(),
             "image comparison requires an exposure or selection journey"
         );
-        let exposures =
-            if config.name.manual_exposure_journey() || config.name == Case::PrefetchedSelection {
-                assert!(
-                    config.photo_count >= 2,
-                    "selection journeys require at least two photographs"
-                );
-                let exposures = manifest["inputs"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|input| {
-                        assert_eq!(input["settings"]["exposure_auto"], false);
-                        input["settings"]["exposure"]
-                            .as_f64()
-                            .expect("declared exposure") as f32
-                    })
-                    .collect();
-                exposures
-            } else {
-                Vec::new()
-            };
+        let exposures = if config.name.manual_exposure_journey() {
+            assert!(
+                config.photo_count >= 2,
+                "selection journeys require at least two photographs"
+            );
+            let exposures = manifest["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|input| {
+                    assert_eq!(input["settings"]["exposure_auto"], false);
+                    input["settings"]["exposure"]
+                        .as_f64()
+                        .expect("declared exposure") as f32
+                })
+                .collect();
+            exposures
+        } else {
+            Vec::new()
+        };
         let journey = config
             .name
             .selection_journey()
             .then(|| super::selection::SelectionJourney::new(exposures.clone()));
-        let prefetched_exposure = (config.name == Case::PrefetchedSelection)
-            .then(|| super::journey::ExposureJourney::new(exposures.clone()));
-        if config.name == Case::PrefetchedSelection {
-            assert!(
-                exposures
-                    .iter()
-                    .all(|value: &f32| value.is_finite() && (-4. ..=3.625).contains(value)),
-                "prefetched selection exposure offsets must remain in range"
-            );
-        }
         if config.name.selection_journey() {
             assert!(
                 exposures
@@ -573,7 +561,6 @@ impl Scenario {
             final_images: Vec::new(),
             image_captures: None,
             journey,
-            prefetched_exposure,
             background_edit,
             transitions,
             choices,
@@ -608,10 +595,7 @@ impl Scenario {
             fields,
         );
     }
-    pub(super) fn configure_cache(&self, settings: &mut foveonic::decode_cache::Settings) {
-        settings.family_choices = foveonic::source::ProcessingFamily::ALL
-            .map(|family| (family, true))
-            .into();
+    pub(super) fn configure_cache(&self, settings: &mut foveonic::disk_cache::Settings) {
         settings.enabled = self.config.disk_cache_bytes > 0;
         settings.max_bytes = self.config.disk_cache_bytes;
     }
@@ -742,38 +726,17 @@ impl Scenario {
                 self.phase = Phase::PrimingDisk;
             }
             Phase::PrimingDisk => {
-                if self.config.name == Case::PrefetchedSelection
-                    && self.config.mode != Mode::Off
-                    && !app.diagnostics.active()
-                {
-                    if !app.diagnostics.starting() {
-                        app.diagnostics
-                            .start(self.config.mode, self.manifest.clone())
-                            .expect("cannot start preparation capture");
-                        app.diagnostics.set_start_state(app.diagnostic_state());
-                    }
-                    return;
-                }
                 if app.view_busy() || !app.selection_loaded() {
                     return;
                 }
-                let ready = app.worker.cache.status().ready;
                 if self.config.name != Case::Initial
                     && self.config.disk_cache_bytes > 0
-                    && !self.paths.iter().all(|path| ready.contains(path))
+                    && !self
+                        .paths
+                        .iter()
+                        .all(|path| app.worker.cache.selection(path).is_some())
                 {
                     return;
-                }
-                if self.config.name == Case::PrefetchedSelection {
-                    let processing = app.worker.memory_status();
-                    if !self.paths.iter().all(|path| {
-                        processing.reduced_sources.iter().any(|(cached, origin)| {
-                            cached == path
-                                && app.worker.cache.source_origin(path).as_ref() == Some(origin)
-                        })
-                    }) {
-                        return;
-                    }
                 }
                 smoke.multi_paths = self.paths.clone();
                 self.targets = self.paths.clone();
@@ -793,14 +756,6 @@ impl Scenario {
                 }
                 match self.config.name {
                     Case::Initial | Case::WarmDisk => {}
-                    Case::PrefetchedSelection => {
-                        self.actions.push_back(Action::PrepareGrid);
-                        self.actions.extend(
-                            (0..self.config.repeats).map(|index| {
-                                Action::Edit(if index % 2 == 0 { 0.25 } else { -0.25 })
-                            }),
-                        );
-                    }
                     Case::WarmEdit => self.actions.extend(
                         (0..self.config.repeats)
                             .map(|index| Action::Edit(if index % 2 == 0 { 0.25 } else { -0.25 })),
@@ -849,7 +804,7 @@ impl Scenario {
                         .actions
                         .extend([Action::BackgroundEdit, Action::BackgroundWait]),
                 }
-                if self.config.mode == Mode::Off || self.config.name == Case::PrefetchedSelection {
+                if self.config.mode == Mode::Off {
                     self.next(app, ctx, smoke);
                 } else {
                     app.diagnostics
@@ -1215,16 +1170,6 @@ impl Scenario {
                     return;
                 }
                 if let Some(model) = self.exposure_model() {
-                    if self.prefetched_exposure.is_some()
-                        && self
-                            .paths
-                            .iter()
-                            .any(|path| self.settings(app, path).exposure_auto)
-                    {
-                        self.failed = Some("prefetched selection requires manual exposure".into());
-                        self.finish(app, smoke);
-                        return;
-                    }
                     let observed: Vec<_> = self
                         .paths
                         .iter()
@@ -1402,7 +1347,7 @@ impl Scenario {
                         "input_kind":if self.config.mode == Mode::Off { "baseline" } else { "native-perfetto-scenario" },
                         "scenario":self.manifest["scenario"],
                         "hardware":app.diagnostic_hardware(),
-                        "disk_cache":app.preferences.value.decode_cache,
+                        "disk_cache":app.preferences.value.disk_cache,
                         "memory_cache_bytes":app.preferences.value.memory_cache_bytes,
                         "passed":self.failed.is_none(),
                         "failure":self.failed,
@@ -1569,7 +1514,6 @@ impl Scenario {
         self.journey
             .as_ref()
             .map(|journey| &journey.model)
-            .or(self.prefetched_exposure.as_ref())
             .or_else(|| self.source_loading.as_ref().map(|journey| &journey.model))
             .or_else(|| self.transitions.as_ref().map(|journey| &journey.model))
             .or_else(|| self.cache_workflow.as_ref().map(|journey| &journey.model))
@@ -1586,7 +1530,6 @@ impl Scenario {
             .journey
             .as_ref()
             .map(|journey| &journey.model)
-            .or(self.prefetched_exposure.as_ref())
             .or_else(|| self.source_loading.as_ref().map(|journey| &journey.model))
             .or_else(|| self.transitions.as_ref().map(|journey| &journey.model))
             .or_else(|| self.cache_workflow.as_ref().map(|journey| &journey.model))
@@ -1728,9 +1671,6 @@ impl Scenario {
     }
     fn edit(&mut self, app: &mut App, delta: f64) {
         let changed = app.edit_selection.paths().to_vec();
-        if let Some(model) = &mut self.prefetched_exposure {
-            model.adjust_exposure(delta as f32);
-        }
         if let Some(journey) = &mut self.journey {
             journey.model.adjust_exposure(delta as f32);
         }
@@ -1745,10 +1685,7 @@ impl Scenario {
         } else {
             apply_exposure(app, delta);
         }
-        if self.prefetched_exposure.is_some()
-            || self.journey.is_some()
-            || self.source_loading.is_some()
-        {
+        if self.journey.is_some() || self.source_loading.is_some() {
             self.update_journey_expectations();
         } else {
             for path in changed {
@@ -1835,28 +1772,17 @@ impl Scenario {
         let target_reuse = self.config.name.selection_journey()
             && (matches!(action, Action::Switch(_))
                 || (matches!(action, Action::Restore) && !may_rebuild));
-        if !matches!(action, Action::Initial)
-            && !(matches!(action, Action::PrepareGrid) && self.config.disk_cache_bytes == 0)
-            && !may_rebuild
-            && !target_reuse
-            && (self.config.name != Case::MemoryPressure || self.config.disk_cache_bytes > 0)
-        {
-            expectation["expect_original_reads"] = 0.into();
-        }
         if !matches!(action, Action::Initial | Action::PrepareGrid)
             && !may_rebuild
             && !target_reuse
-            && (self.config.name != Case::MemoryPressure || self.config.disk_cache_bytes == 0)
+            && self.config.name != Case::MemoryPressure
         {
-            expectation["expect_local_reads"] = 0.into();
+            expectation["expect_original_reads"] = 0.into();
         }
         if matches!(action, Action::Initial) && self.config.name != Case::Initial {
             // The photographic layout can resolve to a finer grid after its first
             // image. Setup acquisition counts are diagnostic, not minimal-I/O claims.
             expectation["initial_acquisition_counts"] = "diagnostic".into();
-            if self.config.disk_cache_bytes > 0 {
-                expectation["expect_original_reads"] = 0.into();
-            }
         }
         if matches!(action, Action::PrepareGrid) {
             expectation["exposure_delta"] = 0.125.into();
@@ -1864,9 +1790,7 @@ impl Scenario {
         if matches!(action, Action::SourceLoading) {
             // A deliberately reacquires native input. B's edit must complete
             // before that held read is released.
-            expectation["expect_original_reads"] =
-                u64::from(self.config.disk_cache_bytes == 0).into();
-            expectation["expect_local_reads"] = u64::from(self.config.disk_cache_bytes > 0).into();
+            expectation["expect_original_reads"] = 1.into();
         }
         if matches!(action, Action::Switch(_)) {
             if !target_reuse {
@@ -1887,11 +1811,9 @@ impl Scenario {
         self.marker("begin", expectation);
         match action {
             Action::Initial => {
-                if self.config.name != Case::PrefetchedSelection {
-                    // Start cold: no work and no images to reuse.
-                    app.worker.clear_all();
-                    app.view_images.clear_images();
-                }
+                // Start cold: no work and no images to reuse.
+                app.worker.clear_all();
+                app.view_images.clear_images();
                 app.browser.set_actions(vec![(
                     crate::shortcuts::BrowserAction::SelectAll,
                     egui::Modifiers::COMMAND,
@@ -2576,7 +2498,6 @@ mod automation_tests {
         let others = [
             Case::Initial,
             Case::WarmDisk,
-            Case::PrefetchedSelection,
             Case::WarmEdit,
             Case::CachedSwitch,
             Case::RapidSupersession,

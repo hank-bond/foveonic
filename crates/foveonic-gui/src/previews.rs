@@ -4,7 +4,7 @@ use crate::{preview_image::PreparedPreview, rendering::worker::RenderResult, vie
 use eframe::{egui, egui_wgpu, wgpu};
 use foveonic::diagnostics as trace;
 use foveonic::{
-    decode_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
+    disk_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
 };
 use std::{
     collections::HashSet,
@@ -14,7 +14,7 @@ use std::{
 };
 
 // Enough detail for a fitted viewport without retaining native-size JPEGs.
-const PREVIEW_SIDE: u32 = foveonic::decode_cache::PREVIEW_MAX_SIDE;
+const PREVIEW_SIDE: u32 = foveonic::disk_cache::PREVIEW_MAX_SIDE;
 // Let the main image reach the screen before preparing browser feedback.
 const PRESENT_FIRST: Duration = Duration::from_millis(16);
 // Read back linear RGBA16Float before encoding a monitor-independent RGB16 asset.
@@ -40,12 +40,10 @@ fn preview_warning(boundary: &str, error: &(dyn std::error::Error + 'static), jo
     if foveonic::support::is_interrupted(error) {
         return;
     }
-    static POLICY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static READBACK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static DECODE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static PERSIST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let counter = match boundary {
-        "preview.storage_policy" => &POLICY,
         "preview.readback" => &READBACK,
         "preview.decode" => &DECODE,
         _ => &PERSIST,
@@ -147,13 +145,7 @@ impl Previews {
                 let stopping = || worker.0.lock().unwrap().stop;
                 let result = cache
                     .background_unless(&stopping, || {
-                        let permitted = cache
-                            .permits_preview_storage(&job.settings, &job.metadata)
-                            .map_err(|error| {
-                                preview_warning("preview.storage_policy", error.as_ref(), &job)
-                            })
-                            .ok()?;
-                        if !permitted {
+                        if !cache.permits_preview_storage(&job.settings) {
                             return None;
                         }
                         // A newer frame can replace this job while it waits for foreground work.
@@ -322,11 +314,7 @@ impl Previews {
     /// photographic thumbnails, even when they are displayed in the navigator.
     pub fn update(&mut self, frame: Option<&RenderResult>, busy: bool, context: &egui::Context) {
         let Some(frame) = frame.filter(|f| {
-            f.is_photographic()
-                && self
-                    .cache
-                    .permits_preview_storage(&f.artifact.settings, &f.artifact.metadata)
-                    .unwrap_or(false)
+            f.is_photographic() && self.cache.permits_preview_storage(&f.artifact.settings)
         }) else {
             if self.wanted.is_some() {
                 self.resource_revision = self.resource_revision.wrapping_add(1);

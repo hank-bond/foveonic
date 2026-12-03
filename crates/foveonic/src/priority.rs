@@ -292,7 +292,6 @@ impl Gate {
             gate: self.clone(),
             interrupt_epoch: None,
             attempt_epoch: None,
-            decoder: None,
             decoding: false,
             priority,
         })
@@ -526,7 +525,6 @@ pub(crate) struct Context {
     gate: Arc<Gate>,
     interrupt_epoch: Option<u64>,
     attempt_epoch: Option<(Priority, u64)>,
-    decoder: Option<crate::decode_pool::Task>,
     /// Decoding children of export and speculative work run at utility QoS.
     decoding: bool,
     priority: Priority,
@@ -574,7 +572,6 @@ pub(crate) fn interruptible<T>(gate: Arc<Gate>, work: impl FnOnce() -> T) -> T {
             gate,
             interrupt_epoch: Some(epoch),
             attempt_epoch: None,
-            decoder: None,
             decoding: false,
             priority: Priority::Speculative,
         }),
@@ -619,29 +616,12 @@ pub(crate) fn decoding<T>(inherited: Option<Context>, work: impl FnOnce() -> T) 
     });
     with_context(context, work)
 }
-pub(crate) fn decoder_context() -> Option<crate::decode_pool::Task> {
-    context().and_then(|c| c.decoder)
-}
-pub(crate) fn decoder<T>(
-    task: crate::decode_pool::Task,
-    work: impl FnOnce() -> crate::source::Result<T>,
-) -> crate::source::Result<T> {
-    let turn = task.turn.clone();
-    let mut scheduling = context().ok_or("missing speculative context")?;
-    scheduling.decoder = Some(task);
-    with_context(Some(scheduling), || {
-        turn.wait()?;
-        work()
-    })
-}
-
 /// Apply explicit QoS to active loads and every inherited decoder context.
 pub(crate) fn decode_priority() {
     #[cfg(target_os = "macos")]
     set_qos(match context() {
         Some(context)
-            if context.decoder.is_some()
-                || context.priority == Priority::Export
+            if context.priority == Priority::Export
                 || (context.decoding && context.priority == Priority::Speculative) =>
         {
             QOS_UTILITY
@@ -999,26 +979,6 @@ mod tests {
                 .unwrap();
             });
             assert_eq!(qos(), QOS_USER_INITIATED);
-            let pool = Arc::new(crate::decode_pool::Pool::new(3).unwrap());
-            let order = Arc::new(crate::decode_pool::Order::default());
-            interruptible(Arc::new(Gate::default()), || {
-                decoder(
-                    crate::decode_pool::Task {
-                        pool,
-                        turn: order.issue(),
-                    },
-                    || {
-                        assert_eq!(qos(), QOS_UTILITY);
-                        let task = decoder_context().unwrap();
-                        task.pool.parts(0..3, Some(&task.turn), |_| {
-                            assert_eq!(qos(), QOS_UTILITY);
-                            Ok(())
-                        })?;
-                        Ok(())
-                    },
-                )
-                .unwrap();
-            });
             decode_priority();
             assert_eq!(qos(), QOS_USER_INITIATED);
         })

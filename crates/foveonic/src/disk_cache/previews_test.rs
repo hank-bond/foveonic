@@ -99,16 +99,16 @@ fn preview_storage_policy_avoids_unused_handoffs_and_source_access() {
     let mut settings = crate::render::Settings::new("Sunlight", "Standard");
     let preview = fixture.write(true, [100; 3]).preview;
     fs::remove_file(&fixture.source).unwrap();
-    assert!(!cache.permits_preview_storage(&settings, &metadata).unwrap());
+    assert!(!cache.permits_preview_storage(&settings));
     // Disabled storage must not inspect a source just to reject its preview.
     cache
         .save_preview(&fixture.source, &settings, &metadata, preview, None)
         .unwrap();
     cache.control.lock().unwrap().settings = Settings::default();
-    assert!(cache.permits_preview_storage(&settings, &metadata).unwrap());
+    assert!(cache.permits_preview_storage(&settings));
     settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
     settings.photographic.base_response = crate::render::BaseResponse::Natural;
-    assert!(!cache.permits_preview_storage(&settings, &metadata).unwrap());
+    assert!(!cache.permits_preview_storage(&settings));
     assert!(cache.control.lock().unwrap().preview.is_none());
 }
 
@@ -259,21 +259,9 @@ fn preview_reuses_only_the_same_source_and_recipe_and_obeys_policy() {
         .iter()
         .zip([20 * 257, 80 * 257, 140 * 257])
         .all(|(a, b)| a.abs_diff(b) == 0)));
-    cache
-        .control
-        .lock()
-        .unwrap()
-        .settings
-        .family_choices
-        .insert(ProcessingFamily::Quattro, false);
+    cache.control.lock().unwrap().settings.enabled = false;
     assert!(cache.preview(&fixture.source).is_none());
-    cache
-        .control
-        .lock()
-        .unwrap()
-        .settings
-        .family_choices
-        .insert(ProcessingFamily::Quattro, true);
+    cache.control.lock().unwrap().settings.enabled = true;
     let other = fixture.root.join("copy.x3f");
     fs::copy(&fixture.source, &other).unwrap();
     assert!(cache.preview(&other).is_none());
@@ -336,7 +324,7 @@ fn late_embedded_and_stale_recipe_jobs_cannot_replace_rendered_previews() {
 }
 
 #[test]
-fn previews_share_the_decoded_entry_budget_and_clear_policy() {
+fn previews_share_the_selection_budget_and_clear_policy() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
     write_checked(
@@ -349,11 +337,11 @@ fn previews_share_the_decoded_entry_budget_and_clear_policy() {
     .unwrap();
     let key = Key::read(&fixture.source).unwrap();
     let bytes = fs::metadata(key.location(&root)).unwrap().len();
-    let decoded = root.join("old.decode");
-    fs::write(&decoded, vec![0; 1000]).unwrap();
+    let selection = root.join("old.metadata");
+    fs::write(&selection, vec![0; 1000]).unwrap();
     File::options()
         .write(true)
-        .open(&decoded)
+        .open(&selection)
         .unwrap()
         .set_modified(UNIX_EPOCH)
         .unwrap();
@@ -369,7 +357,7 @@ fn previews_share_the_decoded_entry_budget_and_clear_policy() {
         &|| true,
     )
     .unwrap();
-    assert!(!decoded.exists());
+    assert!(!selection.exists());
     assert!(key.location(&root).exists());
     assert!(
         prune(&root, settings.max_bytes, &[])

@@ -69,9 +69,6 @@ use preferences::{FolderMode, Section};
 use rendering::{smart, worker};
 use std::{path::PathBuf, sync::Arc};
 
-// Keep folder readiness responsive during prefetch without polling idle folders at frame rate.
-const CACHE_ACTIVE_POLL: std::time::Duration = std::time::Duration::from_millis(150);
-const CACHE_IDLE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 const TOOLS_MIN_WIDTH: f32 = 300.;
 const TOOLS_DEFAULT_WIDTH: f32 = 330.;
 
@@ -200,7 +197,7 @@ impl App {
                 "scale":frame.artifact.settings.parameters.working_scale.divisor(),"purpose":frame.diagnostic_task.purpose})),
             "output":self.output,"rendition":format!("{:?}",self.before.active),
             "render_pending":self.worker.busy(),"opening":self.opening.is_some(),
-            "disk_cache":self.preferences.value.decode_cache,
+            "disk_cache":self.preferences.value.disk_cache,
             "background_full_image_completion":self.preferences.value.background_full_image_completion,"memory_cache_bytes":self.preferences.value.memory_cache_bytes,"multi_edit_limit":self.preferences.value.multi_edit_limit,
             "render_concurrency":"automatic",
             "hardware":self.diagnostic_hardware()})
@@ -229,8 +226,8 @@ impl App {
         if previous.display_gamut != now.display_gamut {
             viewport::set_gamut(&self.render_state, now.display_gamut);
         }
-        if previous.decode_cache != now.decode_cache {
-            self.worker.cache.configure(now.decode_cache.clone());
+        if previous.disk_cache != now.disk_cache {
+            self.worker.cache.configure(now.disk_cache.clone());
         }
         if previous.memory_cache_bytes != now.memory_cache_bytes {
             self.browser
@@ -327,7 +324,7 @@ impl App {
         };
         let smoke = smoke::Smoke::from_env();
         if let Some(smoke) = &smoke {
-            smoke.configure_cache(&mut preferences.value.decode_cache);
+            smoke.configure_cache(&mut preferences.value.disk_cache);
         }
         editor::direct_color::configure(&context, preferences.value.direct_color);
         if std::env::var_os("FOVEONIC_GUI_SMOKE_SMART").is_some() {
@@ -427,7 +424,12 @@ impl App {
         );
         app.worker
             .cache
-            .configure(app.preferences.value.decode_cache.clone());
+            .configure(app.preferences.value.disk_cache.clone());
+        // The settings panel shows cache usage and activity as they change.
+        let repaint = context.clone();
+        app.worker
+            .cache
+            .on_status_change(move || repaint.request_repaint());
         app.browser
             .set_thumbnail_budget(app.preferences.value.thumbnail_cache_bytes());
         app.sidecars
@@ -1749,17 +1751,6 @@ impl eframe::App for App {
         }
         self.receive_folder();
         self.import.update(&mut self.browser);
-        let cache_status = self.worker.cache.status();
-        self.browser.decode_states = cache_status.files;
-        self.browser.cache_enabled = self.preferences.value.decode_cache.enabled
-            && self.preferences.value.decode_cache.max_bytes > 0;
-        if self.preferences.value.decode_cache.enabled && !self.browser.files.is_empty() {
-            ctx.request_repaint_after(if !cache_status.prefetching.is_empty() {
-                CACHE_ACTIVE_POLL
-            } else {
-                CACHE_IDLE_POLL
-            });
-        }
         photo_tools::source(ctx, self.selected.as_deref());
         photo_tools::displayed(ctx, &self.viewport_selection);
         self.sidecars.receive();
@@ -1959,15 +1950,6 @@ impl eframe::App for App {
                 .cache
                 .prefetch_window(paths, self.selected.clone());
         }
-        let (_, preparation_paths) = self.worker.cache.preparation_window();
-        self.worker
-            .configure_preparation(worker::PreparationConfig {
-                processing_quality: self.preferences.value.processing_quality,
-                recipes: self.sidecars.cached_recipes(&preparation_paths),
-                calibration: self
-                    .noise_calibration
-                    .selected(self.preferences.value.noise_profile),
-            });
         self.editor_ui
             .dialog(ctx, &mut self.preferences.value.shared.editor);
         let support_photo = (self.selected.clone(), self.view_images.last_request_id());

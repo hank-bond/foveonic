@@ -683,7 +683,7 @@ impl Smoke {
             injected_modifiers: false,
         })
     }
-    pub(super) fn configure_cache(&self, settings: &mut foveonic::decode_cache::Settings) {
+    pub(super) fn configure_cache(&self, settings: &mut foveonic::disk_cache::Settings) {
         if let Some(scenario) = &self.scenario {
             scenario.configure_cache(settings);
         } else if let Some(bytes) = std::env::var_os("FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES") {
@@ -768,8 +768,8 @@ impl App {
             "the viewport draws with another display gamut"
         );
         let (cache, cache_defaults) = self.worker.cache.configuration();
-        assert_eq!(cache, settings.decode_cache, "the decode cache");
-        assert_eq!(&cache_defaults, defaults, "the decode cache's defaults");
+        assert_eq!(cache, settings.disk_cache, "the disk cache");
+        assert_eq!(&cache_defaults, defaults, "the disk cache's defaults");
         assert_eq!(self.sidecars.defaults(), defaults, "the recipe session");
         assert_eq!(self.import.defaults(), defaults, "import review");
         assert_eq!(
@@ -1639,7 +1639,7 @@ impl App {
                         );
                     }
                     let report = serde_json::json!({"target":target,"quality":frame.quality_label(),"region":region,"feedback":if regional {"region"} else {"whole"},"regional_supported":regional_smart,"native_extent":self.active_image().unwrap().display_extent(false),"rendered_extent":frame.texture.description().extent,
-                    "zoom_percent":self.viewports.view(self.selected.as_deref()).zoom_percent(ctx.pixels_per_point()),"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds,"scope_revision":self.scope_key.map(|k|k.request_id),"image_revision":frame.request.id,"cache_hits":self.worker.cache.status().hits,"cache_ready":self.worker.cache.status().ready.len(),"continuation_running":self.busy});
+                    "zoom_percent":self.viewports.view(self.selected.as_deref()).zoom_percent(ctx.pixels_per_point()),"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds,"scope_revision":self.scope_key.map(|k|k.request_id),"image_revision":frame.request.id,"continuation_running":self.busy});
                     std::fs::write(
                         smoke.directory.join(format!("{target}.json")),
                         serde_json::to_vec_pretty(&report).unwrap(),
@@ -3046,13 +3046,10 @@ impl App {
                                 })
                             }
                             "smart-full" | "smart-edit" => current_native_whole,
-                            "cache-settings" => self
-                                .worker
-                                .cache
-                                .status()
-                                .ready
-                                .iter()
-                                .any(|p| Some(p) != self.selected.as_ref()),
+                            "cache-settings" => self.browser.files.iter().any(|p| {
+                                Some(p) != self.selected.as_ref()
+                                    && self.worker.cache.selection(p).is_some()
+                            }),
                             _ => true,
                         });
                 let ready = ready

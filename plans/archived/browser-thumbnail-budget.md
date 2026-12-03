@@ -5,7 +5,7 @@ status: archived
 
 # Browser thumbnail budget
 
-Implements [browser previews](../../docs/specs/browser-previews.md) and [decoded caching](../../docs/specs/decode-cache.md).
+Implements [browser previews](../../docs/specs/browser-previews.md) and [decoded caching](../../docs/specs/disk-cache.md).
 
 - [x] Replace the 256-entry thumbnail cap with a 256 MiB default budget, measured from actual texture dimensions at eight bytes per pixel.
 - [x] Retain recently used thumbnails and pin browser/viewport consumers until both finish drawing. Keep the initial visible-first greedy folder pass and separate eight-entry larger-preview cache.

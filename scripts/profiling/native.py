@@ -41,7 +41,7 @@ def recording_environment(home, mode):
 
 
 def remove_diagnostic_cache(namespace, environment=None):
-    """Delete the decoded cache of one generated diagnostics namespace.
+    """Delete the disk cache of one generated diagnostics namespace.
 
     Each namespace is a separate cache with its own budget, and the app only
     removes it when the owner clears the cache or the machine restarts. A run
@@ -52,7 +52,7 @@ def remove_diagnostic_cache(namespace, environment=None):
         raise ValueError('cache namespace must be one ASCII alphanumeric, dash or underscore component')
     environment = os.environ if environment is None else environment
     root = Path(environment.get('TMPDIR') or environment.get('TEMP') or tempfile.gettempdir())
-    for directory in (root / 'foveonic-decoded-v1').glob('*/diagnostics/' + namespace):
+    for directory in (root / 'foveonic-disk-cache-v1').glob('*/diagnostics/' + namespace):
         shutil.rmtree(directory, ignore_errors=True)
 
 

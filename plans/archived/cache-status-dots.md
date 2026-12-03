@@ -5,7 +5,7 @@ summary: "Replace the provisional cache checkmark with muted caption dots backed
 
 # Cache status dots
 
-The owner requested quieter dots beside filenames, outside the photograph. The [cache specification](../../docs/specs/decode-cache.md) records the color meanings.
+The owner requested quieter dots beside filenames, outside the photograph. The [cache specification](../../docs/specs/disk-cache.md) records the color meanings.
 
 - [x] Move grid status into the bottom-right caption area and reserve filename space in both organizer layouts.
 - [x] Show gray for disabled/unavailable support, yellow for queued work, green for ready and red for supported but uncached data.

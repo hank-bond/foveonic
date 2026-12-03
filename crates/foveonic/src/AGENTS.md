@@ -14,7 +14,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 
 ### Directories
 
-- **[decode_cache/](./decode_cache/AGENTS.md)** The decoded-source cache groups temporary bundles, shared disk eviction and bounded background prefetch.
+- **[disk_cache/](./disk_cache/AGENTS.md)** The disk cache groups selection records and display previews, shared disk eviction and bounded background read-ahead.
 - **[dng/](./dng/AGENTS.md)** DNG export owns camera-coordinate storage, ordered presentation composition, and uncompressed TIFF-based packaging.
 - **[gpu/](./gpu/AGENTS.md)** GPU internals register node shaders and protect storage ownership and recycling.
 - **[graph/](./graph/AGENTS.md)** Graph operations define supported node parameters, typed ports, cache keys, and named output dependencies.
@@ -31,7 +31,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[capture_metadata.rs](./capture_metadata.rs)** Translates source capture details into shared EXIF directories for all exports.
 - **[color_space.rs](./color_space.rs)** Defines RGB primaries, camera color-space selection, output colorants, and transfer functions.
 - **[crop.rs](./crop.rs)** Composes saved oriented crop coordinates with camera framing and final output sizing.
-- **[decode_pool.rs](./decode_pool.rs)** Runs independent processing CPU work on one host-sized pool with decode-specific FIFO admission.
+- **[decode_pool.rs](./decode_pool.rs)** Runs X3F decoding and other independent CPU work on one host-sized pool.
 - **[diagnostics.rs](./diagnostics.rs)** Records bounded application traces through Perfetto with shared clocks and scalar correlation.
 - **[diagnostics_capture.rs](./diagnostics_capture.rs)** Owns Perfetto sessions on one control thread and saves bounded captures outside the frontend.
 - **[dng.rs](./dng.rs)** Exports original-derived linear DNG samples with explicit baked edits and separate camera appearance.

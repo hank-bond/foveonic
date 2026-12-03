@@ -1,7 +1,7 @@
 //! Tracks which retained working photo belongs to which verified original, and prepares working photos for rendering.
 
 use foveonic::{
-    decode_cache::Cache,
+    disk_cache::Cache,
     profile::Profile,
     render::{
         Engine, NativePhoto, PhotoKey, Purpose, ReducedPreparation, Resolution, Settings,
@@ -223,70 +223,6 @@ impl Photos {
             .filter(|photo| working.reduced(photo.id).is_some())
             .map(|photo| (photo.path.clone(), photo.identity.clone()))
             .collect()
-    }
-    pub fn contains_reduced(
-        &self,
-        working: &WorkingSet,
-        path: &Path,
-        origin: &SourceOrigin,
-    ) -> bool {
-        self.photos.iter().any(|photo| {
-            photo.path == path && &photo.identity == origin && working.reduced(photo.id).is_some()
-        })
-    }
-    /// Admit only the speculative candidate; pressure must not evict useful existing sessions.
-    #[allow(clippy::too_many_arguments)]
-    pub fn prefetch(
-        &mut self,
-        working: &mut WorkingSet,
-        engine: &Engine,
-        source: Arc<Source>,
-        path: &Path,
-        settings: &Settings,
-        reservation: &foveonic::render::MemoryReservation,
-        target: u64,
-        cancel: &dyn Fn() -> bool,
-        profile: &mut Profile,
-    ) -> Result<bool> {
-        let origin = source.origin().clone();
-        if self.contains_reduced(working, path, &origin)
-            || cancel()
-            || engine.memory_resources(working, reservation).total_bytes >= target
-        {
-            return Ok(false);
-        }
-        let ReducedPreparation::Prepared(mut session) =
-            engine.prepare_reduced_photo(source, settings, cancel, profile)?
-        else {
-            return Ok(false);
-        };
-        if !matches!(
-            engine.render_reduced_photo(&mut session, settings, &["final"], cancel, profile)?,
-            foveonic::render::PhotoRender::Rendered(_)
-        ) || cancel()
-        {
-            return Ok(false);
-        }
-        let id = self.register(working, path, origin, engine)?;
-        working.insert_reduced(id, session, engine, Purpose::Speculative)?;
-        let used = engine.memory_resources(working, reservation).total_bytes;
-        let admitted = used <= target;
-        foveonic::diagnostics::event(
-            foveonic::diagnostics::Category::Cache,
-            "cache.processing.prefetch_admission",
-            |fields| {
-                fields
-                    .str("source", &path.to_string_lossy())
-                    .u64("used_bytes", used)
-                    .u64("target_bytes", target)
-                    .bool("admitted", admitted);
-            },
-        );
-        if !admitted {
-            working.remove(key(id, Resolution::Reduced))?;
-        }
-        self.prune(working);
-        Ok(admitted)
     }
     pub fn clear(&mut self, working: &mut WorkingSet, engine: &Engine) -> Result<()> {
         working.clear()?;
@@ -534,9 +470,6 @@ mod tests {
         fn shared_source(&self, path: &Path, origin: &SourceOrigin) -> Option<Arc<Source>> {
             self.photos.shared_source(&self.working, path, origin)
         }
-        fn contains_reduced(&self, path: &Path, origin: &SourceOrigin) -> bool {
-            self.photos.contains_reduced(&self.working, path, origin)
-        }
         fn clear(&mut self, engine: &Engine) -> Result<()> {
             self.photos.clear(&mut self.working, engine)
         }
@@ -549,30 +482,6 @@ mod tests {
             let trim = engine.trim_memory(&mut self.working, target, reservation);
             self.photos.prune(&self.working);
             trim
-        }
-        #[allow(clippy::too_many_arguments)]
-        fn prefetch(
-            &mut self,
-            engine: &Engine,
-            source: Arc<Source>,
-            path: &Path,
-            settings: &Settings,
-            reservation: &foveonic::render::MemoryReservation,
-            target: u64,
-            cancel: &dyn Fn() -> bool,
-            profile: &mut Profile,
-        ) -> Result<bool> {
-            self.photos.prefetch(
-                &mut self.working,
-                engine,
-                source,
-                path,
-                settings,
-                reservation,
-                target,
-                cancel,
-                profile,
-            )
         }
         /// Prepare and render one reduced photo, preparing sensor data again once from the file
         /// when its inputs are stale.
@@ -754,140 +663,6 @@ mod tests {
     }
     #[test]
     #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
-    fn speculative_thumb_reuses_pixels_preserves_active_and_releases_source() {
-        let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
-        let paths = [
-            root.join("blue-parking-sign.x3f"),
-            root.join("merrill-hazy-coast.x3f"),
-        ];
-        let engine = Engine::new().unwrap();
-        let cache = Cache::new();
-        let mut photos = TestPhotos::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.parameters.working_scale = Scale::new(8).unwrap();
-        let loaded = photos
-            .load_reduced(&paths[0], 0, &cache, &engine, &mut |path, _| {
-                cache.open(path, |_| {}).map(Some)
-            })
-            .unwrap()
-            .expect("ready source");
-        photos
-            .render_reduced(
-                &engine,
-                loaded,
-                &settings,
-                Purpose::Edit,
-                &|| false,
-                &mut Profile::default(),
-                &mut |path, _| cache.open(path, |_| {}).map(Some),
-                &|_| {},
-            )
-            .unwrap()
-            .artifacts()
-            .unwrap();
-        let recent_bytes = photos.working.most_recent_bytes();
-        let source = Arc::new(Source::open(&paths[1]).unwrap());
-        let origin = source.origin().clone();
-        let weak = Arc::downgrade(&source);
-        assert!(cache
-            .priority()
-            .speculate(|cancel| photos.prefetch(
-                &engine,
-                source,
-                &paths[1],
-                &settings,
-                &Default::default(),
-                1024 * 1024 * 1024,
-                cancel,
-                &mut Profile::default()
-            ))
-            .unwrap()
-            .unwrap());
-        assert!(weak.upgrade().is_none());
-        assert_eq!(photos.working.most_recent_bytes(), recent_bytes);
-        assert!(photos.contains_reduced(&paths[1], &origin));
-        let before = engine.gpu_activity();
-        let loaded = photos
-            .load_reduced(&paths[1], 1, &cache, &engine, &mut |_, _| {
-                panic!("prefetched input must not reopen source")
-            })
-            .unwrap()
-            .expect("ready source");
-        let mut artifacts = photos
-            .render_reduced(
-                &engine,
-                loaded,
-                &settings,
-                Purpose::Edit,
-                &|| false,
-                &mut Profile::default(),
-                &mut |_, _| panic!("no source load"),
-                &|_| {},
-            )
-            .unwrap()
-            .artifacts()
-            .unwrap();
-        assert_eq!(
-            engine.gpu_activity().since(before).dispatches,
-            1,
-            "the existing editing frontier retains everything before the final tone pass"
-        );
-        let Content::Image(actual) = artifacts.pop().unwrap().content else {
-            panic!("image")
-        };
-        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
-        let fresh = verifier
-            .render_artifacts(
-                &Source::open(&paths[1]).unwrap(),
-                &settings,
-                &["final"],
-                &mut Profile::default(),
-            )
-            .unwrap()
-            .pop()
-            .unwrap();
-        let Content::Image(expected) = fresh.content else {
-            panic!("image")
-        };
-        assert_eq!(
-            engine.readback_image(&actual).unwrap(),
-            verifier.readback_image(&expected).unwrap()
-        );
-        let first_id = photos
-            .photos
-            .photos
-            .iter()
-            .find(|photo| photo.path == paths[0])
-            .unwrap()
-            .id;
-        photos
-            .working
-            .remove(key(first_id, Resolution::Reduced))
-            .unwrap();
-        let used = photos.working.len();
-        let before = engine.gpu_activity();
-        assert!(!photos
-            .prefetch(
-                &engine,
-                Arc::new(Source::open(&paths[0]).unwrap()),
-                &paths[0],
-                &settings,
-                &Default::default(),
-                0,
-                &|| false,
-                &mut Profile::default()
-            )
-            .unwrap());
-        assert_eq!(photos.working.len(), used);
-        assert_eq!(
-            engine.gpu_activity().since(before).dispatches,
-            0,
-            "no available memory means no speculative GPU work"
-        );
-    }
-
-    #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
     fn reduced_photo_switches_reprepare_and_native_promotion_match_fresh() {
         let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let paths = [
@@ -896,7 +671,7 @@ mod tests {
         ];
         let engine = Engine::new().unwrap();
         let cache = Cache::new();
-        cache.configure(foveonic::decode_cache::Settings {
+        cache.configure(foveonic::disk_cache::Settings {
             enabled: false,
             ..Default::default()
         });
@@ -1167,7 +942,7 @@ mod tests {
         drop(replacement);
         assert_ne!(replacement_origin, a_origin);
         let verified = Cache::new();
-        verified.configure(foveonic::decode_cache::Settings::default());
+        verified.configure(foveonic::disk_cache::Settings::default());
         verified.prefetch_window(vec![a.clone()], Some(a.clone()));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while verified.source_origin(&a).as_ref() != Some(&replacement_origin) {

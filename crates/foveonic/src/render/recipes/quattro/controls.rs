@@ -332,10 +332,6 @@ impl crate::render::Family for super::Quattro {
         "Quattro"
     }
 
-    fn decoded_cache_default(&self) -> bool {
-        true
-    }
-
     fn uses_cap_calibration(&self) -> bool {
         false
     }

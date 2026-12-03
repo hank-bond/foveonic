@@ -1,4 +1,4 @@
-//! Declares what the editor, shared rendering and the decode cache ask of a camera family.
+//! Declares what the editor, shared rendering and the disk cache ask of a camera family.
 
 use super::{Rendering, Settings, AS_SHOT};
 use crate::source::{Metadata, MetadataSummary, ProcessingFamily, Result};
@@ -12,9 +12,6 @@ pub trait Family {
 
     /// The name shown in the interface.
     fn name(&self) -> &'static str;
-
-    /// Whether decoded sensor data is kept on disk until the owner chooses otherwise.
-    fn decoded_cache_default(&self) -> bool;
 
     /// Whether a lens-cap noise calibration applies to this family's photos.
     fn uses_cap_calibration(&self) -> bool;

@@ -2,7 +2,6 @@
 
 use crate::{preview_image::PreparedPreview, shortcuts::BrowserAction};
 use eframe::egui;
-use foveonic::decode_cache::EntryState;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -25,10 +24,6 @@ pub struct Selection {
     pub preserve_viewport: bool,
 }
 
-// Leave a quiet status column beside the filename, outside photographic content.
-const STATUS_RADIUS: f32 = 3.;
-const STATUS_INSET: f32 = 10.;
-const STATUS_GUTTER: f32 = 20.;
 const THUMBNAIL_BYTES_PER_PIXEL: u64 = 8;
 const PREVIEW_CACHE_ENTRIES: usize = 8;
 // Texture uploads must leave time for input and the selected image every frame.
@@ -47,15 +42,6 @@ const MIN_BROWSER_WIDTH: f32 = 200.;
 pub fn minimum_panel_width(style: &egui::Style) -> f32 {
     MIN_BROWSER_WIDTH + egui::Frame::side_top_panel(style).inner_margin.sum().x
 }
-fn cache_color(state: EntryState) -> egui::Color32 {
-    match state {
-        EntryState::Disabled | EntryState::Unavailable => egui::Color32::from_gray(100),
-        EntryState::Queued => egui::Color32::from_rgb(158, 136, 75),
-        EntryState::Ready => egui::Color32::from_rgb(85, 137, 99),
-        EntryState::Uncached => egui::Color32::from_rgb(155, 91, 88),
-    }
-}
-
 #[derive(Clone)]
 pub struct Thumbnail {
     pub texture: crate::display_image::Texture,
@@ -131,8 +117,6 @@ pub struct Browser {
     review_clicked: bool,
     focus_requested: bool,
     advance_hidden: bool,
-    pub decode_states: Arc<HashMap<PathBuf, EntryState>>,
-    pub cache_enabled: bool,
     prefetch_dirty: bool,
     selection_generation: u64,
     thumbnail_worker: Loader,
@@ -202,14 +186,14 @@ impl Browser {
     }
     pub fn with_cache(
         context: egui::Context,
-        cache: Option<Arc<foveonic::decode_cache::Cache>>,
+        cache: Option<Arc<foveonic::disk_cache::Cache>>,
         render_state: eframe::egui_wgpu::RenderState,
     ) -> Self {
         Self::start(context, cache, Some(render_state))
     }
     fn start(
         context: egui::Context,
-        cache: Option<Arc<foveonic::decode_cache::Cache>>,
+        cache: Option<Arc<foveonic::disk_cache::Cache>>,
         render_state: Option<eframe::egui_wgpu::RenderState>,
     ) -> Self {
         let (ready, receiver) = mpsc::sync_channel(loader::REPLY_CAPACITY);
@@ -256,8 +240,6 @@ impl Browser {
             review_clicked: false,
             focus_requested: false,
             advance_hidden: false,
-            decode_states: Arc::new(HashMap::new()),
-            cache_enabled: false,
             prefetch_dirty: true,
             selection_generation: 0,
             thumbnail_worker,
@@ -331,7 +313,6 @@ impl Browser {
         self.cursor = None;
         self.last_active = None;
         self.clear_selection = false;
-        self.decode_states = Arc::new(HashMap::new());
         self.resource_revision = self.resource_revision.wrapping_add(1);
         self.cache.clear();
         self.thumbnail_bytes = 0;
@@ -458,7 +439,7 @@ impl Browser {
         }
         #[cfg(test)]
         {
-            pixels.validate(foveonic::decode_cache::PREVIEW_MAX_SIDE)?;
+            pixels.validate(foveonic::disk_cache::PREVIEW_MAX_SIDE)?;
             Ok(pixels.headless(_ctx))
         }
         #[cfg(not(test))]
@@ -790,16 +771,6 @@ impl Browser {
             .copied()
             .unwrap_or_default()
     }
-    fn cache_state(&self, path: &Path) -> EntryState {
-        if !self.cache_enabled {
-            EntryState::Disabled
-        } else {
-            self.decode_states
-                .get(path)
-                .copied()
-                .unwrap_or(EntryState::Queued)
-        }
-    }
     fn file_help(&self, path: &Path) -> String {
         let mut lines = vec![path
             .file_name()
@@ -814,10 +785,6 @@ impl Browser {
             lines.extend(crate::metadata::capture_values(&summary.capture));
         }
         lines.join("\n")
-    }
-    fn cache_badge(&self, ui: &egui::Ui, path: &Path, center: egui::Pos2) {
-        let color = cache_color(self.cache_state(path));
-        ui.painter().circle_filled(center, STATUS_RADIUS, color);
     }
     fn photo_click(
         &mut self,
