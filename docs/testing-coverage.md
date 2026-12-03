@@ -80,9 +80,9 @@ It runs these steps in order and stops at the first failure:
 
 - The three Python test suites.
 - A release build of the app and the renderer example.
-- Ordinary workspace tests and the renderer example's tests.
-- The ignored Rust groups marked `change_gate` in the [inventory](#ignored-rust-test-inventory): the structural GPU groups `core_synthetic-none` and `gui_correctness-standard`. The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.
-- The acceptance catalog's `change_gate` jobs through `acceptance.py --change-gate`. These are the workspace and multi-photo smoke suites, the transition, lifecycle, browser, choice and background-edit journeys, and twelve slider cases. The slider cases cover Classic, Quattro and Merrill, mixed and scrubbed Exposure, the dark theme and both processing qualities.
+- Ordinary workspace tests and the renderer example's tests, both in release mode.
+- The structural GPU groups marked `change_gate` in the [inventory](#ignored-rust-test-inventory). The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.
+- The native jobs and slider cases that the `change_gate` entry of the [acceptance catalog](../scripts/profiling/acceptance_cases.json) selects, through `acceptance.py --change-gate`.
 
 Each step's command, exit status, duration and log are recorded in `change-gate.json` in the output directory. With the build already current, a run on an M1 Pro took about four minutes: two minutes for the GPU groups and one for the native jobs.
 
