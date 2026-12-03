@@ -211,7 +211,7 @@ python3 scripts/profiling/scenarios.py \
   --compare-images target/release/examples/profile_pipeline
 ```
 
-Resolve `REGIONAL_CASES.json` from the tracked `regional_cases` recipes through `prepare_inputs.py`. Repeat with 4294967296 bytes for 4 GB, and with an enabled disk budget for primed-disk/cold-initial-processing coverage. Verify actual storage reads in separate Wall captures; readiness alone does not establish which payload was used. Use new output directories and `--mode wall --trace-processor PATH_TO_LOCAL_TRACE_PROCESSOR` for attribution. Existing cache namespace isolation applies.
+Resolve `REGIONAL_CASES.json` from the tracked `regional_cases` recipes through `prepare_inputs.py`. Repeat with 4294967296 bytes for 4 GB, and with an enabled disk budget for primed-disk/cold-initial-processing coverage. Verify actual original reads in separate Wall captures. Use new output directories and `--mode wall --trace-processor PATH_TO_LOCAL_TRACE_PROCESSOR` for attribution. Existing cache namespace isolation applies.
 
 With a trace (`--mode wall` or `gpu`), the `cache_workflow_retention` assertion fails if a warm edit (the second through fourth exposure changes) loads a native photo's file again or evicts a working photo. The multi-photo zoom case is six photos, all zoomed, at a 6 GB target: `--count 6 --native-photo-count 6 --memory-cache-bytes 6442450944`.
 

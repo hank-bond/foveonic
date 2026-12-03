@@ -417,9 +417,7 @@ fn read_entry(
             );
         })
         .ok();
-    let bytes = cache
-        .and_then(|cache| cache.source_bytes(&request.path))
-        .or_else(|| std::fs::metadata(&request.path).ok().map(|info| info.len()));
+    let bytes = std::fs::metadata(&request.path).ok().map(|info| info.len());
     Some(Reply::Loaded {
         generation: request.generation,
         path: request.path.clone(),

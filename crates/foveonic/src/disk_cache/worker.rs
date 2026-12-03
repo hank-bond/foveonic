@@ -1,7 +1,7 @@
 //! Schedules bounded cache writes, read-ahead and eviction behind foreground work.
 
 use super::{
-    previews, prune, Command, Control, Identity, Settings, Status, NAMESPACE, OLD_NAMESPACE,
+    previews, prune, Command, Control, Identity, Settings, Watched, NAMESPACE, OLD_NAMESPACE,
 };
 use crate::diagnostics::{self as diag, Category};
 use crate::priority::{self, Gate};
@@ -22,7 +22,7 @@ const PENDING_WRITES: usize = 1;
 pub(super) fn start(
     root: PathBuf,
     control: Arc<Mutex<Control>>,
-    status: Arc<Mutex<Status>>,
+    status: Arc<Watched>,
     gate: Arc<Gate>,
 ) -> mpsc::SyncSender<Command> {
     let (writer, receiver) = mpsc::sync_channel(PENDING_WRITES);
@@ -94,7 +94,7 @@ pub(super) fn start(
                             fields.u64("generation", generation);
                         });
                     if !clear && settings.active() {
-                        status.lock().unwrap().writing = true;
+                        status.update(|status| status.writing = true);
                         let current = || {
                             let state = control.lock().unwrap();
                             !state.clear
@@ -105,10 +105,16 @@ pub(super) fn start(
                             &root, &path, &identity, &record, &settings, &nearby, &current,
                         );
                         photo_outcome(&path, generation, "cache.writer.selection", &selection);
-                        if selection.is_ok() {
-                            remember(&root, &path, identity, &settings, &control, generation);
+                        match &selection {
+                            Ok(()) => {
+                                remember(&root, &path, identity, &settings, &control, generation)
+                            }
+                            Err(error) if !error.is::<priority::Interrupted>() => {
+                                control.lock().unwrap().identities.remove(&path);
+                            }
+                            Err(_) => {}
                         }
-                        status.lock().unwrap().writing = false;
+                        status.update(|status| status.writing = false);
                     } else {
                         diag::event(Category::Cache, "cache.writer.skipped", |fields| {
                             fields.str("source", &path.to_string_lossy());
@@ -122,21 +128,27 @@ pub(super) fn start(
                         priority::checkpoint();
                         let update = {
                             let mut state = control.lock().unwrap();
-                            state.recipe_updates.pop_first().and_then(|(path, recipe)| {
-                                state
-                                    .identities
-                                    .get(&path)
-                                    .cloned()
-                                    .map(|identity| (identity, recipe))
+                            let first = state.recipe_updates.first_key_value();
+                            let first = first.map(|(path, recipe)| (path.clone(), recipe.clone()));
+                            first.and_then(|(path, recipe)| {
+                                let identity = state.identities.get(&path).cloned();
+                                if identity.is_none() {
+                                    // Without a trusted entry there is no record to update.
+                                    state.recipe_updates.remove(&path);
+                                }
+                                identity.map(|identity| (path, identity, recipe))
                             })
                         };
-                        let Some((identity, recipe)) = update else {
-                            break;
+                        let Some((path, identity, recipe)) = update else {
+                            if control.lock().unwrap().recipe_updates.is_empty() {
+                                break;
+                            }
+                            continue;
                         };
                         let _ = super::selection::update_recipe(
                             &root,
                             &identity,
-                            Some(recipe),
+                            Some(recipe.clone()),
                             &settings,
                             &nearby,
                             &|| {
@@ -144,6 +156,13 @@ pub(super) fn start(
                                 !state.clear && state.generation == generation
                             },
                         );
+                        // A newer save stays pending. This one is in the record, or,
+                        // if it could not be written, in the sidecar that reading
+                        // ahead copies from.
+                        let mut state = control.lock().unwrap();
+                        if state.recipe_updates.get(&path) == Some(&recipe) {
+                            state.recipe_updates.remove(&path);
+                        }
                     }
                     let preview = control.lock().unwrap().preview.take();
                     if let Some(preview) = preview {
@@ -180,12 +199,13 @@ pub(super) fn start(
                         prune(&root, settings.max_bytes, &nearby)
                     });
                     if let Ok(entries) = entries {
-                        let mut status = status.lock().unwrap();
-                        status.entries = entries
-                            .iter()
-                            .filter(|e| e.0.extension().is_some_and(|s| s == "metadata"))
-                            .count();
-                        status.bytes = entries.iter().map(|e| e.1).sum();
+                        status.update(|status| {
+                            status.entries = entries
+                                .iter()
+                                .filter(|e| e.0.extension().is_some_and(|s| s == "metadata"))
+                                .count();
+                            status.bytes = entries.iter().map(|e| e.1).sum();
+                        });
                     }
                 }
             }
@@ -203,7 +223,7 @@ pub(super) fn start(
 fn prefetch_pass(
     root: &Path,
     control: &Mutex<Control>,
-    status: &Mutex<Status>,
+    status: &Watched,
     settings: &Settings,
     nearby: &[PathBuf],
     generation: u64,
@@ -224,7 +244,7 @@ fn prefetch_pass(
             fields.str("source", &path.to_string_lossy());
             fields.u64("generation", generation);
         });
-        status.lock().unwrap().prefetching.push(path.clone());
+        status.update(|status| status.prefetching.push(path.clone()));
         let current = || {
             let current = control.lock().unwrap();
             current.generation == generation && !current.clear
@@ -249,9 +269,9 @@ fn prefetch_pass(
             // Retry the interrupted photo first once foreground work finishes.
             control.lock().unwrap().queue.push_front(path.clone());
         }
-        status.lock().unwrap().prefetching.retain(|p| p != &path);
+        status.update(|status| status.prefetching.retain(|p| p != &path));
     }
-    status.lock().unwrap().prefetching.clear();
+    status.update(|status| status.prefetching.clear());
 }
 
 /// Trust this identity for the photo's entry, which was just written or

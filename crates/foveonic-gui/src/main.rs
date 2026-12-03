@@ -425,6 +425,11 @@ impl App {
         app.worker
             .cache
             .configure(app.preferences.value.disk_cache.clone());
+        // The settings panel shows cache usage and activity as they change.
+        let repaint = context.clone();
+        app.worker
+            .cache
+            .on_status_change(move || repaint.request_repaint());
         app.browser
             .set_thumbnail_budget(app.preferences.value.thumbnail_cache_bytes());
         app.sidecars

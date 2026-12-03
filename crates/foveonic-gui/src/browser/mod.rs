@@ -24,7 +24,6 @@ pub struct Selection {
     pub preserve_viewport: bool,
 }
 
-// Leave a quiet status column beside the filename, outside photographic content.
 const THUMBNAIL_BYTES_PER_PIXEL: u64 = 8;
 const PREVIEW_CACHE_ENTRIES: usize = 8;
 // Texture uploads must leave time for input and the selected image every frame.

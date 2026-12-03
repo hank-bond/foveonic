@@ -414,8 +414,9 @@ impl Scenario {
             "scenario repetition and timeout values must be positive"
         );
         assert!(
-            config.name != Case::BackgroundEdit || config.folder_mode == FolderMode::Import,
-            "background-edit requires Import mode"
+            !matches!(config.name, Case::BackgroundEdit | Case::BrowserJourney)
+                || config.folder_mode == FolderMode::Import,
+            "background-edit and browser-journey require Import mode, which has picks"
         );
         assert!(!config.exit_with_pending || (config.folder_mode == FolderMode::Browse && config.save_on_exit && config.mode != Mode::Off && !config.capture_images && (2..=8).contains(&config.photo_count) && matches!(config.name, Case::Initial | Case::WarmDisk)), "pending shutdown requires Browse, a saved capture, two to eight photos and an initial or warm-disk case");
         let shutdown_exposures = if config.exit_with_pending {

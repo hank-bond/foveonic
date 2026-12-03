@@ -71,6 +71,21 @@ pub struct Status {
     pub prefetching: Vec<PathBuf>,
 }
 
+/// The status and whoever wants to hear that it changed.
+#[derive(Default)]
+struct Watched {
+    status: Mutex<Status>,
+    changed: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+impl Watched {
+    fn update(&self, change: impl FnOnce(&mut Status)) {
+        change(&mut self.status.lock().unwrap());
+        if let Some(changed) = &*self.changed.lock().unwrap() {
+            changed();
+        }
+    }
+}
+
 impl Identity {
     /// The file stem a photo's entries share. The full identity is checked in
     /// each entry, so a hash collision is a disposable miss and can never
@@ -95,7 +110,7 @@ struct Control {
     preview: Option<previews::PendingPreview>,
     identities: HashMap<PathBuf, Identity>,
     summaries: HashMap<PathBuf, (Identity, crate::source::MetadataSummary)>,
-    recipes: HashMap<PathBuf, crate::render::Settings>,
+    /// Saved recipes not yet written into their records.
     recipe_updates: BTreeMap<PathBuf, crate::render::Settings>,
 }
 impl Control {
@@ -125,7 +140,7 @@ enum Command {
 pub struct Cache {
     root: PathBuf,
     control: Arc<Mutex<Control>>,
-    status: Arc<Mutex<Status>>,
+    status: Arc<Watched>,
     writer: mpsc::SyncSender<Command>,
     gate: Arc<Gate>,
 }
@@ -171,10 +186,9 @@ impl Cache {
             preview: None,
             identities: HashMap::new(),
             summaries: HashMap::new(),
-            recipes: HashMap::new(),
             recipe_updates: BTreeMap::new(),
         }));
-        let status = Arc::new(Mutex::new(Status::default()));
+        let status = Arc::new(Watched::default());
         let writer = worker::start(root.clone(), control.clone(), status.clone(), gate.clone());
         Self {
             root,
@@ -197,7 +211,6 @@ impl Cache {
         let mut state = self.control.lock().unwrap();
         state.clear = true;
         state.identities.clear();
-        state.recipes.clear();
         state.recipe_updates.clear();
         state.preview = None;
         state.queue.clear();
@@ -243,6 +256,11 @@ impl Cache {
         }
         state.selected = selected;
         state.restart_prefetch();
+        // Only the neighbourhood is re-checked, so only it keeps trusted identities.
+        let Control {
+            identities, nearby, ..
+        } = &mut *state;
+        identities.retain(|path, _| nearby.contains(path));
         self.gate.interrupt_speculative();
         drop(state);
         let _ = self.writer.try_send(Command::Maintain);
@@ -266,31 +284,15 @@ impl Cache {
         self.gate.when_ready(Priority::Speculative, cancel, work)
     }
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        self.status.status.lock().unwrap().clone()
+    }
+    /// Call `changed` whenever the status changes, so a view of it can redraw
+    /// then instead of polling.
+    pub fn on_status_change(&self, changed: impl Fn() + Send + Sync + 'static) {
+        *self.status.changed.lock().unwrap() = Some(Box::new(changed));
     }
     pub fn directory(&self) -> &Path {
         &self.root
-    }
-
-    /// Size from the background-verified identity, without statting the source card.
-    pub fn source_bytes(&self, path: &Path) -> Option<u64> {
-        self.control
-            .lock()
-            .unwrap()
-            .identities
-            .get(path)
-            .map(|identity| identity.length)
-    }
-
-    /// Derive import identity from the verified snapshot without statting the card.
-    pub fn import_identity(&self, path: &Path) -> Option<crate::importing::Identity> {
-        let identity = self.control.lock().unwrap().identities.get(path).cloned()?;
-        Some(crate::importing::Identity::from_snapshot(
-            path,
-            identity.length,
-            identity.modified_seconds,
-            identity.modified_nanos,
-        ))
     }
 
     /// The already verified source snapshot; this never probes the original file.
@@ -380,8 +382,14 @@ impl Cache {
     /// previews are written in the background. Reading ahead skips the
     /// selected photo, so this is how the photo on display gets its entry.
     pub fn open(&self, path: &Path, progress: impl Fn(LoadStage)) -> Result<Arc<Source>> {
-        let enabled = self.control.lock().unwrap().settings.enabled;
-        let identity = enabled.then(|| Identity::read(path).ok()).flatten();
+        let identity = Identity::read(path).ok();
+        {
+            // A replaced or unreadable original must not keep serving its old entry.
+            let mut control = self.control.lock().unwrap();
+            if control.identities.get(path) != identity.as_ref() {
+                control.identities.remove(path);
+            }
+        }
         let source = Source::open_with_progress(path, progress)?;
         let source = Arc::new(source);
         let Some(identity) = identity else {

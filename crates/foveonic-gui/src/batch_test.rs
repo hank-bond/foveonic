@@ -208,7 +208,6 @@ fn scanning_restores_destination_decisions_without_decoding_originals() {
             files: vec![path.clone()],
         },
         3,
-        &cache,
     );
     let scan = Scan {
         defaults: Default::default(),
@@ -249,7 +248,6 @@ fn history_matching_and_hidden_identity_do_not_require_a_usable_editing_recipe()
             files: vec![path.clone()],
         },
         0,
-        &cache,
     );
     let scan = Scan {
         defaults: Default::default(),

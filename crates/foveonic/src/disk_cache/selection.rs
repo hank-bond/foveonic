@@ -31,14 +31,16 @@ struct Record {
 }
 
 impl Cache {
-    /// A ready entry uses its background-verified identity. No source file is opened or statted.
+    /// An entry is served under the identity it was last verified against, and
+    /// a saved recipe not yet written into it takes precedence. No source file
+    /// is opened or statted.
     pub fn selection(&self, path: &Path) -> Option<Selection> {
         let (identity, settings, recipe) = {
             let control = self.control.lock().unwrap();
             (
                 control.identities.get(path)?.clone(),
                 control.settings.clone(),
-                control.recipes.get(path).cloned(),
+                control.recipe_updates.get(path).cloned(),
             )
         };
         let mut selection = read(&self.root, &identity, &settings).ok()?;
@@ -53,7 +55,6 @@ impl Cache {
     /// Called after a successful sidecar save. Keep selection and preview fingerprints current.
     pub fn saved_settings(&self, path: &Path, settings: &render::Settings) {
         let mut control = self.control.lock().unwrap();
-        control.recipes.insert(path.to_owned(), settings.clone());
         control
             .recipe_updates
             .insert(path.to_owned(), settings.clone());
