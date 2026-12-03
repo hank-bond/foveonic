@@ -28,6 +28,14 @@ class AcceptanceTests(unittest.TestCase):
         jobs, _ = acceptance.select(self.catalog, ['editor'], [], False)
         self.assertIn('scenario-lifecycle-journey', {job['id'] for job in jobs})
 
+    def test_duplicate_jobs_or_paths_are_rejected(self):
+        acceptance.select(self.catalog, [], [], True)
+        for key in ('jobs', 'paths'):
+            with self.subTest(key=key):
+                catalog = {**self.catalog, key: self.catalog[key] + self.catalog[key][:1]}
+                with self.assertRaisesRegex(ValueError, 'must be unique'):
+                    acceptance.select(catalog, [], [], True)
+
     def test_missing_and_partial_are_never_covered(self):
         paths = [{'domain':'x', 'path':'a', 'jobs':['one']},
                  {'domain':'x', 'path':'b', 'jobs':[]}]

@@ -111,6 +111,9 @@ def merge_reports(reports, catalog, jobs, paths):
 def select(catalog, domains, jobs, full):
     known_domains = {p['domain'] for p in catalog['paths']}
     known_jobs = {j['id'] for j in catalog['jobs']}
+    if (len(known_jobs) != len(catalog['jobs'])
+            or len({(p['domain'], p['path']) for p in catalog['paths']}) != len(catalog['paths'])):
+        raise ValueError('catalog jobs and paths must be unique')
     if full and (domains or jobs):
         raise ValueError('--full cannot be combined with selectors')
     if not full and not domains and not jobs:
