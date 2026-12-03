@@ -69,9 +69,6 @@ use preferences::{FolderMode, Section};
 use rendering::{smart, worker};
 use std::{path::PathBuf, sync::Arc};
 
-// Keep folder readiness responsive during prefetch without polling idle folders at frame rate.
-const CACHE_ACTIVE_POLL: std::time::Duration = std::time::Duration::from_millis(150);
-const CACHE_IDLE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 const TOOLS_MIN_WIDTH: f32 = 300.;
 const TOOLS_DEFAULT_WIDTH: f32 = 330.;
 
@@ -1749,17 +1746,6 @@ impl eframe::App for App {
         }
         self.receive_folder();
         self.import.update(&mut self.browser);
-        let cache_status = self.worker.cache.status();
-        self.browser.decode_states = cache_status.files;
-        self.browser.cache_enabled = self.preferences.value.decode_cache.enabled
-            && self.preferences.value.decode_cache.max_bytes > 0;
-        if self.preferences.value.decode_cache.enabled && !self.browser.files.is_empty() {
-            ctx.request_repaint_after(if !cache_status.prefetching.is_empty() {
-                CACHE_ACTIVE_POLL
-            } else {
-                CACHE_IDLE_POLL
-            });
-        }
         photo_tools::source(ctx, self.selected.as_deref());
         photo_tools::displayed(ctx, &self.viewport_selection);
         self.sidecars.receive();

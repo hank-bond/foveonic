@@ -2316,10 +2316,11 @@ pub(crate) mod tests {
             .prefetch_window(paths.clone(), Some(paths[1].clone()));
         show(3, &paths[1], 0.);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while {
-            let status = worker.cache.status();
-            !paths.iter().all(|path| status.ready.contains(path)) || !status.prefetching.is_empty()
-        } {
+        while !paths
+            .iter()
+            .all(|path| worker.cache.selection(path).is_some())
+            || !worker.cache.status().prefetching.is_empty()
+        {
             assert!(
                 std::time::Instant::now() < deadline,
                 "reading ahead did not finish"

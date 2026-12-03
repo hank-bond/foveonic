@@ -61,24 +61,12 @@ impl Settings {
     }
 }
 
-/// Directory readiness is reported independently of the active render.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EntryState {
-    Disabled,
-    Unavailable,
-    Queued,
-    Ready,
-    Uncached,
-}
-
 #[derive(Clone, Default, Debug)]
 pub struct Status {
     pub bytes: u64,
     pub entries: usize,
     pub writing: bool,
     pub prefetching: Vec<PathBuf>,
-    pub ready: HashSet<PathBuf>,
-    pub files: Arc<HashMap<PathBuf, EntryState>>,
 }
 
 impl Identity {
@@ -101,7 +89,6 @@ struct Control {
     selected: Option<PathBuf>,
     nearby: Vec<PathBuf>,
     queue: VecDeque<PathBuf>,
-    stores: HashSet<PathBuf>,
     generation: u64,
     preview: Option<previews::PendingPreview>,
     identities: HashMap<PathBuf, Identity>,
@@ -178,7 +165,6 @@ impl Cache {
             selected: None,
             nearby: Vec::new(),
             queue: VecDeque::new(),
-            stores: HashSet::new(),
             generation: 0,
             preview: None,
             identities: HashMap::new(),
@@ -203,10 +189,6 @@ impl Cache {
         state.restart_prefetch();
         self.gate.interrupt_speculative();
         drop(state);
-        let mut status = self.status.lock().unwrap();
-        status.ready.clear();
-        status.files = Arc::new(HashMap::new());
-        drop(status);
         let _ = self.writer.try_send(Command::Maintain);
     }
     pub fn clear(&self) {
@@ -217,18 +199,9 @@ impl Cache {
         state.recipe_updates.clear();
         state.preview = None;
         state.queue.clear();
-        state.stores.clear();
         state.generation += 1;
         self.gate.interrupt_speculative();
         drop(state);
-        let mut status = self.status.lock().unwrap();
-        status.ready.clear();
-        for state in Arc::make_mut(&mut status.files).values_mut() {
-            if matches!(state, EntryState::Ready | EntryState::Queued) {
-                *state = EntryState::Uncached;
-            }
-        }
-        drop(status);
         let _ = self.writer.try_send(Command::Maintain);
     }
 
@@ -256,7 +229,6 @@ impl Cache {
         if state.watched == paths && state.selected == selected {
             return;
         }
-        let order_changed = state.watched != paths;
         state.watched = paths;
         // A filter hides rows without closing their folder, and a hidden
         // photo's summary is not read again. Summaries go with their folder.
@@ -271,11 +243,6 @@ impl Cache {
         state.restart_prefetch();
         self.gate.interrupt_speculative();
         drop(state);
-        if order_changed {
-            let mut status = self.status.lock().unwrap();
-            status.ready.clear();
-            status.files = Arc::new(HashMap::new());
-        }
         let _ = self.writer.try_send(Command::Maintain);
     }
     /// The app-wide priority gate shared by decoding, file I/O and rendering.
@@ -420,19 +387,12 @@ impl Cache {
         };
         let mut control = self.control.lock().unwrap();
         if control.settings.active() && control.identities.get(path) != Some(&identity) {
-            control.stores.insert(path.to_owned());
             let store = Command::Store {
                 path: path.to_owned(),
                 identity,
                 record: Box::new(source.metadata.record.clone()),
             };
-            if self.writer.try_send(store).is_ok() {
-                let mut status = self.status.lock().unwrap();
-                if !status.ready.contains(path) {
-                    Arc::make_mut(&mut status.files).insert(path.to_owned(), EntryState::Queued);
-                }
-            } else {
-                control.stores.remove(path);
+            if self.writer.try_send(store).is_err() {
                 // The writer is busy, so read the shown photo's entry like a neighbour's.
                 if control.nearby.iter().any(|near| near == path) {
                     control.queue.push_front(path.to_owned());

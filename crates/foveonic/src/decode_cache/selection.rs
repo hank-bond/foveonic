@@ -45,8 +45,8 @@ impl Cache {
         if let Some(recipe) = recipe {
             selection.settings = Some(recipe);
         }
-        // Policy changes and readiness refresh can invalidate the snapshot
-        // while its local metadata is being read.
+        // Policy changes and clearing can invalidate the snapshot while its
+        // local metadata is being read.
         (self.control.lock().unwrap().identities.get(path) == Some(&identity)).then_some(selection)
     }
 
@@ -63,15 +63,9 @@ impl Cache {
 }
 
 pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Result<Selection> {
-    let selection = read_stored(root, identity)?;
     if !settings.active() {
         return Err("disk cache is off".into());
     }
-    Ok(selection)
-}
-
-/// Read and check a selection record, whatever the cache settings say about it.
-pub(super) fn read_stored(root: &Path, identity: &Identity) -> Result<Selection> {
     let path = root.join(identity.name()).with_extension("metadata");
     let file = fs::File::open(&path)?;
     use std::io::Read;

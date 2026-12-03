@@ -137,10 +137,7 @@ pub fn show(
             ui.weak("Temporary storage only. Entries expire after reboot.")
                 .on_hover_text(cache.directory().display().to_string());
             ui.weak("Capture details and display previews share this space limit.");
-            ui.weak(concat!(
-                "Nearby photos are read ahead in the background. ",
-                "Dots beside filenames show cache readiness.",
-            ));
+            ui.weak("Nearby photos' capture details and previews are read ahead in the background.");
             // Only macOS has the Finder preview extension that reads these.
             if cfg!(target_os = "macos") {
                 ui.separator();

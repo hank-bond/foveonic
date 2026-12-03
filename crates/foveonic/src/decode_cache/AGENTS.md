@@ -19,6 +19,6 @@ The shared processing pool stays in `../decode_pool.rs` because X3F decoding als
 - **[previews.rs](./previews.rs)** Stores bounded display previews under the cache's source identity, recipe, and shared LRU budget.
 - **[selection.rs](./selection.rs)** Keeps complete local selection metadata and thumbnails beside display previews.
 - **[window.rs](./window.rs)** Orders a bounded selection neighborhood for reading ahead and cache retention.
-- **[worker.rs](./worker.rs)** Schedules bounded cache writes, selection read-ahead, and readiness scans behind foreground work.
+- **[worker.rs](./worker.rs)** Schedules bounded cache writes, read-ahead and eviction behind foreground work.
 
 <!-- INDEX:END -->

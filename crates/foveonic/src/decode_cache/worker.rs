@@ -1,21 +1,18 @@
-//! Schedules bounded cache writes, selection read-ahead, and readiness scans behind foreground work.
+//! Schedules bounded cache writes, read-ahead and eviction behind foreground work.
 
-use super::{previews, prune, Command, Control, EntryState, Identity, Settings, Status, NAMESPACE};
+use super::{previews, prune, Command, Control, Identity, Settings, Status, NAMESPACE};
 use crate::diagnostics::{self as diag, Category};
 use crate::priority::{self, Gate};
-use crate::source::{ProcessingFamily, Result};
+use crate::source::Result;
 use std::{
-    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 // Wake often enough to notice folder/policy changes without spinning while idle.
 const WORK_POLL_INTERVAL: Duration = Duration::from_millis(100);
-// External source changes and eviction need no per-frame filesystem scan.
-const READINESS_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 // One photo may wait while another photo's selection is being written.
 // Extra insertions are disposable.
 const PENDING_WRITES: usize = 1;
@@ -34,8 +31,6 @@ pub(super) fn start(
         priority::lower_priority();
         priority::with_context(gate.context(priority::Priority::Speculative), || {
             let mut initialized = false;
-            let mut last_scan = Instant::now();
-            let mut families = HashMap::new();
             loop {
                 let work_ready = {
                     let state = control.lock().unwrap();
@@ -106,7 +101,9 @@ pub(super) fn start(
                             &root, &path, &identity, &record, &settings, &nearby, &current,
                         );
                         photo_outcome(&path, generation, "cache.writer.selection", &selection);
-                        publish_ready(&root, &path, &settings, &control, &status, generation);
+                        if selection.is_ok() {
+                            remember(&root, &path, identity, &settings, &control, generation);
+                        }
                         status.lock().unwrap().writing = false;
                     } else {
                         diag::event(Category::Cache, "cache.writer.skipped", |fields| {
@@ -115,7 +112,6 @@ pub(super) fn start(
                             fields.str("reason", "cleared-or-policy");
                         });
                     }
-                    control.lock().unwrap().stores.remove(&path);
                 }
                 if gate.ready(priority::Priority::Speculative) && !clear {
                     loop {
@@ -175,18 +171,17 @@ pub(super) fn start(
                         );
                     });
                 }
-                if maintenance
-                    || prefetched
-                    || (gate.ready(priority::Priority::Speculative)
-                        && last_scan.elapsed() >= READINESS_SCAN_INTERVAL)
-                {
-                    // A scan must not keep the actor on an obsolete folder walk
-                    // after selection changes or foreground work interrupts it.
-                    let refreshed = priority::interruptible(gate.clone(), || {
-                        refresh(&root, &control, &status, &mut families)
+                if maintenance || prefetched {
+                    let entries = priority::interruptible(gate.clone(), || {
+                        prune(&root, settings.max_bytes, &nearby)
                     });
-                    if refreshed.is_ok() {
-                        last_scan = Instant::now();
+                    if let Ok(entries) = entries {
+                        let mut status = status.lock().unwrap();
+                        status.entries = entries
+                            .iter()
+                            .filter(|e| e.0.extension().is_some_and(|s| s == "metadata"))
+                            .count();
+                        status.bytes = entries.iter().map(|e| e.1).sum();
                     }
                 }
             }
@@ -230,10 +225,18 @@ fn prefetch_pass(
             let current = control.lock().unwrap();
             current.generation == generation && !current.clear
         };
-        let result = prefetch(root, &path, settings, nearby, &current, || {
-            publish_ready(root, &path, settings, control, status, generation)
-        });
+        let result = prefetch(root, &path, settings, nearby, &current);
         photo_outcome(&path, generation, "cache.prefetch.finished", &result);
+        match &result {
+            Ok(Some(identity)) => {
+                remember(root, &path, identity.clone(), settings, control, generation)
+            }
+            // A changed or unreadable source must not keep serving its old entry.
+            Err(error) if !error.is::<priority::Interrupted>() => {
+                control.lock().unwrap().identities.remove(&path);
+            }
+            _ => {}
+        }
         if current()
             && result
                 .as_ref()
@@ -247,38 +250,22 @@ fn prefetch_pass(
     status.lock().unwrap().prefetching.clear();
 }
 
-fn publish_ready(
+/// Trust this identity for the photo's entry, which was just written or
+/// found complete, so selection and previews need not stat the source.
+fn remember(
     root: &Path,
     path: &Path,
+    identity: Identity,
     settings: &Settings,
     control: &Mutex<Control>,
-    status: &Mutex<Status>,
     generation: u64,
 ) {
-    let _scope = diag::scope_with(Category::Cache, "cache.ready.publish", |fields| {
-        fields.str("source", &path.to_string_lossy());
-        fields.u64("generation", generation);
-    });
-    let identity = match Identity::read(path) {
-        Ok(i) => i,
-        Err(_) => {
-            ready_outcome(path, generation, "identity-unavailable");
-            return;
-        }
-    };
     if !complete_identity(root, &identity, settings) {
-        ready_outcome(path, generation, "incomplete");
         return;
     }
     let mut current = control.lock().unwrap();
     if current.generation == generation && !current.clear {
         current.identities.insert(path.to_owned(), identity);
-        let mut status = status.lock().unwrap();
-        status.ready.insert(path.to_owned());
-        Arc::make_mut(&mut status.files).insert(path.to_owned(), EntryState::Ready);
-        ready_outcome(path, generation, "published");
-    } else {
-        ready_outcome(path, generation, "superseded");
     }
 }
 
@@ -312,51 +299,44 @@ fn photo_outcome<T>(path: &Path, generation: u64, event: &'static str, result: &
         );
     });
 }
-fn ready_outcome(path: &Path, generation: u64, outcome: &'static str) {
-    diag::event(Category::Cache, "cache.ready.outcome", |fields| {
-        fields.str("source", &path.to_string_lossy());
-        fields.u64("generation", generation);
-        fields.str("outcome", outcome);
-    });
-}
-
+/// The identity of the photo's complete entry, read now or already there.
 fn prefetch(
     root: &Path,
     path: &Path,
     settings: &Settings,
     nearby: &[PathBuf],
     current: &impl Fn() -> bool,
-    published: impl Fn(),
-) -> Result<()> {
+) -> Result<Option<Identity>> {
     crate::priority::checkpoint_or_cancel()?;
     if !current() {
         diag::event(Category::Cache, "cache.prefetch.skipped", |fields| {
             fields.str("source", &path.to_string_lossy());
             fields.str("reason", "superseded");
         });
-        return Ok(());
+        return Ok(None);
     }
     let identity = Identity::read(path)?;
     if complete_identity(root, &identity, settings) {
         diag::event(Category::Cache, "cache.prefetch.reused", |fields| {
             fields.str("source", &path.to_string_lossy());
         });
-        published();
-        return Ok(());
+        // An editor elsewhere may have changed the sidecar since the entry was written.
+        if let Ok(recipe) = super::selection::recorded_recipe(path) {
+            let _ =
+                super::selection::update_recipe(root, &identity, recipe, settings, nearby, current);
+        }
+        return Ok(Some(identity));
     }
     let record = crate::render::read_summary(path)?;
     crate::priority::checkpoint_or_cancel()?;
     // Publication checks the source still has the identity read above.
     let selection = super::selection::prepare_assets(path, &identity, &record)?;
     crate::priority::checkpoint_or_cancel()?;
-    {
-        let _scope = diag::scope_with(Category::Cache, "cache.prefetch.publish", |fields| {
-            fields.str("source", &path.to_string_lossy());
-        });
-        super::selection::publish(root, path, selection, settings, nearby, current)?;
-        published();
-    }
-    Ok(())
+    let _scope = diag::scope_with(Category::Cache, "cache.prefetch.publish", |fields| {
+        fields.str("source", &path.to_string_lossy());
+    });
+    super::selection::publish(root, path, selection, settings, nearby, current)?;
+    Ok(Some(identity))
 }
 
 fn complete_identity(root: &Path, identity: &Identity, settings: &Settings) -> bool {
@@ -367,189 +347,4 @@ fn complete_identity(root: &Path, identity: &Identity, settings: &Settings) -> b
                 .with_extension("preview")
                 .is_file()
     })
-}
-
-/// The family an existing cache entry records, whether or not the settings admit it.
-fn stored_family(root: &Path, identity: &Identity) -> Option<ProcessingFamily> {
-    super::selection::read_stored(root, identity)
-        .ok()
-        .map(|selection| selection.record.family)
-}
-
-/// Files' families by path, each for the identity it was learned from.
-pub(super) type FamilyCatalog = HashMap<PathBuf, (Identity, ProcessingFamily)>;
-
-pub(super) fn entry_state(
-    root: &Path,
-    path: &Path,
-    settings: &Settings,
-    queued: bool,
-    families: &mut FamilyCatalog,
-) -> EntryState {
-    if !settings.enabled || settings.max_bytes == 0 {
-        return EntryState::Disabled;
-    }
-    let identity = match Identity::read(path) {
-        Ok(identity) => identity,
-        Err(_) => match families.get(path) {
-            Some((identity, _)) if complete_identity(root, identity, settings) => identity.clone(),
-            _ => return EntryState::Unavailable,
-        },
-    };
-    if complete_identity(root, &identity, settings) {
-        if let Some(family) = stored_family(root, &identity) {
-            families.insert(path.to_owned(), (identity, family));
-        }
-        EntryState::Ready
-    } else if queued {
-        EntryState::Queued
-    } else {
-        EntryState::Uncached
-    }
-}
-pub(super) fn refresh(
-    root: &Path,
-    control: &Mutex<Control>,
-    status: &Mutex<Status>,
-    families: &mut FamilyCatalog,
-) -> Result<()> {
-    priority::checkpoint_or_cancel()?;
-    let (settings, watched, generation, queued, nearby, known) = {
-        let state = control.lock().unwrap();
-        // Newly queued neighbors take precedence over a directory-wide scan.
-        // This also handles a replacement arriving just after the prior pass exits.
-        if state.settings.enabled && state.settings.max_bytes > 0 && !state.queue.is_empty() {
-            return Err(Box::new(priority::Interrupted));
-        }
-        (
-            state.settings.clone(),
-            state.watched.clone(),
-            state.generation,
-            state
-                .queue
-                .iter()
-                .chain(state.stores.iter())
-                .cloned()
-                .collect::<HashSet<_>>(),
-            state.nearby.clone(),
-            state.identities.clone(),
-        )
-    };
-    let entries = match prune(root, settings.max_bytes, &nearby) {
-        Ok(entries) => entries,
-        Err(error) if error.is::<priority::Interrupted>() => return Err(error),
-        Err(_) => Vec::new(),
-    };
-    let watching = watched.iter().cloned().collect::<HashSet<_>>();
-    families.retain(|p, _| watching.contains(p));
-    for (path, identity) in known {
-        priority::checkpoint_or_cancel()?;
-        if watching.contains(&path) && !families.contains_key(&path) {
-            if let Some(family) = stored_family(root, &identity) {
-                families.insert(path, (identity, family));
-            }
-        }
-    }
-    let files: HashMap<_, _> = watched
-        .into_iter()
-        .map(|path| -> Result<_> {
-            priority::checkpoint_or_cancel()?;
-            let state = entry_state(root, &path, &settings, queued.contains(&path), families);
-            priority::checkpoint_or_cancel()?;
-            if state == EntryState::Ready && Identity::read(&path).is_ok() {
-                if let Some((identity, _)) = families.get(&path) {
-                    let previous = control.lock().unwrap().recipes.get(&path).cloned();
-                    if let Ok(recipe) = super::selection::recorded_recipe(&path) {
-                        let updated = super::selection::update_recipe(
-                            root,
-                            identity,
-                            recipe,
-                            &settings,
-                            &nearby,
-                            &|| {
-                                let state = control.lock().unwrap();
-                                !state.clear && state.generation == generation
-                            },
-                        );
-                        if updated.is_ok() {
-                            let mut state = control.lock().unwrap();
-                            if state.generation == generation
-                                && state.recipes.get(&path) == previous.as_ref()
-                            {
-                                state.recipes.remove(&path);
-                            }
-                        }
-                    }
-                }
-            }
-            Ok((path, state))
-        })
-        .collect::<Result<_>>()?;
-    let ready: HashSet<PathBuf> = files
-        .iter()
-        .filter(|(_, state)| **state == EntryState::Ready)
-        .map(|(p, _)| p.clone())
-        .collect();
-    let identities: HashMap<_, _> = ready
-        .iter()
-        .filter_map(|p| {
-            // Keep the identity whose bundle entry_state verified. Re-reading
-            // the source here could attach a replacement file to an older Ready result.
-            families.get(p).map(|(i, _)| (p.clone(), i.clone()))
-        })
-        .collect();
-    priority::checkpoint_or_cancel()?;
-    let mut state = control.lock().unwrap();
-    let mut status = status.lock().unwrap();
-    status.entries = entries
-        .iter()
-        .filter(|e| e.0.extension().is_some_and(|s| s == "metadata"))
-        .count();
-    status.bytes = entries.iter().map(|e| e.1).sum();
-    if state.generation == generation && !state.clear {
-        state.identities = identities;
-        state.recipes.retain(|p, _| watching.contains(p));
-        status.ready = ready;
-        status.files = Arc::new(files);
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn readiness_yields_to_replacement_neighbors_and_cancels_with_the_old_epoch() {
-        let folder = tempfile::tempdir().unwrap();
-        let cache = super::super::Cache::at(folder.path().join("cache"));
-        let foreground = cache.priority().demand(crate::priority::Priority::Viewport);
-        cache.configure(Settings::default());
-        let first = folder.path().join("first.x3f");
-        let second = folder.path().join("second.x3f");
-        cache.prefetch_window(vec![first.clone(), second.clone()], Some(first.clone()));
-        let mut families = FamilyCatalog::new();
-        assert!(
-            refresh(&cache.root, &cache.control, &cache.status, &mut families)
-                .unwrap_err()
-                .is::<priority::Interrupted>()
-        );
-        assert!(
-            families.is_empty(),
-            "pending neighbors must run before source scanning"
-        );
-        priority::interruptible(cache.gate.clone(), || {
-            drop(foreground);
-            cache.prefetch_window(vec![first, second.clone()], Some(second));
-            assert!(
-                refresh(&cache.root, &cache.control, &cache.status, &mut families)
-                    .unwrap_err()
-                    .is::<priority::Interrupted>()
-            );
-        });
-        assert!(
-            families.is_empty(),
-            "obsolete scans must not inspect replacement sources"
-        );
-    }
 }

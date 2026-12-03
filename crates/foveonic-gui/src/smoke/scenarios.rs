@@ -728,10 +728,12 @@ impl Scenario {
                 if app.view_busy() || !app.selection_loaded() {
                     return;
                 }
-                let ready = app.worker.cache.status().ready;
                 if self.config.name != Case::Initial
                     && self.config.disk_cache_bytes > 0
-                    && !self.paths.iter().all(|path| ready.contains(path))
+                    && !self
+                        .paths
+                        .iter()
+                        .all(|path| app.worker.cache.selection(path).is_some())
                 {
                     return;
                 }

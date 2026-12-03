@@ -1639,7 +1639,7 @@ impl App {
                         );
                     }
                     let report = serde_json::json!({"target":target,"quality":frame.quality_label(),"region":region,"feedback":if regional {"region"} else {"whole"},"regional_supported":regional_smart,"native_extent":self.active_image().unwrap().display_extent(false),"rendered_extent":frame.texture.description().extent,
-                    "zoom_percent":self.viewports.view(self.selected.as_deref()).zoom_percent(ctx.pixels_per_point()),"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds,"scope_revision":self.scope_key.map(|k|k.request_id),"image_revision":frame.request.id,"cache_ready":self.worker.cache.status().ready.len(),"continuation_running":self.busy});
+                    "zoom_percent":self.viewports.view(self.selected.as_deref()).zoom_percent(ctx.pixels_per_point()),"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds,"scope_revision":self.scope_key.map(|k|k.request_id),"image_revision":frame.request.id,"continuation_running":self.busy});
                     std::fs::write(
                         smoke.directory.join(format!("{target}.json")),
                         serde_json::to_vec_pretty(&report).unwrap(),
@@ -3046,13 +3046,10 @@ impl App {
                                 })
                             }
                             "smart-full" | "smart-edit" => current_native_whole,
-                            "cache-settings" => self
-                                .worker
-                                .cache
-                                .status()
-                                .ready
-                                .iter()
-                                .any(|p| Some(p) != self.selected.as_ref()),
+                            "cache-settings" => self.browser.files.iter().any(|p| {
+                                Some(p) != self.selected.as_ref()
+                                    && self.worker.cache.selection(p).is_some()
+                            }),
                             _ => true,
                         });
                 let ready = ready

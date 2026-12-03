@@ -83,7 +83,7 @@ flowchart LR
     Texture --> Display[UI frame and comparison tiles]
 ```
 
-Disk and memory caches retain different representations. They cannot share one readiness flag or be treated as equivalent hits.
+Disk and memory caches retain different representations. They cannot be treated as equivalent hits.
 
 | Retained data | Owner and validity | Release or admission policy |
 | --- | --- | --- |

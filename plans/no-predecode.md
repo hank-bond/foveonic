@@ -9,12 +9,14 @@ Owner decision, 2026-12-03: decoding ahead of use has run its course. Decoding a
 ## Steps
 
 - [x] Remove idle processing preparation in the render worker (`preparation.rs`, its config, cached recipe snapshot and `Photos::prefetch`).
-- [x] Remove decoded samples from the disk cache: storing, reading, the sample codec, rejected-payload tracking and `open_cached`. Readiness now means a selection record and its previews.
+- [x] Remove decoded samples from the disk cache: storing, reading, the sample codec, rejected-payload tracking and `open_cached`.
 - [x] Read ahead neighbors' originals one at a time for selection records and embedded previews only, without decoding. Remove the speculative decoder FIFO admission (`decode_pool::Order`, `Turn`, `Task`, `priority::decoder`).
 - [x] Exports and imports decode their originals directly.
 - [x] Old `.decode` entries are deleted by the cache's next maintenance pass.
 - [x] Remove the `prefetched-selection` scenario and decoded-cache trace expectations; count only original payload reads.
 - [x] Structural test: browsing and selection changes decode only the shown photos (`rendering::worker::tests::browsing_and_selection_changes_decode_only_displayed_photos`), using the per-path `foveonic::source::decodes` count.
+- [x] Cache every camera family; remove the per-family switches (owner decision, 2026-12-03).
+- [x] Remove the readiness dots, the readiness scan and its publishing (owner decision, 2026-12-03). Entries keep the identity they were verified against; reading ahead re-verifies neighbours on each pass.
 - [ ] Decode straight into the mapped GPU upload buffer where uploads can be mapped (separate commit).
 
 ## Kept
