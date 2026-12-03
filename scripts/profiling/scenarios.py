@@ -218,6 +218,8 @@ def validate_shutdown(args, selected):
     folder_mode = getattr(args, 'folder_mode', 'import')
     if args.scenario == 'background-edit' and folder_mode != 'import':
         raise ValueError('background-edit requires import mode')
+    if args.scenario == 'browser-journey' and folder_mode != 'import':
+        raise ValueError('browser-journey marks picks, which only import mode has')
     if not getattr(args, 'exit_with_pending', False):
         return
     if (folder_mode != 'browse' or not getattr(args, 'save_on_exit', False)

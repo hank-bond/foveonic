@@ -100,6 +100,9 @@ class ScenarioTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate_shutdown(args,cases[:1])
         args.scenario='background-edit';args.exit_with_pending=False
         with self.assertRaises(ValueError):validate_shutdown(args,cases)
+        args.scenario='browser-journey'
+        with self.assertRaisesRegex(ValueError,'import mode'):validate_shutdown(args,cases)
+        args.folder_mode='import';validate_shutdown(args,cases)
 
     def test_pending_shutdown_requires_proof_and_latest_saved_sidecars(self):
         import struct
