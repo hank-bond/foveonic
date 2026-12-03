@@ -176,8 +176,12 @@ fn eviction_continues_past_an_entry_it_cannot_remove() {
     let root = folder.path().join("cache");
     fs::create_dir(&root).unwrap();
     // A directory with an entry's name is listed and cannot be removed as a file.
+    // It holds a file because an empty directory has length 0 on some
+    // filesystems (btrfs), and then the room never depends on it leaving.
     let stuck = root.join("stuck.metadata");
     fs::create_dir(&stuck).unwrap();
+    fs::write(stuck.join("content"), b"").unwrap();
+    assert!(fs::metadata(&stuck).unwrap().len() > 0);
     let older = selection(&root, &source(folder.path(), "older.x3f"), 6, 2);
     let newer = selection(&root, &source(folder.path(), "newer.x3f"), 6, 3);
     let budget = fs::metadata(&stuck).unwrap().len() + 6;
