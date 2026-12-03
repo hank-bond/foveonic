@@ -220,7 +220,7 @@ fn main() -> Result<()> {
         )?;
         for (control, a, b) in edits {
             for trial in 0..repeats {
-                let engine = warm.executor();
+                let engine = warm.executor(foveonic::priority::Priority::Viewport);
                 mode.check_gpu_features(engine.device().features())?;
                 let mut session = NativePhoto::new(source.clone());
                 for (phase, settings) in [
@@ -249,7 +249,7 @@ fn main() -> Result<()> {
                         json!({"case":case.label,"trial":trial,"control":control,"phase":phase,"completed_ms":completed_ms,"render_call_ms":render_call_ms,"profile":profile,"activity":activity,"checkpoints":session.checkpoints(),"resources":session.resources(),"engine_preparation_bytes":engine.cached_preparation_bytes(),"settings":RenderSettingsSnapshot::from(settings),"rendered_image":geometry}),
                     )?;
                     if verify {
-                        let fresh = warm.executor();
+                        let fresh = warm.executor(foveonic::priority::Priority::Viewport);
                         let mut fresh_session = NativePhoto::new(source.clone());
                         let expected = render(
                             &fresh,

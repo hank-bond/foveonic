@@ -272,7 +272,7 @@ impl State {
         self.completed.clear();
         self.progress = None;
         self.error = None;
-        let engine = self.engine.executor();
+        let engine = self.engine.executor(foveonic::priority::Priority::Export);
         let captures = self.dataset.captures.clone();
         let cache = self.cache.clone();
         let ctx = self.context.clone();

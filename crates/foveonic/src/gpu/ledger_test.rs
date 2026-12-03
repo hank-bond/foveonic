@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 
 /// CPU time between two submissions, during which nothing polls.
 const ENCODE: Duration = Duration::from_micros(50);
+/// CPU time one poll takes.
+const POLL: Duration = Duration::from_micros(5);
 
 /// A queue that runs each submission for its true GPU time, in order.
 struct FakeGpu {
@@ -29,14 +31,20 @@ impl FakeGpu {
     }
 }
 
+/// Submit as the executor does: unmeasured work is waited for once.
 fn submit(gpu: &RefCell<FakeGpu>, books: &Mutex<Books>, id: SubmissionId, cost: Duration) {
-    let mut gpu = gpu.borrow_mut();
-    let start = gpu
-        .queue
-        .back()
-        .map_or(gpu.clock, |&(_, done)| done.max(gpu.clock));
-    gpu.queue.push_back((id, start + cost));
-    lock(books).submitted(id, gpu.now());
+    {
+        let mut gpu = gpu.borrow_mut();
+        let start = gpu
+            .queue
+            .back()
+            .map_or(gpu.clock, |&(_, done)| done.max(gpu.clock));
+        gpu.queue.push_back((id, start + cost));
+        lock(books).submitted(id, gpu.now(), 0);
+    }
+    if lock(books).unmeasured(id) {
+        wait_until(books, id, "measure", &mut FakeWaiter::new(gpu, books)).unwrap();
+    }
 }
 
 /// Higher demand, in fake time: work that can pause waits until it ends.
@@ -47,10 +55,9 @@ struct Demand {
 struct FakeWaiter<'a> {
     gpu: &'a RefCell<FakeGpu>,
     books: &'a Mutex<Books>,
-    /// The work becomes stale after this many pauses.
-    stale_after: Option<usize>,
     demand: Option<Demand>,
-    pauses: usize,
+    /// The device is lost: nothing unfinished will ever complete.
+    lost: bool,
 }
 
 impl<'a> FakeWaiter<'a> {
@@ -58,9 +65,8 @@ impl<'a> FakeWaiter<'a> {
         Self {
             gpu,
             books,
-            stale_after: None,
             demand: None,
-            pauses: 0,
+            lost: false,
         }
     }
 }
@@ -74,6 +80,10 @@ impl Waiter for FakeWaiter<'_> {
         false
     }
 
+    fn device_lost(&self) -> bool {
+        self.lost
+    }
+
     fn give_way(&mut self) {
         if let Some(demand) = self.demand.take() {
             let mut gpu = self.gpu.borrow_mut();
@@ -81,12 +91,12 @@ impl Waiter for FakeWaiter<'_> {
         }
     }
 
-    fn stale(&self) -> bool {
-        self.stale_after.is_some_and(|after| self.pauses >= after)
-    }
-
     fn poll(&mut self) -> Result<()> {
+        if self.lost {
+            return Err("device lost".into());
+        }
         let mut gpu = self.gpu.borrow_mut();
+        gpu.clock += POLL;
         while let Some(&(id, done)) = gpu.queue.front() {
             if done > gpu.clock {
                 break;
@@ -98,13 +108,22 @@ impl Waiter for FakeWaiter<'_> {
     }
 
     fn pause(&mut self, waited: Duration) {
-        self.pauses += 1;
         self.gpu.borrow_mut().clock += super::super::completion::poll_interval(waited);
     }
 }
 
 fn encode(gpu: &RefCell<FakeGpu>) {
     gpu.borrow_mut().clock += ENCODE;
+}
+
+/// Books that already know what `label` costs per unit.
+fn measured(label: &'static str, units: u64, cost: Duration) -> Mutex<Books> {
+    let mut books = Books::default();
+    books.costs.insert(
+        cost_key(Operation::Transfer(label), units),
+        nanoseconds(cost) / units as f64,
+    );
+    Mutex::new(books)
 }
 
 /// A transfer whose size gives it its own size class.
@@ -155,13 +174,13 @@ fn the_queued_estimate_never_exceeds_the_allowance_unless_the_queue_was_empty() 
     );
 }
 
-/// Admission is the only wait before a submission, and nothing waits after
-/// it: lower-tier work submits beside one unfinished submission without
-/// waiting, and the next waits once, until only one is left ahead of it.
+/// Admission is the only wait before a measured submission, and nothing
+/// waits after it: lower-tier work submits beside one unfinished submission
+/// without waiting, and the next waits once, until only one is left ahead.
 #[test]
 fn a_submission_waits_once_and_only_before_it_is_submitted() {
     let gpu = FakeGpu::new();
-    let books = Mutex::new(Books::default());
+    let books = measured("export", 1, Duration::from_millis(3));
     for expected_waits in [0, 0, 1, 2] {
         encode(&gpu);
         let mut waiter = FakeWaiter::new(&gpu, &books);
@@ -173,33 +192,6 @@ fn a_submission_waits_once_and_only_before_it_is_submitted() {
     }
     assert_eq!(lock(&books).unfinished(), LOWER_TIER_AHEAD + 1);
     assert_eq!(lock(&books).waits, 0);
-}
-
-/// Work stops waiting for room once higher demand or cancellation makes it
-/// stale, so the thread hands back to the work that superseded it.
-#[test]
-fn stale_work_stops_waiting_for_room() {
-    let gpu = FakeGpu::new();
-    let books = Mutex::new(Books::default());
-    let first = admit(
-        &books,
-        Priority::Viewport,
-        &work("first", 1),
-        &mut FakeWaiter::new(&gpu, &books),
-    );
-    submit(&gpu, &books, first, Duration::from_secs(1));
-    let mut waiter = FakeWaiter {
-        stale_after: Some(3),
-        ..FakeWaiter::new(&gpu, &books)
-    };
-    admit(
-        &books,
-        Priority::Viewport,
-        &work("unmeasured", 1),
-        &mut waiter,
-    );
-    assert_eq!(waiter.pauses, 3);
-    assert_eq!(lock(&books).status(first), Status::Unfinished);
 }
 
 /// Work that can pause does not take a place while higher demand lasts: it
@@ -242,7 +234,7 @@ fn a_lost_callback_fails_the_wait() {
 #[test]
 fn waiting_until_a_submission_retires_everything_before_it() {
     let gpu = FakeGpu::new();
-    let books = Mutex::new(Books::default());
+    let books = measured("step", 1, Duration::from_millis(2));
     let ids: Vec<_> = (0..3)
         .map(|_| {
             let id = admit(
@@ -263,66 +255,149 @@ fn waiting_until_a_submission_retires_everything_before_it() {
 }
 
 /// Only intervals seen at both ends are charged: a completion found by a
-/// poll after a long gap, or an interval that may include untracked work,
-/// teaches nothing.
+/// poll after a long gap, one no poll saw unfinished after it could start, or
+/// one that an untracked submission may have run beside, teaches nothing.
 #[test]
 fn only_tracked_intervals_are_charged() {
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
     let mut books = Books::default();
-    let late = books
-        .reserve(Priority::Viewport, &work("late", 1), false, at(0))
-        .unwrap();
+    let reserve = |books: &mut Books, label, ms, outside| {
+        let id = books
+            .reserve(Priority::Viewport, &work(label, 1), false, at(ms))
+            .unwrap();
+        books.submitted(id, at(ms), outside);
+        id
+    };
+    let late = reserve(&mut books, "late", 0, 0);
     books.polled(at(1));
     books.retired(late, at(10));
-    let after_untracked = books
-        .reserve(
-            Priority::Viewport,
-            &work("after untracked", 1),
-            false,
-            at(10),
-        )
-        .unwrap();
-    books.untracked(at(11));
-    books.polled(at(12));
-    books.retired(after_untracked, at(13));
-    let tracked = books
-        .reserve(Priority::Viewport, &work("tracked", 1), false, at(13))
-        .unwrap();
-    books.polled(at(15));
-    books.retired(tracked, at(16));
+    let unbracketed = reserve(&mut books, "unbracketed", 11, 0);
+    books.polled(at(10));
+    books.retired(unbracketed, at(12));
+    let beside_outside = reserve(&mut books, "beside outside", 13, 1);
+    books.polled(at(14));
+    books.retired(beside_outside, at(15));
+    let tracked = reserve(&mut books, "tracked", 15, 1);
+    books.polled(at(17));
+    books.retired(tracked, at(18));
     books.learn();
-    assert_eq!(books.estimate(&work("late", 1)), None);
-    assert_eq!(books.estimate(&work("after untracked", 1)), None);
+    for label in ["late", "unbracketed", "beside outside"] {
+        assert_eq!(books.estimate(&work(label, 1)), None, "{label}");
+    }
     assert_eq!(
         books.estimate(&work("tracked", 1)),
         Some(nanoseconds(Duration::from_millis(3)))
     );
 }
 
-/// Completions one poll finds together share their time by size while any
-/// is unmeasured, instead of the first taking all of it.
+/// A tiny kernel submitted while the next dispatch encodes slowly finishes
+/// long before anything polls. It must not be charged the encoding time.
 #[test]
-fn completions_seen_together_share_their_time() {
+fn a_tiny_kernel_is_not_charged_the_encoding_after_it() {
+    const SLOW_ENCODE: Duration = Duration::from_micros(1500);
+    let tiny = Duration::from_micros(20);
+    let gpu = FakeGpu::new();
+    let books = Mutex::new(Books::default());
+    for round in 0..200 {
+        let (label, units, cost) = match round % 2 {
+            0 => ("tiny", 1, tiny),
+            _ => ("large", 256, Duration::from_millis(5)),
+        };
+        gpu.borrow_mut().clock += SLOW_ENCODE;
+        let mut waiter = FakeWaiter::new(&gpu, &books);
+        let id = admit(&books, Priority::Viewport, &work(label, units), &mut waiter);
+        submit(&gpu, &books, id, cost);
+    }
+    lock(&books).learn();
+    let learned = lock(&books).estimate(&work("tiny", 1));
+    if let Some(learned) = learned {
+        assert!(
+            learned < nanoseconds(Duration::from_micros(200)),
+            "learned {learned} ns for 20 us of work"
+        );
+    }
+}
+
+/// A poll that finds several submissions done, or a submission that holds
+/// several kernels, shares the time between its operations: by size while
+/// any is unmeasured, then by prediction, so each kernel learns its own cost.
+#[test]
+fn operations_seen_together_share_their_time() {
     let start = Instant::now();
     let mut books = Books::default();
-    let small = books
-        .reserve(Priority::Viewport, &work("small", 1), true, start)
+    let mixed = Work(vec![
+        (Operation::Transfer("small"), 1),
+        (Operation::Transfer("large"), 3),
+    ]);
+    let id = books
+        .reserve(Priority::Viewport, &mixed, true, start)
         .unwrap();
-    let large = books
-        .reserve(Priority::Viewport, &work("large", 3), true, start)
-        .unwrap();
+    books.submitted(id, start, 0);
     let seen = start + Duration::from_millis(4);
     books.polled(seen - Duration::from_micros(100));
-    books.retired(small, seen);
-    books.retired(large, seen);
+    books.retired(id, seen);
     books.learn();
+    let small = Work(vec![(Operation::Transfer("small"), 1)]);
+    let large = Work(vec![(Operation::Transfer("large"), 3)]);
     assert_eq!(
-        books.estimate(&work("small", 1)),
+        books.estimate(&small),
         Some(nanoseconds(Duration::from_millis(1)))
     );
     assert_eq!(
-        books.estimate(&work("large", 3)),
+        books.estimate(&large),
         Some(nanoseconds(Duration::from_millis(3)))
     );
+}
+
+/// A reservation that is never submitted gives its place back, and lost
+/// submissions are remembered only up to a bound.
+#[test]
+fn withdrawn_places_return_and_losses_stay_bounded() {
+    let now = Instant::now();
+    let mut books = Books::default();
+    let withdrawn = books
+        .reserve(Priority::Viewport, &work("withdrawn", 1), false, now)
+        .unwrap();
+    books.withdrawn(withdrawn);
+    assert_eq!(books.unfinished(), 0);
+    let lost: Vec<_> = (0..=LOST_KEPT)
+        .map(|_| {
+            let id = books
+                .reserve(Priority::Viewport, &work("lost", 1), true, now)
+                .unwrap();
+            books.lost(id);
+            id
+        })
+        .collect();
+    assert_eq!(books.lost.len(), LOST_KEPT);
+    assert_eq!(books.status(lost[LOST_KEPT]), Status::Lost);
+}
+
+/// wgpu keeps work-done callbacks pending once the device is lost. Admission
+/// then stops waiting for room, and a wait fails instead of polling forever.
+#[test]
+fn a_lost_device_ends_admission_and_fails_waits() {
+    let gpu = FakeGpu::new();
+    let books = measured("work", 1, Duration::from_millis(5));
+    let first = admit(
+        &books,
+        Priority::Export,
+        &work("work", 1),
+        &mut FakeWaiter::new(&gpu, &books),
+    );
+    let second = admit(
+        &books,
+        Priority::Export,
+        &work("work", 1),
+        &mut FakeWaiter::new(&gpu, &books),
+    );
+    let lost = || FakeWaiter {
+        lost: true,
+        ..FakeWaiter::new(&gpu, &books)
+    };
+    admit(&books, Priority::Export, &work("work", 1), &mut lost());
+    assert_eq!(lock(&books).unfinished(), 3);
+    assert!(wait_until(&books, second, "test", &mut lost()).is_err());
+    assert_eq!(lock(&books).status(first), Status::Unfinished);
 }

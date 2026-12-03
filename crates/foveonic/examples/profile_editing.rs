@@ -605,7 +605,7 @@ fn main() -> Result<()> {
             let photo_engine = if run.reduced {
                 engine.clone()
             } else {
-                Arc::new(engine.executor())
+                Arc::new(engine.executor(foveonic::priority::Priority::Viewport))
             };
             let session = if run.reduced {
                 match photo_engine.prepare_reduced_photo(
@@ -800,7 +800,7 @@ fn main() -> Result<()> {
                 );
                 let image = photo.image.as_ref().ok_or("missing linear image")?;
                 let bytes = photo.engine.readback_image(image)?;
-                let verifier = engine.executor();
+                let verifier = engine.executor(foveonic::priority::Priority::Viewport);
                 let settings = edit(&photo.base, &run.edit, run.repeats - 1, run.sweep);
                 let original = Source::open(&photo.source)?;
                 let fresh = verifier.render(&original, &settings, &mut Profile::default())?;

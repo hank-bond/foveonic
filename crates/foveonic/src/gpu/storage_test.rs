@@ -89,7 +89,9 @@ fn recycled_storage_is_bound_at_the_requested_size_within_the_fit_limit() {
 fn spare_survives_across_scopes_and_skips_small_storage() {
     let gpu = Gpu::new().unwrap();
     let first = gpu.reuse_scope();
-    let second = gpu.executor().reuse_scope();
+    let second = gpu
+        .executor(crate::priority::Priority::Viewport)
+        .reuse_scope();
     drop(gpu.storage("below the minimum", MIB - 4).unwrap());
     assert_eq!(gpu.recycler.spare_bytes(), 0);
     drop(gpu.storage("spare", MIB).unwrap());
@@ -396,7 +398,7 @@ fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
 #[ignore = "requires a working GPU adapter"]
 fn upload_shared_reuses_live_table_across_executors_and_clears_on_drop_spare() {
     let gpu = Gpu::new().unwrap();
-    let other = gpu.executor();
+    let other = gpu.executor(crate::priority::Priority::Viewport);
     let table: crate::recipe::Shared<f32> = vec![1.0, 2.0, 3.0, 4.0].into();
     let first = gpu.upload_shared("shared test lut", &table).unwrap();
     let before = other.activity();

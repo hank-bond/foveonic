@@ -148,6 +148,19 @@ fn step_job(engine: &Engine, working: &mut WorkingSet, execution: &mut RenderExe
     step(engine, working, execution, &|| false).unwrap()
 }
 
+/// Render once on a working photo of its own, so the device has learned
+/// what every operation costs. Unmeasured work is waited for once as it is
+/// submitted, and would leave nothing in flight.
+pub(crate) fn learn_costs(engine: &Engine, source: &Arc<Source>, settings: &Settings) {
+    let mut working = working(engine, source, settings);
+    let mut profile = profile();
+    let mut execution = begin(engine, &mut working, settings, &mut profile);
+    while step_job(engine, &mut working, &mut execution) {}
+    execution
+        .finish(engine, &mut working, Ok(()), &mut profile)
+        .unwrap();
+}
+
 /// One step alone in its own tick.
 fn step(
     engine: &Engine,
@@ -346,6 +359,7 @@ fn job_stopped_between_steps_retires_the_step_it_left_in_flight() {
     let engine = Engine::new().unwrap();
     let source = fixture();
     let settings = settings();
+    learn_costs(&engine, &source, &settings);
     let mut working = working(&engine, &source, &settings);
     let mut profile = profile();
     let mut execution = begin(&engine, &mut working, &settings, &mut profile);

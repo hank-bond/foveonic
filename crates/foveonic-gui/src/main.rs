@@ -334,8 +334,8 @@ impl App {
             preferences.value.processing_quality = ProcessingQuality::Quality;
         }
         viewport::set_gamut(&rs, preferences.value.display_gamut);
-        let training_engine = engine.executor();
-        let batch_engine = engine.executor();
+        let training_engine = engine.executor(foveonic::priority::Priority::Export);
+        let batch_engine = engine.executor(foveonic::priority::Priority::Export);
         let worker = worker::Worker::new(engine, context.clone());
         let navigator =
             navigator::Navigator::new(rs.clone(), context.clone(), worker.cache.clone());

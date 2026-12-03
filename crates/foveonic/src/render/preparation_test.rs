@@ -607,7 +607,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         label: &str,
     ) -> RenderedImage {
         let image = cached(engine, session, settings);
-        let verifier = engine.executor();
+        let verifier = engine.executor(crate::priority::Priority::Viewport);
         let fresh = verifier
             .render(session.source(), settings, &mut Profile::default())
             .unwrap();

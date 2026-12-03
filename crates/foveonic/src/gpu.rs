@@ -129,7 +129,7 @@ impl OwnWork {
     pub(crate) fn retire(&mut self) -> Result<()> {
         match self.last {
             Some(id) => {
-                let mut waiter = self.ledger.waiter(crate::priority::Priority::Viewport);
+                let mut waiter = self.ledger.waiter();
                 self.ledger.wait_until(id, "own-work", &mut waiter)?;
                 self.last = None;
                 Ok(())
@@ -434,7 +434,7 @@ impl Gpu {
 
     /// Wait until the submission and everything before it have finished.
     pub(crate) fn wait_until(&self, id: SubmissionId, reason: &'static str) -> Result<()> {
-        let mut waiter = self.ledger.waiter(self.tier());
+        let mut waiter = self.ledger.waiter();
         self.ledger.wait_until(id, reason, &mut waiter)
     }
 
@@ -474,10 +474,12 @@ impl Gpu {
     pub(crate) fn test_executor() -> Self {
         static SEED: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
         SEED.get_or_init(|| Self::new().expect("numerical test GPU initialization failed"))
-            .executor()
+            .executor(crate::priority::Priority::Viewport)
     }
 
-    pub fn executor(&self) -> Self {
+    /// A new executor on this device for work of `tier`. The scheduler
+    /// restates the tier of each tick it runs.
+    pub fn executor(&self, tier: crate::priority::Priority) -> Self {
         Self {
             device: self.device.clone(),
             queue: self.queue.clone(),
@@ -490,7 +492,7 @@ impl Gpu {
             activity: Default::default(),
             ledger: self.ledger.clone(),
             last: Default::default(),
-            tier: std::sync::Mutex::new(crate::priority::Priority::Viewport),
+            tier: std::sync::Mutex::new(tier),
             diagnostics: self.diagnostics.clone(),
             recycler: self.recycler.clone(),
             uploads: self.uploads.clone(),
@@ -553,17 +555,6 @@ impl Gpu {
                 "capacity_source":"See system.gpu_inventory. API allocation limits are separate from physical capacity.",
             }),
         );
-        device.set_device_lost_callback(|reason, message| {
-            if reason != wgpu::DeviceLostReason::Destroyed {
-                let _ = failure(
-                    "device-lost-callback",
-                    message.into(),
-                    serde_json::json!({
-                        "reason":format!("{reason:?}"),"recent_stages":recent_stages(),
-                    }),
-                );
-            }
-        });
         Ok(Self::from_device(device, queue, adapter_name))
     }
 
@@ -593,9 +584,7 @@ impl Gpu {
             encoder.finish()
         };
         let tier = self.tier();
-        let id = self
-            .ledger
-            .admit(tier, &work, &mut self.ledger.waiter(tier));
+        let reservation = self.ledger.admit(tier, &work, &mut self.ledger.waiter());
         self.activity
             .lock()
             .expect("GPU activity counter")
@@ -611,9 +600,13 @@ impl Gpu {
                         .bool("diagnostic", false);
                 },
             );
-            self.ledger.submit(id, command);
+            let id = self.ledger.submit(reservation, command);
+            *self.last.lock().unwrap() = Some(id);
+            if self.ledger.books().unmeasured(id) {
+                // A failure here is reported by the job's own wait.
+                let _ = self.wait_until(id, "measure");
+            }
         }
-        *self.last.lock().unwrap() = Some(id);
         #[cfg(test)]
         self.observed
             .submitted(&work, |kernel| self.group_size(kernel));
@@ -1553,7 +1546,7 @@ mod scheduling_tests {
     #[ignore = "requires a GPU"]
     fn background_executor_yields_submissions_and_keeps_activity_separate() {
         let foreground = Gpu::new().unwrap();
-        let background = foreground.executor();
+        let background = foreground.executor(crate::priority::Priority::Viewport);
         let gate = Arc::new(crate::priority::Gate::default());
         let (entered_tx, entered_rx) = mpsc::channel();
         let (advance_tx, advance_rx) = mpsc::channel();
@@ -1639,7 +1632,9 @@ mod scheduling_tests {
     impl Submitters {
         fn new(gpu: &Gpu, tiers: usize) -> Self {
             Self {
-                executors: (0..tiers).map(|_| Arc::new(gpu.executor())).collect(),
+                executors: (0..tiers)
+                    .map(|_| Arc::new(gpu.executor(crate::priority::Priority::Viewport)))
+                    .collect(),
                 gate: gpu.priority(),
             }
         }
@@ -1709,7 +1704,10 @@ mod scheduling_tests {
         ];
         let gpu = Gpu::new().unwrap();
         let gate = gpu.priority();
-        let executors: Vec<_> = TIERS.iter().map(|_| Arc::new(gpu.executor())).collect();
+        let executors: Vec<_> = TIERS
+            .iter()
+            .map(|_| Arc::new(gpu.executor(crate::priority::Priority::Viewport)))
+            .collect();
         let submitted = || -> u64 { executors.iter().map(|gpu| gpu.activity().submissions).sum() };
         let (first_done, first) = mpsc::channel();
         let mut resume = Vec::new();
@@ -1970,6 +1968,33 @@ mod scheduling_tests {
         );
         assert!(thread.join().unwrap());
         assert!(!gate.before_gpu_step());
+    }
+
+    /// A lower-tier tick of the scheduler runs without a priority context,
+    /// so higher demand cannot pause it. It still keeps one submission ahead
+    /// of its own at most: demand must never let it flood the queue ahead of
+    /// the work that outranks it.
+    #[test]
+    #[ignore = "requires a working GPU adapter"]
+    fn a_lower_tier_tick_keeps_its_bound_while_higher_demand_lasts() {
+        const MOST_UNFINISHED: usize = 2;
+        const SUBMISSIONS: usize = 64;
+        let gpu = Gpu::new().unwrap();
+        let _viewport = gpu.priority().demand(crate::priority::Priority::Viewport);
+        gpu.set_tier(crate::priority::Priority::Thumbnail);
+        let mut most = 0;
+        for _ in 0..SUBMISSIONS {
+            gpu.submit(
+                gpu.device.create_command_encoder(&Default::default()),
+                Work::default(),
+            );
+            most = most.max(gpu.ledger.books().unfinished());
+        }
+        gpu.wait_for_submitted_work().unwrap();
+        assert!(
+            most <= MOST_UNFINISHED,
+            "{most} submissions were unfinished at once"
+        );
     }
 
     /// A tick leaves its own work in flight and waits for the tick before

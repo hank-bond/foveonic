@@ -140,6 +140,10 @@ pub struct Gate {
     /// Set under `lock` while the display surface is reconfigured; queue
     /// operations wait for it to clear.
     reconfiguring: AtomicBool,
+    /// Submissions on the device that the engine's ledger does not track:
+    /// the app's frames and previews and diagnostic readbacks. Learned GPU
+    /// costs must not include their time.
+    outside_engine: AtomicU64,
 }
 
 /// Holds demand for one tier through queued and active work, including supersession.
@@ -184,6 +188,17 @@ impl Gate {
         }
         let _submitting = Submitting(self);
         operation()
+    }
+
+    /// Note a submission on this device that the engine does not track, once
+    /// it has been made.
+    pub fn submitted_outside_engine(&self) {
+        self.outside_engine.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// How many submissions the engine does not track have been made.
+    pub(crate) fn outside_engine(&self) -> u64 {
+        self.outside_engine.load(Ordering::Acquire)
     }
 
     /// Reconfigures the display surface with no GPU submission in progress or

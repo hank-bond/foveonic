@@ -73,7 +73,7 @@ fn manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait() {
         encode(&gpu, &mut trace, &pipeline);
     }
     assert_eq!(trace.passes[0].context.unwrap().node, Some(42));
-    let executor = gpu.executor();
+    let executor = gpu.executor(crate::priority::Priority::Viewport);
     assert!(Arc::ptr_eq(&gpu.diagnostics, &executor.diagnostics));
     let gate = Arc::new(priority::Gate::default());
     let job_gate = gate.clone();
@@ -164,7 +164,7 @@ fn executor_clones_share_one_bounded_capture_query_budget() {
         .recv()
         .unwrap()
         .unwrap();
-    let executor = gpu.executor();
+    let executor = gpu.executor(crate::priority::Priority::Viewport);
     // The observed native Quattro burst needs 23 tiny traces before a normal
     // poll services callbacks. Both executor handles use the same admission cap.
     let mut traces: Vec<_> = (0..23)

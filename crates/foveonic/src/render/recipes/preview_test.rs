@@ -165,7 +165,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
 
     let directory = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
-    let verifier = engine.executor();
+    let verifier = engine.executor(crate::priority::Priority::Viewport);
     for (name, family) in [
         ("blue-parking-sign.x3f", ProcessingFamily::Merrill),
         ("dp1s.x3f", ProcessingFamily::Classic),

@@ -47,6 +47,9 @@ struct RecordingHost {
     failed: Option<Vec<(&'static str, String)>>,
     /// Unfinished GPU submissions when each job was delivered.
     unfinished_at_delivery: Vec<usize>,
+    /// Added to every render's exposure, so a second round reruns only the
+    /// finishing stages.
+    exposure: f32,
 }
 
 impl Host<TestJob> for RecordingHost {
@@ -69,6 +72,7 @@ impl Host<TestJob> for RecordingHost {
         }
         let mut settings = settings();
         settings.parameters.preview_region = Some([0, 0, 64, 64]);
+        settings.exposure += self.exposure;
         Start::Render(Box::new(Render {
             key: job.key,
             settings,
@@ -431,7 +435,8 @@ fn speculative_peer_never_drops_cached_images() {
 
 /// Jobs that finish in the same tick wait once between them, and each is
 /// delivered only after its work has retired. Delivering the final image
-/// submits nothing, so nothing is unfinished at delivery.
+/// submits nothing, so nothing is unfinished at delivery. A first round
+/// learns what each operation costs, so no submission is timed on its own.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work() {
@@ -439,8 +444,13 @@ fn jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work() {
     let mut host = RecordingHost::default();
     scheduler.submit(job("first", 1, false));
     scheduler.submit(job("second", 2, false));
-    assert!(scheduler.tick(&mut host));
-    assert_eq!(admitted(&scheduler), ["first", "second"]);
+    while scheduler.tick(&mut host) {}
+    host = RecordingHost {
+        exposure: 0.5,
+        ..Default::default()
+    };
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
     while host.rendered.is_empty() {
         let waits = scheduler.engine().gpu.waits();
         assert!(scheduler.tick(&mut host));

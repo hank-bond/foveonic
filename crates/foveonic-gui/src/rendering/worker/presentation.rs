@@ -388,7 +388,7 @@ mod tests {
             entry["sha256"].as_str().unwrap()
         );
         let engine = Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
         let request = request(
             &path,
@@ -505,7 +505,7 @@ mod tests {
     fn smart_resolution_upgrades_cannot_reuse_coarser_unchanged_pixels() {
         let path = PathBuf::from(std::env::var_os("MERRILL_X3F").unwrap());
         let engine = Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
         let settings = Settings::new("Sunlight", "Standard");
         for (index, quality) in [
@@ -537,7 +537,7 @@ mod tests {
     fn whole_detail_stays_native_after_reduced_composition_changes() {
         let path = PathBuf::from(std::env::var_os("MERRILL_X3F").unwrap());
         let engine = Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
         let mut settings = Settings::new("Sunlight", "Standard");
         worker.submit(request(
@@ -595,7 +595,7 @@ mod tests {
         let path = PathBuf::from(std::env::var_os("MERRILL_X3F").unwrap());
         for policy in [ProcessingQuality::Speed, ProcessingQuality::Quality] {
             let engine = Engine::new().unwrap();
-            let verifier = engine.executor();
+            let verifier = engine.executor(foveonic::priority::Priority::Viewport);
             let worker = TestWorker::new(engine, egui::Context::default());
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.reconstruction = Some(Default::default());
@@ -744,7 +744,7 @@ mod tests {
             (Scale::NATIVE, ProcessingQuality::Quality, true),
         ] {
             let engine = Engine::new().unwrap();
-            let verifier = engine.executor();
+            let verifier = engine.executor(foveonic::priority::Priority::Viewport);
             let worker = TestWorker::new(engine, egui::Context::default());
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.reconstruction = Some(Default::default());
@@ -833,7 +833,7 @@ mod tests {
         let path = directory.path().join("photo.x3f");
         std::fs::copy(fixtures.join("blue-parking-sign.x3f"), &path).unwrap();
         let engine = Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());

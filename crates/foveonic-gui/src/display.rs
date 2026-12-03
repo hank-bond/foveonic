@@ -109,6 +109,22 @@ pub fn configure(
     surface: &SurfaceGate,
 ) -> egui_wgpu::WgpuConfiguration {
     config.on_surface_configure = Some(surface.around());
+    // The engine learns GPU costs from its own submissions, so it is told
+    // of each frame the app submits on the device they share.
+    let observe = config.on_paint_stage.take();
+    let gate = surface.0.clone();
+    config.on_paint_stage = Some(std::sync::Arc::new(
+        move |timing: egui_wgpu::PaintTiming| {
+            if matches!(timing.stage, egui_wgpu::PaintStage::QueueSubmit) {
+                if let Some(gate) = gate.get() {
+                    gate.submitted_outside_engine();
+                }
+            }
+            if let Some(observe) = &observe {
+                observe(timing);
+            }
+        },
+    ));
     if cfg!(target_os = "macos") {
         config.preferred_framebuffer_format = Some(wgpu::TextureFormat::Rgba16Float);
         // The viewport and egui write encoded sRGB, extended beyond 0..1.

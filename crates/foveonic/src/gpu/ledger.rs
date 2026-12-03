@@ -3,6 +3,7 @@
 use crate::priority::{Gate, Priority};
 use crate::source::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -17,10 +18,14 @@ pub(crate) const VIEWPORT_QUEUED_GPU_TIME: Duration = Duration::from_millis(8);
 const LOWER_TIER_AHEAD: usize = 1;
 /// Weight of the newest measurement in an operation's cost.
 const LEARNING_RATE: f64 = 0.3;
-/// A completion seen within this of the previous poll is taken to have
-/// happened when it was seen. One seen later was found by a poll after a gap,
-/// such as encoding or a motion hold, and its time would charge the gap.
+/// A completion is charged only when the poll before the one that saw it ran
+/// after the work could start, and within this of it. The completion then
+/// happened between the two polls. One found after a longer gap, such as
+/// encoding or a motion hold, would charge the gap.
 const PROMPT: Duration = Duration::from_millis(2);
+/// Lost submissions remembered, so a later wait for one still fails. Losses
+/// come only from a dropped callback, which the configure drain prevents.
+const LOST_KEPT: usize = 256;
 /// Completions seen this close together were found by one poll, so the time
 /// between them says nothing about which took longer.
 const SAME_POLL: Duration = Duration::from_micros(50);
@@ -63,10 +68,6 @@ impl Work {
             bytes.div_ceil(TRANSFER_BYTES_PER_UNIT),
         )])
     }
-
-    fn units(&self) -> u64 {
-        self.0.iter().map(|&(_, units)| units.max(1)).sum()
-    }
 }
 
 /// An operation and the power-of-two size class of its dispatch. Small
@@ -86,20 +87,23 @@ struct Entry {
     /// Predicted GPU time in nanoseconds, if every operation has been measured.
     estimate: Option<f64>,
     submitted: Instant,
+    /// Untracked submissions made on the device before this one.
+    outside: u64,
 }
 
 /// A retired submission's GPU time, from when it could start to when it was seen done.
 struct Charge {
     work: Work,
-    estimate: Option<f64>,
     start: Instant,
     done: Instant,
 }
 
+/// The latest completion, which marks when the next submission could start.
 #[derive(Clone, Copy)]
 struct Seen {
     at: Instant,
     prompt: bool,
+    outside: u64,
 }
 
 /// Whether a submission has finished.
@@ -122,10 +126,8 @@ pub(super) struct Books {
     costs: HashMap<CostKey, f64>,
     charges: Vec<Charge>,
     last_done: Option<Seen>,
+    /// When the latest engine poll ended.
     last_poll: Option<Instant>,
-    /// When work the ledger does not track was last submitted. Intervals that
-    /// may include it are not charged.
-    untracked: Option<Instant>,
     /// Waits for submissions to finish, and admissions that waited for room.
     #[cfg(test)]
     pub(super) waits: u64,
@@ -198,21 +200,24 @@ impl Books {
                 work,
                 estimate,
                 submitted: now,
+                outside: 0,
             },
         );
         SubmissionId(self.next)
     }
 
-    /// The work reached the queue at `now`; its GPU time can start no sooner.
-    pub(super) fn submitted(&mut self, id: SubmissionId, now: Instant) {
+    /// The work reached the queue at `now`, after `outside` untracked
+    /// submissions. Its GPU time can start no sooner.
+    pub(super) fn submitted(&mut self, id: SubmissionId, now: Instant, outside: u64) {
         if let Some(entry) = self.unfinished.get_mut(&id.0) {
             entry.submitted = now;
+            entry.outside = outside;
         }
     }
 
-    /// Engine work the ledger does not track reached the queue.
-    pub(super) fn untracked(&mut self, now: Instant) {
-        self.untracked = Some(now);
+    /// A reservation was never submitted.
+    pub(super) fn withdrawn(&mut self, id: SubmissionId) {
+        self.unfinished.remove(&id.0);
     }
 
     /// The engine polled the device for completions, ending at `now`.
@@ -222,34 +227,55 @@ impl Books {
 
     /// The submission's work-done callback ran at `now`. Callbacks run in
     /// queue order, so the previous one marks when this work could start. It
-    /// is charged only when both ends were seen promptly.
+    /// is charged only when a poll that found it unfinished ran after it
+    /// could start and shortly before `now`, the start was seen the same way,
+    /// and no untracked submission came between it and the previous one.
     pub(super) fn retired(&mut self, id: SubmissionId, now: Instant) {
         let Some(entry) = self.unfinished.remove(&id.0) else {
             return;
         };
-        let prompt = self
-            .last_poll
-            .is_some_and(|poll| now.saturating_duration_since(poll) <= PROMPT);
         let (start, start_seen) = match self.last_done {
             Some(done) if done.at > entry.submitted => (done.at, done.prompt),
             _ => (entry.submitted, true),
         };
-        let untracked = self.untracked.is_some_and(|at| at >= start);
-        if prompt && start_seen && !untracked && !entry.work.0.is_empty() {
+        let prompt = self
+            .last_poll
+            .is_some_and(|poll| poll > start && now.saturating_duration_since(poll) <= PROMPT);
+        let alone = self
+            .last_done
+            .is_none_or(|done| done.outside == entry.outside);
+        let outside = entry.outside;
+        if prompt && start_seen && alone && !entry.work.0.is_empty() {
             self.charges.push(Charge {
                 work: entry.work,
-                estimate: entry.estimate,
                 start,
                 done: now,
             });
         }
-        self.last_done = Some(Seen { at: now, prompt });
+        self.last_done = Some(Seen {
+            at: now,
+            prompt,
+            outside,
+        });
     }
 
     pub(super) fn lost(&mut self, id: SubmissionId) {
         if self.unfinished.remove(&id.0).is_some() {
             self.lost.insert(id.0);
+            if self.lost.len() > LOST_KEPT {
+                self.lost.pop_first();
+            }
         }
+    }
+
+    /// Whether the submission holds an operation with no learned cost. Its
+    /// submitter waits for it once, polling from the moment it is submitted,
+    /// so its time is seen at both ends: work that runs alone on an empty
+    /// queue would otherwise finish before any poll and never be learned.
+    pub(super) fn unmeasured(&self, id: SubmissionId) -> bool {
+        self.unfinished
+            .get(&id.0)
+            .is_some_and(|entry| entry.estimate.is_none())
     }
 
     pub(super) fn status(&self, id: SubmissionId) -> Status {
@@ -263,8 +289,9 @@ impl Books {
     }
 
     /// Learn costs from charged submissions. A poll can find several done at
-    /// once; their combined time is split by prediction, or by size while any
-    /// part is unmeasured.
+    /// once, and a submission can hold several kernels. Their combined time is
+    /// split between operations by prediction, or by size while any is
+    /// unmeasured.
     fn learn(&mut self) {
         let charges = std::mem::take(&mut self.charges);
         for batch in charges.chunk_by(|a, b| b.done.saturating_duration_since(a.done) <= SAME_POLL)
@@ -274,19 +301,33 @@ impl Books {
                     .done
                     .saturating_duration_since(batch[0].start),
             );
-            let weight = |charge: &Charge| match batch.iter().all(|c| c.estimate.is_some()) {
-                true => charge.estimate.unwrap_or_default().max(1.),
-                false => charge.work.units() as f64,
+            let operations: Vec<(CostKey, f64)> = batch
+                .iter()
+                .flat_map(|charge| &charge.work.0)
+                .map(|&(operation, units)| (cost_key(operation, units), units.max(1) as f64))
+                .collect();
+            let measured = operations
+                .iter()
+                .all(|(key, _)| self.costs.contains_key(key));
+            let weight = |&(key, units): &(CostKey, f64)| match measured {
+                true => (self.costs[&key] * units).max(1.),
+                false => units,
             };
-            let total: f64 = batch.iter().map(weight).sum();
-            for charge in batch {
-                let per_unit = elapsed * weight(charge) / total / charge.work.units() as f64;
-                for &(operation, units) in &charge.work.0 {
-                    self.costs
-                        .entry(cost_key(operation, units))
-                        .and_modify(|cost| *cost += LEARNING_RATE * (per_unit - *cost))
-                        .or_insert(per_unit);
-                }
+            let total: f64 = operations.iter().map(weight).sum();
+            let learned: Vec<(CostKey, f64)> = operations
+                .iter()
+                .map(|operation| {
+                    (
+                        operation.0,
+                        elapsed * weight(operation) / total / operation.1,
+                    )
+                })
+                .collect();
+            for (key, per_unit) in learned {
+                self.costs
+                    .entry(key)
+                    .and_modify(|cost| *cost += LEARNING_RATE * (per_unit - *cost))
+                    .or_insert(per_unit);
             }
         }
     }
@@ -299,11 +340,9 @@ pub(super) trait Waiter {
     fn hold(&mut self) -> bool;
     /// Waits while higher demand pauses this work, if it can pause.
     fn give_way(&mut self);
-    /// Higher demand or cancellation has made the work stale, so it no longer
-    /// waits for room: a submission already encoded cannot be withdrawn, and
-    /// waiting would only delay the work that superseded it.
-    fn stale(&self) -> bool;
-    /// Runs completion callbacks.
+    /// Whether the device is lost, so unfinished work never completes.
+    fn device_lost(&self) -> bool;
+    /// Runs completion callbacks. Fails once the device is lost.
     fn poll(&mut self) -> Result<()>;
     /// Sleeps between polls. `waited` is how long this wait has polled.
     fn pause(&mut self, waited: Duration);
@@ -319,6 +358,22 @@ pub(crate) struct Ledger {
     device: wgpu::Device,
     queue: wgpu::Queue,
     gate: Arc<Gate>,
+    /// wgpu keeps work-done callbacks pending after the device is lost, so
+    /// waits check this instead of polling forever.
+    device_lost: Arc<AtomicBool>,
+}
+
+/// A place in the queue taken by admission. Dropped without being
+/// submitted, as by a panic, it gives the place back.
+pub(super) struct Reservation<'a> {
+    ledger: &'a Ledger,
+    id: SubmissionId,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.ledger.books().withdrawn(self.id);
+    }
 }
 
 /// Reports a retirement once, or a loss if wgpu drops the callback unrun.
@@ -357,9 +412,14 @@ fn admit(
             since = waiter.now();
         }
         waiter.give_way();
-        let stale = waiter.stale();
-        if let Some(id) = lock(books).reserve(tier, work, stale, waiter.now()) {
+        if let Some(id) = lock(books).reserve(tier, work, false, waiter.now()) {
             return id;
+        }
+        if waiter.device_lost() {
+            // Its submission fails, and the next wait reports the loss.
+            return lock(books)
+                .reserve(tier, work, true, waiter.now())
+                .expect("a reservation made regardless");
         }
         if waited.is_none() {
             #[cfg(test)]
@@ -442,12 +502,28 @@ fn lock(books: &Mutex<Books>) -> MutexGuard<'_, Books> {
 
 impl Ledger {
     pub(super) fn new(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Self {
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let lost = device_lost.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                lost.store(true, Ordering::Release);
+                let _ = super::failure(
+                    "device-lost-callback",
+                    message.into(),
+                    serde_json::json!({
+                        "reason": format!("{reason:?}"),
+                        "recent_stages": super::recent_stages(),
+                    }),
+                );
+            }
+        });
         Self {
             books: Default::default(),
             order: Mutex::new(()),
             device,
             queue,
             gate,
+            device_lost,
         }
     }
 
@@ -461,8 +537,11 @@ impl Ledger {
         tier: Priority,
         work: &Work,
         waiter: &mut impl Waiter,
-    ) -> SubmissionId {
-        admit(&self.books, tier, work, waiter)
+    ) -> Reservation<'_> {
+        Reservation {
+            ledger: self,
+            id: admit(&self.books, tier, work, waiter),
+        }
     }
 
     /// Wait until the submission and everything before it have finished.
@@ -476,13 +555,21 @@ impl Ledger {
     }
 
     /// Put admitted work on the queue.
-    pub(super) fn submit(self: &Arc<Self>, id: SubmissionId, command: wgpu::CommandBuffer) {
+    pub(super) fn submit(
+        self: &Arc<Self>,
+        reservation: Reservation<'_>,
+        command: wgpu::CommandBuffer,
+    ) -> SubmissionId {
+        let id = reservation.id;
+        std::mem::forget(reservation);
         self.gate.submitting(|| {
             let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
+            let outside = self.gate.outside_engine();
             self.queue.submit(Some(command));
-            self.books().submitted(id, Instant::now());
+            self.books().submitted(id, Instant::now(), outside);
             self.register(id);
         });
+        id
     }
 
     /// Engine work the ledger does not track, such as diagnostic readbacks.
@@ -490,7 +577,7 @@ impl Ledger {
         self.gate.submitting(|| {
             let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
             self.queue.submit(Some(command));
-            self.books().untracked(Instant::now());
+            self.gate.submitted_outside_engine();
         });
     }
 
@@ -504,6 +591,8 @@ impl Ledger {
         // Registering can flush pending writes as a submission.
         self.gate.submitting(|| {
             let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
+            let outside = self.gate.outside_engine();
+            self.books().submitted(id, Instant::now(), outside);
             self.register(id);
         });
         id
@@ -518,12 +607,11 @@ impl Ledger {
         self.queue.on_submitted_work_done(move || retire.run());
     }
 
-    pub(super) fn waiter(&self, tier: Priority) -> DeviceWaiter<'_> {
+    pub(super) fn waiter(&self) -> DeviceWaiter<'_> {
         DeviceWaiter {
             device: &self.device,
             gate: &self.gate,
-            tier,
-            context: crate::priority::context(),
+            device_lost: &self.device_lost,
         }
     }
 }
@@ -532,8 +620,7 @@ impl Ledger {
 pub(super) struct DeviceWaiter<'a> {
     device: &'a wgpu::Device,
     gate: &'a Gate,
-    tier: Priority,
-    context: Option<crate::priority::Context>,
+    device_lost: &'a AtomicBool,
 }
 
 impl Waiter for DeviceWaiter<'_> {
@@ -549,15 +636,18 @@ impl Waiter for DeviceWaiter<'_> {
         crate::priority::checkpoint();
     }
 
-    fn stale(&self) -> bool {
-        !self.gate.ready(self.tier)
-            || self
-                .context
-                .as_ref()
-                .is_some_and(crate::priority::Context::interrupted)
+    fn device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire)
     }
 
     fn poll(&mut self) -> Result<()> {
+        if self.device_lost() {
+            return Err(super::failure(
+                "device-lost",
+                "the GPU device was lost".into(),
+                serde_json::Value::Null,
+            ));
+        }
         self.device
             .poll(wgpu::PollType::Poll)
             .map(drop)

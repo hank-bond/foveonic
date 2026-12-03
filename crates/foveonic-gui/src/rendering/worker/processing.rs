@@ -835,7 +835,7 @@ mod tests {
         let Content::Image(actual) = artifacts.pop().unwrap().content else {
             panic!("image")
         };
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let fresh = verifier
             .render_artifacts(
                 &Source::open(&paths[1]).unwrap(),
@@ -944,7 +944,7 @@ mod tests {
             let Content::Image(image) = artifact.content else {
                 panic!("expected image");
             };
-            let verifier = engine.executor();
+            let verifier = engine.executor(foveonic::priority::Priority::Viewport);
             let fresh = verifier
                 .render_artifacts(
                     &Source::open(path).unwrap(),
@@ -1113,7 +1113,7 @@ mod tests {
                 engine.readback_image(&saved[index % 2]).unwrap()
             );
         }
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let fresh = verifier
             .render_artifacts(
                 &Source::open(&a).unwrap(),

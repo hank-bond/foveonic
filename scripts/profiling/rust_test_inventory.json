@@ -900,7 +900,8 @@
         "gpu::scheduling_tests::a_job_under_way_submits_nothing_more_once_a_photo_view_moves",
         "gpu::scheduling_tests::a_browser_scroll_holds_thumbnails_and_exports_but_not_the_photo_view",
         "gpu::scheduling_tests::with_both_motions_in_force_a_tier_waits_if_either_holds_it",
-        "gpu::scheduling_tests::lower_tier_work_keeps_at_most_two_submissions_unfinished"
+        "gpu::scheduling_tests::lower_tier_work_keeps_at_most_two_submissions_unfinished",
+        "gpu::scheduling_tests::a_lower_tier_tick_keeps_its_bound_while_higher_demand_lasts"
       ]
     },
     {

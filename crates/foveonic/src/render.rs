@@ -197,7 +197,7 @@ impl Engine {
             Self::from_gpu(Gpu::test_executor())
                 .expect("artifact test engine initialization failed")
         })
-        .executor()
+        .executor(crate::priority::Priority::Viewport)
     }
 }
 
@@ -283,9 +283,10 @@ impl Engine {
 
     /// Share compiled kernels and the ordered device queue with an independent executor.
     /// Per-photo calibration estimates and retained render histories stay separate.
-    pub fn executor(&self) -> Self {
+    /// An executor for work of `tier`.
+    pub fn executor(&self, tier: crate::priority::Priority) -> Self {
         Self {
-            gpu: self.gpu.executor(),
+            gpu: self.gpu.executor(tier),
             noise_calibration: self.noise_calibration.clone(),
             owner: Arc::new(()),
             calibration_statistics: Default::default(),

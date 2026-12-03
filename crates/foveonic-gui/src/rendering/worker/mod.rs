@@ -1114,7 +1114,7 @@ pub(crate) mod tests {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
         let engine = foveonic::render::Engine::new().unwrap();
-        let export = engine.executor();
+        let export = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
         // A target nothing fits, so every byte kept for reuse is over it.
         worker.set_memory_target(1, Default::default());
@@ -1159,7 +1159,7 @@ pub(crate) mod tests {
             .join("blue-parking-sign.x3f");
         let next = path.with_file_name("glossy-leaves-and-buds.x3f");
         let engine = foveonic::render::Engine::new().unwrap();
-        let observer = engine.executor();
+        let observer = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
         worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
         worker.submit(whole_image(&path, 1));
@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
             .join("blue-parking-sign.x3f");
         for clear in [false, true] {
             let engine = foveonic::render::Engine::new().unwrap();
-            let observer = engine.executor();
+            let observer = engine.executor(foveonic::priority::Priority::Viewport);
             let gate = engine.priority();
             let worker = TestWorker::new(engine, eframe::egui::Context::default());
             worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
@@ -1934,7 +1934,7 @@ pub(crate) mod tests {
             root.join("merrill-hazy-coast.x3f"),
         ];
         let engine = foveonic::render::Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
         worker.set_memory_target(4 * 1024 * 1024 * 1024, Default::default());
         let mut full = Settings::new("Sunlight", "Standard");

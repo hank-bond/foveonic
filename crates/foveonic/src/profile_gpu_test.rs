@@ -195,7 +195,7 @@ fn session_node_phases_preserve_work_and_exact_pixels() {
     let mut outputs = Vec::new();
     let mut activities = Vec::new();
     for mode in [Mode::Off, Mode::Wall] {
-        let engine = engine.executor();
+        let engine = engine.executor(crate::priority::Priority::Viewport);
         let mut session = crate::interactive::NativePhoto::new(source.clone());
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.parameters.working_scale = crate::render::Scale::new(8).unwrap();

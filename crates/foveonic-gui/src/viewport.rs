@@ -328,6 +328,7 @@ pub(crate) fn prepare_preview(
     }
     let commands = render_preview(rs, source, target, input, params);
     gate.submitting(|| rs.queue.submit(Some(commands)));
+    gate.submitted_outside_engine();
 }
 
 /// Browser textures already hold normalized linear sRGB, including out-of-gamut components.

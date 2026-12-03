@@ -181,7 +181,11 @@ pub fn run(path: &Path) -> Result<()> {
             Ok(engine) => {
                 // A new executor owns empty preparation and statistics, sharing
                 // only device/kernel resources with the batch's seed engine.
-                render(&engine.executor(), request, settings)
+                render(
+                    &engine.executor(foveonic::priority::Priority::Viewport),
+                    request,
+                    settings,
+                )
             }
             Err(error) => Err(error.to_string().into()),
         };

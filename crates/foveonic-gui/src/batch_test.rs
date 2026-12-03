@@ -285,7 +285,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let engine = Engine::new().unwrap();
     let cache = Arc::new(Cache::new());
     let worker = Worker::new(
-        engine.executor(),
+        engine.executor(foveonic::priority::Priority::Viewport),
         cache.clone(),
         egui::Context::default(),
         None,
@@ -561,11 +561,14 @@ fn a_finished_export_has_the_render_thread_trim_what_it_left() {
         .join("blue-parking-sign.x3f");
     let destination = tempfile::tempdir().unwrap();
     let engine = Engine::new().unwrap();
-    let render = crate::rendering::worker::Worker::new(engine.executor(), egui::Context::default());
+    let render = crate::rendering::worker::Worker::new(
+        engine.executor(foveonic::priority::Priority::Viewport),
+        egui::Context::default(),
+    );
     // A target nothing fits, so every byte kept for reuse is over it.
     render.set_memory_target(1, Default::default());
     let worker = Worker::new(
-        engine.executor(),
+        engine.executor(foveonic::priority::Priority::Viewport),
         Arc::new(Cache::new()),
         egui::Context::default(),
         Some(render.trim_request()),

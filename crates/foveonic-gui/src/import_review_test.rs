@@ -237,7 +237,12 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     let engine = Engine::new().unwrap();
     let cache = Arc::new(Cache::new());
     cache.configure(Default::default());
-    let mut review = Review::new(engine.executor(), cache.clone(), context.clone(), None);
+    let mut review = Review::new(
+        engine.executor(foveonic::priority::Priority::Viewport),
+        cache.clone(),
+        context.clone(),
+        None,
+    );
     let mut browser = Browser::new(context.clone());
     browser.files = paths.clone();
     browser.reindex_files();

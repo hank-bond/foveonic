@@ -263,7 +263,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     _ => panic!("source-free render {name} scale{divisor} edit{edit}"),
                 };
                 let artifact = artifacts.pop().unwrap();
-                let verifier = engine.executor();
+                let verifier = engine.executor(crate::priority::Priority::Viewport);
                 let mut expected = verifier
                     .render_artifacts(
                         &Source::open(&path).unwrap(),
@@ -369,7 +369,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
             ));
             assert!(matches!(
                 engine
-                    .executor()
+                    .executor(crate::priority::Priority::Viewport)
                     .render_reduced_photo(
                         &mut session,
                         &settings,
@@ -681,7 +681,7 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
             )
             .unwrap(),
     );
-    let verifier = engine.executor();
+    let verifier = engine.executor(crate::priority::Priority::Viewport);
     let fresh = verifier
         .render(
             &Source::open(&path).unwrap(),
@@ -924,7 +924,7 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
                 image.settings.parameters.working_scale,
                 settings.parameters.working_scale
             );
-            let verifier = engine.executor();
+            let verifier = engine.executor(crate::priority::Priority::Viewport);
             let fresh = verifier
                 .render(
                     &Source::open(&path).unwrap(),
