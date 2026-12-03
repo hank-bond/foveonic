@@ -741,6 +741,8 @@ impl Gpu {
             observed: Default::default(),
             #[cfg(test)]
             failing_allocations: Default::default(),
+            #[cfg(test)]
+            stalling_submissions: Default::default(),
         }
     }
 

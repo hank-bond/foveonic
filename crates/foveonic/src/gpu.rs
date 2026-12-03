@@ -311,6 +311,54 @@ fn test_trace(phase: &str, details: std::fmt::Arguments<'_>) {
     }
 }
 
+/// Workgroups of the stalling kernel: enough to occupy every core.
+#[cfg(test)]
+const STALL_WORKGROUPS: u32 = 1024;
+
+/// Encode a kernel whose every invocation loops `iterations` times on a
+/// value the compiler cannot fold away.
+#[cfg(test)]
+fn encode_stall(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, iterations: u32) {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Test stall"),
+        source: wgpu::ShaderSource::Wgsl(
+            "@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+            @compute @workgroup_size(64)
+            fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+                var x = id.x;
+                for (var i = 0u; i < data[0]; i++) { x = x * 1664525u + 1013904223u; }
+                if (x == 0xffffffffu) { data[1] = x; }
+            }"
+            .into(),
+        ),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("Test stall"),
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let data = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Test stall"),
+        contents: bytemuck::cast_slice(&[iterations, 0]),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Test stall"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: data.as_entire_binding(),
+        }],
+    });
+    let mut pass = encoder.begin_compute_pass(&Default::default());
+    pass.set_pipeline(&pipeline);
+    pass.set_bind_group(0, &bind_group, &[]);
+    pass.dispatch_workgroups(STALL_WORKGROUPS, 1, 1);
+}
+
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -339,6 +387,11 @@ pub struct Gpu {
     /// Tests make this many allocations fail as if GPU memory were full.
     #[cfg(test)]
     pub(crate) failing_allocations: std::sync::atomic::AtomicU32,
+    /// Tests make this many of the device's next submissions, from any
+    /// executor, also run a kernel of this many iterations per invocation,
+    /// long enough for the driver to abort the command buffer.
+    #[cfg(test)]
+    stalling_submissions: std::sync::Arc<std::sync::Mutex<Option<(u32, u32)>>>,
 }
 
 /// GPU memory was full when creating a resource. The scheduler frees cache
@@ -485,6 +538,28 @@ impl Gpu {
             .fail_submission(ahead);
     }
 
+    /// Make the device's next `submissions` also run a kernel looping
+    /// `iterations` times per invocation: a real long command buffer, which
+    /// the driver aborts once it outlasts the GPU's watchdog.
+    #[cfg(test)]
+    pub(crate) fn stall_submissions(&self, submissions: u32, iterations: u32) {
+        *self.stalling_submissions.lock().unwrap() = Some((submissions, iterations));
+    }
+
+    #[cfg(test)]
+    fn stall_if_asked(&self, mut encoder: wgpu::CommandEncoder) -> wgpu::CommandEncoder {
+        let iterations = {
+            let mut stalling = self.stalling_submissions.lock().unwrap();
+            let Some((left, iterations)) = *stalling else {
+                return encoder;
+            };
+            *stalling = (left > 1).then_some((left - 1, iterations));
+            iterations
+        };
+        encode_stall(&self.device, &mut encoder, iterations);
+        encoder
+    }
+
     /// Waits for submissions to finish on this device so far.
     #[cfg(test)]
     pub(crate) fn waits(&self) -> u64 {
@@ -537,6 +612,8 @@ impl Gpu {
             observed: self.observed.clone(),
             #[cfg(test)]
             failing_allocations: Default::default(),
+            #[cfg(test)]
+            stalling_submissions: self.stalling_submissions.clone(),
         }
     }
     pub fn new() -> Result<Self> {
@@ -613,6 +690,8 @@ impl Gpu {
     /// Admit the work at this executor's tier, then submit it. Admission is
     /// the only wait a submission has.
     fn submit_buffer(&self, encoder: wgpu::CommandEncoder, work: Work) -> u64 {
+        #[cfg(test)]
+        let encoder = self.stall_if_asked(encoder);
         let trace_id = self.diagnostics.submission();
         let command = {
             let _scope =

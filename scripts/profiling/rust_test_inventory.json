@@ -616,7 +616,8 @@
         "render::scheduler::tests::a_cold_tick_waits_at_most_once",
         "render::scheduler::tests::a_job_whose_gpu_work_failed_runs_once_more_and_keeps_none_of_its_stages",
         "render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged",
-        "render::scheduler::tests::jobs_for_one_photo_take_turns_when_one_fails"
+        "render::scheduler::tests::jobs_for_one_photo_take_turns_when_one_fails",
+        "render::scheduler::tests::a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more"
       ]
     },
     {

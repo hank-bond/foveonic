@@ -57,6 +57,11 @@ struct RecordingHost {
     failing_starts: u32,
     #[cfg(target_os = "macos")]
     failing_submission: u64,
+    /// The job whose first start also runs a kernel long enough for the
+    /// driver to abort its command buffer.
+    stalling: Option<&'static str>,
+    /// What each delivered job's image held, when recorded.
+    delivered: Option<Vec<(&'static str, Vec<u8>)>>,
 }
 
 impl Host<TestJob> for RecordingHost {
@@ -88,6 +93,10 @@ impl Host<TestJob> for RecordingHost {
                     self.failing_submission
                 });
         }
+        if self.stalling == Some(job.target) {
+            self.stalling = None;
+            _engine.gpu.stall_submissions(1, STALL_ITERATIONS);
+        }
         let mut settings = settings();
         settings.parameters.preview_region = Some([0, 0, 64, 64]);
         settings.exposure += self.exposure;
@@ -113,7 +122,13 @@ impl Host<TestJob> for RecordingHost {
         self.unfinished_at_delivery
             .push(engine.gpu.unfinished_submissions());
         match (outcome, &mut self.failed) {
-            (Outcome::Rendered(_), _) => self.rendered.push(job.target),
+            (Outcome::Rendered(artifacts), _) => {
+                if let Some(delivered) = &mut self.delivered {
+                    let shown = artifacts[0].content.shown().expect("a shown image");
+                    delivered.push((job.target, engine.readback_image(shown).unwrap()));
+                }
+                self.rendered.push(job.target);
+            }
             (Outcome::Cancelled, _) if self.cancel == Some(job.target) => {
                 self.cancelled.push(job.target);
             }
@@ -701,6 +716,48 @@ fn jobs_for_one_photo_take_turns_when_one_fails() {
     let mut rendered = host.rendered.clone();
     rendered.sort();
     assert_eq!(rendered, ["first", "second"]);
+}
+
+/// Iterations per invocation of the stalling kernel. On an M1 Pro a quarter
+/// of this runs for 8 s; the driver aborts this many after 7 to 16 s.
+const STALL_ITERATIONS: u32 = 1 << 26;
+
+/// Two viewport jobs run together on two photos, and the driver aborts a
+/// real command buffer of the first: its first submission also runs a
+/// kernel that outlasts the GPU's watchdog. Only that job fails; it runs once
+/// more and both deliver exactly what they deliver when nothing fails, and
+/// both photos keep the stages they keep then.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example; stalls the GPU for seconds"]
+#[cfg(target_os = "macos")]
+fn a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more() {
+    let run = |stalling| {
+        let mut scheduler = scheduler();
+        let mut host = RecordingHost {
+            stalling,
+            failed: Some(Vec::new()),
+            delivered: Some(Vec::new()),
+            ..Default::default()
+        };
+        scheduler.submit(job("aborted", 1, false));
+        scheduler.submit(job("beside", 2, false));
+        while scheduler.tick(&mut host) {}
+        assert!(scheduler.is_idle());
+        let stored = [stored_bytes(&scheduler, 1), stored_bytes(&scheduler, 2)];
+        let mut delivered = host.delivered.take().unwrap();
+        delivered.sort();
+        assert_eq!(host.failed.take().unwrap(), []);
+        (host.starts, delivered, stored)
+    };
+    let (clean_starts, clean, clean_stored) = run(None);
+    assert_eq!(clean_starts, [("aborted", true), ("beside", false)]);
+    let (starts, delivered, stored) = run(Some("aborted"));
+    assert_eq!(
+        starts,
+        [("aborted", true), ("beside", false), ("aborted", true)]
+    );
+    assert!(delivered == clean, "a delivered image differs");
+    assert!(stored == clean_stored, "a stored stage differs");
 }
 
 /// Bytes of a photo's finishing inputs that are optional checkpoints: where
