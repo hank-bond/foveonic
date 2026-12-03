@@ -324,7 +324,16 @@ impl<J: Job> Scheduler<J> {
         if self.admitted.is_empty() {
             return progressed;
         }
+        // Viewport work rests from when its tick ends too, so a long step
+        // does not use the rest up. A tick that steps nothing arms nothing.
+        let viewport = tier == Priority::Viewport;
+        if viewport {
+            self.engine.priority().viewport_worked();
+        }
         self.step_all(host);
+        if viewport {
+            self.engine.priority().viewport_worked();
+        }
         true
     }
 

@@ -576,17 +576,7 @@ impl Worker {
                 // of the next tick decides whether it runs.
                 let tier = scheduler.best_tier();
                 let held = tier.and_then(|tier| worker_gate.gpu_held_until(tier));
-                // The rest restarts when the tick ends too, so a long step
-                // does not use it up.
-                let viewport =
-                    held.is_none() && tier == Some(foveonic::priority::Priority::Viewport);
-                if viewport {
-                    worker_gate.viewport_worked();
-                }
                 let worked = held.is_none() && scheduler.tick(&mut host);
-                if viewport {
-                    worker_gate.viewport_worked();
-                }
                 #[cfg(test)]
                 host.observations.widest.fetch_max(
                     scheduler.widest() as u64,

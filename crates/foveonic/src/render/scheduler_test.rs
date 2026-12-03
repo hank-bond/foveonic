@@ -983,3 +983,28 @@ fn a_lone_speculative_job_short_of_free_memory_holds_nothing_back() {
     );
     assert!(host.starts.iter().any(|(target, _)| *target == "whole"));
 }
+
+/// Viewport work rests after a tick that stepped it. A viewport job that
+/// waits, as for its original, steps nothing and arms no rest, so it does
+/// not hold run-ahead work for as long as it waits.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn only_a_viewport_tick_that_steps_arms_the_viewport_rest() {
+    let mut scheduler = scheduler();
+    let gate = scheduler.engine().priority();
+    let rests = || gate.gpu_held_until(Priority::Speculative).is_some();
+    let mut host = RecordingHost {
+        waiting: Some("waits"),
+        ..Default::default()
+    };
+    scheduler.submit(job("waits", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert!(
+        !rests(),
+        "a viewport tick that stepped nothing armed the rest"
+    );
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["edit"]);
+    assert!(rests());
+}
