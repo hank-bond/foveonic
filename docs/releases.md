@@ -32,9 +32,17 @@ CI imports the identity into a temporary keychain and removes it and temporary c
 
 ## Review locally
 
-1. Set the application version in `[workspace.package]` in `Cargo.toml`. Both application crates inherit it. The examples below use `0.3.0`.
-   Add a matching `<release version="0.3.0" date="YYYY-MM-DD">` entry, with a `details` URL for the GitHub release, first in the [Linux AppStream metadata](../crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml). Tagged release builds fail without it.
-2. Review the matching `## 0.3.0` section in [CHANGELOG.md](../CHANGELOG.md). Replace its introductory placeholder with your own prose, or add the introduction to the GitHub draft later. Keep the change list below it. Group entries under Performance improvements, New functionality, Behavior changes and Bug fixes. Mark a behavior change that alters saved work, output or scripts with **Breaking:**. Start an entry about one camera architecture's processing with its name, such as `Merrill:`; scheduling and application changes that serve every camera carry no label. State times in milliseconds.
+`[workspace.package] version` in `Cargo.toml` is the one source of the version. Every application crate, the macOS bundle, the Linux packages and the Nix build read it. The release tag only starts CI and labels the GitHub release, and CI requires it to equal `v` followed by that version. The examples below use `0.3.0`.
+
+1. Write the release notes for the version:
+   - Review the `## 0.3.0` section in [CHANGELOG.md](../CHANGELOG.md). Replace its introductory placeholder with your own prose, or add the introduction to the GitHub draft later. Keep the change list below it. Group entries under Performance improvements, New functionality, Behavior changes and Bug fixes. Mark a behavior change that alters saved work, output or scripts with **Breaking:**. Start an entry about one camera architecture's processing with its name, such as `Merrill:`; scheduling and application changes that serve every camera carry no label. State times in milliseconds.
+   - Add a `<release version="0.3.0" date="YYYY-MM-DD">` entry, with a `details` URL for the GitHub release, first in the [Linux AppStream metadata](../crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml).
+2. Set the version. The command fails, naming what is missing, unless both notes exist. It updates `Cargo.toml` and the workspace entries in `Cargo.lock` and commits only those files, which must have no other uncommitted changes:
+
+   ```sh
+   cargo xtask bump 0.3.0
+   ```
+
 3. Run the [workspace checks](contributing.md#run-checks), then validate the notes and build the bundle:
 
    ```sh
@@ -44,7 +52,9 @@ CI imports the identity into a temporary keychain and removes it and temporary c
 
    Packaging does not install or launch the app. `cargo xtask run -- path/to/photo.x3f` builds and launches it for interactive review. Both build commands accept `--offline` after dependencies are cached. Local debug builds use `--debug` instead of `--tag`.
 
-4. Review and commit the changes before creating a tag. Push the reviewed commit to GitHub.
+4. Review and commit any remaining changes before creating a tag. Push the reviewed commit to GitHub.
+
+Builds show the first seven characters of their source commit beside the version in the macOS About panel and in support logs, so test builds can be told apart. Builds without a known revision, such as source snapshots, show only the version.
 
 ## Build the draft
 

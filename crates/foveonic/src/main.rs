@@ -579,7 +579,7 @@ fn main() -> ExitCode {
         application: option_env!("FOVEONIC_APP_NAME")
             .unwrap_or("Foveonic")
             .into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: foveonic::support::version_label(),
         initial_context: serde_json::json!({"application_kind":"cli","build":foveonic::support::build_identity(),
             "system":{"status":"pending","os_family":std::env::consts::OS,"architecture":std::env::consts::ARCH},
             "gpu":{"status":"not selected"}}),

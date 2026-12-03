@@ -11,7 +11,9 @@ implementation: incomplete
 
 - Local macOS packaging and launching **must** use a Rust workspace task exposed through Cargo. Normal builds **must not** require Python or regenerate checked-in artwork.
 - Packaging **must** preserve native icon appearances where supported, compiler-provided icon metadata, the fallback ICNS for earlier systems, executable permissions, stable application identity, and macOS 15.0 minimum. Executable deployment target, icon compilation and bundle minimum must agree. It **must** use Cargo's reported executable path, including custom target directories.
-- Application crates and bundle metadata **must** share one version. Release tags **must** use `v` followed by that version. A mismatched tag **must** fail before release assets are uploaded.
+- `[workspace.package] version` in `Cargo.toml` **must** be the one source of the version for application crates, bundle metadata and packages. Release tags **must** use `v` followed by that version. A mismatched tag **must** fail before release assets are uploaded.
+- `cargo xtask bump` **must** set the version only when the changelog section and the newest AppStream release entry for it exist. It does not write release notes.
+- Builds **must** show their short source commit beside the version in the macOS About panel and support logs when the revision is known.
 - Pushing a release tag **must** trigger GitHub Actions checks and an Apple Silicon macOS app build with Xcode 26 or later. GPU/original-file fixtures **must** remain opt-in.
 - Release CI **must** sign the app with a valid Developer ID Application identity for the configured team, enable hardened runtime and obtain a secure timestamp. Local packaging **must not** require signing credentials.
 - Release CI **must** verify the app's signature before creating the archive and checksum. The archive **must** preserve the app bundle and executable permissions. Release CI **must** then submit the signed app to Apple for notarization, staple the ticket and require Gatekeeper acceptance before creating the archive.
