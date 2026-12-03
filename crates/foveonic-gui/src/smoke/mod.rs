@@ -433,11 +433,19 @@ struct ZoomRetention {
     task: crate::timing::DeliveredTask,
 }
 impl ZoomRetention {
-    fn capture(frame: &crate::rendering::worker::RenderResult) -> Self {
-        Self {
-            texture: std::sync::Arc::downgrade(&frame.texture),
-            task: frame.diagnostic_task,
-        }
+    /// The full-size pixels a pure zoom must keep. A shown patch has none: the
+    /// full-size image its plan requests behind it replaces it when it arrives.
+    fn capture(feedback: &crate::rendering::worker::RenderResult) -> Option<Self> {
+        let full = feedback
+            .artifact
+            .settings
+            .parameters
+            .preview_region
+            .is_none();
+        full.then(|| Self {
+            texture: std::sync::Arc::downgrade(&feedback.texture),
+            task: feedback.diagnostic_task,
+        })
     }
     fn check(&self, frame: &crate::rendering::worker::RenderResult) {
         let texture = self
@@ -1175,7 +1183,7 @@ impl App {
                                 feedback.artifact.settings.parameters.working_scale,
                                 foveonic::render::Scale::NATIVE
                             );
-                            smoke.zoom_retained = Some(ZoomRetention::capture(feedback));
+                            smoke.zoom_retained = ZoomRetention::capture(feedback);
                         }
                         if target == "crop-tile" {
                             assert!(current_native_feedback);
@@ -1204,11 +1212,15 @@ impl App {
                                     feedback.artifact.settings.parameters.working_scale,
                                     foveonic::render::Scale::NATIVE
                                 );
-                            } else {
-                                smoke.zoom_retained.as_ref().unwrap().check(feedback);
                             }
                             std::fs::write(smoke.directory.join("crop-tile-feedback.json"),
-                            serde_json::to_vec_pretty(&serde_json::json!({"feedback":if region.is_some() {"region"} else {"whole"},"regional_supported":regional_smart})).unwrap()).unwrap();
+                            serde_json::to_vec_pretty(&serde_json::json!({"feedback":if region.is_some() {"region"} else {"whole"},"regional_supported":regional_smart,"zoom_retention_captured":smoke.zoom_retained.is_some()})).unwrap()).unwrap();
+                        }
+                        // The full-size image is shown by now, whenever it arrived.
+                        if target == "crop-detail" {
+                            if let Some(retained) = &smoke.zoom_retained {
+                                retained.check(frame);
+                            }
                         }
                         if frame.request.framing_preview {
                             assert_eq!(frame.display_extent(false), frame.editing_extent());
@@ -1532,10 +1544,13 @@ impl App {
                         }
                     }
                     if target == "smart-100" {
-                        smoke.zoom_retained = Some(ZoomRetention::capture(frame));
+                        smoke.zoom_retained = ZoomRetention::capture(frame);
                     }
-                    if target == "smart-detail" && !regional {
-                        smoke.zoom_retained.as_ref().unwrap().check(frame);
+                    // The full-size image is shown by now, whenever it arrived.
+                    if target == "smart-full" {
+                        if let Some(retained) = &smoke.zoom_retained {
+                            retained.check(frame);
+                        }
                     }
                     if regional {
                         let rect = region.unwrap();
@@ -1639,7 +1654,7 @@ impl App {
                         );
                     }
                     let report = serde_json::json!({"target":target,"quality":frame.quality_label(),"region":region,"feedback":if regional {"region"} else {"whole"},"regional_supported":regional_smart,"native_extent":self.active_image().unwrap().display_extent(false),"rendered_extent":frame.texture.description().extent,
-                    "zoom_percent":self.viewports.view(self.selected.as_deref()).zoom_percent(ctx.pixels_per_point()),"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds,"scope_revision":self.scope_key.map(|k|k.request_id),"image_revision":frame.request.id,"continuation_running":self.busy});
+                    "zoom_percent":self.viewports.view(self.selected.as_deref()).zoom_percent(ctx.pixels_per_point()),"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds,"scope_revision":self.scope_key.map(|k|k.request_id),"image_revision":frame.request.id,"continuation_running":self.busy,"zoom_retention_captured":smoke.zoom_retained.is_some()});
                     std::fs::write(
                         smoke.directory.join(format!("{target}.json")),
                         serde_json::to_vec_pretty(&report).unwrap(),
