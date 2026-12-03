@@ -594,6 +594,7 @@
         "render::scheduler::tests::lowering_the_target_retires_the_newest_submitted_job",
         "render::scheduler::tests::exclusive_job_starts_after_admitted_jobs_finish",
         "render::scheduler::tests::higher_tier_demand_retires_every_lower_tier_job",
+        "render::scheduler::tests::only_a_viewport_tick_that_steps_arms_the_viewport_rest",
         "render::scheduler::tests::width_cap_limits_jobs_running_together",
         "render::scheduler::tests::newer_job_for_a_running_target_waits_behind_queued_targets",
         "render::scheduler::tests::admission_releases_working_photos_nothing_needs_to_render_together",
@@ -632,7 +633,6 @@
         "render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged",
         "render::scheduler::tests::jobs_for_one_photo_take_turns_when_one_fails",
         "render::scheduler::tests::a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more",
-        "render::scheduler::tests::only_a_viewport_tick_that_steps_arms_the_viewport_rest",
         "render::driver::tests::a_graph_whose_work_did_not_run_is_not_kept_or_encoded",
         "render::driver::tests::a_native_render_whose_work_did_not_run_keeps_none_of_its_stages"
       ]
