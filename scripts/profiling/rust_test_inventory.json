@@ -618,7 +618,10 @@
         "render::scheduler::tests::a_job_whose_gpu_work_failed_runs_once_more_and_keeps_none_of_its_stages",
         "render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged",
         "render::scheduler::tests::jobs_for_one_photo_take_turns_when_one_fails",
-        "render::scheduler::tests::a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more"
+        "render::scheduler::tests::a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more",
+        "render::scheduler::tests::only_a_viewport_tick_that_steps_arms_the_viewport_rest",
+        "render::driver::tests::a_graph_whose_work_did_not_run_is_not_kept_or_encoded",
+        "render::driver::tests::a_native_render_whose_work_did_not_run_keeps_none_of_its_stages"
       ]
     },
     {
@@ -914,6 +917,7 @@
         "gpu::scheduling_tests::with_both_motions_in_force_a_tier_waits_if_either_holds_it",
         "gpu::scheduling_tests::lower_tier_work_keeps_at_most_two_submissions_unfinished",
         "gpu::scheduling_tests::a_lower_tier_tick_keeps_its_bound_while_higher_demand_lasts",
+        "gpu::scheduling_tests::a_lower_tier_tick_without_a_context_is_held_by_its_tier",
         "gpu::completion::tests::a_mapping_wait_fails_once_the_device_is_lost",
         "gpu::scheduling_tests::a_failed_submission_is_marked_failed_before_it_retires",
         "gpu::scheduling_tests::a_readback_whose_copy_failed_fails",
