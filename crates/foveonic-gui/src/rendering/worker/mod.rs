@@ -581,13 +581,17 @@ impl Worker {
                 // of the next tick decides whether it runs.
                 let tier = scheduler.best_tier();
                 let held = tier.and_then(|tier| worker_gate.gpu_held_until(tier));
-                if held.is_none() && tier == Some(foveonic::priority::Priority::Viewport) {
-                    worker_gate.moving_until(
-                        foveonic::priority::Motion::ViewportWork,
-                        Some(std::time::Instant::now() + foveonic::priority::VIEWPORT_WORK_REST),
-                    );
+                // The rest restarts when the tick ends too, so a long step
+                // does not use it up.
+                let viewport =
+                    held.is_none() && tier == Some(foveonic::priority::Priority::Viewport);
+                if viewport {
+                    worker_gate.viewport_worked();
                 }
                 let worked = held.is_none() && scheduler.tick(&mut host);
+                if viewport {
+                    worker_gate.viewport_worked();
+                }
                 #[cfg(test)]
                 host.observations.widest.fetch_max(
                     scheduler.widest() as u64,
@@ -1270,9 +1274,10 @@ pub(crate) mod tests {
     fn run_ahead_work_waits_until_viewport_work_rests() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
-        let engine = foveonic::render::Engine::new().unwrap();
-        let gate = engine.priority();
-        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
         worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
         let mut whole = whole_image(&path, 2);
         whole.settings = foveonic::render::Settings::new("Sunlight", "Standard");
@@ -1280,18 +1285,23 @@ pub(crate) mod tests {
         region.id = RequestId(1);
         region.detail = true;
         region.settings.parameters.preview_region = Some([100, 100, 512, 512]);
+        // The region's last step outlasts the rest: its delivery is held.
+        let hold = worker.hold_delivery(path.clone(), 1);
         worker.plan_images(vec![(region, false), (whole, true)]);
+        hold.reached.recv().unwrap();
+        std::thread::sleep(foveonic::priority::VIEWPORT_WORK_REST * 2);
+        drop(hold);
         assert_eq!(receive(&worker).request.id, RequestId(1));
-        assert!(
-            gate.gpu_held_until(foveonic::priority::Priority::Speculative)
-                .is_some(),
-            "run-ahead work may submit right after viewport work"
-        );
-        assert!(
-            worker.replies.try_recv().is_err(),
-            "run-ahead work rendered right after viewport work"
-        );
+        let delivered = std::time::Instant::now();
         assert_eq!(receive(&worker).request.id, RequestId(2));
+        // The rest runs from the end of the viewport work, however long its
+        // steps took. The margin covers handing the reply to this thread.
+        const HANDOFF: std::time::Duration = std::time::Duration::from_millis(50);
+        let waited = delivered.elapsed();
+        assert!(
+            waited + HANDOFF >= foveonic::priority::VIEWPORT_WORK_REST,
+            "run-ahead work was delivered {waited:?} after the viewport work"
+        );
     }
     /// A frame talks to the worker through these calls alone. Each returns
     /// while the render thread is held with work pending, however long that

@@ -325,6 +325,15 @@ impl Gate {
         sooner
     }
 
+    /// Viewport work is running or just finished: hold run-ahead GPU work
+    /// until `VIEWPORT_WORK_REST` from now.
+    pub fn viewport_worked(&self) {
+        self.moving_until(
+            Motion::ViewportWork,
+            Some(Instant::now() + VIEWPORT_WORK_REST),
+        );
+    }
+
     /// When GPU work of this tier may proceed, if a motion holds it now.
     pub fn gpu_held_until(&self, tier: Priority) -> Option<Instant> {
         if !self.moving.load(Ordering::Acquire) {
