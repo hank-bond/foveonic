@@ -271,13 +271,16 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_invalid_trial_is_unverified_rather_than_failed(self):
         class Args:
-            timeout = 1
+            timeout = 10
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             report = root/'regression.json'
-            report.write_text(json.dumps({'passed':False, 'invalid':['foreign pointer input during slider-drag']}))
+            # Like scenarios.py: an invalid trial has not passed, so the runner exits 1.
+            runner = [sys.executable, '-c', 'import json,sys; open(sys.argv[1],"w").write(json.dumps('
+                      '{"passed":False,"invalid":["foreign pointer input during slider-drag"]})); sys.exit(1)',
+                      str(report)]
             job = {'id':'invalid', 'driver':'scenario', 'evidence':'test'}
-            with patch.object(acceptance, 'command', return_value=([str(Path('/usr/bin/true'))], None, report)):
+            with patch.object(acceptance, 'command', return_value=(runner, None, report)):
                 result = acceptance.execute(job, Args(), root)
             self.assertEqual(result['outcome'], 'unverified')
             self.assertEqual(result['reason'], 'trial invalid: foreign pointer input during slider-drag')
