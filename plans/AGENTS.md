@@ -46,7 +46,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[gpu-output-mismatch](./gpu-output-mismatch.md)** Intermittent GPU output differences remain unresolved, with strict regression checks and retained investigation evidence.
 - **[graph-node-performance](./graph-node-performance.md)** Measured graph and shader experiments track rendering latency, memory use and output equivalence across Merrill and Quattro.
 - **[gui-and-batch](./gui-and-batch.md)** Expose the working conversion engine through a minimal GUI and batch CLI using shared settings.
-- **[gui-release-regressions](./gui-release-regressions.md)** Resolve GUI and GPU correctness failures and require packaged desktop checks before releasing 0.8.2.
+- **[gui-release-regressions](./gui-release-regressions.md)** Resolve GUI and GPU correctness failures and require packaged desktop checks before a release.
 - **[interactive-rendering-follow-ups](./interactive-rendering-follow-ups.md)** Leftovers from the interactive rendering foundation and smooth editing: Quattro and Classic regions, reduced-scale patches, decoding into staging, budget costs, measurements owed and the process-footprint check.
 - **[linux-packaging](./linux-packaging.md)** Package the Linux app as a desktop application through a tarball, Nix flake, AppImage and Flathub under one app ID.
 - **[loupe-motion-diagnostics](./loupe-motion-diagnostics.md)** Attribute loupe-motion stuttering through sustained input and native presentation timing before changing scheduling.
@@ -84,7 +84,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[viewport-workflows](./viewport-workflows.md)** Review small ownership and quality-policy changes supporting Smart comparisons, persistent zoom and a Full-detail loupe.
 - **[whole-photo-companion](./whole-photo-companion.md)** Let a node declare that it needs the whole photo at a fraction of its input size, and have the engine supply it once per render, starting with Adaptive Tone on Merrill.
 - **[width-and-host-performance](./width-and-host-performance.md)** Speed up edits and renders by widening narrow GPU passes and removing repeated host preparation, one measured slice at a time.
-- **[windows-release](./windows-release.md)** Build and validate a Windows x64 test archive for the current release branch.
+- **[windows-release](./windows-release.md)** Build and validate a Windows x64 test archive from a release branch.
 - **[windows-work-area](./windows-work-area.md)** Finish and release the 0.9.x fix that keeps the restored window inside the Windows work area, clear of the taskbar.
 - **[x3f-plane-decode-performance](./x3f-plane-decode-performance.md)** Reduce full sensor decode latency for Merrill and Quattro using measured bit-reader, packing, and shared-pool decoder changes.
 

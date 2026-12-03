@@ -1,5 +1,5 @@
 ---
-summary: "Resolve GUI and GPU correctness failures and require packaged desktop checks before releasing 0.8.2."
+summary: "Resolve GUI and GPU correctness failures and require packaged desktop checks before a release."
 ---
 
 # GUI release regressions

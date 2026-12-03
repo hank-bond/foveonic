@@ -1,5 +1,5 @@
 ---
-summary: "Build and validate a Windows x64 test archive for the current release branch."
+summary: "Build and validate a Windows x64 test archive from a release branch."
 ---
 
 # Windows release test
