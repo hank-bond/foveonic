@@ -60,6 +60,37 @@ fn explicit_midpoint_selects_two_pass_strengths_and_source_white_balance() {
 }
 
 #[test]
+fn manual_lens_uses_the_effective_aperture_the_camera_records() {
+    // A long exposure gives a negative reference EV, so the aperture changes the estimate.
+    let exposure = |aperture: Option<&str>, effective: Option<f64>| {
+        let mut m = metadata();
+        m.record.properties.insert("SHUTTER".into(), "100".into());
+        m.record.properties.remove("APERTURE");
+        if let Some(aperture) = aperture {
+            m.record
+                .properties
+                .insert("APERTURE".into(), aperture.into());
+        }
+        if let Some(effective) = effective {
+            m.calibration.matrices.insert(
+                "EffectiveAperture".into(),
+                Matrix {
+                    encoding: MatrixEncoding::Float32,
+                    representation: "f64",
+                    dimensions: vec![1],
+                    values: vec![effective],
+                },
+            );
+        }
+        prepare(&m, 2).unwrap().estimated_iso
+    };
+    let at_f8 = exposure(Some("8"), None);
+    assert!(at_f8 > 100);
+    assert_eq!(exposure(None, Some(8.)), at_f8);
+    assert_eq!(exposure(None, None), 100);
+}
+
+#[test]
 fn chroma_steps_select_each_reference_strength_pair() {
     for (step, expected) in [[1., 1.5], [0.5, 1.], [0.1, 0.5], [0.05, 0.1], [0.02, 0.06]]
         .into_iter()

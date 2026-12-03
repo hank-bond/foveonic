@@ -62,6 +62,24 @@ const COLOR_HP_CORRECTION: bool = false;
 /// Camera component grids share one numerical scale without changing metadata.
 pub(super) use crate::render::Scale as WorkingGrid;
 
+// Used when the camera records neither aperture table.
+const UNRECORDED_APERTURE: f64 = 8.;
+
+/// The capture aperture, or the camera's EffectiveAperture when the lens cannot
+/// report one. For a lens without electronic contacts the camera records f/8 there.
+fn recorded_aperture(metadata: &Metadata) -> Result<Option<f64>> {
+    ["CaptureAperture", "EffectiveAperture"]
+        .into_iter()
+        .find(|name| metadata.matrix(name).is_some())
+        .map(|name| metadata.scalar(name))
+        .transpose()
+}
+
+/// The aperture that selects blue calibration, defaulting to f/8 like the camera.
+fn calibration_aperture(metadata: &Metadata) -> Result<f64> {
+    Ok(recorded_aperture(metadata)?.unwrap_or(UNRECORDED_APERTURE))
+}
+
 /// Draft and smaller previews use the existing equal-resolution numerical route.
 /// Source LOW still selects its own calibration independently of this geometry.
 pub(super) fn same_resolution(metadata: &crate::source::Metadata, scale: WorkingGrid) -> bool {
