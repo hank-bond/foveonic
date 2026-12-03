@@ -260,18 +260,9 @@ pub fn memory_hints(adapter: &wgpu::AdapterInfo) -> wgpu::MemoryHints {
 }
 
 /// The optional features processing uses, for whoever creates the device.
-/// Timestamp queries serve diagnostic captures. With unified memory, uploads
-/// write straight into the buffer the GPU reads. A discrete GPU would read such
-/// a buffer from host memory, so it keeps wgpu's staging copy. Only Metal has
-/// been measured, so other backends keep the staging copy too.
-pub fn device_features(supported: wgpu::Features, adapter: &wgpu::AdapterInfo) -> wgpu::Features {
-    let mut wanted = wgpu::Features::TIMESTAMP_QUERY;
-    if adapter.backend == wgpu::Backend::Metal
-        && adapter.device_type == wgpu::DeviceType::IntegratedGpu
-    {
-        wanted |= wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
-    }
-    supported & wanted
+/// Timestamp queries serve diagnostic captures.
+pub fn device_features(supported: wgpu::Features) -> wgpu::Features {
+    supported & wgpu::Features::TIMESTAMP_QUERY
 }
 
 /// Keep Windows GUI and headless processing on the packaged DX12 compiler.
@@ -572,7 +563,7 @@ impl Gpu {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("Foveonic image engine"),
                 required_limits: adapter.limits(),
-                required_features: device_features(adapter.features(), &info),
+                required_features: device_features(adapter.features()),
                 memory_hints: memory_hints(&info),
                 ..Default::default()
             })).map_err(|error| failure("request-device", error.into(), serde_json::json!({
@@ -665,14 +656,6 @@ impl Gpu {
         trace_id
     }
 
-    /// Whether uploads write into the buffer the GPU reads. Without the feature,
-    /// wgpu zeroes a staging buffer, takes the copy and copies again on the GPU.
-    fn maps_uploads(&self) -> bool {
-        self.device
-            .features()
-            .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
-    }
-
     pub fn upload<T: bytemuck::Pod>(&self, label: &str, values: &[T]) -> Result<ReadGuard> {
         self.gate.before_gpu_step();
         let _scope = crate::diagnostics::scope_with(
@@ -692,41 +675,47 @@ impl Gpu {
             activity.allocations += 1;
         }
         let contents: &[u8] = bytemuck::cast_slice(values);
-        // Mapping needs the copy alignment. The padding stays zero. Without
-        // mappable storage, wgpu stages the mapped range and copies it on the
-        // GPU. `create_buffer_init` would do the same but panics when GPU
-        // memory is full.
+        // Copies need the copy alignment. `create_buffer_init` would map the
+        // buffer, and panics when GPU memory is full.
         let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-        let maps = self.maps_uploads();
-        let usage = if maps {
-            STORAGE_USAGE | wgpu::BufferUsages::MAP_WRITE
-        } else {
-            // The same usage as `storage`, so a later request can recycle it.
-            STORAGE_USAGE
-        };
         let buffer = self.allocate(label, size, |device| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size,
-                usage,
-                // wgpu cannot map an empty range.
-                mapped_at_creation: !contents.is_empty(),
+                // The same usage as `storage`, so a later request can recycle it.
+                usage: STORAGE_USAGE,
+                mapped_at_creation: false,
             })
         })?;
-        if !contents.is_empty() {
-            buffer
-                .slice(..)
-                .get_mapped_range_mut()
-                .expect("mapped")
-                .slice(..contents.len())
-                .copy_from_slice(contents);
-            buffer.unmap();
+        if let Some(mut staged) = self.stage(label, &buffer)? {
+            staged.slice(..contents.len()).copy_from_slice(contents);
+            staged.slice(contents.len()..).fill(0);
         }
-        Ok(if maps {
-            ReadGuard::new(buffer, label)
-        } else {
-            ReadGuard::recyclable(buffer, size, &self.recycler, label)
-        })
+        Ok(ReadGuard::recyclable(buffer, size, &self.recycler, label))
+    }
+
+    /// Host memory the GPU copies into all of `buffer` before the next
+    /// submission; none for an empty buffer. It is not zeroed, so write all
+    /// of it. Uploads never map their buffer: wgpu zeroes a mapping while it
+    /// holds the device lock a display frame's present needs, which stopped
+    /// the display for seconds under memory pressure.
+    fn stage(
+        &self,
+        label: &str,
+        buffer: &wgpu::Buffer,
+    ) -> Result<Option<wgpu::QueueWriteBufferView>> {
+        let Some(size) = wgpu::BufferSize::new(buffer.size()) else {
+            return Ok(None);
+        };
+        match self.allocate(label, size.get(), |_| {
+            self.queue.write_buffer_with(buffer, 0, size)
+        })? {
+            Some(staged) => Ok(Some(staged)),
+            None => Err(Box::new(OutOfGpuMemory {
+                label: label.into(),
+                bytes: size.get(),
+            })),
+        }
     }
 
     /// Upload an immutable shared table once and reuse its GPU buffer while the
@@ -802,37 +791,31 @@ impl Gpu {
             activity.upload_bytes += packed_bytes;
             activity.allocations += 1;
         }
-        let usage = if self.maps_uploads() {
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_WRITE
-        } else {
-            wgpu::BufferUsages::STORAGE
-        };
         let codes = self.allocate(PACKED_SENSOR_LABEL, packed_bytes, |device| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(PACKED_SENSOR_LABEL),
                 size: packed_bytes,
-                usage,
-                mapped_at_creation: true,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             })
         })?;
-        let result = (|| -> Result<()> {
-            let mut mapped = codes.slice(..).get_mapped_range_mut().expect("mapped");
-            let mut offset = 0;
-            for plane in planes {
-                for input in
-                    bytemuck::cast_slice::<u16, u8>(plane).chunks(crate::priority::IO_CHUNK_BYTES)
-                {
-                    crate::priority::checkpoint_or_cancel()?;
-                    mapped
-                        .slice(offset..offset + input.len())
-                        .copy_from_slice(input);
-                    offset += input.len();
-                }
+        let mut staged = self
+            .stage(PACKED_SENSOR_LABEL, &codes)?
+            .ok_or("an empty sensor upload")?;
+        let mut offset = 0;
+        for plane in planes {
+            for input in
+                bytemuck::cast_slice::<u16, u8>(plane).chunks(crate::priority::IO_CHUNK_BYTES)
+            {
+                crate::priority::checkpoint_or_cancel()?;
+                staged
+                    .slice(offset..offset + input.len())
+                    .copy_from_slice(input);
+                offset += input.len();
             }
-            Ok(())
-        })();
-        codes.unmap();
-        result?;
+        }
+        staged.slice(offset..).fill(0);
+        drop(staged);
         let codes = ReadGuard::new(codes, PACKED_SENSOR_LABEL);
         let mut output = self.storage(label, bytes)?;
         let count = u32::try_from(count).map_err(|_| "sensor upload size overflow")?;
@@ -1512,6 +1495,81 @@ mod scheduling_tests {
         assert_eq!(
             gpu.readback(&actual).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&expected)
+        );
+    }
+
+    /// A display frame's present takes wgpu's exclusive device lock, as
+    /// destroying a buffer does. An upload that wrote host memory while it
+    /// held the shared side of that lock stopped the display for the whole
+    /// write, which under memory pressure lasted seconds.
+    #[test]
+    #[ignore = "requires a working GPU adapter"]
+    fn sensor_uploads_leave_the_device_free_for_a_present() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // A present may wait this share of the time the host takes to write
+        // the sensor's bytes. Holding the lock while wgpu zeroed the upload
+        // made it wait several times that. Freeing earlier work's memory can
+        // still hold the lock briefly, so the typical upload counts.
+        const MAX_WAIT_SHARE: f64 = 0.5;
+        const UPLOADS: usize = 9;
+        // A Merrill HI sensor: three planes of 4704 x 3136 codes.
+        const PIXELS: usize = 4704 * 3136;
+        // Its own device, so other tests do not hold the lock.
+        let gpu = Gpu::new().unwrap();
+        let planes: [Vec<u16>; 3] = std::array::from_fn(|c| vec![c as u16; PIXELS]);
+        let samples = crate::source::SensorSamples::UnsignedPlanes(planes);
+        let mut writes = [Duration::ZERO; UPLOADS];
+        for time in &mut writes {
+            let mut bytes = Vec::<u8>::with_capacity(PIXELS * 3 * 2);
+            let started = std::time::Instant::now();
+            bytes.resize(bytes.capacity(), 1);
+            *time = started.elapsed();
+            std::hint::black_box(bytes);
+        }
+        // The upload under way, counted from one; zero between uploads.
+        let current = AtomicUsize::new(0);
+        let finished = AtomicUsize::new(0);
+        let mut waits = std::thread::scope(|scope| {
+            let presenter = scope.spawn(|| {
+                // Destroying a destroyed buffer only takes and releases the lock.
+                let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Present stand-in"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+                buffer.destroy();
+                let mut longest = [Duration::ZERO; UPLOADS];
+                while finished.load(Ordering::Acquire) < UPLOADS {
+                    let upload = current.load(Ordering::Acquire);
+                    let started = std::time::Instant::now();
+                    buffer.destroy();
+                    let waited = started.elapsed();
+                    // Only a wait within one upload counts.
+                    if upload > 0 && current.load(Ordering::Acquire) == upload {
+                        longest[upload - 1] = longest[upload - 1].max(waited);
+                    }
+                    // Paced like frames, so it does not starve the readers.
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                longest
+            });
+            for upload in 1..=UPLOADS {
+                current.store(upload, Ordering::Release);
+                let output = gpu.upload_sensor("Present race sensor", &samples).unwrap();
+                current.store(0, Ordering::Release);
+                drop(output);
+                gpu.wait_for_submitted_work().unwrap();
+                finished.fetch_add(1, Ordering::AcqRel);
+            }
+            presenter.join().unwrap()
+        });
+        writes.sort();
+        waits.sort();
+        let (write, wait) = (writes[UPLOADS / 2], waits[UPLOADS / 2]);
+        assert!(
+            wait.as_secs_f64() < MAX_WAIT_SHARE * write.as_secs_f64(),
+            "a present typically waited {wait:?} during a sensor upload; writing its bytes takes {write:?}"
         );
     }
 
