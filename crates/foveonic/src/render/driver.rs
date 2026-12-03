@@ -588,7 +588,7 @@ impl Engine {
             )
             .map(Some)
         })();
-        let error = match begun {
+        let begun = match begun {
             Ok(Some(recipe)) => {
                 return Ok(RenderExecutionStart::Ready(RenderExecution {
                     recipe: Box::new(recipe),
@@ -598,19 +598,22 @@ impl Engine {
                     edit_use: None,
                 }))
             }
-            Ok(None) => None,
-            Err(error) => Some(error),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
         };
+        // A cache that started here only ends here when beginning failed.
         if cache_started {
             match working.execution_mut(&guard) {
                 WorkingPhoto::Native(session) => {
-                    profile.measure("finish session cache", || session.cache.finish());
+                    profile.measure("finish session cache", || {
+                        settle(&mut session.cache, &begun, false, None);
+                    });
                 }
-                WorkingPhoto::Reduced(session) => session.cache.finish(),
+                WorkingPhoto::Reduced(session) => settle(&mut session.cache, &begun, false, None),
             }
         }
         drop(guard);
-        let Some(error) = error else {
+        let Err(error) = begun else {
             return Ok(RenderExecutionStart::NeedsOriginal(
                 NeedsOriginal::EngineChanged,
             ));
@@ -721,9 +724,9 @@ impl RenderExecution {
 /// Keep a finished render's stages. A failed render keeps the stages it
 /// stored for the next render to restart from, unless its GPU work did not
 /// run: those stages hold whatever the storage held before.
-pub(super) fn settle(
+pub(super) fn settle<T>(
     cache: &mut crate::interactive::Cache,
-    result: &Result<Vec<Artifact>>,
+    result: &Result<T>,
     detail: bool,
     edit_use: Option<u64>,
 ) {
