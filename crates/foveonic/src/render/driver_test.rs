@@ -1187,3 +1187,44 @@ fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
         }
     }
 }
+
+/// Whether `result` failed because its GPU work did not run.
+#[cfg(target_os = "macos")]
+fn did_not_run<T>(result: crate::source::Result<T>) -> bool {
+    result.is_err_and(|error| crate::gpu::work_failed(error.as_ref()))
+}
+
+/// A bare graph whose GPU work did not run is neither kept nor delivered:
+/// preparation keeps no sensor data from it, and an export encodes nothing
+/// from it.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[cfg(target_os = "macos")]
+fn a_graph_whose_work_did_not_run_is_not_kept_or_encoded() {
+    let engine = Engine::new().unwrap();
+    let source = fixture();
+    let settings = settings();
+    engine.gpu.fail_submission(1);
+    assert!(did_not_run(engine.prepare_reduced_photo(
+        source.clone(),
+        &settings,
+        || false,
+        &mut Profile::default()
+    )));
+    let mut photo = session(&engine, &source, &settings);
+    let rendered = image(
+        engine
+            .render_reduced_photo(
+                &mut photo,
+                &settings,
+                &["final"],
+                || false,
+                &mut Profile::default(),
+            )
+            .unwrap(),
+    );
+    engine.gpu.fail_submission(1);
+    assert!(did_not_run(
+        engine.encode_image(&rendered, &mut Profile::default())
+    ));
+}

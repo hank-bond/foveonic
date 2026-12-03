@@ -95,19 +95,27 @@ impl Engine {
             graph_id,
             "graph.execute",
         );
+        // Declared after the reuse scope, so it waits before storage returns there.
+        let mut own_work = self.gpu.own_work();
         (|| {
-            let mut traversal =
-                self.start_graph(context, graph, targets, profile, execution, graph_id)?;
+            let mut traversal = own_work.record(&self.gpu, || {
+                self.start_graph(context, graph, targets, profile, execution, graph_id)
+            })?;
             loop {
                 let tick = self.tick();
-                let more = traversal.step(self, context, graph, profile, execution)?;
-                let finished = (!more).then(|| self.last_submission()).flatten();
+                let more = own_work.record(&self.gpu, || {
+                    traversal.step(self, context, graph, profile, execution)
+                })?;
+                let finished = (!more).then(|| own_work.last()).flatten();
                 traversal.complete_tick(tick.complete(finished)?, profile, execution.progress);
                 if !more {
                     break;
                 }
             }
-            traversal.finish(self, profile)
+            let values = own_work.record(&self.gpu, || traversal.finish(self, profile))?;
+            // Values whose work did not run must not be kept or delivered.
+            own_work.retire()?;
+            Ok(values)
         })()
         .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
     }
