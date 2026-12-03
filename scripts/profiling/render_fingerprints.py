@@ -47,6 +47,12 @@ def fingerprint(binary, case, resolution, quality, directory):
 
 def compare(case_files, directory, renderers):
     """Render every case with each renderer; return the report and how many renders matched."""
+    cases = [case for path in case_files for case in json.loads(Path(path).read_text())]
+    # A repeated label would overwrite one report row while both counted as matched.
+    labels = [case['label'] for case in cases]
+    repeated = sorted({label for label in labels if labels.count(label) > 1})
+    if repeated:
+        raise ValueError('case files repeat a label: ' + ', '.join(repeated))
     directory.mkdir(parents=True, exist_ok=False)
     binaries, report = {}, {'renderers': {}, 'sources': {}, 'cases': {}}
     for name, (binary, revision) in renderers.items():
@@ -54,7 +60,6 @@ def compare(case_files, directory, renderers):
         binaries[name].parent.mkdir()
         shutil.copy2(binary, binaries[name])
         report['renderers'][name] = {'source_revision': revision, 'binary_sha256': digest(binaries[name])}
-    cases = [case for path in case_files for case in json.loads(Path(path).read_text())]
     for case in cases:
         report['sources'][case['source']] = digest(case['source'])
     matched = 0
