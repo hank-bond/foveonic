@@ -6,7 +6,7 @@ summary: "Deferred idea: use the disk cache as a warm tier of processing checkpo
 
 Deferred by the owner on 2026-11-29 for a later look. Nothing here is implemented or approved.
 
-On 2026-12-03 the owner removed decoded samples and all decoding ahead of use from the disk cache ([no pre-decode plan](./no-predecode.md)). Photos now always decode from their originals when shown or exported.
+On 2026-12-03 the owner removed decoded samples and all decoding ahead of use from the disk cache ([no pre-decode plan](./archived/no-predecode.md)). Photos now always decode from their originals when shown or exported.
 
 ## Why the disk cache needs a new purpose
 
@@ -14,7 +14,7 @@ The decoded-source cache was built to hide a decode of about 500 ms by decoding 
 
 What still costs time on slow media is reading the original: about 500 ms for a 50 MB file from a 100 MB/s card. Copying originals to fast storage ahead of use remains useful there, most of all in Import mode, and needs no decode.
 
-A first small step is done: the cache keeps no original bytes. Only an import reads them, and it reads the source ([0.10.0 plan](./release-0.10.0.md#work)). A photograph is ready to open without a copy.
+A first small step is done: the cache keeps no original bytes. Only an import reads them, and it reads the source ([capture record slices](./archived/capture-record-slices.md)). A photograph is ready to open without a copy.
 
 ## The idea
 

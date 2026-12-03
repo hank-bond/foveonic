@@ -7,7 +7,7 @@ implementation: incomplete
 
 # Capture record
 
-Shared code and the app need a small set of facts about a photograph that are not calibration: which family processes it, where it lies on the stored samples and how it is shown, how it was captured, and what the camera was set to. Today they read these from the X3F metadata by key name, in several forms that must agree. A photograph from another format has none of those keys. This document gives the facts one typed home, [plan item 5](../../plans/release-0.10.0.md#work). The surveys behind it are in the plan's findings for 2026-12-01.
+Shared code and the app need a small set of facts about a photograph that are not calibration: which family processes it, where it lies on the stored samples and how it is shown, how it was captured, and what the camera was set to. Today they read these from the X3F metadata by key name, in several forms that must agree. A photograph from another format has none of those keys. This document gives the facts one typed home, [plan item 5](../../plans/general-raw-editor.md#work). The surveys behind it are in the plan's findings for 2026-12-01.
 
 ## What the record holds
 
@@ -37,7 +37,7 @@ The record grows out of `MetadataSummary` and replaces it. A camera's calibratio
 
 ## Deferred
 
-- Calibration that shared code reaches directly, the lists of white balance and color mode choices, the identity of an opened photograph, and the rule for which files are originals. The [plan](../../plans/release-0.10.0.md#deferred-from-this-work) records where each goes.
+- Calibration that shared code reaches directly, the lists of white balance and color mode choices, the identity of an opened photograph, and the rule for which files are originals. The [general raw editor](../../plans/general-raw-editor.md#sensor-to-rgb-follow-ups) plan records where each goes.
 - Slow storage. Reading a record transfers the whole CAMF section, a few megabytes for a Merrill or Quattro file, so a library on a network share would wait on the transfer. That path is to be detected and handled on its own, which may mean storing records.
 
 ## Order

@@ -9,11 +9,11 @@ implementation: incomplete
 
 Two facts about every camera family's pipeline are kept in several hand-written copies that must agree and are not checked against each other: how a family hands its RGB image to the shared edits, and how a recipe's settings are rewritten before a build. This document gives each one owner. Both copies were found in the code on 2026-11-30, and the probe of a mosaic camera would otherwise add a fourth copy of the first.
 
-Families keep their hand-written sensor-side builds. The declared list of steps, methods and defaults is [plan item 3](../../plans/release-0.10.0.md#work), and the step-organised saved recipe is item 2. Both are outside this document.
+Families keep their hand-written sensor-side builds. The declared list of steps, methods and defaults is [plan item 3](../../plans/general-raw-editor.md#work), and the step-organised saved recipe is item 2. Both are outside this document.
 
 ## The handover
 
-The shared RGB boundary is where a family's image becomes linear RGB that holds real image only: the photograph and any exposed margin the camera keeps around it, with the photograph's window stated ([decided](../../plans/release-0.10.0.md#decided) 2026-11-28). Everything after it is shared, and nothing after it may depend on which family produced the image.
+The shared RGB boundary is where a family's image becomes linear RGB that holds real image only: the photograph and any exposed margin the camera keeps around it, with the photograph's window stated ([decided](./camera-pipelines.md) 2026-11-28). Everything after it is shared, and nothing after it may depend on which family produced the image.
 
 ### Today
 

@@ -1,10 +1,11 @@
 ---
 summary: "Decode photos only when the display or an export needs them: remove decoded samples from the disk cache and all decoding or preparation ahead of use."
+status: archived
 ---
 
 # No pre-decode
 
-Owner decision, 2026-12-03: decoding ahead of use has run its course. Decoding a Merrill takes about 120 ms against about 80 ms to read stored decoded samples. In the owner's traces, decode-cache stores ran 9 s, prefetch photos were prepared up to 13 times, thumbnail prefetch competed with visible patches, and a prefetch sensor upload under memory pressure froze the UI for 50 s. Reading originals ahead to local disk is acceptable; decoding ahead is not. The [disk cache specification](../docs/specs/disk-cache.md) records the result.
+Owner decision, 2026-12-03: decoding ahead of use has run its course. Decoding a Merrill takes about 120 ms against about 80 ms to read stored decoded samples. In the owner's traces, decode-cache stores ran 9 s, prefetch photos were prepared up to 13 times, thumbnail prefetch competed with visible patches, and a prefetch sensor upload under memory pressure froze the UI for 50 s. Reading originals ahead to local disk is acceptable; decoding ahead is not. The [disk cache specification](../../docs/specs/disk-cache.md) records the result.
 
 ## Steps
 
@@ -17,7 +18,7 @@ Owner decision, 2026-12-03: decoding ahead of use has run its course. Decoding a
 - [x] Structural test: browsing and selection changes decode only the shown photos (`rendering::worker::tests::browsing_and_selection_changes_decode_only_displayed_photos`), using the per-path `foveonic::source::decodes` count.
 - [x] Cache every camera family; remove the per-family switches (owner decision, 2026-12-03).
 - [x] Remove the readiness dots, the readiness scan and its publishing (owner decision, 2026-12-03). Entries keep the identity they were verified against; reading ahead re-verifies neighbours on each pass.
-- [ ] Decode straight into the mapped GPU upload buffer where uploads can be mapped (separate commit).
+- Decoding straight into the GPU upload buffer moved to [interactive rendering follow-ups](../interactive-rendering-follow-ups.md).
 
 ## Kept
 

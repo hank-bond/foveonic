@@ -22,7 +22,9 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[cache-and-smart-cleanup](./cache-and-smart-cleanup.md)** _(archived)._ Organize cache and Smart preview responsibilities and explain constants while preserving processing behavior.
 - **[cache-prefetch-window](./cache-prefetch-window.md)** _(archived)._ Bound background decoding around the selected photograph and retain nearby results under the disk budget.
 - **[cache-status-dots](./cache-status-dots.md)** _(archived)._ Replace the provisional cache checkmark with muted caption dots backed by explicit queue and disk states.
+- **[camera-family](./camera-family.md)** _(archived)._ One owner per camera family: a summary carries the family, a Family trait answers controls, defaults, inspection and cache policy, and the GUI keeps no copy.
 - **[camera-repair-default](./camera-repair-default.md)** _(archived)._ Camera-record repair uses source-derived cutoffs with a manual override; ordered correction now fixes the subsequently reported leaf cluster.
+- **[capture-record-slices](./capture-record-slices.md)** _(archived)._ The capture record's first three steps: every family states its extent, decoded metadata is the record plus calibration, and each family describes its part of the record in one call.
 - **[capture-storage](./capture-storage.md)** _(archived)._ Increase manual recording capacity and bound completed capture bundles without pruning automated evidence.
 - **[cargo-releases](./cargo-releases.md)** _(archived)._ Replace Python app packaging with Cargo tasks and prepare an unsigned v0.1.0 draft-release workflow.
 - **[checkpoint-profiling](./checkpoint-profiling.md)** _(archived)._ Measure graph stage costs and retained checkpoint ownership before changing numerical cache policy.
@@ -78,6 +80,7 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[independent-camera-clusters](./independent-camera-clusters.md)** _(archived)._ Run independent Merrill camera-cluster searches concurrently while preserving native ordering and exact outputs.
 - **[inspection-differences](./inspection-differences.md)** _(archived)._ Inspect operation inputs and outputs alongside amplified signed layer/channel differences.
 - **[inspection-popup-help](./inspection-popup-help.md)** _(archived)._ Prevent Quattro inspection menus from crashing when a stage lacks explanatory help.
+- **[interactive-rendering-foundation](./interactive-rendering-foundation.md)** _(archived)._ wgpu 30 as the base, one submission ledger and admission rule per device, failed GPU work retried instead of delivered, motion holds, rectangle-at-a-scale patches and the change gate.
 - **[keyboard-actions](./keyboard-actions.md)** _(archived)._ Centralize workspace shortcuts and apply copied editing recipes to highlighted photographs.
 - **[layered-detail-presentation](./layered-detail-presentation.md)** _(archived)._ Keep the latest native section visible over an overview while loupe and zoom request replacement coverage.
 - **[lens-correction-audit](./lens-correction-audit.md)** _(archived)._ Audit available lens corrections and defer chromatic aberration after finding no supported vignetting or distortion profile route.
@@ -102,6 +105,7 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[monochrome-refinement](./monochrome-refinement.md)** _(archived)._ Validated independent monochrome detail and shared color sensitivity while preserving the sensor mixture.
 - **[monochrome-rendering](./monochrome-rendering.md)** _(archived)._ GPU monochrome rendering, a triangular layer mixer, mode-specific editing, and linear monochrome DNG export are implemented and checked.
 - **[multiscale-working-grid](./multiscale-working-grid.md)** _(archived)._ Moves Merrill Multiscale filtering onto resized calibrated layers with explicit repair evidence and preserved native processing.
+- **[no-predecode](./no-predecode.md)** _(archived)._ Decode photos only when the display or an export needs them: remove decoded samples from the disk cache and all decoding or preparation ahead of use.
 - **[ordered-repair-and-node-audit](./ordered-repair-and-node-audit.md)** _(archived)._ Ordered camera repair fixes the leaf defect; the node audit led to the approved WB-scale fix and identifies remaining camera coverage gaps.
 - **[perfetto-recorder](./perfetto-recorder.md)** _(archived)._ Establish a shared bounded Perfetto recorder with scalar context and source/cache/CPU boundary observations.
 - **[photographic-exports](./photographic-exports.md)** _(archived)._ Add shared JPEG, PNG and JPEG XL exports and lossless TIFF compression.
@@ -145,12 +149,14 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[scaled-editing-optimization](./scaled-editing-optimization.md)** _(archived)._ Integrate measured preparation reuse, bounded reduced sessions, faster decoding and scale-aware previews, then verify presentation-only framing and architectural ownership.
 - **[sd1-input](./sd1-input.md)** _(archived)._ Validate SD1 Merrill HI and LOW originals and make damaged-file failures actionable across input readers.
 - **[selection-context-lock](./selection-context-lock.md)** _(archived)._ Prevent coalesced Pointer clicks from reacquiring the egui context lock during selection bookkeeping.
+- **[sensor-to-rgb-boundary](./sensor-to-rgb-boundary.md)** _(archived)._ Sensor areas stated by each family, the frame handed over with its window, one boundary-condition function, whole-cell reduced photographs and one handover to the shared edits.
 - **[shared-framing-plane](./shared-framing-plane.md)** _(archived)._ Unify Crop and Rotate presentation while keeping their drag controls independent.
 - **[shared-linear-edits](./shared-linear-edits.md)** _(archived)._ Shared pre-curve edits and DNG baking cover Classic, Merrill and Quattro with per-output section choices.
 - **[signed-releases](./signed-releases.md)** _(archived)._ Sign macOS release builds with Developer ID and upload unnotarized archives to draft GitHub Releases.
 - **[single-read-cache](./single-read-cache.md)** _(archived)._ Prepare all browsing and rendering inputs from one original read and keep cache hits independent of card I/O.
 - **[smart-preview-response](./smart-preview-response.md)** _(archived)._ Show Full viewport detail first for zoomed Smart edits while retaining the previous image.
 - **[smart-preview-reuse](./smart-preview-reuse.md)** _(archived)._ Preserve completed Smart detail during scrubbing and reuse warm regional and whole-frame inputs across refinement.
+- **[smooth-editing-integration](./smooth-editing-integration.md)** _(archived)._ Smooth editing merged and matured: motion holds in the priority gate, spare storage counted against the memory target, and the render thread as the one owner of trimming.
 - **[startup-progress](./startup-progress.md)** _(archived)._ Present a responsive loading window and capture startup host work before photographic-engine preparation.
 - **[thumbnail-and-preview-cache](./thumbnail-and-preview-cache.md)** _(archived)._ Refresh rendered thumbnails, cache sharper asynchronous previews, and collect recipes in a visible source-folder directory.
 - **[thumbnail-priority](./thumbnail-priority.md)** _(archived)._ Load visible thumbnails first, greedily prepare the folder, and coordinate work behind the selected photo.
