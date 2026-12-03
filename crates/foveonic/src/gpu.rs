@@ -1410,7 +1410,7 @@ impl Gpu {
         copy.record(self, || {
             self.submit(encoder, Work::transfer("readback copy", source.size()))
         });
-        map_readback_with_gate(&self.device, &staging, Some(&self.gate))?;
+        map_readback(&self.device, &staging, &self.gate)?;
         copy.retire()?;
         let slice = staging.slice(..);
         let data = slice.get_mapped_range().expect("mapped").to_vec();
@@ -1422,14 +1422,12 @@ impl Gpu {
 /// Map a submitted staging buffer for CPU reading. The caller unmaps it after use.
 /// Shared nonblocking polling keeps completion waits outside device locks.
 /// Background readback retains its existing priority and interruption policy.
-pub fn map_readback(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> {
-    map_readback_with_gate(device, buffer, None)
-}
-
-fn map_readback_with_gate(
+/// `gate` is the device's: it holds the wait during a display motion and
+/// fails it once the device is lost.
+pub fn map_readback(
     device: &wgpu::Device,
     buffer: &wgpu::Buffer,
-    gate: Option<&crate::priority::Gate>,
+    gate: &crate::priority::Gate,
 ) -> Result<()> {
     let background = crate::priority::context().is_some();
     let _wait =
@@ -1553,7 +1551,7 @@ mod scheduling_tests {
                 entered_tx.send(()).unwrap();
                 // Viewport demand arrives while the readback is under way.
                 proceed_rx.recv().unwrap();
-                map_readback(&device, &staging).unwrap();
+                map_readback(&device, &staging, &background_gate).unwrap();
                 let actual = staging
                     .slice(..)
                     .get_mapped_range()

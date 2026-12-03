@@ -3,7 +3,7 @@
 use crate::priority::{Gate, Priority};
 use crate::source::Result;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -375,9 +375,6 @@ pub(crate) struct Ledger {
     device: wgpu::Device,
     queue: wgpu::Queue,
     gate: Arc<Gate>,
-    /// wgpu keeps work-done callbacks pending after the device is lost, so
-    /// waits check this instead of polling forever.
-    device_lost: Arc<AtomicBool>,
     /// Command buffers the device reports failed. wgpu counts them as
     /// complete, so only this tells that their work did not run.
     device_failures: Arc<AtomicU64>,
@@ -526,11 +523,10 @@ impl Ledger {
     /// The device's one ledger. It owns the device-lost callback, and wgpu
     /// keeps one per device, so a second ledger would silence the first.
     pub(super) fn new(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Self {
-        let device_lost = Arc::new(AtomicBool::new(false));
-        let lost = device_lost.clone();
+        let lost = gate.clone();
         device.set_device_lost_callback(move |reason, message| {
             if reason != wgpu::DeviceLostReason::Destroyed {
-                lost.store(true, Ordering::Release);
+                lost.lose_device();
                 let _ = super::failure(
                     "device-lost-callback",
                     message.into(),
@@ -547,7 +543,6 @@ impl Ledger {
             device,
             queue,
             gate,
-            device_lost,
             #[cfg(test)]
             failing_submission: AtomicU64::new(0),
         }
@@ -647,7 +642,6 @@ impl Ledger {
         DeviceWaiter {
             device: &self.device,
             gate: &self.gate,
-            device_lost: &self.device_lost,
         }
     }
 }
@@ -669,7 +663,6 @@ fn device_failures(queue: &wgpu::Queue) -> Arc<AtomicU64> {
 pub(super) struct DeviceWaiter<'a> {
     device: &'a wgpu::Device,
     gate: &'a Gate,
-    device_lost: &'a AtomicBool,
 }
 
 impl Waiter for DeviceWaiter<'_> {
@@ -686,7 +679,7 @@ impl Waiter for DeviceWaiter<'_> {
     }
 
     fn device_lost(&self) -> bool {
-        self.device_lost.load(Ordering::Acquire)
+        self.gate.device_lost()
     }
 
     fn poll(&mut self) -> Result<()> {

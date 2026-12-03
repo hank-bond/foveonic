@@ -26,7 +26,7 @@ fn completed_submission_preserves_copy_results_and_allows_later_work() {
         encoder.copy_buffer_to_buffer(&source, 0, &target, 0, target.size());
         gpu.queue.submit([encoder.finish()]);
         gpu.wait_for_submitted_work().unwrap();
-        crate::gpu::map_readback(&gpu.device, &target).unwrap();
+        crate::gpu::map_readback(&gpu.device, &target, &gpu.priority()).unwrap();
         assert_eq!(&*target.slice(..).get_mapped_range().unwrap(), expected);
         target.unmap();
     }
@@ -79,4 +79,17 @@ fn waiting_for_running_work_adds_far_less_than_a_timer_tick() {
         completion < blocking + MOST_OVERHEAD,
         "completion wait {completion:?} against blocking {blocking:?}"
     );
+}
+
+/// wgpu keeps a mapping callback pending once the device is lost, so a
+/// mapping wait fails then instead of polling forever.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_mapping_wait_fails_once_the_device_is_lost() {
+    let gpu = crate::gpu::Gpu::new().unwrap();
+    let gate = crate::priority::Gate::default();
+    gate.lose_device();
+    let (_pending, receiver) = std::sync::mpsc::channel::<()>();
+    let waited = super::wait(&gpu.device, receiver, &gate, || Ok(()));
+    assert!(waited.is_err());
 }

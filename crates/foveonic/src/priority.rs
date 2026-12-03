@@ -146,6 +146,10 @@ pub struct Gate {
     /// knows which of its submissions have such work between them. Learned
     /// GPU costs must not include their time.
     queue_order: Mutex<u64>,
+    /// The device was lost: unfinished work will never complete. wgpu keeps
+    /// work-done and mapping callbacks pending then, so waits check this
+    /// instead of polling forever.
+    device_lost: AtomicBool,
 }
 
 /// Holds demand for one tier through queued and active work, including supersession.
@@ -201,6 +205,16 @@ impl Gate {
             *outside += 1;
             operation()
         })
+    }
+
+    /// Whether the device was lost, so unfinished work never completes.
+    pub fn device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire)
+    }
+
+    /// The device was lost. Its one ledger owns the device-lost callback.
+    pub(crate) fn lose_device(&self) {
+        self.device_lost.store(true, Ordering::Release);
     }
 
     /// Runs an engine queue operation in queue order, given how many outside

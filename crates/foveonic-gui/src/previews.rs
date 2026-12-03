@@ -491,7 +491,7 @@ fn downsample_texture(
         let _wait = trace::scope_with(trace::Category::Gpu, "preview.readback_wait", |fields| {
             fields.str("measurement", "host_wait");
         });
-        foveonic::map_readback(&rs.device, &buffer)?;
+        foveonic::map_readback(&rs.device, &buffer, gate)?;
     }
     let color_space = foveonic::color_space::TiffColorSpace::ProPhotoRgb;
     let matrix = color_space.transform(foveonic::image::ColorSpace::Srgb);

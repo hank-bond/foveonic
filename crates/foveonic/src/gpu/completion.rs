@@ -34,17 +34,25 @@ pub(super) fn poll_interval(elapsed: Duration) -> Duration {
 }
 
 /// Waits for a buffer mapping. The caller supplies its interruption policy:
-/// speculative readback may be interrupted.
+/// speculative readback may be interrupted. wgpu keeps a mapping callback
+/// pending once the device is lost, so the wait fails then.
 pub(super) fn wait<T>(
     device: &wgpu::Device,
     receiver: mpsc::Receiver<T>,
-    gate: Option<&Gate>,
+    gate: &Gate,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<T> {
     let mut started = Instant::now();
     loop {
         check()?;
-        if gate.is_some_and(Gate::before_gpu_step) {
+        if gate.device_lost() {
+            return Err(super::failure(
+                "device-lost",
+                "the GPU device was lost".into(),
+                serde_json::Value::Null,
+            ));
+        }
+        if gate.before_gpu_step() {
             // Time held for a display motion does not count toward GPU backoff.
             started = Instant::now();
         }
