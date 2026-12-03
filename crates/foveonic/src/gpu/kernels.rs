@@ -742,7 +742,7 @@ impl Gpu {
             #[cfg(test)]
             failing_allocations: Default::default(),
             #[cfg(test)]
-            stalling_submissions: Default::default(),
+            stalling_submission: Default::default(),
         }
     }
 

@@ -57,8 +57,9 @@ struct RecordingHost {
     failing_starts: u32,
     #[cfg(target_os = "macos")]
     failing_submission: u64,
-    /// The job whose first start also runs a kernel long enough for the
-    /// driver to abort its command buffer.
+    /// The job whose first start arms the device's next submission with a
+    /// kernel long enough for the driver to abort its command buffer. That
+    /// submission is the job's own when it steps first in its tick.
     stalling: Option<&'static str>,
     /// What each delivered job's image held, when recorded.
     delivered: Option<Vec<(&'static str, Vec<u8>)>>,
@@ -70,7 +71,7 @@ impl Host<TestJob> for RecordingHost {
     }
     fn start(
         &mut self,
-        _engine: &mut Engine,
+        engine: &mut Engine,
         _: &mut WorkingSet,
         job: &mut TestJob,
         alone: bool,
@@ -85,17 +86,15 @@ impl Host<TestJob> for RecordingHost {
         #[cfg(target_os = "macos")]
         if self.failing_starts > 0 {
             self.failing_starts -= 1;
-            _engine
-                .gpu
-                .fail_submission(if self.failing_submission == 0 {
-                    2
-                } else {
-                    self.failing_submission
-                });
+            engine.gpu.fail_submission(if self.failing_submission == 0 {
+                2
+            } else {
+                self.failing_submission
+            });
         }
         if self.stalling == Some(job.target) {
             self.stalling = None;
-            _engine.gpu.stall_submissions(1, STALL_ITERATIONS);
+            engine.gpu.stall_next_submission(STALL_ITERATIONS);
         }
         let mut settings = settings();
         settings.parameters.preview_region = Some([0, 0, 64, 64]);
@@ -726,7 +725,10 @@ const STALL_ITERATIONS: u32 = 1 << 26;
 /// real command buffer of the first: its first submission also runs a
 /// kernel that outlasts the GPU's watchdog. Only that job fails; it runs once
 /// more and both deliver exactly what they deliver when nothing fails, and
-/// both photos keep the stages they keep then.
+/// both photos keep the stages they keep then. On an M1 Pro the driver
+/// aborted the stall when this test ran in a process of its own, and let it
+/// finish when it ran after the GPU failure tests; then the test fails at
+/// its first check instead of proving nothing.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example; stalls the GPU for seconds"]
 #[cfg(target_os = "macos")]
@@ -747,15 +749,22 @@ fn a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more() 
         let mut delivered = host.delivered.take().unwrap();
         delivered.sort();
         assert_eq!(host.failed.take().unwrap(), []);
-        (host.starts, delivered, stored)
+        let failures = scheduler.engine().gpu.priority().failed_command_buffers();
+        (host.starts, failures, delivered, stored)
     };
-    let (clean_starts, clean, clean_stored) = run(None);
+    let (clean_starts, clean_failures, clean, clean_stored) = run(None);
     assert_eq!(clean_starts, [("aborted", true), ("beside", false)]);
-    let (starts, delivered, stored) = run(Some("aborted"));
+    assert_eq!(clean_failures, 0);
+    let (starts, failures, delivered, stored) = run(Some("aborted"));
+    assert_eq!(
+        failures, 1,
+        "the driver did not abort the stalled command buffer"
+    );
     assert_eq!(
         starts,
         [("aborted", true), ("beside", false), ("aborted", true)]
     );
+    // Compared without assert_eq!, which would print every sample.
     assert!(delivered == clean, "a delivered image differs");
     assert!(stored == clean_stored, "a stored stage differs");
 }
