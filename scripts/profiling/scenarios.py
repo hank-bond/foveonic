@@ -184,6 +184,32 @@ def selection_setup_assertions(native_result, inputs, scenario):
              'failure':None if valid else 'selection preparation or action sequence differs from declared inputs'}]
 
 
+def check_background_overlap(background):
+    """The foreground edit was delivered while the batch ran, and the batch
+    finished work after that. The delivered images must be newer requests
+    than those shown at the edit, at the edited exposures."""
+    at_edit = background.get('background_at_edit') or {}
+    delivery = background.get('edit_delivery') or {}
+    after = background.get('batch_completed_after_delivery')
+    failures = []
+    if not (at_edit.get('running') is True and at_edit.get('decisions_saved') is True
+            and (at_edit.get('exposure_control') or {}).get('enabled') is True):
+        failures.append('the batch was not running with the exposure control enabled at the edit')
+    requests, before = delivery.get('requests') or [], delivery.get('requests_at_edit') or []
+    exposures, expected = delivery.get('exposures') or [], delivery.get('expected_exposures') or []
+    if (not requests or len(requests) != len(before) or len(exposures) != len(expected)
+            or any(request is None or request == old for request, old in zip(requests, before))
+            or any(value is None or not same_numeric(value, wanted) for value, wanted in zip(exposures, expected))):
+        failures.append('no delivered image belongs to the foreground edit')
+    completed = delivery.get('batch_completed')
+    if delivery.get('batch_running') is not True or type(completed) is not int or type(after) is not int or after <= completed:
+        failures.append('the batch did not run and make progress after the edit was delivered')
+    return {'name':'background_overlap','step':'background-edit','source':None,
+            'expected':'the foreground edit delivered while a started batch ran and progressed',
+            'actual':{'at_edit':at_edit,'delivery':delivery,'batch_completed_after_delivery':after},
+            'outcome':'failed' if failures else 'passed', 'failure':'; '.join(failures) or None}
+
+
 def check_export(image, expected_extent):
     """Decode every pixel of an actual exported image after the app exits."""
     assertion = {'name':'export_decode', 'expected':expected_extent, 'actual':None, 'outcome':'failed'}
@@ -452,14 +478,9 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
             assertion = {'name':'cache_workflow_actions', 'outcome':'failed', 'failure':str(error)}
         include_assertions(test_result, [assertion])
     if args.scenario == 'background-edit':
-        at_edit = (native_result.get('background') or {}).get('background_at_edit') or {}
-        overlaps = sum(sample.get('action') == 'background-edit' and sample.get('worker_busy') is True
-                       and sample.get('background_running') is True for sample in native_result.get('ui_samples', []))
-        complete = (at_edit.get('running') is True and at_edit.get('decisions_saved') is True
-                    and (at_edit.get('exposure_control') or {}).get('enabled') is True and overlaps > 0)
-        include_assertions(test_result, [{'name':'background_overlap','step':'background-edit','source':None,
-            'expected':'a started batch active during foreground work','actual':{'at_edit':at_edit,'ui_samples':overlaps},
-            'outcome':'passed' if complete else 'unverified'}])
+        background = native_result.get('background') or {}
+        at_edit = background.get('background_at_edit') or {}
+        include_assertions(test_result, [check_background_overlap(background)])
         include_assertions(test_result, [check_export(
             directory/'background-output'/(Path(inputs[0]['staged_source']).stem+'.tiff'),
             at_edit.get('expected_export_extent'))])

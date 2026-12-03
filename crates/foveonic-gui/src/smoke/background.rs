@@ -20,6 +20,21 @@ pub(super) struct BackgroundEdit {
     phase: Phase,
     initial_exposures: Vec<f32>,
     at_edit: Option<Value>,
+    /// Each edited photo's shown request when the edit was applied. Its
+    /// delivery is the first frame showing newer requests at the edited
+    /// exposures for every photo.
+    shown_at_edit: Option<Vec<Option<u64>>>,
+    delivery: Option<Value>,
+    /// Completed batch photos seen after the edit was delivered.
+    completed_after_delivery: Option<usize>,
+}
+
+/// The request shown for a photo and its exposure.
+fn shown(app: &App, path: &Path) -> Option<(u64, f32)> {
+    app.active_image()
+        .filter(|frame| frame.request.path == path)
+        .or_else(|| app.photo_layers(path)[0])
+        .map(|frame| (frame.request.id.0, frame.artifact.settings.exposure))
 }
 
 impl BackgroundEdit {
@@ -29,6 +44,9 @@ impl BackgroundEdit {
             phase: Phase::Prepare,
             initial_exposures: exposures,
             at_edit: None,
+            shown_at_edit: None,
+            delivery: None,
+            completed_after_delivery: None,
         }
     }
 
@@ -151,6 +169,12 @@ impl BackgroundEdit {
                             fields.bool("batch_started", true);
                         },
                     );
+                    self.shown_at_edit = Some(
+                        paths
+                            .iter()
+                            .map(|path| shown(app, path).map(|(request, _)| request))
+                            .collect(),
+                    );
                     super::scenarios::apply_exposure(app, 0.25);
                     crate::automation::reveal(None);
                     self.phase = Phase::Done;
@@ -163,9 +187,44 @@ impl BackgroundEdit {
         Ok(false)
     }
 
+    /// Called every frame after the edit: records the frame that delivers
+    /// the edit with the batch's progress then, and the batch's progress
+    /// afterwards, which shows whether the two overlapped.
+    pub(super) fn observe_delivery(&mut self, app: &App, paths: &[PathBuf]) {
+        let Some(before) = &self.shown_at_edit else {
+            return;
+        };
+        let progress = app.import.smoke_batch_progress();
+        if self.delivery.is_some() {
+            self.completed_after_delivery = Some(progress.completed);
+            return;
+        }
+        let shown: Vec<_> = paths.iter().map(|path| shown(app, path)).collect();
+        let delivered = shown.iter().zip(before).zip(self.model.exposures()).all(
+            |((shown, before), expected)| {
+                shown.is_some_and(|(request, exposure)| {
+                    Some(request) != *before && (exposure - *expected).abs() < 1e-6
+                })
+            },
+        );
+        if delivered {
+            self.delivery = Some(json!({
+                "requests_at_edit": before,
+                "requests": shown.iter().map(|s| s.map(|(request, _)| request)).collect::<Vec<_>>(),
+                "exposures": shown.iter().map(|s| s.map(|(_, exposure)| exposure)).collect::<Vec<_>>(),
+                "expected_exposures": self.model.exposures(),
+                "batch_running": progress.running,
+                "batch_completed": progress.completed,
+            }));
+            self.completed_after_delivery = Some(progress.completed);
+        }
+    }
+
     pub(super) fn evidence(&self) -> Value {
         json!({"initial_exposures": self.initial_exposures,"expected":self.model,
                "command": {"exposure_delta": 0.25},
-               "background_at_edit": self.at_edit})
+               "background_at_edit": self.at_edit,
+               "edit_delivery": self.delivery,
+               "batch_completed_after_delivery": self.completed_after_delivery})
     }
 }

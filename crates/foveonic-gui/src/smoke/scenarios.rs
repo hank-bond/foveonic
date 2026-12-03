@@ -1552,6 +1552,9 @@ impl Scenario {
             let progress = app.import.smoke_batch_progress();
             sample["background_running"] = (progress.running && progress.decisions_saved).into();
         }
+        if let Some(background) = &mut self.background_edit {
+            background.observe_delivery(app, &self.paths);
+        }
         self.ui_samples.push(sample);
         if let Some(observations) = &smoke.paint_observations {
             record_paint_timings(

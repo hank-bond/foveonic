@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from scenarios import argument_parser, validated_inputs, application_result, check_export, finish_trial, prefetched_assertions, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown
+from scenarios import argument_parser, validated_inputs, application_result, check_background_overlap, check_export, finish_trial, prefetched_assertions, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown
 from results import include_assertions
 
 
@@ -19,6 +19,29 @@ class ScenarioTests(unittest.TestCase):
     def setUp(self):
         quiet=patch('scenarios.require_quiet',return_value={'monotonic_ns':1,'potential_workloads':[]})
         self.quiet=quiet.start();self.addCleanup(quiet.stop)
+
+    def test_background_overlap_needs_the_edit_delivered_while_the_batch_progresses(self):
+        def background(**changes):
+            delivery = {'requests_at_edit':[3, 4], 'requests':[7, 8], 'exposures':[0.25, 0.75],
+                        'expected_exposures':[0.25, 0.75], 'batch_running':True, 'batch_completed':0}
+            delivery.update(changes.pop('delivery', {}))
+            value = {'background_at_edit':{'running':True, 'decisions_saved':True,
+                                           'exposure_control':{'enabled':True}},
+                     'edit_delivery':delivery, 'batch_completed_after_delivery':1}
+            value.update(changes)
+            return value
+        self.assertEqual(check_background_overlap(background())['outcome'], 'passed')
+        # An earlier render still shown, or an image at the old exposure, is not the edit.
+        for delivery in [{'requests':[3, 8]}, {'exposures':[0., 0.75]}, {'requests':[]}]:
+            result = check_background_overlap(background(delivery=delivery))
+            self.assertEqual(result['outcome'], 'failed')
+            self.assertIn('foreground edit', result['failure'])
+        # A batch that had stopped, or made no progress afterwards, did not overlap.
+        for changes in [{'delivery':{'batch_running':False}}, {'batch_completed_after_delivery':0},
+                        {'edit_delivery':None}]:
+            result = check_background_overlap(background(**changes))
+            self.assertEqual(result['outcome'], 'failed')
+            self.assertIn('progress after', result['failure'])
 
     def test_prefetched_setup_and_all_warm_edits_match_declared_recipes(self):
         inputs = [{'staged_source': path, 'settings': {'exposure': value}}
