@@ -67,6 +67,7 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[fast-preview-controls](./fast-preview-controls.md)** _(archived)._ Separate quarter-resolution Fast controls from Smart's reconstruction-bypassing Draft recipe and publish the verified release.
 - **[finishing-optimization](./finishing-optimization.md)** _(archived)._ Restored practical brightness guides and optimized finishing bottlenecks with reproducible comparisons.
 - **[group-before-and-layout](./group-before-and-layout.md)** _(archived)._ Apply transient Before to the editing group, simplify tile outlines and keep pane resizing live.
+- **[group-editing-parity](./group-editing-parity.md)** _(archived)._ Every photograph in an editing group behaves alike: one version per stage under one memory policy, the crop and rotate tools on every target, no texture flicker and a stable arrangement.
 - **[group-viewing](./group-viewing.md)** _(archived)._ Link Shift viewing gestures across viewport editing targets while retaining independent photo views.
 - **[guarded-gpu-storage](./guarded-gpu-storage.md)** _(archived)._ Replace raw processing-buffer handles and recycling flags with guarded ownership, explicit bindings and allocation diagnostics.
 - **[guarded-rows-working-grid](./guarded-rows-working-grid.md)** _(archived)._ Moves Merrill guarded-row estimation onto resized evidence with shared calibration, projected noise and bounded native rounding differences.
@@ -123,19 +124,6 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[quattro-smart-special-pixels](./quattro-smart-special-pixels.md)** _(archived)._ Correct sd Quattro sparse sensor sites before reduced Smart and Fast reconstruction.
 - **[reduced-raw](./reduced-raw.md)** _(archived)._ Reduced RAW modes use shared family recipes with real Merrill and synthetic Classic/Quattro validation.
 - **[reduced-raw-review](./reduced-raw-review.md)** _(archived)._ Reduced RAW integration keeps family recipes, shared preview policy and numerical node contracts consistent.
-- **[release-0.1.1](./release-0.1.1.md)** _(archived)._ Release v0.1.1 passed local and hosted checks and was published as GitHub's Latest application release.
-- **[release-0.3.0](./release-0.3.0.md)** _(archived)._ Prepare and verify the signed v0.3.0 macOS release with Import, cache scheduling and Merrill Smart previews.
-- **[release-0.4.0](./release-0.4.0.md)** _(archived)._ Prepare and verify the signed v0.4.0 draft with Merrill viewport-first Smart previews and managed display colors.
-- **[release-0.4.1](./release-0.4.1.md)** _(archived)._ Record the verified and published 0.4.1 release with Merrill noise/detail controls and processing fixes.
-- **[release-0.4.2](./release-0.4.2.md)** _(archived)._ Record the verified and published 0.4.2 patch release for thumbnail responsiveness and settings copy/paste.
-- **[release-0.5.0](./release-0.5.0.md)** _(archived)._ Clean up the shared photographic editor and prepare the local 0.5.0 feature release for review.
-- **[release-0.6.0](./release-0.6.0.md)** _(archived)._ Prepare the reviewed Merrill noise and banding feature set as a local release candidate.
-- **[release-0.6.0-final](./release-0.6.0-final.md)** _(archived)._ Review the combined editor, browser and Merrill changes and cut the signed 0.6.0 release.
-- **[release-0.7.0](./release-0.7.0.md)** _(archived)._ Records the verified 0.7.0 release and its standalone photographic comparison tooling.
-- **[release-0.7.1](./release-0.7.1.md)** _(archived)._ Record verified 0.7.1 publication with the appearance, processing and responsiveness fixes.
-- **[release-0.7.2](./release-0.7.2.md)** _(archived)._ Prepare, verify and publish the 0.7.2 Smart preview, Merrill editing and licensing release.
-- **[release-0.8.0](./release-0.8.0.md)** _(archived)._ Version 0.8.0 has a verified signed draft covering white balance, rotation and reduced RAW support.
-- **[release-0.8.3](./release-0.8.3.md)** _(archived)._ Ship 0.8.3 with reviewed highlight optimization, verified packages, owner-approved publication and recorded coverage gaps.
 - **[release-coherence](./release-coherence.md)** _(archived)._ Record the release component review, structural cleanup and validation before grouped commits.
 - **[remove-sensor-gain](./remove-sensor-gain.md)** _(archived)._ Remove global Sensor gain and migrate local sidecars directly without a legacy reader.
 - **[render-progress](./render-progress.md)** _(archived)._ Replace loading text with discrete source/render progress and request-to-image milliseconds.
