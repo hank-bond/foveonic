@@ -50,7 +50,8 @@ impl Prepared {
         };
         let [x0, y0, x1, y1] = output;
         encode.output[..2].copy_from_slice(&[x1 - x0, y1 - y0]);
-        // A whole render's storage is the image frame.
+        // The patch keeps the whole render's sampling, whose storage is the
+        // image frame, and its own place in it.
         let sampling = Some(Sampling {
             crop: [
                 left - frame[0],

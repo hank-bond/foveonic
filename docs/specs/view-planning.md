@@ -38,7 +38,7 @@ Agreed terms. Code and prose use these names only.
 - **Loading:** a viewport photo whose saved settings have not been read yet. It keeps its images and work until they arrive.
 - **View mode:** how a viewport photo is shown: fit, the crop and rotation plane, zoomed, or under the loupe.
 - **Visible region:** the part of a photo's image inside its tile on screen, in native pixels.
-- **Patch:** a native-resolution render of part of a photo. Its **patch region** is the visible region plus the recipe's margins. It equals the same part of the whole image; see [rendering a rectangle](#rendering-a-rectangle).
+- **Patch:** a native-resolution render of part of a photo. Its **patch region** is the visible region; the samples it computes around that region follow from its operations' footprints. It equals the same part of the whole image; see [rendering a rectangle](#rendering-a-rectangle).
 - **Loupe visible region** and **loupe patch region:** the same two regions for the loupe's lens.
 
 **Action scope.** One rule decides what an action changes, from where it comes:
@@ -144,7 +144,7 @@ There are no presentation revisions: reusing an existing image changes the prese
 
 ## Rendering a rectangle
 
-Every render is a rectangle at a scale. A whole render is the rectangle covering the frame; a patch is a smaller one. Both run the same graph and must produce the same samples where they overlap: a patch equals the same part of the whole view.
+Every render is a rectangle at a scale. A whole render is the rectangle covering the frame; a patch is a smaller one. Both use the same operations and footprints and must produce the same samples where they overlap: a patch equals the same part of the whole view. Analyses that need the whole photograph, such as adaptive tone, tonal ranges and dehaze, are built as separate whole-photo branches of a patch's graph.
 
 - **Footprints.** Every graph operation declares, for every input slot of its main output and every side output, how far its output reads that input: pointwise, a halo with an alignment, whole rows, a fixed rectangle, a photographic resample, or global. The declaration has no default, so a new operation must state its reach. A halo includes any samples an image edge within that distance changes. Each radius and alignment is derived from the operation's parameters or named beside its shader in the operation's module; where the shader decides an edge, both read one value.
 - **Demand.** Demand flows backward from the samples a view reads through the footprints, clamped to each input's extent. Global operations, and grid changes whose mapping is not declared yet, demand their whole input.
