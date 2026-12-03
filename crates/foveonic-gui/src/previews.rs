@@ -528,6 +528,7 @@ mod tests {
     /// the UI thread may reconfigure the window surface. Every submission it
     /// makes must go through the gate, or a configuration that it races fails
     /// and drops other threads' work-done callbacks.
+    ///
     /// The surface needs a Core Animation layer, as in the display test.
     #[test]
     #[ignore = "requires a GPU"]

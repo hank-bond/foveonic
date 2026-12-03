@@ -271,7 +271,7 @@ def command_plan(document, discovered, fixtures, environ=None, platform=HOST_PLA
     return {'schema_version': 1, 'classification_complete': True, 'test_execution_performed': False,
             'scope': document['scope'], 'fixture_policy': document['fixture_policy'],
             'platform': platform,
-            'other_platform_groups': [g['id'] for g in document['groups'] if g not in groups],
+            'other_platform_groups': [g['id'] for g in document['groups'] if platform not in _platforms(g)],
             'counts': {'required': sum(len(g['tests']) for g in groups),
                        'excluded': len(document['excluded']), 'commands': len(commands)},
             'discovered': discovered, 'fixtures': fixtures, 'commands': commands,

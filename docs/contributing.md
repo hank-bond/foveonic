@@ -61,7 +61,7 @@ The Rust tool generates index blocks between `<!-- INDEX:START -->` and `<!-- IN
 
 Run from the repository root. Check tools and prepare photographic inputs using [test environment setup](./testing-coverage.md#test-environment-setup).
 
-On every change, run the [change gate](./testing-coverage.md#change-gate) on a macOS GPU host. It runs the Python suites below, and the workspace and renderer-example tests in release mode, selecting the example across the workspace. It adds the structural GPU groups and the core native journeys. Formatting, Clippy and documentation checks remain separate commands.
+On every change, run the [change gate](./testing-coverage.md#change-gate) on a macOS GPU host. It runs the Python suites below and, in release mode, the workspace tests and the renderer example's tests. It adds the structural GPU groups and the core native journeys. Formatting, Clippy and documentation checks remain separate commands.
 
 Use one test harness thread for workspace and required ignored checks. Selected core numerical and artifact checks share device/kernel setup with fresh executors; initialization, diagnostics and lifecycle checks keep fresh devices. These fixtures do not establish cold-start or latency results. Tests that exercise concurrency still create their own threads. Dedicated parallel diagnostic controls keep their existing scheduling. Debug GUI test workers use the same 8 MiB stack budget as CI; keep that override scoped to the test command. Packaged application checks use their normal stack, and the release smoke verifier removes this override.
 
