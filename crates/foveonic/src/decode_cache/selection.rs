@@ -297,12 +297,12 @@ fn publish_record(
     if bytes > MAX_SELECTION_BYTES || !current() {
         return Err("cached selection exceeds limit or was superseded".into());
     }
-    fs::create_dir_all(root)?;
     let destination = root.join(identity.name()).with_extension("metadata");
     if !lru::reserve(root, &destination, bytes, settings.max_bytes, nearby)? {
         // Callers must keep the newer in-memory recipe until it reaches disk.
         return Err("cached selection admission skipped".into());
     }
+    fs::create_dir_all(root)?;
     let temporary = root.join(format!(
         "{}.{}.writing",
         std::process::id(),
