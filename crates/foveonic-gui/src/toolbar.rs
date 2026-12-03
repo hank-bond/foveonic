@@ -178,8 +178,13 @@ pub fn status(ui: &mut egui::Ui, message: &str) -> egui::Response {
     let line = message.lines().collect::<Vec<_>>().join(" · ");
     let text = egui::RichText::new(line);
     let text = text.weak();
-    ui.add(egui::Label::new(text).truncate())
-        .on_hover_text(message)
+    // epaint rounds wrap widths to whole points, so a truncated label given a
+    // fractional width can end up to half a point past the row and wrap the toolbar.
+    ui.allocate_ui(egui::vec2(ui.available_width().floor(), 0.), |ui| {
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+    .on_hover_text(message)
 }
 
 /// Return actions so folder dialogs and processing stay owned by the app.
@@ -643,5 +648,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Resizing a window steps through every physical pixel width. The range
+    /// only needs enough widths to land a truncated status on fractional room.
+    #[test]
+    fn long_status_keeps_tools_on_one_row_at_every_window_pixel_size() {
+        let mut wrapped = Vec::new();
+        for pixels_per_point in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            widgets::install_style(&ctx);
+            ctx.set_pixels_per_point(pixels_per_point);
+            for pixels in 1800..1840 {
+                let width = pixels as f32 / pixels_per_point;
+                let mut processing = egui::Rect::NOTHING;
+                let mut tools = egui::Rect::NOTHING;
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 400.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                split(ui, 300., |ui, area| match area {
+                                    Area::Processing => {
+                                        widgets::button(ui, "Settings", false, egui::Vec2::ZERO);
+                                        processing =
+                                            status(ui, &"A long status message ".repeat(20)).rect;
+                                    }
+                                    Area::Tools => {
+                                        tools =
+                                            widgets::button(ui, "Crop", false, egui::Vec2::ZERO)
+                                                .rect;
+                                    }
+                                });
+                            });
+                        },
+                    )
+                    .discard_textures();
+                if tools.top() >= processing.bottom() {
+                    wrapped.push((pixels_per_point, pixels));
+                }
+            }
+        }
+        assert!(
+            wrapped.is_empty(),
+            "tools wrapped below status at {wrapped:?}"
+        );
     }
 }
