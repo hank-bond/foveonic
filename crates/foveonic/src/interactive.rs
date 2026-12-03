@@ -1152,6 +1152,33 @@ impl std::fmt::Display for Superseded {
     }
 }
 impl std::error::Error for Superseded {}
+#[cfg(test)]
+impl Cache {
+    /// A cache that holds `values` for these outputs of `graph`, so a test can
+    /// run an operation on inputs it chose.
+    pub(crate) fn holding(graph: &Graph, values: Vec<(usize, Value)>) -> Self {
+        let mut cache = Self::default();
+        for (id, value) in values {
+            cache.counter += 1;
+            let version = Arc::new(Version {
+                recipe: Recipe::for_output(graph, id, &[]),
+                generation: cache.counter,
+                parents: Vec::new(),
+            });
+            cache
+                .planned
+                .versions
+                .insert(graph.outputs[id].cache_name(), version.clone());
+            cache.entries.push(Entry {
+                version,
+                value,
+                used: 0,
+            });
+        }
+        cache
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Execution<'a> {
     pub cache: Option<&'a mut Cache>,

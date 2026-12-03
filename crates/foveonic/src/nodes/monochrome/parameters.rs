@@ -38,10 +38,6 @@ impl Prepared {
     pub(crate) fn directional_support(&self) -> u32 {
         self.params.source[2] / 2
     }
-    /// The histogram filter's radius.
-    pub(crate) fn histogram_support(&self) -> u32 {
-        self.params.spatial[0]
-    }
     pub(crate) fn new(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Self> {
         controls.validate()?;
         let iso = noise::monochrome_iso(metadata, wb)?;

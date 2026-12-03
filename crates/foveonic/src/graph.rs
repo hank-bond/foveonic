@@ -6,6 +6,8 @@ mod reach;
 mod regions;
 pub use operation::Operation;
 pub(crate) use reach::{Footprint, Storage, Window};
+#[cfg(test)]
+pub(crate) use regions::input_demand;
 pub(crate) use regions::Demand;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

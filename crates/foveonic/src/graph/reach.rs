@@ -280,9 +280,10 @@ impl Operation {
                 main(match stage {
                     Stage::Mix | Stage::Expand => vec![whole(Pointwise)],
                     Stage::Directional => vec![whole(halo(prepared.directional_support()))],
-                    Stage::Histogram => {
-                        vec![whole(halo(prepared.histogram_support())), whole(Pointwise)]
-                    }
+                    // Each column's histogram slides along its whole strip of
+                    // rows, summing in order, so a sample's rounding depends on
+                    // every row of its strip before it.
+                    Stage::Histogram => vec![whole(Global), whole(Pointwise)],
                     Stage::Despeckle => {
                         vec![whole(halo(crate::nodes::monochrome::DESPECKLE_REACH)); 2]
                     }

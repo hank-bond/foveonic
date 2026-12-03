@@ -18,6 +18,9 @@ pub(super) mod merrill;
 #[path = "preview_test.rs"]
 mod preview_tests;
 pub(super) mod quattro;
+#[cfg(test)]
+#[path = "reach_test.rs"]
+mod reach_tests;
 
 /// A recipe keeps the original camera metadata even when native samples have been released.
 #[derive(Clone, Copy)]

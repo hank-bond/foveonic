@@ -126,7 +126,10 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
                 };
                 let extent = [rect[2] - rect[0], rect[3] - rect[1]];
                 assert_eq!(patch.view().extent, extent);
-                // A patch processes its own rectangle, not the whole frame.
+                // A patch processes its own rectangle, not the whole frame. How
+                // much it processes follows its footprints; whether a radius is
+                // larger than needed is reported by the per-operation reach
+                // test, since only an understated radius changes samples.
                 let [pw, ph] = patch.description().extent;
                 let [ww, wh] = whole.description().extent;
                 assert!(
