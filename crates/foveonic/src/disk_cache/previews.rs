@@ -287,7 +287,6 @@ fn read_file(
     Ok((header, encoded))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_embedded(
     path: &Path,
     identity: Identity,

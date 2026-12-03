@@ -116,7 +116,6 @@ fn resize(preview: Preview, side: u32) -> Result<Preview> {
 }
 
 /// Read a photo's embedded previews and write its record and display preview.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     root: &Path,
     path: &Path,
@@ -180,7 +179,6 @@ pub(super) fn prepare_assets(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn publish(
     root: &Path,
     path: &Path,
