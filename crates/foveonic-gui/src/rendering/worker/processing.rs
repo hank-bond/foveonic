@@ -943,7 +943,8 @@ mod tests {
         assert_ne!(replacement_origin, a_origin);
         let verified = Cache::new();
         verified.configure(foveonic::disk_cache::Settings::default());
-        verified.prefetch_window(vec![a.clone()], Some(a.clone()));
+        // Reading ahead skips the selected photo, so `a` is verified as a neighbour.
+        verified.prefetch_window(vec![b.clone(), a.clone()], Some(b.clone()));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while verified.source_origin(&a).as_ref() != Some(&replacement_origin) {
             assert!(
