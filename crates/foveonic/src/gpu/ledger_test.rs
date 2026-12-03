@@ -37,20 +37,26 @@ impl FakeGpu {
     }
 }
 
-/// Submit as the executor does: unmeasured work is waited for once.
+/// Submit as the executor does: nothing waits after a submission.
 fn submit(gpu: &RefCell<FakeGpu>, books: &Mutex<Books>, id: SubmissionId, cost: Duration) {
-    {
-        let mut gpu = gpu.borrow_mut();
-        let start = gpu
-            .queue
-            .back()
-            .map_or(gpu.clock, |&(_, done)| done.max(gpu.clock));
-        gpu.queue.push_back((id, start + cost));
-        lock(books).submitted(id, gpu.now(), 0);
-    }
-    if lock(books).unmeasured(id) {
-        wait_until(books, id, "measure", &mut FakeWaiter::new(gpu, books)).unwrap();
-    }
+    submit_after(gpu, books, id, cost, 0);
+}
+
+/// Submit after `outside` untracked submissions have been made on the device.
+fn submit_after(
+    gpu: &RefCell<FakeGpu>,
+    books: &Mutex<Books>,
+    id: SubmissionId,
+    cost: Duration,
+    outside: u64,
+) {
+    let mut gpu = gpu.borrow_mut();
+    let start = gpu
+        .queue
+        .back()
+        .map_or(gpu.clock, |&(_, done)| done.max(gpu.clock));
+    gpu.queue.push_back((id, start + cost));
+    lock(books).submitted(id, gpu.now(), outside);
 }
 
 /// Higher demand, in fake time: work that can pause waits until it ends.
@@ -149,7 +155,10 @@ fn work(label: &'static str, units: u64) -> Work {
 fn the_queued_estimate_never_exceeds_the_allowance_unless_the_queue_was_empty() {
     const ROUNDS: usize = 200;
     let kinds = [
-        ("small", 1, Duration::from_micros(20)),
+        // Longer than encoding the next submission, so a poll sees it
+        // unfinished and it is measured. Shorter work stays unmeasured and
+        // runs alone, which costs nothing: it is done before the next is ready.
+        ("small", 1, Duration::from_micros(200)),
         ("medium", 16, Duration::from_millis(1)),
         ("large", 256, Duration::from_millis(5)),
         ("slow", 1024, Duration::from_millis(12)),
@@ -181,6 +190,35 @@ fn the_queued_estimate_never_exceeds_the_allowance_unless_the_queue_was_empty() 
         (learned - truth).abs() < truth / 4.,
         "learned {learned} ns for 5 ms of work"
     );
+}
+
+/// From a cold start, with the UI repainting between every engine
+/// submission so no interval is ever charged and with a new size class each
+/// time, as a drag over new patch sizes makes, nothing waits after it is
+/// submitted. Unmeasured work counts as the whole allowance, so each joins
+/// only an empty queue, and each waits at most once, at admission.
+#[test]
+fn unmeasured_work_never_waits_after_submission() {
+    const ROUNDS: u32 = 40;
+    let gpu = FakeGpu::new();
+    let books = Mutex::new(Books::default());
+    for round in 0..ROUNDS {
+        encode(&gpu);
+        let waits = lock(&books).admission_waits;
+        let mut waiter = FakeWaiter::new(&gpu, &books);
+        let id = admit(
+            &books,
+            Priority::Viewport,
+            &work("patch", 1 << round % 20),
+            &mut waiter,
+        );
+        assert!(lock(&books).admission_waits <= waits + 1);
+        assert_eq!(lock(&books).unfinished(), 1, "round {round}");
+        submit_after(&gpu, &books, id, Duration::from_millis(3), u64::from(round) + 1);
+    }
+    assert_eq!(lock(&books).waits, 0);
+    lock(&books).learn();
+    assert_eq!(lock(&books).estimate(&work("patch", 1)), None);
 }
 
 /// Admission is the only wait before a measured submission, and nothing

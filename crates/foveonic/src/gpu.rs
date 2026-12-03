@@ -640,10 +640,6 @@ impl Gpu {
             );
             let id = self.ledger.submit(reservation, command);
             *self.last.lock().unwrap() = Some(id);
-            if self.ledger.books().unmeasured(id) {
-                // A failure here is reported by the job's own wait.
-                let _ = self.wait_until(id, "measure");
-            }
         }
         #[cfg(test)]
         self.observed

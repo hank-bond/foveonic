@@ -435,8 +435,7 @@ fn speculative_peer_never_drops_cached_images() {
 
 /// Jobs that finish in the same tick wait once between them, and each is
 /// delivered only after its work has retired. Delivering the final image
-/// submits nothing, so nothing is unfinished at delivery. A first round
-/// learns what each operation costs, so no submission is timed on its own.
+/// submits nothing, so nothing is unfinished at delivery.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work() {
@@ -460,6 +459,29 @@ fn jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work() {
     }
     assert_eq!(host.rendered, ["first", "second"]);
     assert_eq!(host.unfinished_at_delivery, [0, 0]);
+}
+
+/// From a cold start, when no operation's cost is known yet, every tick
+/// still waits for submitted work at most once: nothing waits after a
+/// submission to time it.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_cold_tick_waits_at_most_once() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    let mut ticks = 0;
+    loop {
+        let waits = scheduler.engine().gpu.waits();
+        let more = scheduler.tick(&mut host);
+        assert!(scheduler.engine().gpu.waits() - waits <= 1, "tick {ticks}");
+        ticks += 1;
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(host.rendered.len(), 2);
 }
 
 #[test]

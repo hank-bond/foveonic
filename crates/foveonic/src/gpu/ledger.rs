@@ -252,9 +252,7 @@ impl Books {
         let prompt = self
             .last_poll
             .is_some_and(|poll| poll > start && now.saturating_duration_since(poll) <= PROMPT);
-        let alone = self
-            .last_done
-            .is_none_or(|done| done.outside == entry.outside);
+        let alone = self.last_done.map_or(0, |done| done.outside) == entry.outside;
         let outside = entry.outside;
         if prompt && start_seen && alone && !entry.work.0.is_empty() {
             self.charges.push(Charge {
@@ -289,16 +287,6 @@ impl Books {
     /// submission is reported only by the count, not by which one it was.
     pub(super) fn failures(&self) -> u64 {
         self.failures
-    }
-
-    /// Whether the submission holds an operation with no learned cost. Its
-    /// submitter waits for it once, polling from the moment it is submitted,
-    /// so its time is seen at both ends: work that runs alone on an empty
-    /// queue would otherwise finish before any poll and never be learned.
-    pub(super) fn unmeasured(&self, id: SubmissionId) -> bool {
-        self.unfinished
-            .get(&id.0)
-            .is_some_and(|entry| entry.estimate.is_none())
     }
 
     pub(super) fn status(&self, id: SubmissionId) -> Status {
