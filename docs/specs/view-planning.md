@@ -38,7 +38,7 @@ Agreed terms. Code and prose use these names only.
 - **Loading:** a viewport photo whose saved settings have not been read yet. It keeps its images and work until they arrive.
 - **View mode:** how a viewport photo is shown: fit, the crop and rotation plane, zoomed, or under the loupe.
 - **Visible region:** the part of a photo's image inside its tile on screen, in native pixels.
-- **Patch:** a native-resolution render of part of a photo. Its **patch region** is the visible region plus the recipe's margins. A patch of a photograph stored at another size than it is shown, such as a Merrill Medium original, keeps the whole photograph's sampling and equals the same part of the whole image.
+- **Patch:** a native-resolution render of part of a photo. Its **patch region** is the visible region plus the recipe's margins. It equals the same part of the whole image; see [rendering a rectangle](#rendering-a-rectangle).
 - **Loupe visible region** and **loupe patch region:** the same two regions for the loupe's lens.
 
 **Action scope.** One rule decides what an action changes, from where it comes:
@@ -141,6 +141,18 @@ There are no presentation revisions: reusing an existing image changes the prese
 | Before toggle | A look change for the editing selection's views; no images move and the coordinator needs no activation or retirement calls. |
 | Accepted result | Updates metadata, the dehaze estimate when requested, and reports errors, as today. |
 | Export | Unchanged; exports are not views. |
+
+## Rendering a rectangle
+
+Every render is a rectangle at a scale. A whole render is the rectangle covering the frame; a patch is a smaller one. Both run the same graph and must produce the same samples where they overlap: a patch equals the same part of the whole view.
+
+- **Footprints.** Every graph operation declares, for every input slot of its main output and every side output, how far its output reads that input: pointwise, a halo with an alignment, whole rows, a fixed rectangle, a photographic resample, or global. The declaration has no default, so a new operation must state its reach. A halo includes any samples an image edge within that distance changes. Radii come from the operation's own parameters, not from constants kept beside it.
+- **Demand.** Demand flows backward from the samples a view reads through the footprints, clamped to each input's extent. Global operations, and grid changes whose mapping is not declared yet, demand their whole input.
+- **Storage.** Beside each footprint the operation declares whether it can run on a rectangle of that input. An output is stored as a rectangle only when every consumer can take one; an operation that cannot keeps its producers whole, however little of them it needs.
+- **Patch reach.** A patch is first built over the whole frame. Its footprints then decide which rectangle of the frame it needs, aligned to every grid phase after the patch's cut, and it is built again on that rectangle. Every branch of one patch shares the rectangle. No recipe keeps its own margins.
+- **Sampling.** A patch keeps the whole view's sampling and its place in it, so it reads each sample where the whole view reads it, also when the photograph is stored at another size than it is shown, as at the Merrill Medium RAW size, and under quarter turns. Scopes and pickers read a patch the same way; exports refuse patches.
+
+Open gaps: fine authored rotation of a resampled patch renders the whole frame; patches are native only, because reduced grids pool through operations whose mapping is not declared yet; Quattro and Classic still use their own region adapters, and Quattro's uses recipe-side margins.
 
 ## Memory and interactivity
 
