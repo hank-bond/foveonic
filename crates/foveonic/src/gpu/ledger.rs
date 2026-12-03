@@ -2,8 +2,8 @@
 
 use crate::priority::{Gate, Priority};
 use crate::source::Result;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -23,9 +23,6 @@ const LEARNING_RATE: f64 = 0.3;
 /// happened between the two polls. One found after a longer gap, such as
 /// encoding or a motion hold, would charge the gap.
 const PROMPT: Duration = Duration::from_millis(2);
-/// Lost submissions remembered, so a later wait for one still fails. Losses
-/// come only from a dropped callback, which the configure drain prevents.
-const LOST_KEPT: usize = 256;
 /// Completions seen this close together were found by one poll, so the time
 /// between them says nothing about which took longer.
 const SAME_POLL: Duration = Duration::from_micros(50);
@@ -110,9 +107,8 @@ struct Seen {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Status {
     Unfinished,
-    Retired,
-    /// Its completion will never be reported: wgpu dropped the callback.
-    Lost,
+    /// Finished, or failed: see [`Books::failures`].
+    Done,
 }
 
 /// The ledger's books. Every method takes the time it acts at, so a test can
@@ -121,7 +117,11 @@ pub(super) enum Status {
 pub(super) struct Books {
     next: u64,
     unfinished: BTreeMap<u64, Entry>,
-    lost: BTreeSet<u64>,
+    /// Submissions whose work did not run to completion: aborted by the
+    /// driver, or whose callback wgpu dropped.
+    failures: u64,
+    /// The device's count of failed command buffers when last seen.
+    device_failures: u64,
     /// Nanoseconds per unit of work.
     costs: HashMap<CostKey, f64>,
     charges: Vec<Charge>,
@@ -225,12 +225,23 @@ impl Books {
         self.last_poll = Some(now);
     }
 
-    /// The submission's work-done callback ran at `now`. Callbacks run in
-    /// queue order, so the previous one marks when this work could start. It
-    /// is charged only when a poll that found it unfinished ran after it
-    /// could start and shortly before `now`, the start was seen the same way,
-    /// and no untracked submission came between it and the previous one.
-    pub(super) fn retired(&mut self, id: SubmissionId, now: Instant) {
+    /// The submission's work-done callback ran at `now`, when the device had
+    /// counted `device_failures` failed command buffers. The device counts a
+    /// submission's failure before its callback can run, so a count that grew
+    /// since the previous callback means this submission, or one before it,
+    /// did not run to completion.
+    ///
+    /// Callbacks run in queue order, so the previous one marks when this work
+    /// could start. It is charged only when a poll that found it unfinished
+    /// ran after it could start and shortly before `now`, the start was seen
+    /// the same way, and no untracked submission came between it and the
+    /// previous one.
+    pub(super) fn retired(&mut self, id: SubmissionId, now: Instant, device_failures: u64) {
+        if device_failures > self.device_failures {
+            self.device_failures = device_failures;
+            self.failed(id, now);
+            return;
+        }
         let Some(entry) = self.unfinished.remove(&id.0) else {
             return;
         };
@@ -259,13 +270,25 @@ impl Books {
         });
     }
 
-    pub(super) fn lost(&mut self, id: SubmissionId) {
-        if self.unfinished.remove(&id.0).is_some() {
-            self.lost.insert(id.0);
-            if self.lost.len() > LOST_KEPT {
-                self.lost.pop_first();
-            }
-        }
+    /// The submission's work did not run to completion. Its time is not
+    /// charged, and neither is the next submission's, which it would start.
+    pub(super) fn failed(&mut self, id: SubmissionId, now: Instant) {
+        let Some(entry) = self.unfinished.remove(&id.0) else {
+            return;
+        };
+        self.failures += 1;
+        self.last_done = Some(Seen {
+            at: now,
+            prompt: false,
+            outside: entry.outside,
+        });
+    }
+
+    /// Submissions that have failed on this device so far. Work whose owner
+    /// sees this change while it is unfinished cannot be trusted: a failed
+    /// submission is reported only by the count, not by which one it was.
+    pub(super) fn failures(&self) -> u64 {
+        self.failures
     }
 
     /// Whether the submission holds an operation with no learned cost. Its
@@ -281,10 +304,8 @@ impl Books {
     pub(super) fn status(&self, id: SubmissionId) -> Status {
         if self.unfinished.contains_key(&id.0) {
             Status::Unfinished
-        } else if self.lost.contains(&id.0) {
-            Status::Lost
         } else {
-            Status::Retired
+            Status::Done
         }
     }
 
@@ -361,6 +382,12 @@ pub(crate) struct Ledger {
     /// wgpu keeps work-done callbacks pending after the device is lost, so
     /// waits check this instead of polling forever.
     device_lost: Arc<AtomicBool>,
+    /// Command buffers the device reports failed. wgpu counts them as
+    /// complete, so only this tells that their work did not run.
+    device_failures: Arc<AtomicU64>,
+    /// Tests make the submission with this id fail when it completes.
+    #[cfg(test)]
+    pub(super) failing_submission: AtomicU64,
 }
 
 /// A place in the queue taken by admission. Dropped without being
@@ -386,14 +413,21 @@ struct Retire {
 impl Retire {
     fn run(mut self) {
         self.ran = true;
-        self.ledger.books().retired(self.id, Instant::now());
+        #[cfg(test)]
+        if self.ledger.failing_submission.load(Ordering::Acquire) == self.id.0 {
+            self.ledger.device_failures.fetch_add(1, Ordering::AcqRel);
+        }
+        let device_failures = self.ledger.device_failures.load(Ordering::Acquire);
+        self.ledger
+            .books()
+            .retired(self.id, Instant::now(), device_failures);
     }
 }
 
 impl Drop for Retire {
     fn drop(&mut self) {
         if !self.ran {
-            self.ledger.books().lost(self.id);
+            self.ledger.books().failed(self.id, Instant::now());
         }
     }
 }
@@ -454,16 +488,8 @@ fn wait_until(
     let mut since = waiter.now();
     let mut waited = None;
     loop {
-        match lock(books).status(id) {
-            Status::Retired => return Ok(()),
-            Status::Lost => {
-                return Err(super::failure(
-                    "completion-callback-lost",
-                    "the device dropped a work-done callback".into(),
-                    serde_json::Value::Null,
-                ))
-            }
-            Status::Unfinished => {}
+        if lock(books).status(id) == Status::Done {
+            return Ok(());
         }
         if waited.is_none() {
             #[cfg(test)]
@@ -501,6 +527,8 @@ fn lock(books: &Mutex<Books>) -> MutexGuard<'_, Books> {
 }
 
 impl Ledger {
+    /// The device's one ledger. It owns the device-lost callback, and wgpu
+    /// keeps one per device, so a second ledger would silence the first.
     pub(super) fn new(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Self {
         let device_lost = Arc::new(AtomicBool::new(false));
         let lost = device_lost.clone();
@@ -520,11 +548,28 @@ impl Ledger {
         Self {
             books: Default::default(),
             order: Mutex::new(()),
+            device_failures: device_failures(&queue),
             device,
             queue,
             gate,
             device_lost,
+            #[cfg(test)]
+            failing_submission: AtomicU64::new(0),
         }
+    }
+
+    /// Submissions that have failed on this device so far.
+    pub(super) fn failures(&self) -> u64 {
+        self.books().failures()
+    }
+
+    /// Make the submission `ahead` of the next one fail when it completes,
+    /// counting the next as one.
+    #[cfg(test)]
+    pub(super) fn fail_submission(&self, ahead: u64) {
+        let next = self.books().next;
+        self.failing_submission
+            .store(next + ahead, Ordering::Release);
     }
 
     pub(super) fn books(&self) -> MutexGuard<'_, Books> {
@@ -561,11 +606,12 @@ impl Ledger {
         command: wgpu::CommandBuffer,
     ) -> SubmissionId {
         let id = reservation.id;
-        std::mem::forget(reservation);
         self.gate.submitting(|| {
             let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
             let outside = self.gate.outside_engine();
             self.queue.submit(Some(command));
+            // Submitted: from now on its callback settles the place.
+            std::mem::forget(reservation);
             self.books().submitted(id, Instant::now(), outside);
             self.register(id);
         });
@@ -614,6 +660,19 @@ impl Ledger {
             device_lost: &self.device_lost,
         }
     }
+}
+
+/// The device's count of failed command buffers. Metal is the only backend
+/// that finishes a submission it could not run: on Vulkan and DX12 the device
+/// is lost, which fails every wait.
+fn device_failures(queue: &wgpu::Queue) -> Arc<AtomicU64> {
+    #[cfg(target_os = "macos")]
+    // SAFETY: the raw queue is only read, never destroyed.
+    if let Some(queue) = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() } {
+        return queue.failed_command_buffers();
+    }
+    let _ = queue;
+    Default::default()
 }
 
 /// Waits on the real device and the priority gate.

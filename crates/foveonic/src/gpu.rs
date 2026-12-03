@@ -107,16 +107,38 @@ pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 pub(crate) struct OwnWork {
     ledger: std::sync::Arc<ledger::Ledger>,
     last: Option<SubmissionId>,
+    /// The device's failed submissions before this job's unretired work.
+    failures_before: Option<u64>,
+}
+
+/// GPU work did not run to completion, so its results cannot be used. On
+/// macOS the system aborts command buffers under GPU contention.
+#[derive(Debug)]
+pub struct WorkFailed;
+
+impl std::fmt::Display for WorkFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GPU work did not run to completion")
+    }
+}
+
+impl std::error::Error for WorkFailed {}
+
+/// Whether `error` came from GPU work that did not run to completion.
+pub(crate) fn work_failed(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source()).any(|error| error.is::<WorkFailed>())
 }
 
 impl OwnWork {
     /// Run `work` on the executor, recording what it submits as this job's.
     pub(crate) fn record<T>(&mut self, gpu: &Gpu, work: impl FnOnce() -> T) -> T {
         let before = gpu.last_submission();
+        let failures = self.ledger.failures();
         let result = work();
         let after = gpu.last_submission();
         if after != before {
             self.last = after;
+            self.failures_before.get_or_insert(failures);
         }
         result
     }
@@ -125,22 +147,30 @@ impl OwnWork {
         self.last
     }
 
-    /// Wait for the job's work to finish.
+    /// Wait for the job's work to finish. Fails if a submission on the
+    /// device failed meanwhile: the device does not say which one, so it may
+    /// have been this job's.
     pub(crate) fn retire(&mut self) -> Result<()> {
-        match self.last {
-            Some(id) => {
-                let mut waiter = self.ledger.waiter();
-                self.ledger.wait_until(id, "own-work", &mut waiter)?;
-                self.last = None;
-                Ok(())
-            }
-            None => Ok(()),
+        let Some(id) = self.last else {
+            return Ok(());
+        };
+        let mut waiter = self.ledger.waiter();
+        self.ledger.wait_until(id, "own-work", &mut waiter)?;
+        self.last = None;
+        if self.failures_before.take() != Some(self.ledger.failures()) {
+            return Err(failure(
+                "submitted-work-failed",
+                Box::new(WorkFailed),
+                serde_json::Value::Null,
+            ));
         }
+        Ok(())
     }
 
     /// Leave the job's latest work to finish on its own.
     pub(crate) fn release(mut self) {
         self.last = None;
+        self.failures_before = None;
     }
 }
 
@@ -424,6 +454,7 @@ impl Gpu {
         OwnWork {
             ledger: self.ledger.clone(),
             last: None,
+            failures_before: None,
         }
     }
 
@@ -447,6 +478,13 @@ impl Gpu {
     fn tier(&self) -> crate::priority::Priority {
         crate::priority::context()
             .map_or_else(|| *self.tier.lock().unwrap(), |context| context.priority())
+    }
+
+    /// Make the submission `ahead` of the next one on this device fail when
+    /// it completes, as an aborted command buffer does, counting the next as one.
+    #[cfg(test)]
+    pub(crate) fn fail_submission(&self, ahead: u64) {
+        self.ledger.fail_submission(ahead);
     }
 
     /// Waits for submissions to finish on this device so far.
@@ -1372,8 +1410,12 @@ impl Gpu {
                 label: Some("Export readback"),
             });
         encoder.copy_buffer_to_buffer(source.raw(), 0, &staging, 0, source.size());
-        self.submit(encoder, Work::transfer("readback copy", source.size()));
+        let mut copy = self.own_work();
+        copy.record(self, || {
+            self.submit(encoder, Work::transfer("readback copy", source.size()))
+        });
         map_readback_with_gate(&self.device, &staging, Some(&self.gate))?;
+        copy.retire()?;
         let slice = staging.slice(..);
         let data = slice.get_mapped_range().expect("mapped").to_vec();
         staging.unmap();
@@ -2031,6 +2073,24 @@ mod scheduling_tests {
             assert!(!gpu.has_unfinished_work());
             own.release();
         });
+    }
+
+    /// A readback whose copy did not run fails instead of returning what the
+    /// staging buffer held. The next readback of the same storage succeeds.
+    #[test]
+    #[ignore = "requires a working GPU adapter"]
+    fn a_readback_whose_copy_failed_fails() {
+        let gpu = Gpu::new().unwrap();
+        let samples = [1_u32, 2, 3, 4];
+        let source = gpu.upload("Failed readback fixture", &samples).unwrap();
+        gpu.wait_for_submitted_work().unwrap();
+        gpu.fail_submission(1);
+        let error = gpu.readback(&source).unwrap_err();
+        assert!(work_failed(error.as_ref()), "{error}");
+        assert_eq!(
+            gpu.readback(&source).unwrap(),
+            bytemuck::cast_slice::<u32, u8>(&samples)
+        );
     }
 }
 

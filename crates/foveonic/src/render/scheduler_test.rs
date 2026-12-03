@@ -550,6 +550,45 @@ fn a_job_retried_after_a_gpu_memory_shortage_runs_alone() {
     assert!(alone, "{retried} retried beside another job");
 }
 
+/// A submission that does not run to completion, as when macOS aborts a
+/// command buffer under GPU contention, fails its job instead of delivering
+/// what the storage held before, and the photo keeps none of the stages the
+/// job stored. The next render of the same edit runs them again.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_whose_gpu_work_failed_fails_and_keeps_none_of_its_stages() {
+    let mut scheduler = scheduler();
+    let stages = |scheduler: &Scheduler<TestJob>| {
+        scheduler
+            .working
+            .native(1)
+            .unwrap()
+            .checkpoints()
+            .entries
+            .len()
+    };
+    let before = stages(&scheduler);
+    let mut host = RecordingHost {
+        failed: Some(Vec::new()),
+        ..Default::default()
+    };
+    scheduler.engine().gpu.fail_submission(2);
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    let failed = host.failed.take().unwrap();
+    assert!(host.rendered.is_empty());
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0].1.contains("did not run to completion"),
+        "{failed:?}"
+    );
+    assert_eq!(stages(&scheduler), before);
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["edit"]);
+    assert!(stages(&scheduler) > before);
+}
+
 /// Bytes of a photo's finishing inputs that are optional checkpoints: where
 /// camera stages end and every finishing edit, such as exposure, restarts.
 fn finishing_input_bytes(working: &WorkingSet, photo: u64) -> u64 {

@@ -15,6 +15,10 @@ struct FakeGpu {
     clock: Duration,
     /// Unfinished submissions and when each finishes.
     queue: VecDeque<(SubmissionId, Duration)>,
+    /// A submission the driver aborts: it completes without running.
+    aborted: Option<SubmissionId>,
+    /// Failed command buffers the device has counted.
+    device_failures: u64,
 }
 
 impl FakeGpu {
@@ -23,6 +27,8 @@ impl FakeGpu {
             base: Instant::now(),
             clock: Duration::ZERO,
             queue: VecDeque::new(),
+            aborted: None,
+            device_failures: 0,
         })
     }
 
@@ -102,7 +108,10 @@ impl Waiter for FakeWaiter<'_> {
                 break;
             }
             gpu.queue.pop_front();
-            lock(self.books).retired(id, gpu.now());
+            if gpu.aborted == Some(id) {
+                gpu.device_failures += 1;
+            }
+            lock(self.books).retired(id, gpu.now(), gpu.device_failures);
         }
         Ok(())
     }
@@ -210,12 +219,31 @@ fn paused_work_is_admitted_only_after_higher_demand_ends() {
     assert!(gpu.borrow().clock >= demand_ends);
 }
 
-/// A wait for a submission whose callback wgpu dropped fails instead of hanging.
+/// A command buffer the driver aborts completes as if it had run, and a
+/// callback wgpu drops never runs. Both count as failures, which the work's
+/// owner sees, and neither leaves a wait hanging or charges a cost.
 #[test]
-fn a_lost_callback_fails_the_wait() {
+fn aborted_work_and_lost_callbacks_count_as_failures() {
     let gpu = FakeGpu::new();
-    let books = Mutex::new(Books::default());
-    let id = lock(&books)
+    let books = measured("step", 1, Duration::from_millis(2));
+    let submit_step = || {
+        let id = admit(
+            &books,
+            Priority::Viewport,
+            &work("step", 1),
+            &mut FakeWaiter::new(&gpu, &books),
+        );
+        submit(&gpu, &books, id, Duration::from_millis(2));
+        id
+    };
+    let before = submit_step();
+    let aborted = submit_step();
+    gpu.borrow_mut().aborted = Some(aborted);
+    let after = submit_step();
+    wait_until(&books, after, "test", &mut FakeWaiter::new(&gpu, &books)).unwrap();
+    assert_eq!(lock(&books).status(before), Status::Done);
+    assert_eq!(lock(&books).failures(), 1);
+    let lost = lock(&books)
         .reserve(
             Priority::Viewport,
             &work("lost", 1),
@@ -223,10 +251,9 @@ fn a_lost_callback_fails_the_wait() {
             gpu.borrow().now(),
         )
         .unwrap();
-    lock(&books).lost(id);
-    assert_eq!(lock(&books).status(id), Status::Lost);
-    let mut waiter = FakeWaiter::new(&gpu, &books);
-    assert!(wait_until(&books, id, "test", &mut waiter).is_err());
+    lock(&books).failed(lost, gpu.borrow().now());
+    wait_until(&books, lost, "test", &mut FakeWaiter::new(&gpu, &books)).unwrap();
+    assert_eq!(lock(&books).failures(), 2);
 }
 
 /// A tick's wait returns once the submission it names has retired, and
@@ -250,7 +277,7 @@ fn waiting_until_a_submission_retires_everything_before_it() {
     let mut waiter = FakeWaiter::new(&gpu, &books);
     wait_until(&books, ids[1], "test", &mut waiter).unwrap();
     assert_eq!(lock(&books).waits, 1);
-    assert_eq!(lock(&books).status(ids[0]), Status::Retired);
+    assert_eq!(lock(&books).status(ids[0]), Status::Done);
     assert_eq!(lock(&books).status(ids[2]), Status::Unfinished);
 }
 
@@ -271,16 +298,16 @@ fn only_tracked_intervals_are_charged() {
     };
     let late = reserve(&mut books, "late", 0, 0);
     books.polled(at(1));
-    books.retired(late, at(10));
+    books.retired(late, at(10), 0);
     let unbracketed = reserve(&mut books, "unbracketed", 11, 0);
     books.polled(at(10));
-    books.retired(unbracketed, at(12));
+    books.retired(unbracketed, at(12), 0);
     let beside_outside = reserve(&mut books, "beside outside", 13, 1);
     books.polled(at(14));
-    books.retired(beside_outside, at(15));
+    books.retired(beside_outside, at(15), 0);
     let tracked = reserve(&mut books, "tracked", 15, 1);
     books.polled(at(17));
-    books.retired(tracked, at(18));
+    books.retired(tracked, at(18), 0);
     books.learn();
     for label in ["late", "unbracketed", "beside outside"] {
         assert_eq!(books.estimate(&work(label, 1)), None, "{label}");
@@ -336,7 +363,7 @@ fn operations_seen_together_share_their_time() {
     books.submitted(id, start, 0);
     let seen = start + Duration::from_millis(4);
     books.polled(seen - Duration::from_micros(100));
-    books.retired(id, seen);
+    books.retired(id, seen, 0);
     books.learn();
     let small = Work(vec![(Operation::Transfer("small"), 1)]);
     let large = Work(vec![(Operation::Transfer("large"), 3)]);
@@ -350,28 +377,21 @@ fn operations_seen_together_share_their_time() {
     );
 }
 
-/// A reservation that is never submitted gives its place back, and lost
-/// submissions are remembered only up to a bound.
+/// A reservation that is never submitted gives its place back.
 #[test]
-fn withdrawn_places_return_and_losses_stay_bounded() {
-    let now = Instant::now();
+fn withdrawn_places_return() {
     let mut books = Books::default();
     let withdrawn = books
-        .reserve(Priority::Viewport, &work("withdrawn", 1), false, now)
+        .reserve(
+            Priority::Viewport,
+            &work("withdrawn", 1),
+            false,
+            Instant::now(),
+        )
         .unwrap();
     books.withdrawn(withdrawn);
     assert_eq!(books.unfinished(), 0);
-    let lost: Vec<_> = (0..=LOST_KEPT)
-        .map(|_| {
-            let id = books
-                .reserve(Priority::Viewport, &work("lost", 1), true, now)
-                .unwrap();
-            books.lost(id);
-            id
-        })
-        .collect();
-    assert_eq!(books.lost.len(), LOST_KEPT);
-    assert_eq!(books.status(lost[LOST_KEPT]), Status::Lost);
+    assert_eq!(books.failures(), 0);
 }
 
 /// wgpu keeps work-done callbacks pending once the device is lost. Admission

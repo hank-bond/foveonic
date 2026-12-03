@@ -484,6 +484,7 @@ impl Queue {
                 pending_waits: Mutex::new(Vec::new()),
                 pending_signals: Mutex::new(Vec::new()),
                 relay: OnceLock::new(),
+                failed_command_buffers: Default::default(),
             }),
             timestamp_period,
         }
@@ -491,6 +492,15 @@ impl Queue {
 
     pub fn as_raw(&self) -> &ProtocolObject<dyn MTLCommandQueue> {
         &self.shared.raw
+    }
+
+    /// Foveonic: counts submitted command buffers that finished with
+    /// `MTLCommandBufferStatus::Error`, such as those macOS aborts under GPU
+    /// contention. The fence still advances past them, so their work counts
+    /// as complete although it did not run. A submission's failures are
+    /// counted before its fence value is signalled.
+    pub fn failed_command_buffers(&self) -> Arc<atomic::AtomicU64> {
+        Arc::clone(&self.shared.failed_command_buffers)
     }
 
     /// Enable strict GPU-side ordering for [`Self::add_wait_event`].
@@ -629,6 +639,18 @@ pub struct QueueShared {
     pending_waits: PendingEvents,
     pending_signals: PendingEvents,
     relay: OnceLock<Relay>,
+    // Foveonic: command buffers that finished with `MTLCommandBufferStatus::Error`.
+    failed_command_buffers: Arc<atomic::AtomicU64>,
+}
+
+impl QueueShared {
+    /// Foveonic: count a command buffer that finished with an error.
+    fn count_failure(&self, cmd_buf: NonNull<ProtocolObject<dyn MTLCommandBuffer>>) {
+        if unsafe { cmd_buf.as_ref() }.status() == MTLCommandBufferStatus::Error {
+            self.failed_command_buffers
+                .fetch_add(1, atomic::Ordering::AcqRel);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -736,7 +758,9 @@ impl crate::Queue for Queue {
 
             let extra_command_buffer = {
                 let fence_sync = Arc::clone(&signal_fence.sync);
-                let block = block2::RcBlock::new(move |_cmd_buf| {
+                let shared = Arc::clone(&self.shared);
+                let block = block2::RcBlock::new(move |cmd_buf| {
+                    shared.count_failure(cmd_buf);
                     *fence_sync.0.lock() = signal_value;
                     fence_sync.1.notify_all();
                 });
@@ -781,7 +805,18 @@ impl crate::Queue for Queue {
                 }
             };
 
-            for cmd_buffer in command_buffers {
+            for (index, cmd_buffer) in command_buffers.iter().enumerate() {
+                // Foveonic: the fence's handler counts the last command
+                // buffer. The others are counted by their own.
+                if index + 1 < command_buffers.len() {
+                    let shared = Arc::clone(&self.shared);
+                    let block = block2::RcBlock::new(move |cmd_buf| shared.count_failure(cmd_buf));
+                    unsafe {
+                        cmd_buffer
+                            .raw
+                            .addCompletedHandler(block2::RcBlock::as_ptr(&block))
+                    };
+                }
                 cmd_buffer.raw.commit();
                 // One command buffer per `end_encoding` call moves from the
                 // "created but not yet submitted" bucket into the submitted

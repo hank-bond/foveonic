@@ -1050,6 +1050,11 @@ impl Cache {
             edit: edit_use.is_some(),
         };
         self.produced.insert(image, produced);
+        self.release_unproduced();
+    }
+    /// Release every version no image produced and no sensor data holds.
+    /// After GPU work failed this drops what it wrote, which never ran.
+    pub(crate) fn release_unproduced(&mut self) {
         for index in (0..self.entries.len()).rev() {
             let generation = self.entries[index].version.generation;
             if !self.sensor_data.contains(&generation)

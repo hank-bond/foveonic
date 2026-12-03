@@ -193,6 +193,12 @@ impl Engine {
             )?;
             Ok(())
         })();
+        if prepared
+            .as_ref()
+            .is_err_and(|error| crate::gpu::work_failed(error.as_ref()))
+        {
+            cache.release_unproduced();
+        }
         let retained = cache.finish_sensor_data();
         self.release_native_preparation(&source.metadata);
         match prepared {
@@ -283,6 +289,12 @@ impl Engine {
             )?;
             Ok(())
         })();
+        if prepared
+            .as_ref()
+            .is_err_and(|error| crate::gpu::work_failed(error.as_ref()))
+        {
+            session.cache.release_unproduced();
+        }
         let retained = session.cache.finish_sensor_data();
         self.release_native_preparation(&source.metadata);
         match prepared {
@@ -377,12 +389,12 @@ impl Engine {
             profile,
             &mut execution,
         );
-        if result.is_ok() {
-            session
-                .cache
-                .commit(settings.parameters.preview_region.is_some(), None);
-        }
-        session.cache.finish();
+        super::driver::settle(
+            &mut session.cache,
+            &result,
+            settings.parameters.preview_region.is_some(),
+            None,
+        );
         match result {
             Ok(artifacts) => {
                 session.scale = settings.parameters.working_scale;

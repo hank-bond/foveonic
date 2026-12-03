@@ -684,26 +684,19 @@ impl RenderExecution {
             let session = PhotoInput::new(working.execution_mut(&guard));
             recipe.finish(engine, session.source, outcome, profile)
         };
+        let detail = requested.parameters.preview_region.is_some();
         match working.execution_mut(&guard) {
             WorkingPhoto::Native(session) => {
                 profile.measure("finish session cache", || {
-                    if result.is_ok() {
-                        session
-                            .cache
-                            .commit(requested.parameters.preview_region.is_some(), edit_use);
-                    }
-                    session.cache.finish();
+                    settle(&mut session.cache, &result, detail, edit_use);
                 });
             }
             WorkingPhoto::Reduced(session) => {
+                settle(&mut session.cache, &result, detail, edit_use);
                 if result.is_ok() {
-                    session
-                        .cache
-                        .commit(requested.parameters.preview_region.is_some(), edit_use);
                     session.scale = requested.parameters.working_scale;
                     session.last_settings = Some(requested);
                 }
-                session.cache.finish();
             }
         }
         drop(guard);
@@ -717,6 +710,23 @@ impl RenderExecution {
     pub(super) fn delivery_bytes(&self) -> Option<u64> {
         Some(self.recipe.reservation.as_ref()?.delivery_bytes)
     }
+}
+
+/// Keep a finished render's stages. A failed render keeps the stages it
+/// stored for the next render to restart from, unless its GPU work did not
+/// run: those stages hold whatever the storage held before.
+pub(super) fn settle(
+    cache: &mut crate::interactive::Cache,
+    result: &Result<Vec<Artifact>>,
+    detail: bool,
+    edit_use: Option<u64>,
+) {
+    match result {
+        Ok(_) => cache.commit(detail, edit_use),
+        Err(error) if crate::gpu::work_failed(error.as_ref()) => cache.release_unproduced(),
+        Err(_) => {}
+    }
+    cache.finish();
 }
 
 fn classify(result: Result<Vec<Artifact>>, kind: Resolution) -> Result<PhotoRender> {
