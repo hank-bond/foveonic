@@ -11,8 +11,16 @@ kind: reference
 
 - macOS: Choose how Finder's space-bar preview renders. Settings has a Finder previews group with the size (reduced or full), the processing (Speed or Quality) and, for each camera family, the recipe: camera defaults, your family default or one of your whole-editor presets. Changes apply to the next preview.
 
+### Performance improvements
+
+- Sliders update the photo sooner while you drag, most of all when editing several photographs at once. The app now uses wgpu 30, each photograph waits only for its own GPU work, and GPU work for the photos on screen is admitted against a small time budget so the window keeps drawing smoothly.
+- Zoomed Merrill photographs at every RAW size, and zoomed Quattro photographs, show the visible part first and then the whole image. The visible part now matches the same part of the whole image exactly, rotated photographs included.
+
 ### Bug fixes
 
+- The app no longer stops responding for up to about a minute, with a spinning cursor on macOS, when the computer is short of memory. Loading a photograph onto the GPU no longer holds up drawing the window.
+- macOS: When the graphics driver abandons GPU work, the render runs once more, and fails with an error if that fails too. The app used to show and cache an image the GPU never finished.
+- A render that runs out of GPU memory runs once more on its own instead of crashing the app.
 - Merrill: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the left, right and bottom edges of a photograph. Their brightness guide read the sensor's masked border as black image, which shifted tones in a band several hundred pixels deep along those edges. Photographs edited with either control change there. Local Contrast changes slightly at the very edge. Photographs at default settings are unchanged.
 - Classic: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the edges of a photograph, for the same reason. These photographs are small, so the change reaches up to about 600 pixels in from every edge. Universal sharpening no longer reads the masked border at the outermost pixels. Photographs at default settings are unchanged.
 - DNG export with Universal saturation no longer applies a saved Reference saturation amount on top of it. A photograph whose Reference amount had been moved away from 1 before switching to Universal exported more or less saturated than it looked.
