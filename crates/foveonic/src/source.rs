@@ -857,6 +857,9 @@ impl FileIdentity {
             modified_nanos: modified.subsec_nanos(),
         })
     }
+    pub fn length(&self) -> u64 {
+        self.length
+    }
 }
 
 /// Stable verified file provenance, or a unique lifetime for an in-memory input.
