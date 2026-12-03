@@ -107,6 +107,7 @@ pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Res
             return Err("invalid cached thumbnail".into());
         }
     }
+    super::mark_used(&path);
     Ok(record.selection)
 }
 

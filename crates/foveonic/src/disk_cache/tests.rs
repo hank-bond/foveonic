@@ -866,6 +866,42 @@ fn an_outside_sidecar_edit_replaces_an_in_app_recipe_once_written() {
 }
 
 #[test]
+fn a_browsed_record_outlives_an_unused_one_under_eviction() {
+    let fixture = Fixture::new();
+    let (cache, _foreground, browsed) = fixture.ready_cache();
+    let other = fixture.root.join("other.x3f");
+    fs::write(&other, b"another identity fixture").unwrap();
+    let unused = Identity::read(&other).unwrap();
+    let record = fixture.image().metadata.record.clone();
+    let settings = Settings::default();
+    super::selection::prepare(
+        &cache.root,
+        &other,
+        &unused,
+        &record,
+        &settings,
+        &[],
+        &|| true,
+    )
+    .unwrap();
+    let entry = |identity: &Identity| cache.root.join(identity.name()).with_extension("metadata");
+    // The browsed record is the older one until it is used.
+    for (identity, age) in [(&browsed, 1), (&unused, 2)] {
+        File::options()
+            .write(true)
+            .open(entry(identity))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(age))
+            .unwrap();
+    }
+    assert!(cache.selection(&fixture.source).is_some());
+    let room_for_one = fs::metadata(entry(&browsed)).unwrap().len();
+    prune(&cache.root, room_for_one, &[]).unwrap();
+    assert!(entry(&browsed).exists());
+    assert!(!entry(&unused).exists());
+}
+
+#[test]
 fn entries_outside_the_neighbourhood_are_forgotten() {
     let fixture = Fixture::new();
     let (cache, _foreground, _identity) = fixture.ready_cache();
