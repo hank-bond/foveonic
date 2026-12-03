@@ -153,7 +153,7 @@ Every render is a rectangle at a scale. A whole render is the rectangle covering
 - **Sampling.** A patch keeps the whole view's sampling and its place in it, so it reads each sample where the whole view reads it, also when the photograph is stored at another size than it is shown, as at the Merrill Medium RAW size, and under authored rotation. Under fine rotation it reads through the whole view's affine map. Whether a view reads through its crop or an affine map is decided in one place, which the view kernel, scopes and pickers follow.
 - **Type.** A render of a rectangle smaller than the frame is a patch, its own type for every camera family. It can be shown, measured by scopes and picked from, like the whole render it is part of. Exports take a whole render, so a patch cannot reach one.
 
-Open gaps: patches are native only, because reduced grids pool through operations whose mapping is not declared yet; Quattro and Classic still use their own region adapters, and Quattro's uses recipe-side margins.
+Open gaps: patches are native only, because reduced grids pool through operations whose mapping is not declared yet; Quattro and Classic still use their own region adapters, and Quattro's uses recipe-side margins. Building a patch twice, once over the whole frame to plan its rectangle and again on it, is a known second path: the operations after a patch's cut take their geometry from the rectangle when they are built. It goes once those operations declare and move onto output windows, as the Quattro, Classic and reduced-scale work gives them windows.
 
 ## Memory and interactivity
 
