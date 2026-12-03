@@ -39,7 +39,7 @@ enum Task {
     },
     /// Refresh the README screenshot using an isolated native GUI session.
     Screenshot(Sources),
-    /// Print only the tagged version's changelog section for a draft release.
+    /// Check the tagged version's release notes, then print only its changelog section for a draft release.
     ReleaseNotes {
         #[arg(long)]
         tag: String,
@@ -112,6 +112,8 @@ fn main() -> Result<()> {
             let app = cargo::application(root, false)?;
             release::check_tag(&tag, &app.version)?;
             let changelog = std::fs::read_to_string(root.join("CHANGELOG.md"))?;
+            let metainfo = std::fs::read_to_string(root.join(release::METAINFO))?;
+            release::check_notes(&changelog, &metainfo, &app.version)?;
             println!("{}", release::notes(&changelog, &app.version)?);
         }
         Task::Bump { version } => bump(root, &version)?,

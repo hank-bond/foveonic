@@ -25,11 +25,9 @@ jobs:
           desktop-file-validate crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.desktop
           appstreamcli validate --no-net crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml
       # Software centers show the newest release entry, so a release must add its own.
-      - name: Require a metadata entry for the released version
+      - name: Require release notes for the released version
         if: ${{ github.ref_type == 'tag' }}
-        run: |
-          newest=$(grep -m1 -o '<release version="[^"]*"' crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.metainfo.xml | cut -d'"' -f2)
-          test "v$newest" = "$GITHUB_REF_NAME"
+        run: cargo xtask release-notes --tag "$GITHUB_REF_NAME" > /dev/null
 
   linux:
     name: Linux x64 test archive
