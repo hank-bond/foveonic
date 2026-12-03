@@ -1,6 +1,7 @@
 //! Checks shared shortcut bindings, native clipboard events, and workspace availability.
 
 use super::*;
+use crate::DiscardTextures as _;
 
 fn available() -> Availability {
     Availability {
@@ -145,9 +146,13 @@ fn native_clipboard_events_route_only_with_command_shift() {
         Modifiers::CTRL.plus(Modifiers::COMMAND),
     ] {
         let ctx = egui::Context::default();
+        let held = egui::Event::ModifiersChanged(command.plus(Modifiers::SHIFT));
         let mut input = egui::RawInput {
-            modifiers: command.plus(Modifiers::SHIFT),
-            events: vec![egui::Event::Copy, egui::Event::Paste("recipe".into())],
+            events: vec![
+                held.clone(),
+                egui::Event::Copy,
+                egui::Event::Paste("recipe".into()),
+            ],
             ..Default::default()
         };
         let actions = capture(&ctx, &mut input, available());
@@ -155,11 +160,14 @@ fn native_clipboard_events_route_only_with_command_shift() {
         assert_eq!(actions[0].action, Action::CopySettings);
         assert_eq!(actions[1].action, Action::PasteSettings);
         assert_eq!(actions[1].text.as_deref(), Some("recipe"));
-        assert!(input.events.is_empty());
-        input.modifiers = command;
-        input.events = vec![egui::Event::Copy, egui::Event::Paste("text".into())];
+        assert_eq!(input.events, [held]);
+        input.events = vec![
+            egui::Event::ModifiersChanged(command),
+            egui::Event::Copy,
+            egui::Event::Paste("text".into()),
+        ];
         assert!(capture(&ctx, &mut input, available()).is_empty());
-        assert_eq!(input.events.len(), 2);
+        assert_eq!(input.events.len(), 3);
     }
 }
 
@@ -167,8 +175,8 @@ fn native_clipboard_events_route_only_with_command_shift() {
 fn unavailable_actions_and_unfocused_windows_keep_their_events() {
     let ctx = egui::Context::default();
     let mut input = egui::RawInput {
-        modifiers: Modifiers::COMMAND.plus(Modifiers::SHIFT),
         events: vec![
+            egui::Event::ModifiersChanged(Modifiers::COMMAND.plus(Modifiers::SHIFT)),
             egui::Event::Copy,
             key(Key::Space, Modifiers::NONE),
             key(Key::ArrowRight, Modifiers::NONE),
@@ -180,43 +188,50 @@ fn unavailable_actions_and_unfocused_windows_keep_their_events() {
     availability.import = false;
     let actions = capture(&ctx, &mut input, availability);
     assert_eq!(actions.len(), 1);
-    assert_eq!(input.events.len(), 2);
+    assert_eq!(input.events.len(), 3);
     input.focused = false;
     assert!(capture(&ctx, &mut input, available()).is_empty());
-    assert_eq!(input.events.len(), 2);
+    assert_eq!(input.events.len(), 3);
 }
 
 #[test]
 fn text_editors_menus_and_modals_keep_clipboard_commands() {
     let ctx = egui::Context::default();
     let mut value = "text".to_owned();
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.text_edit_singleline(&mut value).request_focus();
-        });
-    });
+    let _ = ctx
+        .run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.text_edit_singleline(&mut value).request_focus();
+            });
+        })
+        .discard_textures();
     let mut input = egui::RawInput {
-        modifiers: Modifiers::COMMAND.plus(Modifiers::SHIFT),
-        events: vec![egui::Event::Copy, egui::Event::Paste("text".into())],
+        events: vec![
+            egui::Event::ModifiersChanged(Modifiers::COMMAND.plus(Modifiers::SHIFT)),
+            egui::Event::Copy,
+            egui::Event::Paste("text".into()),
+        ],
         ..Default::default()
     };
     assert!(capture(&ctx, &mut input, available()).is_empty());
-    assert_eq!(input.events.len(), 2);
+    assert_eq!(input.events.len(), 3);
     ctx.memory_mut(|memory| {
         if let Some(id) = memory.focused() {
             memory.surrender_focus(id);
         }
     });
-    egui::Popup::open_id(&ctx, egui::Id::new("menu"));
+    egui::Popup::open_id(&ctx, egui::Id::unique("menu"));
     assert!(capture(&ctx, &mut input, available()).is_empty());
     egui::Popup::close_all(&ctx);
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::Modal::new(egui::Id::new("modal")).show(ctx, |ui| {
-            ui.label("Modal");
-        });
-    });
+    let _ = ctx
+        .run_pass(Default::default(), |ctx| {
+            egui::Modal::new(egui::Id::unique("modal")).show(ctx, |ui| {
+                ui.label("Modal");
+            });
+        })
+        .discard_textures();
     assert!(capture(&ctx, &mut input, available()).is_empty());
-    assert_eq!(input.events.len(), 2);
+    assert_eq!(input.events.len(), 3);
 }
 
 #[test]

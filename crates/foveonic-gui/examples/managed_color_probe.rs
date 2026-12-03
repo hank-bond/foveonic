@@ -56,7 +56,7 @@ impl Probe {
                 primitive: Default::default(),
                 depth_stencil: None,
                 multisample: Default::default(),
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             });
         rs.renderer
@@ -77,11 +77,11 @@ impl Probe {
     }
 }
 impl eframe::App for Probe {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.host
             .refresh(frame)
             .expect("managed layer must remain tagged");
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Managed color experiment");
             ui.label("Top: Adobe RGB colors retained. Middle: the same colors clipped to sRGB. Bottom: neutral ramp.");
             ui.label("The first two rows should differ in saturated colors on a wide-gamut display. Gray and white should stay neutral.");
@@ -99,9 +99,9 @@ impl eframe::App for Probe {
             .and_then(|s| s.parse::<u64>().ok())
         {
             if self.began.elapsed() >= std::time::Duration::from_millis(milliseconds) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ui.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                ui.request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
     }

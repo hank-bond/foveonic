@@ -29,13 +29,9 @@ impl std::error::Error for CompilationFailure {
 }
 impl Gpu {
     pub(crate) fn prepare_color_field(&self) -> Result<()> {
-        let result = self.field.get_or_init(|| {
-            let _build = self
-                .builds
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            compile(&self.device).map_err(|e| CompilationFailure(e.into()))
-        });
+        let result = self
+            .field
+            .get_or_init(|| compile(&self.device).map_err(|e| CompilationFailure(e.into())));
         result
             .as_ref()
             .map(|_| ())
@@ -157,7 +153,7 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
                     serde_json::json!({"entries":entries}),
                 )
             })?;
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = super::kernels::shader_module(device, "Color-field optional kernels", code);
         for &entry in entries {
             let _scope = crate::diagnostics::scope_with(
@@ -205,7 +201,7 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
                 },
             ));
         }
-        if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+        if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(super::failure(
                 "compile-color-field",
                 error.into(),

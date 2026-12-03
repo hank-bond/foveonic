@@ -91,7 +91,7 @@ pub(super) struct Driver {
     pointer: egui::Pos2,
     hold: Option<worker::DeliveryHold>,
     held_reply_epoch: u64,
-    screenshot: Option<egui::UserData>,
+    screenshot_requested: bool,
     events: Vec<Value>,
 }
 impl Driver {
@@ -111,7 +111,7 @@ impl Driver {
             pointer: egui::Pos2::ZERO,
             hold: None,
             held_reply_epoch: 0,
-            screenshot: None,
+            screenshot_requested: false,
             events: Vec::new(),
         }
     }
@@ -127,25 +127,14 @@ impl Driver {
         smoke: &super::Smoke,
         name: &'static str,
     ) -> Result<bool, String> {
-        let Some(tag) = &self.screenshot else {
-            let tag = egui::UserData::new(name);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(tag.clone()));
-            self.screenshot = Some(tag);
+        if !self.screenshot_requested {
+            smoke.request_screenshot(ctx, name);
+            self.screenshot_requested = true;
+            return Ok(false);
+        }
+        let Some(image) = smoke.screenshot(name) else {
             return Ok(false);
         };
-        let image = ctx.input(|input| {
-            input.events.iter().find_map(|event| {
-                if let egui::Event::Screenshot {
-                    user_data, image, ..
-                } = event
-                {
-                    (user_data == tag).then(|| image.clone())
-                } else {
-                    None
-                }
-            })
-        });
-        let Some(image) = image else { return Ok(false) };
         std::fs::create_dir_all(&smoke.directory).map_err(|error| error.to_string())?;
         let bytes: Vec<_> = image
             .pixels
@@ -160,7 +149,7 @@ impl Driver {
             image::ColorType::Rgba8,
         )
         .map_err(|error| error.to_string())?;
-        self.screenshot = None;
+        self.screenshot_requested = false;
         self.events.push(json!({"capture":name,"coverage":"native egui/wgpu frame", "measurement":"screenshot readback and encoding outside edit timing"}));
         Ok(true)
     }

@@ -55,6 +55,10 @@ Look for a node that copies its whole input and then changes a small part of it.
 
 Look for a fixed border sized for the longest filter in any recipe. Keep the grid phase and derive the smaller border from the operations that actually run. Quattro native box contrast uses a smaller patch margin when Reference sharpening is off. Compare center and edge patches with their Whole crops, then measure first zoom, warm pans and footprint separately. [Quattro patch margin measurements](../plans/graph-node-performance.md#smaller-margins-for-quattro-box-contrast)
 
+### Choose the allocator's block size by measuring the process, not the card
+
+wgpu suballocates buffers from blocks it reserves from the driver. Since wgpu 28 its Vulkan allocator defaults to 128–256 MiB blocks, which leave gaps that only a buffer of the right size can reuse. Across the core GPU tests on a 6 GB RTX 3050, the test process peaked at 3.7 GB against 3.0 GB on wgpu 25, and eight tests ran out of memory. Blocks growing from 32 to 256 MiB still ran out of memory. Fixed 64 MiB blocks matched wgpu 25's peak but made fresh Merrill renders 6–8% slower. wgpu's smallest blocks (8–64 MiB) peaked at 2.5 GB. Alone, they made two quarter-size Merrill edits 1.5–2 ms slower, because each edit returned freed blocks to the driver and asked for them again. With the buffer pool keeping a warm spare between edits, every edit matched wgpu 25 within 3% (0.3 ms) and renders within 4%, with the peak 0.2 GB lower. Sample the process's own memory: the card's total includes other programs, which moved between runs by more than the differences being measured. Metal was unaffected (+8% peak on an M1 Pro).
+
 ## Latency
 
 ### Count the cost of creating large GPU buffers
@@ -92,6 +96,10 @@ Keep multi-job scheduler ticks pipelined through 1-deep `Gpu::pace_in_flight` in
 ### Stop a filter at the last band that affects the result
 
 Inspect the final mix at neutral control values. With Merrill Coarse Amount at one, its broad blur cancels and both map inputs can read the Fine boundary. Derive the loop length from the effective controls and use it for dispatch accounting too. Exercise the inspector and non-neutral fallback. Algebraic cancellation can change floating-point rounding. [Merrill Detail measurements](../plans/graph-node-performance.md#skipping-the-broad-blur-at-neutral-coarse-amount)
+
+### Build startup pipelines on every core
+
+The app builds all of its compute pipelines before it is ready. One at a time, that took 6.7–6.9 s on Windows, where DXC compiles inside the process and no driver cache keeps the result. Built in parallel under one error scope, it took 1.0–1.1 s; Metal and warm Vulkan went from about 0.3 s to 0.05 s. wgpu 25 shares a device's error scopes between threads, which makes one scope enough; a test pins that, because later wgpu versions make scopes per thread. [Measurements](../plans/coherence-cleanup.md)
 
 ## Width
 

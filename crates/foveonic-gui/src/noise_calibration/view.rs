@@ -219,9 +219,9 @@ impl State {
         self.availability
             .refresh(&self.dataset.captures, &self.cache, ctx);
         let previous = *slot;
-        let mut frame = egui::Frame::popup(&ctx.style());
+        let mut frame = egui::Frame::popup(&ctx.global_style());
         frame.inner_margin *= MODAL_PADDING_SCALE;
-        let response = egui::Modal::new(egui::Id::new("noise calibration"))
+        let response = egui::Modal::new(egui::Id::unique("noise calibration"))
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(MODAL_WIDTH);

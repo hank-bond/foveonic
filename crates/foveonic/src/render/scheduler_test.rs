@@ -43,6 +43,8 @@ struct RecordingHost {
     yielded: Vec<&'static str>,
     waiting: Option<&'static str>,
     cancel: Option<&'static str>,
+    /// Record failed jobs instead of failing the test.
+    failed: Option<Vec<(&'static str, String)>>,
 }
 
 impl Host<TestJob> for RecordingHost {
@@ -84,11 +86,12 @@ impl Host<TestJob> for RecordingHost {
         self.yielded.push(job.target);
     }
     fn finish(&mut self, _: &mut Engine, job: TestJob, outcome: Outcome) {
-        match outcome {
-            Outcome::Rendered(_) => self.rendered.push(job.target),
-            Outcome::Cancelled if self.cancel == Some(job.target) => {
+        match (outcome, &mut self.failed) {
+            (Outcome::Rendered(_), _) => self.rendered.push(job.target),
+            (Outcome::Cancelled, _) if self.cancel == Some(job.target) => {
                 self.cancelled.push(job.target);
             }
+            (Outcome::Failed(error), Some(failed)) => failed.push((job.target, error.to_string())),
             _ => panic!("{} failed", job.target),
         }
     }
@@ -419,4 +422,59 @@ fn multi_job_tick_keeps_work_in_flight_and_settles_on_retirement() {
     while scheduler.tick(&mut host) {}
     assert!(!scheduler.engine().gpu.has_work_in_flight());
     assert_eq!(host.rendered, ["first"]);
+}
+
+fn fail_allocations(scheduler: &mut Scheduler<TestJob>, count: u32) {
+    let (engine, _) = scheduler.engine_and_working();
+    engine
+        .gpu
+        .failing_allocations
+        .store(count, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
+    for (shortages, rendered) in [(1, true), (2, false)] {
+        // The photo is not eviction-protected: the retry must still find it.
+        let mut scheduler = scheduler();
+        let mut host = RecordingHost {
+            failed: Some(Vec::new()),
+            ..Default::default()
+        };
+        fail_allocations(&mut scheduler, shortages);
+        scheduler.submit(job("short", 1, false));
+        while scheduler.tick(&mut host) {}
+        assert!(scheduler.is_idle());
+        assert_eq!(host.starts, [("short", true), ("short", true)]);
+        if rendered {
+            assert_eq!(host.rendered, ["short"]);
+        } else {
+            let failed = host.failed.unwrap();
+            assert_eq!(failed.len(), 1);
+            assert!(failed[0].1.contains("not enough GPU memory"), "{failed:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_retried_after_a_gpu_memory_shortage_runs_alone() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(admitted(&scheduler), ["first", "second"]);
+    fail_allocations(&mut scheduler, 1);
+    while scheduler.tick(&mut host) {
+        if admitted(&scheduler).len() > 1 {
+            assert!(host.starts.len() == 2, "a retried job joined another");
+        }
+    }
+    assert!(scheduler.is_idle());
+    assert_eq!(host.rendered.len(), 2);
+    let (retried, alone) = *host.starts.last().unwrap();
+    assert_eq!(host.starts.len(), 3);
+    assert!(alone, "{retried} retried beside another job");
 }

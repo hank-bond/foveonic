@@ -65,7 +65,7 @@ fn session_scale_switch_diagnostic() {
                 .unwrap();
             engine
                 .device()
-                .poll(wgpu::PollType::Wait)
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             let completed_ms = started.elapsed().as_secs_f64() * 1000.;
             let activity = engine.gpu_activity().since(before);

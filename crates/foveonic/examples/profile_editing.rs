@@ -389,7 +389,7 @@ fn render(
         photo
             .engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed")
     });
     let completed_ms = began.elapsed().as_secs_f64() * 1000.;

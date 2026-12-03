@@ -532,7 +532,7 @@ fn completed_image(
     let texture = engine.display_texture(&image, None, &mut profile)?;
     engine
         .device()
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     let milliseconds = started.elapsed().as_secs_f64() * 1000.;
     // Logical retained/reference bytes, not peak residency. The image may also

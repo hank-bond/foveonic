@@ -33,10 +33,22 @@ pub fn header(ui: &mut egui::Ui, section: Section, collapsed: bool) -> egui::Res
         let label =
             egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 72., rect.bottom()));
         let grip = egui::Rect::from_min_max(egui::pos2(rect.right() - 24., rect.top()), rect.max);
-        ui.interact(label, ui.id().with("header"), egui::Sense::click_and_drag())
-            .union(ui.interact(grip, ui.id().with("grip"), egui::Sense::click_and_drag()))
+        ui.interact(
+            label,
+            ui.scope_id().with("header"),
+            egui::Sense::click_and_drag(),
+        )
+        .union(ui.interact(
+            grip,
+            ui.scope_id().with("grip"),
+            egui::Sense::click_and_drag(),
+        ))
     } else {
-        ui.interact(rect, ui.id().with("header"), egui::Sense::click_and_drag())
+        ui.interact(
+            rect,
+            ui.scope_id().with("header"),
+            egui::Sense::click_and_drag(),
+        )
     };
     crate::widgets::paint(ui, &response, false);
     let visuals = crate::widgets::visuals(ui, &response, false);
@@ -85,7 +97,7 @@ pub fn editing_handle(ui: &mut egui::Ui, section: EditingSection) {
     );
     let response = ui.interact(
         rect,
-        ui.id().with(("editing grip", section)),
+        ui.scope_id().with(("editing grip", section)),
         egui::Sense::drag(),
     );
     grip_icon(ui, rect.center(), 1.);
@@ -119,7 +131,8 @@ fn drop_target<T: Clone + Send + Sync + 'static>(
 ) -> Option<T> {
     let response = ui.interact(
         zone,
-        ui.id().with(("section drop", std::any::TypeId::of::<T>())),
+        ui.scope_id()
+            .with(("section drop", std::any::TypeId::of::<T>())),
         egui::Sense::hover(),
     );
     // Taking a payload consumes it even when its type cannot be downcast.
@@ -139,6 +152,7 @@ fn drop_target<T: Clone + Send + Sync + 'static>(
 mod tests {
     use super::*;
     use crate::preferences::Preferences;
+    use crate::DiscardTextures as _;
     fn frame(
         ctx: &egui::Context,
         prefs: &mut Preferences,
@@ -147,20 +161,19 @@ mod tests {
     ) -> Vec<(Section, egui::Rect)> {
         let mut rects = Vec::new();
         let mut movement = None;
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800., 600.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::SidePanel::right("tools")
-                    .exact_width(300.)
-                    .show(ctx, |ui| {
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 600.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Panel::right("tools").exact_size(300.).show(ui, |ui| {
                         for section in prefs.sections.clone() {
                             ui.add_space(SECTION_GAP);
                             ui.push_id(section.title(), |ui| {
@@ -176,8 +189,9 @@ mod tests {
                             });
                         }
                     });
-            },
-        );
+                },
+            )
+            .discard_textures();
         if let Some((a, b, c)) = movement {
             prefs.move_section(a, b, c);
         }
@@ -248,54 +262,57 @@ mod tests {
 #[cfg(test)]
 mod payload_tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn editing_drop_keeps_an_outer_workspace_payload_for_its_owner() {
         let ctx = egui::Context::default();
         let point = egui::pos2(60., 50.);
         for pressed in [true, false] {
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(240., 160.),
-                    )),
-                    events: vec![
-                        egui::Event::PointerMoved(point),
-                        egui::Event::PointerButton {
-                            pos: point,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: Default::default(),
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let header = egui::Rect::from_min_size(
-                            ui.cursor().min,
-                            egui::vec2(ui.available_width(), 20.),
-                        );
-                        ui.add_space(90.);
-                        egui::DragAndDrop::set_payload(ctx, Section::Scopes);
-                        let zone = egui::Rect::from_min_max(
-                            header.min,
-                            egui::pos2(header.right(), ui.cursor().top()),
-                        );
-                        ui.push_id("editing", |ui| {
-                            assert!(drop_editing(ui, zone, header.center().y).is_none())
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(240., 160.),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let header = egui::Rect::from_min_size(
+                                ui.cursor().min,
+                                egui::vec2(ui.available_width(), 20.),
+                            );
+                            ui.add_space(90.);
+                            egui::DragAndDrop::set_payload(&ctx, Section::Scopes);
+                            let zone = egui::Rect::from_min_max(
+                                header.min,
+                                egui::pos2(header.right(), ui.cursor().top()),
+                            );
+                            ui.push_id("editing", |ui| {
+                                assert!(drop_editing(ui, zone, header.center().y).is_none())
+                            });
+                            assert_eq!(
+                                egui::DragAndDrop::payload::<Section>(&ctx).as_deref(),
+                                Some(&Section::Scopes)
+                            );
+                            let result = drop(ui, header);
+                            if !pressed {
+                                assert_eq!(result.map(|(s, _)| s), Some(Section::Scopes));
+                            }
                         });
-                        assert_eq!(
-                            egui::DragAndDrop::payload::<Section>(ctx).as_deref(),
-                            Some(&Section::Scopes)
-                        );
-                        let result = drop(ui, header);
-                        if !pressed {
-                            assert_eq!(result.map(|(s, _)| s), Some(Section::Scopes));
-                        }
-                    });
-                },
-            );
+                    },
+                )
+                .discard_textures();
         }
     }
 }

@@ -123,7 +123,7 @@ pub(super) fn show(
                                 }
                                 response.widget_info(|| {
                                     egui::WidgetInfo::selected(
-                                        egui::WidgetType::SelectableLabel,
+                                        egui::Role::Button,
                                         ui.is_enabled(),
                                         selected == index,
                                         label,

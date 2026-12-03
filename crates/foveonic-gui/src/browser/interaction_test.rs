@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::preferences::Organizer;
+use crate::DiscardTextures as _;
 
 struct Fixture {
     ctx: egui::Context,
@@ -199,7 +200,7 @@ fn responsive_header_stays_inside_the_pane_with_long_queries_and_import_counts()
                 "a long filename query that must scroll within its text field".into();
             let mut mode = Organizer::Icons;
             for _ in 0..3 {
-                let _ = context.run(
+                let _ = context.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -207,15 +208,15 @@ fn responsive_header_stays_inside_the_pane_with_long_queries_and_import_counts()
                         )),
                         ..Default::default()
                     },
-                    |ctx| {
-                        egui::SidePanel::left("browser header bounds")
-                            .exact_width(width)
-                            .show(ctx, |ui| {
+                    |ui| {
+                        egui::Panel::left("browser header bounds")
+                            .exact_size(width)
+                            .show(ui, |ui| {
                                 let right = ui.max_rect().right();
                                 browser.header(
                                     ui,
                                     &mut mode,
-                                    ui.id().with("organizer focus"),
+                                    ui.scope_id().with("organizer focus"),
                                 );
                                 assert!(
                                     ui.min_rect().right() <= right + 1.,
@@ -223,7 +224,7 @@ fn responsive_header_stays_inside_the_pane_with_long_queries_and_import_counts()
                                 );
                             });
                     },
-                );
+                ).discard_textures();
             }
         }
     }
@@ -293,8 +294,9 @@ impl Fixture {
                 egui::Pos2::ZERO,
                 egui::vec2(900., 400.),
             )),
-            modifiers,
-            events,
+            events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                .chain(events)
+                .collect(),
             ..Default::default()
         };
         let mut browser_actions = Vec::new();
@@ -314,79 +316,82 @@ impl Fixture {
             }
         }
         self.browser.set_actions(browser_actions);
-        let output = self.ctx.run(input, |ctx| {
-            let mut grid = egui::Rect::NOTHING;
-            let mut focus = egui::Id::NULL;
-            let mut offset = 0.;
-            let mut eye = None;
-            let mut controls = None;
-            egui::TopBottomPanel::top("test toolbar").show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let button = ui.button("Action");
-                    if button.clicked() {
-                        self.control_actions += 1;
-                    }
-                    let checkbox = ui.checkbox(&mut self.control_checked, "Option");
-                    let slider =
-                        ui.add(egui::Slider::new(&mut self.number, 0.0..=1.0).show_value(false));
-                    let number = ui.add(egui::DragValue::new(&mut self.number).speed(0.1));
-                    let ratings = self.browser.ratings_button(ui);
-                    controls = Some(ControlFrame {
-                        button,
-                        checkbox,
-                        slider,
-                        number,
-                        ratings,
+        let output = self
+            .ctx
+            .run_ui(input, |ui| {
+                let mut grid = egui::Rect::NOTHING;
+                let mut focus = egui::Id::NULL;
+                let mut offset = 0.;
+                let mut eye = None;
+                let mut controls = None;
+                egui::Panel::top("test toolbar").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let button = ui.button("Action");
+                        if button.clicked() {
+                            self.control_actions += 1;
+                        }
+                        let checkbox = ui.checkbox(&mut self.control_checked, "Option");
+                        let slider = ui
+                            .add(egui::Slider::new(&mut self.number, 0.0..=1.0).show_value(false));
+                        let number = ui.add(egui::DragValue::new(&mut self.number).speed(0.1));
+                        let ratings = self.browser.ratings_button(ui);
+                        controls = Some(ControlFrame {
+                            button,
+                            checkbox,
+                            slider,
+                            number,
+                            ratings,
+                        });
                     });
                 });
-            });
-            egui::SidePanel::left("test organizer")
-                .exact_width(self.width)
-                .show(ctx, |ui| {
-                    focus = ui.make_persistent_id("organizer focus");
-                    if self.browser.import_mode {
-                        eye = Some(self.browser.visibility_button(ui, focus).rect);
-                    }
-                    grid = ui.available_rect_before_wrap();
-                    if let Some(selection) =
-                        self.browser
-                            .organizer(ui, self.selected.as_deref(), self.mode)
-                    {
-                        self.preserve_viewport = Some(selection.preserve_viewport);
-                        self.selected = Some(selection.path);
-                    }
-                    if self.browser.clear_selection {
-                        self.selected = None;
-                    }
-                    offset = egui::scroll_area::State::load(
-                        ctx,
-                        ui.make_persistent_id(egui::Id::new("organizer items")),
-                    )
-                    .unwrap_or_default()
-                    .offset
-                    .y;
+                egui::Panel::left("test organizer")
+                    .exact_size(self.width)
+                    .show(ui, |ui| {
+                        focus = ui.make_persistent_id("organizer focus");
+                        if self.browser.import_mode {
+                            eye = Some(self.browser.visibility_button(ui, focus).rect);
+                        }
+                        grid = ui.available_rect_before_wrap();
+                        if let Some(selection) =
+                            self.browser
+                                .organizer(ui, self.selected.as_deref(), self.mode)
+                        {
+                            self.preserve_viewport = Some(selection.preserve_viewport);
+                            self.selected = Some(selection.path);
+                        }
+                        if self.browser.clear_selection {
+                            self.selected = None;
+                        }
+                        offset = egui::scroll_area::State::load(
+                            ui.ctx(),
+                            ui.make_persistent_id(egui::IdSalt::new("organizer items")),
+                        )
+                        .unwrap_or_default()
+                        .unclamped_offset()
+                        .y;
+                    });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let outside = ui.label("Click here without focusing another control").rect;
+                    let field = ui.text_edit_singleline(&mut self.text).rect;
+                    result = Some(Frame {
+                        focus,
+                        grid,
+                        outside,
+                        field,
+                        offset,
+                        markers: Vec::new(),
+                        stars: Vec::new(),
+                        eye,
+                        controls: controls.take().unwrap(),
+                        labels: Vec::new(),
+                        green_border: false,
+                        restore: None,
+                        copy_path: None,
+                        cursor: egui::CursorIcon::Default,
+                    });
                 });
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let outside = ui.label("Click here without focusing another control").rect;
-                let field = ui.text_edit_singleline(&mut self.text).rect;
-                result = Some(Frame {
-                    focus,
-                    grid,
-                    outside,
-                    field,
-                    offset,
-                    markers: Vec::new(),
-                    stars: Vec::new(),
-                    eye,
-                    controls: controls.take().unwrap(),
-                    labels: Vec::new(),
-                    green_border: false,
-                    restore: None,
-                    copy_path: None,
-                    cursor: egui::CursorIcon::Default,
-                });
-            });
-        });
+            })
+            .discard_textures();
         let mut result = result.unwrap();
         result.cursor = output.platform_output.cursor_icon;
         for command in &output.platform_output.commands {
@@ -875,7 +880,7 @@ fn keyboard_selection_scrolls_beyond_virtualized_rows_and_back() {
                 + if mode == Organizer::Icons {
                     0.
                 } else {
-                    fixture.ctx.style().spacing.item_spacing.y
+                    fixture.ctx.global_style().spacing.item_spacing.y
                 };
             let top = row as f32 * stride;
             let viewport_height = frame.grid.height()
@@ -1122,11 +1127,11 @@ fn open_menus_keep_their_keys_and_workspace_shortcuts_resume_when_closed() {
     let mut fixture = Fixture::new(Organizer::Icons);
     fixture.browser.import_mode = true;
     fixture.select_first();
-    egui::Popup::open_id(&fixture.ctx, egui::Id::new("test menu"));
+    egui::Popup::open_id(&fixture.ctx, egui::Id::unique("test menu"));
     fixture.key(egui::Key::Space, false);
-    egui::Popup::open_id(&fixture.ctx, egui::Id::new("test menu"));
+    egui::Popup::open_id(&fixture.ctx, egui::Id::unique("test menu"));
     fixture.key(egui::Key::ArrowRight, false);
-    egui::Popup::open_id(&fixture.ctx, egui::Id::new("test menu"));
+    egui::Popup::open_id(&fixture.ctx, egui::Id::unique("test menu"));
     fixture.key(egui::Key::Delete, false);
     assert_eq!(fixture.index(), Some(0));
     assert_eq!(fixture.browser.review_counts(), (0, 0));

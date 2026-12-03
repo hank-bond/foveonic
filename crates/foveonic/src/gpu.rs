@@ -177,17 +177,19 @@ const DX12_MEMORY_BLOCK_BYTES: u64 = 256 << 20;
 /// On DX12 an upload passes through host-visible memory, and one larger than
 /// a block gets a heap of its own, created and destroyed on every fresh
 /// render. An 88 MB Merrill sensor did not fit the default 64 MiB block. The
-/// larger block holds about 64 MiB more at idle. On Vulkan the same hint also
-/// enlarges the pool for small buffers, which held 100-370 MiB more for 1-8%
-/// faster quarter renders, so Vulkan keeps wgpu's defaults. Metal has no such
-/// allocator.
+/// larger block holds about 64 MiB more at idle. Vulkan uses wgpu's smallest
+/// blocks: with its default 128-256 MiB blocks the core GPU tests peaked
+/// 0.7 GB higher and ran out of memory on a 6 GB RTX 3050, while the small
+/// blocks peaked below wgpu 25. They slow small edits only when the buffer
+/// pool frees its spare between renders and the next edit allocates again.
+/// Metal has no such allocator.
 pub fn memory_hints(adapter: &wgpu::AdapterInfo) -> wgpu::MemoryHints {
-    if adapter.backend == wgpu::Backend::Dx12 {
-        wgpu::MemoryHints::Manual {
+    match adapter.backend {
+        wgpu::Backend::Dx12 => wgpu::MemoryHints::Manual {
             suballocated_device_memory_block_size: DX12_MEMORY_BLOCK_BYTES..DX12_MEMORY_BLOCK_BYTES,
-        }
-    } else {
-        wgpu::MemoryHints::Performance
+        },
+        wgpu::Backend::Vulkan => wgpu::MemoryHints::MemoryUsage,
+        _ => wgpu::MemoryHints::Performance,
     }
 }
 
@@ -215,15 +217,16 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
             backend_options: wgpu::BackendOptions {
                 dx12: wgpu::Dx12BackendOptions {
                     shader_compiler: wgpu::Dx12Compiler::default_dynamic_dxc(),
+                    ..Default::default()
                 },
                 ..Default::default()
             },
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        wgpu::InstanceDescriptor::default()
+        wgpu::InstanceDescriptor::new_without_display_handle()
     }
 }
 
@@ -247,8 +250,6 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pipelines: std::sync::Arc<[std::sync::OnceLock<wgpu::ComputePipeline>]>,
     sources: std::sync::Arc<[kernels::KernelSource]>,
-    /// Serializes pipeline building. See `Gpu::build_kernel`.
-    builds: std::sync::Arc<std::sync::Mutex<()>>,
     field: std::sync::Arc<
         std::sync::OnceLock<std::result::Result<field::FieldKernels, field::CompilationFailure>>,
     >,
@@ -265,13 +266,70 @@ pub struct Gpu {
     gate: std::sync::Arc<crate::priority::Gate>,
     #[cfg(test)]
     observed: std::sync::Arc<scheduling::Observed>,
+    /// Tests make this many allocations fail as if GPU memory were full.
+    #[cfg(test)]
+    pub(crate) failing_allocations: std::sync::atomic::AtomicU32,
 }
+
+/// GPU memory was full when creating a resource. The scheduler frees cache
+/// and retries the render once before failing it.
+#[derive(Debug)]
+pub struct OutOfGpuMemory {
+    label: String,
+    bytes: u64,
+}
+impl std::fmt::Display for OutOfGpuMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "not enough GPU memory for {} ({} MiB)",
+            self.label,
+            self.bytes.div_ceil(1 << 20)
+        )
+    }
+}
+impl std::error::Error for OutOfGpuMemory {}
 
 impl Gpu {
     /// The priority order this device's work follows. Everything that
     /// shares the device shares it, so a motion holds all of their GPU work.
     pub fn priority(&self) -> std::sync::Arc<crate::priority::Gate> {
         self.gate.clone()
+    }
+
+    /// Create a resource, returning `OutOfGpuMemory` instead of reaching the
+    /// device's uncaptured-error handler when GPU memory is full. wgpu 28 and
+    /// later never place GPU-only resources in system memory on Vulkan.
+    pub(crate) fn allocate<T>(
+        &self,
+        label: &str,
+        bytes: u64,
+        create: impl FnOnce(&wgpu::Device) -> T,
+    ) -> Result<T> {
+        let out_of_memory = || -> Result<T> {
+            Err(Box::new(OutOfGpuMemory {
+                label: label.into(),
+                bytes,
+            }))
+        };
+        #[cfg(test)]
+        if self
+            .failing_allocations
+            .fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
+        {
+            return out_of_memory();
+        }
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let resource = create(&self.device);
+        match pollster::block_on(scope.pop()) {
+            None => Ok(resource),
+            Some(_) => out_of_memory(),
+        }
     }
     /// Keep storage released from now on as spare for later requests.
     pub(crate) fn reuse_scope(&self) -> ReuseScope {
@@ -339,7 +397,6 @@ impl Gpu {
             queue: self.queue.clone(),
             pipelines: self.pipelines.clone(),
             sources: self.sources.clone(),
-            builds: self.builds.clone(),
             field: self.field.clone(),
             #[cfg(test)]
             shader_writes: self.shader_writes.clone(),
@@ -352,6 +409,8 @@ impl Gpu {
             gate: self.gate.clone(),
             #[cfg(test)]
             observed: self.observed.clone(),
+            #[cfg(test)]
+            failing_allocations: Default::default(),
         }
     }
     pub fn new() -> Result<Self> {
@@ -360,13 +419,14 @@ impl Gpu {
             "instance-start",
             format_args!("descriptor={:?}", instance_descriptor()),
         );
-        let instance = wgpu::Instance::new(&instance_descriptor());
+        let instance = wgpu::Instance::new(instance_descriptor());
         #[cfg(test)]
         test_trace("adapter-start", format_args!(""));
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         }))
         .map_err(|error| {
             failure(
@@ -529,30 +589,41 @@ impl Gpu {
             activity.allocations += 1;
         }
         let contents: &[u8] = bytemuck::cast_slice(values);
-        // wgpu cannot map an empty range.
-        if self.maps_uploads() && !contents.is_empty() {
-            // Mapping needs the copy alignment. The padding stays zero.
-            let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        // Mapping needs the copy alignment. The padding stays zero. Without
+        // mappable storage, wgpu stages the mapped range and copies it on the
+        // GPU. `create_buffer_init` would do the same but panics when GPU
+        // memory is full.
+        let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+        let maps = self.maps_uploads();
+        let usage = if maps {
+            STORAGE_USAGE | wgpu::BufferUsages::MAP_WRITE
+        } else {
+            // The same usage as `storage`, so a later request can recycle it.
+            STORAGE_USAGE
+        };
+        let buffer = self.allocate(label, size, |device| {
+            device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size,
-                usage: STORAGE_USAGE | wgpu::BufferUsages::MAP_WRITE,
-                mapped_at_creation: true,
-            });
-            buffer.slice(..).get_mapped_range_mut()[..contents.len()].copy_from_slice(contents);
+                usage,
+                // wgpu cannot map an empty range.
+                mapped_at_creation: !contents.is_empty(),
+            })
+        })?;
+        if !contents.is_empty() {
+            buffer
+                .slice(..)
+                .get_mapped_range_mut()
+                .expect("mapped")
+                .slice(..contents.len())
+                .copy_from_slice(contents);
             buffer.unmap();
-            return Ok(ReadGuard::new(buffer, label));
         }
-        let buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                // The same usage as `storage`, so a later request can recycle it.
-                usage: STORAGE_USAGE,
-            });
-        let size = buffer.size();
-        Ok(ReadGuard::recyclable(buffer, size, &self.recycler, label))
+        Ok(if maps {
+            ReadGuard::new(buffer, label)
+        } else {
+            ReadGuard::recyclable(buffer, size, &self.recycler, label)
+        })
     }
 
     /// Upload an immutable shared table once and reuse its GPU buffer while the
@@ -628,25 +699,30 @@ impl Gpu {
             activity.upload_bytes += packed_bytes;
             activity.allocations += 1;
         }
-        let codes = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(PACKED_SENSOR_LABEL),
-            size: packed_bytes,
-            usage: if self.maps_uploads() {
-                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_WRITE
-            } else {
-                wgpu::BufferUsages::STORAGE
-            },
-            mapped_at_creation: true,
-        });
+        let usage = if self.maps_uploads() {
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_WRITE
+        } else {
+            wgpu::BufferUsages::STORAGE
+        };
+        let codes = self.allocate(PACKED_SENSOR_LABEL, packed_bytes, |device| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(PACKED_SENSOR_LABEL),
+                size: packed_bytes,
+                usage,
+                mapped_at_creation: true,
+            })
+        })?;
         let result = (|| -> Result<()> {
-            let mut mapped = codes.slice(..).get_mapped_range_mut();
+            let mut mapped = codes.slice(..).get_mapped_range_mut().expect("mapped");
             let mut offset = 0;
             for plane in planes {
                 for input in
                     bytemuck::cast_slice::<u16, u8>(plane).chunks(crate::priority::IO_CHUNK_BYTES)
                 {
                     crate::priority::checkpoint_or_cancel()?;
-                    mapped[offset..offset + input.len()].copy_from_slice(input);
+                    mapped
+                        .slice(offset..offset + input.len())
+                        .copy_from_slice(input);
                     offset += input.len();
                 }
             }
@@ -753,12 +829,14 @@ impl Gpu {
                 }
                 buffer
             }
-            None => self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: STORAGE_USAGE,
-                mapped_at_creation: false,
-            }),
+            None => self.allocate(label, size, |device| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage: STORAGE_USAGE,
+                    mapped_at_creation: false,
+                })
+            })?,
         };
         Ok(ReadGuard::recyclable(buffer, size, &self.recycler, label))
     }
@@ -814,7 +892,7 @@ impl Gpu {
         let limits = self.device.limits();
         if size == 0
             || size > limits.max_buffer_size
-            || size > u64::from(limits.max_storage_buffer_binding_size)
+            || size > limits.max_storage_buffer_binding_size
         {
             return Err(failure(
                 "validate-buffer-size",
@@ -1221,7 +1299,7 @@ impl Gpu {
         self.submit(encoder);
         map_readback_with_gate(&self.device, &staging, Some(&self.gate))?;
         let slice = staging.slice(..);
-        let data = slice.get_mapped_range().to_vec();
+        let data = slice.get_mapped_range().expect("mapped").to_vec();
         staging.unmap();
         Ok(data)
     }
@@ -1362,7 +1440,11 @@ mod scheduling_tests {
                 // Viewport demand arrives while the readback is under way.
                 proceed_rx.recv().unwrap();
                 map_readback(&device, &staging).unwrap();
-                let actual = staging.slice(..).get_mapped_range().to_vec();
+                let actual = staging
+                    .slice(..)
+                    .get_mapped_range()
+                    .expect("mapped")
+                    .to_vec();
                 staging.unmap();
                 done_tx.send(actual).unwrap();
             })
@@ -1424,7 +1506,7 @@ mod scheduling_tests {
         );
         foreground
             .device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         assert_eq!(foreground.activity().submissions, 1);
         drop(active);

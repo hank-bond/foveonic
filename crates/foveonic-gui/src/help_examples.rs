@@ -39,8 +39,8 @@ pub fn attach(response: egui::Response, id: &'static str) -> egui::Response {
 }
 
 fn show(ui: &mut egui::Ui, example: &Comparison) {
-    let width = (ui.ctx().screen_rect().width() - 32.).clamp(100., 400.);
-    let height = (ui.ctx().screen_rect().height() - 48.).max(100.);
+    let width = (ui.ctx().viewport_rect().width() - 32.).clamp(100., 400.);
+    let height = (ui.ctx().viewport_rect().height() - 48.).max(100.);
     ui.set_width(width);
     // Tooltip Areas initially offer a short default rectangle. Let the scroll
     // region use screen height instead of permanently clipping to that default.
@@ -65,7 +65,7 @@ fn show(ui: &mut egui::Ui, example: &Comparison) {
             ui.label(example.description);
             ui.separator();
             ui.label(example.note);
-            let selected_id = egui::Id::new(("help-example-selection", example.id));
+            let selected_id = egui::Id::unique(("help-example-selection", example.id));
             let mut selected = ui
                 .ctx()
                 .data_mut(|data| data.get_temp::<usize>(selected_id))
@@ -79,7 +79,7 @@ fn show(ui: &mut egui::Ui, example: &Comparison) {
             ui.ctx()
                 .data_mut(|data| data.insert_temp(selected_id, selected));
             let variant = &example.variants[selected];
-            let texture_id = egui::Id::new(("help-example-texture", example.id, variant.id));
+            let texture_id = egui::Id::unique(("help-example-texture", example.id, variant.id));
             let texture = ui
                 .ctx()
                 .data_mut(|data| data.get_temp::<egui::TextureHandle>(texture_id))
@@ -147,6 +147,7 @@ mod build_checks;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn all_embedded_images_decode_at_the_manifest_size() {
@@ -164,18 +165,20 @@ mod tests {
         let ctx = egui::Context::default();
         crate::widgets::install_style(&ctx);
         let example = comparison("highlight-correction");
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800., 1000.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| show(ui, example));
-            },
-        );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 1000.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| show(ui, example));
+                },
+            )
+            .discard_textures();
         assert_eq!(example.source_name, "sunlit-red-flower");
         for (text, size, italic) in [
             (example.title, 18., false),
@@ -214,7 +217,7 @@ mod tests {
         assert!(heading.right() < credit.left());
         assert!((heading.center().y - credit.center().y).abs() <= 1.);
         let texture_id =
-            egui::Id::new(("help-example-texture", example.id, example.variants[0].id));
+            egui::Id::unique(("help-example-texture", example.id, example.variants[0].id));
         let texture = ctx
             .data_mut(|data| data.get_temp::<egui::TextureHandle>(texture_id))
             .unwrap();
@@ -255,7 +258,7 @@ mod tests {
             let mut time = 0.;
             let mut frame = |events| {
                 time += 0.1;
-                ctx.run(
+                ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -265,10 +268,11 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| show(ui, example));
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| show(ui, example));
                     },
                 )
+                .discard_textures()
             };
             frame(vec![]);
             let mut image_rect = None;
@@ -297,14 +301,14 @@ mod tests {
                     ]);
                 }
                 let output = frame(vec![]);
-                let selected_id = egui::Id::new(("help-example-selection", example.id));
+                let selected_id = egui::Id::unique(("help-example-selection", example.id));
                 assert_eq!(
                     ctx.data_mut(|data| data.get_temp::<usize>(selected_id)),
                     Some(index)
                 );
                 assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
                 egui::Shape::Text(text) if text.galley.text() == example.variants[index].caption)));
-                let texture_id = egui::Id::new((
+                let texture_id = egui::Id::unique((
                     "help-example-texture",
                     example.id,
                     example.variants[index].id,

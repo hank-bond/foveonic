@@ -719,7 +719,6 @@ impl Gpu {
             queue,
             pipelines: (0..sources.len()).map(|_| Default::default()).collect(),
             sources: sources.into(),
-            builds: Default::default(),
             field: Default::default(),
             #[cfg(test)]
             shader_writes,
@@ -732,6 +731,8 @@ impl Gpu {
             gate: Default::default(),
             #[cfg(test)]
             observed: Default::default(),
+            #[cfg(test)]
+            failing_allocations: Default::default(),
         }
     }
 
@@ -750,10 +751,7 @@ impl Gpu {
             crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.pipelines.create");
         let count = gpu.pipelines.len();
         progress(0, count);
-        for (index, pipeline) in gpu.pipelines.iter().enumerate() {
-            let _ = pipeline.set(gpu.build_kernel(index)?);
-            progress(index + 1, count);
-        }
+        gpu.build_all_kernels(&mut |built| progress(built, count))?;
         if let Some(began) = began {
             profile.record("gpu pipelines and validation", began);
         }
@@ -771,15 +769,40 @@ impl Gpu {
         })
     }
 
+    /// Builds every pipeline across the CPU's threads, reporting each one built.
+    fn build_all_kernels(&self, progress: &mut dyn FnMut(usize)) -> Result<()> {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(self.pipelines.len());
+        let (built, finished) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                let built = built.clone();
+                let next = &next;
+                scope.spawn(move || loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(pipeline) = self.pipelines.get(index) else {
+                        break;
+                    };
+                    let result = self.build_kernel(index).map(|built| {
+                        let _ = pipeline.set(built);
+                    });
+                    let _ = built.send(result);
+                });
+            }
+            drop(built);
+            for (index, result) in finished.iter().enumerate() {
+                result?;
+                progress(index + 1);
+            }
+            Ok(())
+        })
+    }
+
     fn build_kernel(&self, index: usize) -> Result<wgpu::ComputePipeline> {
+        let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let KernelSource { module, entry } = &self.sources[index];
-        // wgpu keeps one error-scope stack per device, shared by every thread. The lock
-        // keeps builds apart; other device work could still report into this scope,
-        // which only happens after a bug or out of memory.
-        let _build = self
-            .builds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.shader.compile",
@@ -787,7 +810,6 @@ impl Gpu {
                 fields.str("entry", entry).u64("kernel", index as u64);
             },
         );
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = shader_module(&self.device, entry, &kernel_code(index, module));
         let same_grid_constants = [("SAME_GRID_APPLICATION", 1.)];
         let compilation_options = if index == Kernel::AdaptiveToneGainSameGrid as usize {
@@ -808,7 +830,7 @@ impl Gpu {
                 compilation_options,
                 cache: None,
             });
-        match pollster::block_on(self.device.pop_error_scope()) {
+        match pollster::block_on(errors.pop()) {
             None => Ok(pipeline),
             Some(error) => Err(super::failure(
                 "compile-pipelines",
@@ -825,6 +847,7 @@ pub(super) fn shader_module(device: &wgpu::Device, label: &str, code: &str) -> w
     let checks = wgpu::ShaderRuntimeChecks {
         bounds_checks: true,
         force_loop_bounding: false,
+        ..wgpu::ShaderRuntimeChecks::checked()
     };
     // SAFETY: wgpu requires that no loop in the module can run forever. Every
     // `loop` and `while` moves a counter toward a fixed limit or follows a chain

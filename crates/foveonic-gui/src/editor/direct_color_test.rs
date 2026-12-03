@@ -1,6 +1,7 @@
 //! Checks weighted gestures, delayed picks and stale-reply isolation through egui pointer events.
 
 use super::*;
+use crate::DiscardTextures as _;
 use foveonic::render::ColorEditorControls;
 
 /// The controls after the relative band edits for `amount` reach a photo.
@@ -107,43 +108,47 @@ mod gesture_tests {
         time: f64,
     ) -> (bool, Option<ColorPickRequest>) {
         let mut result = (false, None);
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 400.),
-                )),
-                modifiers: events
-                    .iter()
-                    .find_map(|e| match e {
-                        egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| ctx.input(|i| i.modifiers)),
-                events,
-                time: Some(time),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let (_, response) =
-                        ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-                    let (edits, request) = photo(
-                        ui,
-                        &response,
-                        Some([0.4, 0.6]),
-                        Path::new("a.x3f"),
-                        settings,
-                        true,
-                        true,
-                    );
-                    // Apply the gesture's edits, as the store does.
-                    let changed = crate::multi_edit_controls::apply(settings, &edits);
-                    edited(ctx, settings);
-                    result = (changed, request);
-                });
-            },
-        );
+        let mut events = events;
+        if let Some(modifiers) = events.iter().find_map(|e| match e {
+            egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        }) {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+        }
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 400.),
+                    )),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let (_, response) = ui.allocate_exact_size(
+                            ui.available_size(),
+                            egui::Sense::click_and_drag(),
+                        );
+                        let (edits, request) = photo(
+                            ui,
+                            &response,
+                            Some([0.4, 0.6]),
+                            Path::new("a.x3f"),
+                            settings,
+                            true,
+                            true,
+                        );
+                        // Apply the gesture's edits, as the store does.
+                        let changed = crate::multi_edit_controls::apply(settings, &edits);
+                        edited(ctx, settings);
+                        result = (changed, request);
+                    });
+                },
+            )
+            .discard_textures();
         result
     }
     pub(super) fn button(pos: egui::Pos2, pressed: bool, alt: bool) -> egui::Event {
@@ -541,48 +546,50 @@ fn toolbar_release_arms_each_picker_until_a_photo_gesture_releases() {
         let settings = Settings::default();
         let mut button_center = egui::Pos2::ZERO;
         let mut frame = |time, events| {
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 400.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let button = crate::widgets::icon_button(
-                            ui,
-                            "Pick",
-                            active(ctx),
-                            crate::widgets::ControlSize::Large,
-                        );
-                        button_center = button.rect.center();
-                        if button.clicked() {
-                            if advanced {
-                                toggle_advanced(ctx)
-                            } else {
-                                toggle(ctx)
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 400.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let button = crate::widgets::icon_button(
+                                ui,
+                                "Pick",
+                                active(&ctx),
+                                crate::widgets::ControlSize::Large,
+                            );
+                            button_center = button.rect.center();
+                            if button.clicked() {
+                                if advanced {
+                                    toggle_advanced(&ctx)
+                                } else {
+                                    toggle(&ctx)
+                                }
                             }
-                        }
-                        let (_, response) = ui.allocate_exact_size(
-                            ui.available_size(),
-                            egui::Sense::click_and_drag(),
-                        );
-                        photo(
-                            ui,
-                            &response,
-                            Some([0.4, 0.6]),
-                            Path::new("a.x3f"),
-                            &settings,
-                            true,
-                            true,
-                        );
-                    });
-                },
-            );
+                            let (_, response) = ui.allocate_exact_size(
+                                ui.available_size(),
+                                egui::Sense::click_and_drag(),
+                            );
+                            photo(
+                                ui,
+                                &response,
+                                Some([0.4, 0.6]),
+                                Path::new("a.x3f"),
+                                &settings,
+                                true,
+                                true,
+                            );
+                        });
+                    },
+                )
+                .discard_textures();
             button_center
         };
         let pos = frame(0., vec![]);

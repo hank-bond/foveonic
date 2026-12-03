@@ -251,8 +251,8 @@ def execute(job, args, root):
         if job['driver'] == 'smoke':
             require_quiet()
         result['command'] = cmd
-        # Delegated runners own their children and timeouts. The direct smoke is isolated
-        # in a process group so a timeout or interruption only stops this launch.
+        # Delegated runners own their children and timeouts. On Unix the direct smoke is
+        # isolated in a process group so a timeout or interruption only stops this launch.
         log = root / (job['id'] + '.log')
         with log.open('w') as stream:
             process = subprocess.Popen(cmd, env=env, stdout=stream, stderr=subprocess.STDOUT,
@@ -265,7 +265,11 @@ def execute(job, args, root):
             except BaseException:
                 if process.poll() is not None:
                     raise
-                if job['driver'] == 'smoke':
+                if job['driver'] == 'smoke' and os.name == 'nt':
+                    # Windows has no process groups. The app is this launch's only process.
+                    process.kill()
+                    process.wait()
+                elif job['driver'] == 'smoke':
                     os.killpg(process.pid, signal.SIGTERM)
                     try:
                         process.wait(timeout=5)

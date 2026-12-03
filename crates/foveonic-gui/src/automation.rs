@@ -274,6 +274,7 @@ pub(crate) fn control(ui: &egui::Ui, input: ControlInput<'_>) {
 #[cfg(test)]
 mod choice_tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn slider_reveal_matches_pointer_or_label_without_matching_missing_targets() {
         assert!(reveal_matches(
@@ -295,12 +296,14 @@ mod choice_tests {
         let ctx = egui::Context::default();
         enable();
         let mut value = true;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            begin_frame(ctx);
-            egui::CentralPanel::default().show(ctx, |ui| {
-                crate::widgets::checkbox(ui, &mut value, "Tone");
-            });
-        });
+        let _ = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                begin_frame(&ctx);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    crate::widgets::checkbox(ui, &mut value, "Tone");
+                });
+            })
+            .discard_textures();
         let first = snapshot().unwrap();
         let check = first
             .choices
@@ -311,12 +314,14 @@ mod choice_tests {
         assert_eq!(check.checked, Some(true));
         assert_eq!(check.painted_checked, Some(true));
         value = false;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            begin_frame(ctx);
-            egui::CentralPanel::default().show(ctx, |ui| {
-                crate::widgets::checkbox(ui, &mut value, "Tone");
-            });
-        });
+        let _ = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                begin_frame(&ctx);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    crate::widgets::checkbox(ui, &mut value, "Tone");
+                });
+            })
+            .discard_textures();
         let second = snapshot().unwrap();
         let check = second
             .choices

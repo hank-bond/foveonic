@@ -248,11 +248,11 @@ impl<T: Send + 'static> Preparation<T> {
     }
     fn start_if_ready(
         &mut self,
-        presented: bool,
+        window_settled: bool,
         recorder_ready: bool,
         context: &egui::Context,
     ) -> Result<(), String> {
-        if !presented || !recorder_ready {
+        if !window_settled || !recorder_ready {
             return Ok(());
         }
         let Some(work) = self.work.take() else {
@@ -312,6 +312,7 @@ pub(crate) struct Observations {
     requested: bool,
     pending: Mutex<Vec<Observation>>,
     presented: AtomicBool,
+    occluded: AtomicBool,
     attached: AtomicBool,
     recording_paint: AtomicBool,
     paint_samples: Mutex<Vec<egui_wgpu::PaintTiming>>,
@@ -323,6 +324,7 @@ impl Observations {
             requested: timing::requested_mode().is_some(),
             pending: Mutex::new(Vec::new()),
             presented: AtomicBool::new(false),
+            occluded: AtomicBool::new(false),
             attached: AtomicBool::new(false),
             recording_paint: AtomicBool::new(false),
             paint_samples: Mutex::new(Vec::new()),
@@ -363,6 +365,11 @@ impl Observations {
         };
         self.record(name, value.started, value.finished);
     }
+    /// The surface had no frame to give because the window cannot be seen,
+    /// for example behind the macOS lock screen.
+    pub fn occluded(&self) {
+        self.occluded.store(true, Ordering::Release);
+    }
     pub fn paint(&self, value: egui_wgpu::PaintTiming) {
         timing::paint_stage(value);
         if self.recording_paint.load(Ordering::Acquire) {
@@ -386,14 +393,15 @@ impl Observations {
             return;
         }
         for value in self.pending.lock().unwrap().drain(..) {
-            if let (Some(start), Some(end)) = (
-                trace::timestamp_at(value.started),
-                trace::timestamp_at(value.finished),
-            ) {
-                trace::interval(trace::Category::Ui, value.name, start, end, |fields| {
+            trace::elapsed_interval(
+                trace::Category::Ui,
+                value.name,
+                value.started,
+                value.finished,
+                |fields| {
                     fields.str("measurement", "host_elapsed");
-                });
-            }
+                },
+            );
         }
     }
 }
@@ -551,7 +559,8 @@ impl eframe::App for Startup {
             self.window.preserve(storage);
         }
     }
-    fn update(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let context = &ui.ctx().clone();
         self.window.place(context);
         let display_error = self
             .display
@@ -577,14 +586,16 @@ impl eframe::App for Startup {
             }
             app.activity
                 .observe_reported(crate::activity::Origin::Display, display_error);
-            app.update(context, frame);
+            app.ui(ui, frame);
             return;
         }
         self.capture.controller().poll(context);
         self.observations.flush();
         if self.error.is_none() {
+            // An occluded window presents nothing, so it has nothing to wait for.
             if let Err(error) = self.preparation.start_if_ready(
-                self.observations.presented.load(Ordering::Acquire),
+                self.observations.presented.load(Ordering::Acquire)
+                    || self.observations.occluded.load(Ordering::Acquire),
                 !self.capture.controller().starting(),
                 context,
             ) {
@@ -610,29 +621,30 @@ impl eframe::App for Startup {
                 }
             }
         }
-        self.show_loading(context);
+        self.show_loading(ui);
     }
 }
 
 impl Startup {
-    fn show_loading(&self, context: &egui::Context) {
+    fn show_loading(&self, ui: &mut egui::Ui) {
         let progress = *self.preparation.progress.lock().unwrap();
-        loading_panel(context, &self.icons, progress, self.error.as_deref());
+        loading_panel(ui, &self.icons, progress, self.error.as_deref());
         if self.error.is_none() {
-            context.request_repaint_after(Duration::from_millis(16));
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
     }
 }
 
 fn loading_panel(
-    context: &egui::Context,
+    ui: &mut egui::Ui,
     icons: &[egui::TextureHandle; 2],
     progress: Progress,
     error: Option<&str>,
 ) {
+    let context = &ui.ctx().clone();
     egui::CentralPanel::default()
-        .frame(egui::Frame::central_panel(&context.style()).inner_margin(24))
-        .show(context, |ui| {
+        .frame(egui::Frame::central_panel(&context.global_style()).inner_margin(24))
+        .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 24.;
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let icon = &icons[usize::from(context.theme() == egui::Theme::Dark)];

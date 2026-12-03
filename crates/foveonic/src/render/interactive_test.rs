@@ -713,7 +713,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
         };
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         assert_eq!(
             profile.gpu.len(),
@@ -818,7 +818,7 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
         };
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         assert!(!profile.host.iter().any(|p| matches!(
             p.stage,

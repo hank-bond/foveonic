@@ -22,7 +22,7 @@ struct State {
     menu_open: bool,
 }
 fn id() -> egui::Id {
-    egui::Id::new("crop tool")
+    egui::Id::unique("crop tool")
 }
 fn state(ctx: &egui::Context) -> State {
     ctx.data_mut(|d| d.get_temp(id())).unwrap_or_default()
@@ -225,6 +225,7 @@ fn crop_icon(ui: &egui::Ui, response: &egui::Response, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn tool_changes_are_transient_and_escape_cancels_a_draft_before_leaving() {
         let ctx = egui::Context::default();
@@ -258,38 +259,40 @@ mod tests {
         *time += 0.05;
         let mut changed = [false; 2];
         let mut images = [egui::Rect::NOTHING; 2];
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(700., 400.),
-                )),
-                time: Some(*time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        for (index, name) in ["a.x3f", "b.x3f"].into_iter().enumerate() {
-                            let (image, response) = ui.allocate_exact_size(
-                                egui::vec2(300., 300.),
-                                egui::Sense::click_and_drag(),
-                            );
-                            images[index] = image;
-                            changed[index] = photo(
-                                ui,
-                                &response,
-                                Path::new(name),
-                                image,
-                                [300, 300],
-                                &mut crops[index],
-                            );
-                        }
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 400.),
+                    )),
+                    time: Some(*time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (index, name) in ["a.x3f", "b.x3f"].into_iter().enumerate() {
+                                let (image, response) = ui.allocate_exact_size(
+                                    egui::vec2(300., 300.),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                images[index] = image;
+                                changed[index] = photo(
+                                    ui,
+                                    &response,
+                                    Path::new(name),
+                                    image,
+                                    [300, 300],
+                                    &mut crops[index],
+                                );
+                            }
+                        });
                     });
-                });
-            },
-        );
+                },
+            )
+            .discard_textures();
         (changed, images)
     }
 

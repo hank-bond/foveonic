@@ -2,15 +2,18 @@
 
 use super::*;
 use crate::rendering::request::RequestId;
+use crate::DiscardTextures as _;
 
 #[test]
 fn painter_pass_identity_matches_the_last_completed_ui_pass() {
     let ctx = eframe::egui::Context::default();
     let observed = std::cell::Cell::new(0);
     for _ in 0..2 {
-        let _ = ctx.run(Default::default(), |ctx| {
-            observed.set(ctx.cumulative_pass_nr())
-        });
+        let _ = ctx
+            .run_pass(Default::default(), |ctx| {
+                observed.set(ctx.cumulative_pass_nr())
+            })
+            .discard_textures();
         assert_eq!(ctx.cumulative_pass_nr().saturating_sub(1), observed.get());
     }
 }

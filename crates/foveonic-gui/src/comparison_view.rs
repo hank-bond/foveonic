@@ -46,7 +46,7 @@ impl App {
                 .flat_map(|path| {
                     [
                         self.viewports.view(Some(path)).id(),
-                        egui::Id::new(("comparison photo caption", path)),
+                        egui::Id::unique(("comparison photo caption", path)),
                     ]
                 }),
         );
@@ -102,7 +102,7 @@ impl App {
             // needs a separate selection response.
             let caption = ui.interact(
                 egui::Rect::from_min_max(egui::pos2(rect.left(), image_rect.bottom()), rect.max),
-                egui::Id::new(("comparison photo caption", path)),
+                egui::Id::unique(("comparison photo caption", path)),
                 if selecting {
                     egui::Sense::click_and_drag()
                 } else {
@@ -212,7 +212,7 @@ impl App {
             }
             ui.interact(
                 rect,
-                ui.id().with("comparison overflow"),
+                ui.scope_id().with("comparison overflow"),
                 egui::Sense::hover(),
             )
             .on_hover_text("Use the browser to choose which photographs appear here.");

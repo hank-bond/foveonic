@@ -137,15 +137,7 @@ impl App {
         if PICK_TARGETS.contains(&target) && !smoke.awaiting {
             self.smoke_multi_pick_outcome(ctx, &mut smoke, target);
         }
-        let screenshot = ctx.input(|input| {
-            input.events.iter().find_map(|event| {
-                if let egui::Event::Screenshot { image, .. } = event {
-                    Some(image.clone())
-                } else {
-                    None
-                }
-            })
-        });
+        let screenshot = smoke.screenshot("settled");
         if let Some(image) = screenshot {
             let progress = self.worker.progress.snapshot();
             if target != "preview" {
@@ -282,7 +274,7 @@ impl App {
                         self.smoke_multi_check_layout(&mut smoke, target);
                     }
                     smoke.awaiting = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                    smoke.request_screenshot(ctx, "settled");
                 }
             }
         } else {

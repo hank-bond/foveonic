@@ -1,5 +1,6 @@
 //! Checks frozen Browse selection processing and destination-scoped import completion receipts.
 
+use crate::DiscardTextures as _;
 use foveonic::priority::Priority;
 #[test]
 fn unpicking_disables_process_unless_a_hidden_decision_has_changed() {
@@ -213,7 +214,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
             let folder = directory.path().join(folder);
             fs::create_dir(&folder).unwrap();
             let path = folder.join("photo.x3f");
-            fs::hard_link(&fixture, &path).unwrap();
+            link_or_copy(&fixture, &path);
             path
         })
         .collect();
@@ -267,11 +268,13 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         }
     }
     browser.set_actions(browser_actions);
-    let _ = context.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            browser.organizer(ui, Some(&paths[0]), Organizer::Icons);
-        });
-    });
+    let _ = context
+        .run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                browser.organizer(ui, Some(&paths[0]), Organizer::Icons);
+            });
+        })
+        .discard_textures();
     assert_eq!(browser.processing_selection(Some(&paths[0])), paths);
     review.rescan(&mut browser, Some(&destination));
     review.prepare_browse(&browser, Some(&paths[0]));
@@ -410,4 +413,12 @@ fn stale_scan_replays_completions_without_erasing_later_picks_or_hidden_choices(
         0,
     );
     assert!(browser.recorded_marks.is_empty());
+}
+
+/// A second path to the same photograph. Hard links cannot cross
+/// filesystems, as when the temporary folder is on a separate filesystem under Linux.
+fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
+    if std::fs::hard_link(&original, path).is_err() {
+        std::fs::copy(original, path).unwrap();
+    }
 }

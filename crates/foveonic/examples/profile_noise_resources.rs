@@ -101,7 +101,7 @@ fn main() -> Result<(), Error> {
         };
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
         let grid = replay::Grid::from(retained.as_ref());
@@ -125,7 +125,7 @@ fn main() -> Result<(), Error> {
         drop((retained, session));
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         record(
             &mut log,
@@ -138,7 +138,7 @@ fn main() -> Result<(), Error> {
     drop(sources);
     engine
         .device()
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     record(&mut log, "sources_released", mode, serde_json::json!({}))?;
     std::thread::sleep(hold);

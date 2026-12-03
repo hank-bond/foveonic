@@ -90,7 +90,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
                 .unwrap();
             engine
                 .device()
-                .poll(wgpu::PollType::Wait)
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             assert_eq!(texture.description().extent, image.view().extent);
             if exposure == 0.75 && chroma == 0 {

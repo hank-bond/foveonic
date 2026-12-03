@@ -403,6 +403,7 @@ pub(super) fn monochrome(ui: &mut egui::Ui, settings: &Settings, rotation: u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn mixed_chroma_drag_records_only_its_property_and_clamps_each_photo() {
@@ -414,22 +415,24 @@ mod tests {
             events: Vec<egui::Event>,
         ) -> (egui::FullOutput, Vec<crate::multi_edit_controls::Edit>) {
             crate::multi_edit_controls::begin_with_numeric(ctx, targets.to_vec(), targets.to_vec());
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 1800.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        color(ui, active, 0);
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 1800.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            color(ui, active, 0);
+                        });
+                    },
+                )
+                .discard_textures();
             (output, crate::multi_edit_controls::finish(ctx))
         }
         let ctx = egui::Context::default();
@@ -451,7 +454,8 @@ mod tests {
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Rect(rect)
-                    if rect.fill == crate::widgets::slider_track_fill(&ctx.style().visuals)
+                    if rect.fill
+                        == crate::widgets::slider_track_fill(&ctx.global_style().visuals)
                         && rect.rect.width() > 40.
                         && rect.rect.height() < 12. =>
                 {
@@ -505,7 +509,7 @@ mod tests {
             ] {
                 let ctx = egui::Context::default();
                 crate::widgets::install_style(&ctx);
-                ctx.style_mut(|s| {
+                ctx.global_style_mut(|s| {
                     s.text_styles
                         .insert(egui::TextStyle::Body, egui::FontId::proportional(em));
                 });
@@ -519,21 +523,25 @@ mod tests {
                     foveonic::render::MerrillSpeckleMethod::Reference;
                 settings.merrill_banding.method = method;
                 let before = settings.clone();
-                let output = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(600., 2000.),
-                        )),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            let draw = |ui: &mut egui::Ui, s: &Settings| color(ui, s, 0);
-                            assert!(!crate::controls::tests::unedited(ui, &settings, None, draw));
-                        });
-                    },
-                );
+                let output = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(600., 2000.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                let draw = |ui: &mut egui::Ui, s: &Settings| color(ui, s, 0);
+                                assert!(!crate::controls::tests::unedited(
+                                    ui, &settings, None, draw
+                                ));
+                            });
+                        },
+                    )
+                    .discard_textures();
                 assert_eq!(settings, before);
                 let tracks: Vec<_> = output
                     .shapes
@@ -541,7 +549,9 @@ mod tests {
                     .filter_map(|s| match &s.shape {
                         egui::Shape::Rect(r)
                             if r.fill
-                                == crate::widgets::slider_track_fill(&ctx.style().visuals)
+                                == crate::widgets::slider_track_fill(
+                                    &ctx.global_style().visuals,
+                                )
                                 && r.rect.width() > 40.
                                 && r.rect.height() < 12. =>
                         {

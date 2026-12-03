@@ -102,7 +102,7 @@ impl BrowserJourney {
                     .ok_or("source filename missing")?
                     .to_string_lossy()
                     .into_owned();
-                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("browser search")));
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("browser search")));
                 smoke.direct_events.push_back(vec![egui::Event::Text(name)]);
                 self.phase = Phase::Searched;
             }
@@ -119,7 +119,7 @@ impl BrowserJourney {
                     repeat: false,
                     modifiers,
                 };
-                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("browser search")));
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("browser search")));
                 smoke.direct_events.push_back(vec![
                     key(egui::Key::A, egui::Modifiers::COMMAND),
                     key(egui::Key::Backspace, egui::Modifiers::NONE),

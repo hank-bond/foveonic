@@ -1,6 +1,7 @@
 """Check and record actual app, compiler and measurement processes that can contaminate timings."""
 
 import argparse
+import csv
 import json
 import os
 from pathlib import Path
@@ -28,18 +29,33 @@ def is_workload_executable(executable):
              or re.fullmatch(r'(?:foveonic|foveonic_gui)-[0-9a-f]{16}', name) is not None)
 
 
-def running_workloads(exclude_pids=()):
+def processes():
+    """Each running process ID with the program it executes."""
+    if os.name == 'nt':
+        # Windows has no ps. Image names are enough for the workload names, and
+        # an undecodable name cannot be one of them.
+        return tasklist_processes(subprocess.check_output(
+            ['tasklist', '/fo', 'csv', '/nh'], text=True, errors='replace'))
     # comm identifies the executing program, preserving spaces in its path.
     # Arguments mentioning rustc/Foveonic are not evidence that either is running.
     rows = subprocess.check_output(['ps', '-axo', 'pid=,comm='], text=True).splitlines()
-    excluded = {os.getpid(), *exclude_pids}
     found = []
     for row in rows:
         pid, _, executable = row.strip().partition(' ')
-        executable = executable.strip()
-        if pid and int(pid) not in excluded and is_workload_executable(executable):
-            found.append({'pid': int(pid), 'executable': executable})
+        if pid:
+            found.append((int(pid), executable.strip()))
     return found
+
+
+def tasklist_processes(output):
+    rows = csv.reader(output.splitlines())
+    return [(int(row[1]), row[0].removesuffix('.exe')) for row in rows if len(row) > 1]
+
+
+def running_workloads(exclude_pids=()):
+    excluded = {os.getpid(), *exclude_pids}
+    return [{'pid': pid, 'executable': executable} for pid, executable in processes()
+            if pid not in excluded and is_workload_executable(executable)]
 
 
 def require_quiet():

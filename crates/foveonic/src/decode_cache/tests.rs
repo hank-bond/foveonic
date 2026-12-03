@@ -5,6 +5,26 @@ use super::*;
 use std::time::{Duration, UNIX_EPOCH};
 
 #[test]
+fn background_work_waiting_behind_an_export_gives_up_when_cancelled() {
+    let fixture = Fixture::new();
+    let cache = Arc::new(Cache::at(fixture.root.join("cancel")));
+    let export = cache.priority().demand(crate::priority::Priority::Export);
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waiting = {
+        let (cache, cancelled) = (cache.clone(), cancelled.clone());
+        std::thread::spawn(move || {
+            cache.background_unless(&|| cancelled.load(Ordering::Acquire), || {
+                panic!("work must not start behind the export")
+            })
+        })
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    cancelled.store(true, Ordering::Release);
+    assert!(waiting.join().unwrap().is_none());
+    drop(export);
+}
+
+#[test]
 fn speculative_executor_never_waits_for_foreground_on_its_own_thread() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("speculation"));
@@ -1299,8 +1319,8 @@ fn foreground_open_interrupts_inflight_prefetch_then_resumes_browser_order() {
     let fixture = Fixture::new();
     let first = fixture.root.join("a.x3f");
     let second = fixture.root.join("b.x3f");
-    fs::hard_link(&original, &first).unwrap();
-    fs::hard_link(&original, &second).unwrap();
+    link_or_copy(&original, &first);
+    link_or_copy(&original, &second);
     let cache = Cache::at(fixture.root.join("cache"));
     cache.configure(Settings::default());
     cache.prefetch_window(vec![first.clone(), second.clone()], Some(first.clone()));
@@ -1363,7 +1383,7 @@ fn parallel_prefetch_throughput_preserves_exact_samples_and_disk_budget() {
     let paths: Vec<_> = (0..PHOTOS)
         .map(|i| {
             let path = fixture.root.join(format!("{i}.x3f"));
-            fs::hard_link(&original, &path).unwrap();
+            link_or_copy(&original, &path);
             path
         })
         .collect();
@@ -1456,7 +1476,7 @@ fn navigation_keeps_nearest_decodes_when_the_window_exceeds_the_disk_budget() {
     let files: Vec<_> = (0..24)
         .map(|i| {
             let path = fixture.root.join(format!("{i:02}.x3f"));
-            fs::hard_link(&original, &path).unwrap();
+            link_or_copy(&original, &path);
             path
         })
         .collect();
@@ -1771,4 +1791,12 @@ fn a_summary_outlives_its_photo_leaving_the_watched_rows() {
     // Another folder replaces this one.
     cache.prefetch_window(vec![PathBuf::from("elsewhere/a.x3f")], None);
     assert!(cache.control.lock().unwrap().summaries.is_empty());
+}
+
+/// A second path to the same photograph. Hard links cannot cross
+/// filesystems, as when the temporary folder is on a separate filesystem under Linux.
+fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
+    if std::fs::hard_link(&original, path).is_err() {
+        std::fs::copy(original, path).unwrap();
+    }
 }

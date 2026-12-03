@@ -11,9 +11,14 @@ fn only_dx12_gets_the_larger_upload_block() {
         vendor: 0,
         device: 0,
         device_type: wgpu::DeviceType::DiscreteGpu,
+        device_pci_bus_id: String::new(),
         driver: String::new(),
         driver_info: String::new(),
         backend,
+        subgroup_min_size: 0,
+        subgroup_max_size: 0,
+        transient_saves_memory: None,
+        limit_bucket: None,
     };
     let wgpu::MemoryHints::Manual {
         suballocated_device_memory_block_size: block,
@@ -24,12 +29,14 @@ fn only_dx12_gets_the_larger_upload_block() {
     // wgpu halves this for host-visible memory, which must hold a Merrill
     // sensor's 16-bit codes: 4,800 by 3,200 pixels in three layers.
     assert!(block.start / 2 >= 4800 * 3200 * 3 * 2);
-    for backend in [wgpu::Backend::Metal, wgpu::Backend::Vulkan] {
-        assert!(matches!(
-            memory_hints(&adapter(backend)),
-            wgpu::MemoryHints::Performance
-        ));
-    }
+    assert!(matches!(
+        memory_hints(&adapter(wgpu::Backend::Vulkan)),
+        wgpu::MemoryHints::MemoryUsage
+    ));
+    assert!(matches!(
+        memory_hints(&adapter(wgpu::Backend::Metal)),
+        wgpu::MemoryHints::Performance
+    ));
 }
 
 #[test]
@@ -40,9 +47,14 @@ fn direct_uploads_are_requested_only_for_unified_memory_on_metal() {
         vendor: 0,
         device: 0,
         device_type,
+        device_pci_bus_id: String::new(),
         driver: String::new(),
         driver_info: String::new(),
         backend,
+        subgroup_min_size: 0,
+        subgroup_max_size: 0,
+        transient_saves_memory: None,
+        limit_bucket: None,
     };
     let supported = Features::TIMESTAMP_QUERY
         | Features::MAPPABLE_PRIMARY_BUFFERS

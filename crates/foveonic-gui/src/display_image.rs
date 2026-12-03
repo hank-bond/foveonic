@@ -20,7 +20,7 @@ thread_local! {
 }
 
 pub(crate) fn install_upload_error_handler(device: &wgpu::Device) {
-    device.on_uncaptured_error(Box::new(|error| {
+    device.on_uncaptured_error(std::sync::Arc::new(|error| {
         if let Err(error) = capture_upload_error(error) {
             foveonic::support::report_error(
                 "gpu.uncaptured_error",

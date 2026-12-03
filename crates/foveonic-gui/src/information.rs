@@ -93,6 +93,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn every_readout_supports_drag_selection_and_copy() {
         let properties = foveonic::source::MetadataSummary::new(
@@ -119,7 +120,7 @@ mod tests {
             let mut time = 0.;
             let mut frame = |events| {
                 time += 0.1;
-                ctx.run(
+                ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -129,12 +130,13 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
                             show(ui, Some(&properties), "sunlit-red-flower.x3f", Some(region));
                         });
                     },
                 )
+                .discard_textures()
             };
             frame(vec![]);
             let output = frame(vec![]);

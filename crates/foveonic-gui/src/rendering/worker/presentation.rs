@@ -459,10 +459,10 @@ mod tests {
             });
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         receiver.recv().unwrap().unwrap();
-        let data = buffer.slice(..).get_mapped_range();
+        let data = buffer.slice(..).get_mapped_range().expect("mapped");
         let result = data
             .chunks(row as usize)
             .flat_map(|row| row[..bytes as usize].iter().copied())

@@ -96,11 +96,11 @@ struct State {
     menu: bool,
 }
 fn state(ctx: &egui::Context) -> State {
-    ctx.data_mut(|data| data.get_temp(egui::Id::new("Loupe tool")))
+    ctx.data_mut(|data| data.get_temp(egui::Id::unique("Loupe tool")))
         .unwrap_or_default()
 }
 fn store(ctx: &egui::Context, state: State) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("Loupe tool"), state));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("Loupe tool"), state));
 }
 pub fn active(ctx: &egui::Context) -> bool {
     photo_tools::selected(ctx) == Tool::Loupe
@@ -306,6 +306,7 @@ pub fn button(ui: &mut egui::Ui, options: &mut Options) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn native_pixel_scale_and_overscan_follow_zoom_and_display_density() {
@@ -395,33 +396,38 @@ mod tests {
     }
 
     fn draw(ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 300.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    for (index, path) in [Path::new("a.x3f"), Path::new("b.x3f")]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let rect = egui::Rect::from_min_size(
-                            egui::pos2(10. + index as f32 * 290., 10.),
-                            egui::vec2(280., 280.),
-                        );
-                        let response =
-                            ui.interact(rect, egui::Id::new(path), egui::Sense::click_and_drag());
-                        update(ctx, &response, path, rect.shrink(10.));
-                    }
-                });
-            },
-        );
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 300.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        for (index, path) in [Path::new("a.x3f"), Path::new("b.x3f")]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let rect = egui::Rect::from_min_size(
+                                egui::pos2(10. + index as f32 * 290., 10.),
+                                egui::vec2(280., 280.),
+                            );
+                            let response = ui.interact(
+                                rect,
+                                egui::Id::unique(path),
+                                egui::Sense::click_and_drag(),
+                            );
+                            update(ctx, &response, path, rect.shrink(10.));
+                        }
+                    });
+                },
+            )
+            .discard_textures();
     }
     fn button(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
         vec![

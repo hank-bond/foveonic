@@ -1,6 +1,7 @@
 //! Checks that restored and unsaved edits survive reloading, failures, and shutdown.
 
 use super::*;
+use crate::DiscardTextures as _;
 use foveonic::source::MetadataSummary;
 use std::{
     fs,
@@ -358,7 +359,7 @@ fn fresh_capture_defaults_enable_noise_before_rendering() {
 fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
     let directory = Directory::new();
     let path = directory.input("merrill.x3f");
-    fs::hard_link(std::env::var_os("MERRILL_X3F").unwrap(), &path).unwrap();
+    link_or_copy(std::env::var_os("MERRILL_X3F").unwrap(), &path);
     let mut session = session(true);
     let mut settings = load(&mut session, &path);
     assert!(settings.reconstruction.is_some());
@@ -575,7 +576,7 @@ fn files_wait_only_while_a_button_is_held_in_a_focused_window() {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |_| {});
+        let _ = ctx.run_pass(input, |_| {}).discard_textures();
         ctx.input(edit_in_progress)
     };
     assert!(!frame(true, vec![egui::Event::PointerMoved(at)]));
@@ -584,4 +585,12 @@ fn files_wait_only_while_a_button_is_held_in_a_focused_window() {
     assert!(!frame(false, vec![]), "held, but the window lost focus");
     assert!(frame(true, vec![]), "focus returned mid-drag");
     assert!(!frame(true, vec![button(false)]), "released");
+}
+
+/// A second path to the same photograph. Hard links cannot cross
+/// filesystems, as when the temporary folder is on a separate filesystem under Linux.
+fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
+    if std::fs::hard_link(&original, path).is_err() {
+        std::fs::copy(original, path).unwrap();
+    }
 }

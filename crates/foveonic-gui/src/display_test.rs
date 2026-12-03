@@ -79,10 +79,10 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> 
         sender.send(r).unwrap();
     });
     device
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     receiver.recv().unwrap().unwrap();
-    let data = buffer.slice(..).get_mapped_range();
+    let data = buffer.slice(..).get_mapped_range().expect("mapped");
     std::array::from_fn(|i| {
         half::f16::from_bits(u16::from_le_bytes([data[i * 2], data[i * 2 + 1]])).to_f32()
     })
@@ -190,7 +190,7 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let view = source.create_view(&Default::default());
@@ -221,6 +221,7 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &output_view,
                     resolve_target: None,
+                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                         store: wgpu::StoreOp::Store,
@@ -229,6 +230,7 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind, &[]);
@@ -259,8 +261,15 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
 #[ignore = "requires a GPU"]
 fn floating_egui_keeps_white_transparency_white() {
     let (device, queue) = device();
-    let mut renderer =
-        egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba16Float, None, 1, false);
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Rgba16Float,
+        egui_wgpu::RendererOptions {
+            msaa_samples: 1,
+            dithering: false,
+            ..Default::default()
+        },
+    );
     let texture_id = egui::TextureId::Managed(0);
     renderer.update_texture(
         &device,
@@ -312,6 +321,7 @@ fn floating_egui_keeps_white_transparency_white() {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &output_view,
                     resolve_target: None,
+                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
                         store: wgpu::StoreOp::Store,
@@ -320,6 +330,7 @@ fn floating_egui_keeps_white_transparency_white() {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
         }

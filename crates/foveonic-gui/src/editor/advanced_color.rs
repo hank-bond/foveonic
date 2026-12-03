@@ -32,7 +32,7 @@ pub fn cancel_rename(ctx: &egui::Context) {
 }
 
 fn id() -> egui::Id {
-    egui::Id::new("Advanced Color Range tool")
+    egui::Id::unique("Advanced Color Range tool")
 }
 pub fn state(ctx: &egui::Context) -> State {
     ctx.data_mut(|d| d.get_temp(id())).unwrap_or_default()

@@ -902,12 +902,12 @@ fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
                 })
                 .unwrap();
             gpu.device
-                .poll(wgpu::PollType::Wait)
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             let start = Instant::now();
             let expected = serial_replay(gpu, &input.buffer, &prepared);
             gpu.device
-                .poll(wgpu::PollType::Wait)
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             let serial_ms = start.elapsed().as_secs_f64() * 1000.;
             let start = Instant::now();
@@ -920,7 +920,7 @@ fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
             )
             .unwrap();
             gpu.device
-                .poll(wgpu::PollType::Wait)
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             let parallel_ms = start.elapsed().as_secs_f64() * 1000.;
             assert_eq!(
