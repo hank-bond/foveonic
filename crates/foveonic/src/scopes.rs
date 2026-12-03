@@ -67,13 +67,13 @@ pub(crate) fn analyze(
     }
     let [w, h] = [right - left, bottom - top];
     // A patch measures its part of the whole view, where the whole view samples it.
-    let (whole, offset, origin) = match view.sampling {
-        Some(sampling) if params.mapping[0][3] == 0. => {
-            params.crop = sampling.crop;
-            (sampling.extent, sampling.offset, sampling.origin)
-        }
-        _ => ([width, height], [0; 2], [0; 2]),
-    };
+    let crate::image::Sampling {
+        crop,
+        extent: whole,
+        offset,
+        origin,
+    } = view.whole();
+    params.crop = crop;
     let region = gpu.uniform(&[
         (offset[0] + left) as f32 / whole[0] as f32,
         (offset[1] + top) as f32 / whole[1] as f32,

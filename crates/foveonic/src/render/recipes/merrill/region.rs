@@ -6,19 +6,6 @@ use crate::{
     source::Result,
 };
 
-/// Whether the photograph is shown at another size than it is stored, as at
-/// the Medium RAW size. A rectangle of it keeps the whole photograph's sampling.
-pub(super) fn resampled(metadata: &crate::source::Metadata) -> bool {
-    let extent = &metadata.record.extent;
-    let [l, t, r, b] = extent.window;
-    let stored = if extent.orientation.is_multiple_of(180) {
-        [r - l, b - t]
-    } else {
-        [b - t, r - l]
-    };
-    stored != extent.shown()
-}
-
 /// A rectangle of the image frame and the window shown from it.
 pub(super) struct Prepared {
     pub physical: [u32; 4],

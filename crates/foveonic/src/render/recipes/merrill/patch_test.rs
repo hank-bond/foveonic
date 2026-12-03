@@ -193,46 +193,63 @@ fn low_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit() {
     assert_patches_match("dp3-merrill-low.x3f", &[0, 270], &edits());
 }
 
-/// Fine authored rotation of a resampled photograph is an open gap: it
-/// renders the whole frame rather than a patch.
-#[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
-fn fine_rotation_of_a_medium_patch_still_renders_the_whole_frame() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
-    let source = Source::open(root.join("dp3-merrill-medium.x3f")).unwrap();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.rotation.turns = 1;
-    assert!(settings.regional_preview_available(&source.metadata));
-    settings.rotation.degrees = 7.;
-    assert!(!settings.regional_preview_available(&source.metadata));
-}
-
-/// A quarter turn of the composition renders a patch of the turned view.
+/// An authored rotation renders a patch of the rotated view: quarter turns,
+/// and fine rotation, whose view maps each sample through the whole view's
+/// affine map, with and without an authored crop.
 #[test]
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
-fn patches_follow_an_authored_quarter_turn() {
+fn patches_follow_an_authored_rotation() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
-    for (name, turns) in [
-        ("blue-parking-sign.x3f", 1),
-        ("blue-parking-sign.x3f", 3),
-        ("dp3-merrill-medium.x3f", 1),
-        ("dp3-merrill-medium.x3f", 2),
+    let cropped = [0.1, 0.15, 0.85, 0.9];
+    let full = crate::crop::Crop::default().bounds;
+    for (name, turns, degrees, crop) in [
+        ("blue-parking-sign.x3f", 1, 0., full),
+        ("blue-parking-sign.x3f", 3, 0., full),
+        ("blue-parking-sign.x3f", 0, 3., full),
+        ("blue-parking-sign.x3f", 1, -7., cropped),
+        ("dp3-merrill-medium.x3f", 1, 0., full),
+        ("dp3-merrill-medium.x3f", 2, 0., full),
+        ("dp3-merrill-medium.x3f", 0, -4., cropped),
+        ("dp3-merrill-medium.x3f", 3, 11., full),
+        ("dp3-merrill-low.x3f", 1, 6., full),
     ] {
         let source = Arc::new(Source::open(root.join(name)).unwrap());
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.sharpen_amount = Some(0.75);
         settings.rotation.turns = turns;
+        settings.rotation.degrees = degrees;
+        settings.crop.bounds = crop;
         let whole = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
+        // Quarter turns place a patch on the whole view before the authored
+        // crop; fine rotation on the whole view as it is shown.
+        let whole = if degrees == 0. {
+            whole.without_crop()
+        } else {
+            whole
+        };
         let (expected, expected_pitch) = shown(&engine, &whole);
         let [w, h] = whole.view().extent;
+        // Patches are placed in the rotated frame, offset by the crop's window.
+        let window = if degrees == 0. {
+            [0; 4]
+        } else {
+            settings
+                .crop
+                .pixels(settings.rotation.extent(whole.uncropped_view().extent))
+        };
         let mut session = NativePhoto::new(source.clone());
-        for rect in [
-            [w / 2 - 120, h / 2 - 90, w / 2 + 121, h / 2 + 93],
-            [0, 0, 160, 140],
-        ] {
+        for at in [[w / 2 - 120, h / 2 - 90], [0, 0], [w - 160, h - 140]] {
+            let size = [241, 183].map(|v: u32| v.min(w.min(h) / 2));
+            let rect = [
+                window[0] + at[0],
+                window[1] + at[1],
+                window[0] + (at[0] + size[0]).min(w),
+                window[1] + (at[1] + size[1]).min(h),
+            ];
+            let label = format!("{name}, turns {turns}, degrees {degrees}, patch {rect:?}");
             settings.parameters.preview_region = Some(rect);
             let artifacts = engine
                 .render_native_photo(
@@ -249,13 +266,43 @@ fn patches_follow_an_authored_quarter_turn() {
             };
             let extent = [rect[2] - rect[0], rect[3] - rect[1]];
             assert_eq!(patch.view().extent, extent);
+            let [pw, ph] = patch.description().extent;
+            let [ww, wh] = whole.description().extent;
+            assert!(
+                pw * ph < ww * wh,
+                "{label}: the patch rendered the whole frame"
+            );
             let (actual, pitch) = shown(&engine, patch);
             for y in 0..extent[1] as usize {
                 let row = &actual[y * pitch..][..extent[0] as usize * 16];
-                let start = (y + rect[1] as usize) * expected_pitch + rect[0] as usize * 16;
+                let start = (y + at[1] as usize) * expected_pitch + at[0] as usize * 16;
                 assert!(
                     row == &expected[start..start + extent[0] as usize * 16],
-                    "{name}, turns {turns}, patch {rect:?}, row {y}"
+                    "{label}, row {y}"
+                );
+            }
+            let shown_rect = [at[0], at[1], at[0] + extent[0], at[1] + extent[1]];
+            assert_eq!(
+                engine
+                    .scopes(patch, None, &mut Profile::default())
+                    .unwrap()
+                    .counts,
+                engine
+                    .scopes(&whole, Some(shown_rect), &mut Profile::default())
+                    .unwrap()
+                    .counts,
+                "{label}: scopes"
+            );
+            let origin = patch.view().sampling.map_or([0; 2], |s| s.origin);
+            for uv in [[0., 0.], [0.37, 0.61], [0.999, 0.998]] {
+                let at = |axis: usize| {
+                    (shown_rect[axis] as f32 + uv[axis] * extent[axis] as f32) / [w, h][axis] as f32
+                };
+                let [x, y] = patch.pixel_at_uv(uv).unwrap();
+                assert_eq!(
+                    [x + origin[0], y + origin[1]],
+                    whole.pixel_at_uv([at(0), at(1)]).unwrap(),
+                    "{label}: pick at {uv:?}"
                 );
             }
         }

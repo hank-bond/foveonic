@@ -150,9 +150,9 @@ Every render is a rectangle at a scale. A whole render is the rectangle covering
 - **Demand.** Demand flows backward from the samples a view reads through the footprints, clamped to each input's extent. Global operations, and grid changes whose mapping is not declared yet, demand their whole input.
 - **Storage.** Beside each footprint the operation declares whether it can run on a rectangle of that input, and whether its main output can be stored as only the demanded rectangle. An output is stored as a rectangle only when every consumer can take one; an operation that cannot keeps its producers whole, however little of them it needs.
 - **Patch reach.** A patch is first built over the whole frame. Its footprints then decide which rectangle of the frame it needs, aligned to every grid phase after the patch's cut, and it is built again on that rectangle. Every branch of one patch shares the rectangle. No recipe keeps its own margins.
-- **Sampling.** A patch keeps the whole view's sampling and its place in it, so it reads each sample where the whole view reads it, also when the photograph is stored at another size than it is shown, as at the Merrill Medium RAW size, and under quarter turns. Scopes and pickers read a patch the same way; exports refuse patches.
+- **Sampling.** A patch keeps the whole view's sampling and its place in it, so it reads each sample where the whole view reads it, also when the photograph is stored at another size than it is shown, as at the Merrill Medium RAW size, and under authored rotation. Under fine rotation it reads through the whole view's affine map. Whether a view reads through its crop or an affine map is decided in one place, which the view kernel, scopes and pickers follow. Exports refuse patches.
 
-Open gaps: fine authored rotation of a resampled patch renders the whole frame; patches are native only, because reduced grids pool through operations whose mapping is not declared yet; Quattro and Classic still use their own region adapters, and Quattro's uses recipe-side margins.
+Open gaps: patches are native only, because reduced grids pool through operations whose mapping is not declared yet; Quattro and Classic still use their own region adapters, and Quattro's uses recipe-side margins.
 
 ## Memory and interactivity
 

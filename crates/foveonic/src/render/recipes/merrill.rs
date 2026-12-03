@@ -117,11 +117,8 @@ impl FamilyRecipe for Merrill {
             && (settings.is_monochrome() || settings.automatic_color_dq_matches(other))
     }
 
-    /// A finely rotated patch maps its own samples affinely, which a
-    /// resampled photograph's patch does not support yet.
-    fn regional_available(&self, settings: &Settings, metadata: &Metadata) -> bool {
+    fn regional_available(&self, settings: &Settings, _: &Metadata) -> bool {
         settings.parameters.output_size.is_none()
-            && (settings.rotation.degrees == 0. || !region::resampled(metadata))
     }
 }
 
