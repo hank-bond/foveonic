@@ -1,6 +1,7 @@
 """Run the checks required on every change on a macOS GPU host, stopping at the first failure."""
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,17 @@ PROFILING = ROOT / 'scripts/profiling'
 PYTHON_SUITES = ('crates/foveonic-gui/assets', 'scripts/profiling', 'scripts')
 # Matches the stack budget the contributing checks give test workers.
 TEST_STACK = '8388608'
+
+
+def require_pillow():
+    """Fail before any step when this interpreter lacks Pillow.
+
+    The Python suites run under this interpreter and skip export decoding without Pillow,
+    so they would pass without checking it.
+    """
+    if importlib.util.find_spec('PIL') is None:
+        raise ValueError(f'{sys.executable} has no Pillow. Run the gate with the shared test interpreter '
+                         '(scripts/setup_tests.py --install prepares it)')
 
 
 def group_commands(plan):
@@ -114,6 +126,10 @@ def main():
     parser.add_argument('--trace-processor', type=Path, required=True,
                         help='local Perfetto Trace Processor for the journeys that record captures')
     args = parser.parse_args()
+    try:
+        require_pillow()
+    except ValueError as error:
+        parser.exit(1, str(error) + '\n')
     directory = args.directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     gate = Gate(directory)

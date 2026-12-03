@@ -47,6 +47,8 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(list(result), ['core'])
         extra = {'kind': 'bin', 'target': 'ordinary', 'ignored': []}
         self.assertEqual(reconcile(manifest(), [*discovered(), extra]), result)
+        for platform in ['macos', 'windows', 'linux']:
+            self.assertEqual(reconcile(manifest(), discovered(), platform), result)
 
     def test_unknown_missing_and_duplicate_discovery_fail(self):
         for mutation in ['unknown', 'missing_required', 'missing_excluded', 'duplicate', 'target', 'missing_target']:
@@ -59,6 +61,27 @@ class InventoryTests(unittest.TestCase):
                 elif mutation == 'target': rows.append({'kind': 'test', 'target': 'new', 'ignored': ['new_test']})
                 else: rows = []
                 with self.assertRaises(ValueError): reconcile(manifest(), rows)
+
+    def test_tests_of_another_platform_are_neither_expected_nor_planned(self):
+        document = manifest()
+        document['groups'][1]['platforms'] = ['macos']
+        document['excluded'][0]['platforms'] = ['macos']
+        fixtures = {'standard': {'directory': '/owned/all'},
+                    'merrill_high_only': {'directory': '/owned/merrill'}}
+        self.assertEqual(len(command_plan(document, discovered(), fixtures, {}, 'macos')['commands']), 3)
+        linux = discovered()
+        linux[0]['ignored'] = ['source::decode', 'render::exact']
+        plan = command_plan(document, linux, fixtures, {}, 'linux')
+        self.assertEqual([c['group'] for c in plan['commands']], ['originals'])
+        self.assertEqual(plan['other_platform_groups'], ['sdk'])
+        self.assertEqual(plan['counts']['required'], 2)
+        # A test the platform compiles but the inventory gives to another is unclassified.
+        with self.assertRaises(ValueError): reconcile(document, discovered(), 'linux')
+        with self.assertRaises(ValueError): reconcile(document, linux, 'solaris')
+        for platforms in [[], ['macos', 'macos'], ['darwin'], 'macos']:
+            with self.subTest(platforms=platforms):
+                document['groups'][1]['platforms'] = platforms
+                with self.assertRaises(ValueError): validate_inventory(document)
 
     def test_classification_cannot_hide_duplicates_or_dependencies(self):
         for mutation in ['group', 'test', 'excluded_required', 'reason', 'requirements', 'suite', 'environment', 'gate']:
@@ -226,7 +249,7 @@ class InventoryTests(unittest.TestCase):
                             {'standard': {'directory': '/owned/all'},
                              'merrill_high_only': {'directory': '/owned/merrill'}},
                             {'WHITE_BALANCE_SCALES': '64', 'SMALL_PREVIEW_SCALES': '64',
-                             'SMALL_PREVIEW_CASE': 'neutral', 'PATH': '/runtime/dxc'})
+                             'SMALL_PREVIEW_CASE': 'neutral', 'PATH': '/runtime/dxc'}, 'macos')
         for command in plan['commands']:
             self.assertTrue({'WHITE_BALANCE_SCALES', 'SMALL_PREVIEW_SCALES', 'SMALL_PREVIEW_CASE'}
                             <= set(command['unset_environment']))
@@ -237,14 +260,20 @@ class InventoryTests(unittest.TestCase):
 
     def test_maintained_inventory_keeps_release_selection_and_corrected_variants(self):
         document = json.loads(MANIFEST.read_text()); validate_inventory(document)
-        self.assertEqual(sum(len(g['tests']) for g in document['groups']), 588)
-        self.assertEqual(len(document['excluded']), 154)
+        self.assertEqual(sum(len(g['tests']) for g in document['groups']), 589)
+        self.assertEqual(len(document['excluded']), 153)
         self.assertEqual(len(document['input_sets']['standard']), 23)
         groups = {name: g for g in document['groups'] for name in g['tests']}
         self.assertEqual(groups['source::tests::decode_original_merrill_files']['environment'], 'merrill_high_only')
         for suffix in ['classic_calibration_inspection_defers_color_selection', 'calibration_preparation_defers_color_metadata']:
             self.assertEqual(next(g for n, g in groups.items() if n.endswith('::' + suffix))['environment'], 'classic_dp')
         self.assertEqual(sum(len(g['tests']) for g in document['groups'] if g['resource'] == 'gpu_sdk'), 5)
+        # These tests compile only on macOS. Elsewhere planning must not expect them.
+        for name in ['display::tests::a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks',
+                     'previews::tests::generating_a_preview_never_races_a_surface_reconfiguration',
+                     'render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged',
+                     'gpu::scheduling_tests::a_readback_whose_copy_failed_fails']:
+            self.assertEqual(groups[name]['platforms'], ['macos'])
 
 if __name__ == '__main__':
     unittest.main()

@@ -615,6 +615,19 @@
         "render::recipes::merrill::patch_test::low_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit",
         "render::recipes::merrill::patch_test::patches_follow_an_authored_rotation",
         "render::scheduler::tests::a_cold_tick_waits_at_most_once",
+        "render::recipes::reach_tests::every_operation_reads_no_further_than_its_footprints"
+      ]
+    },
+    {
+      "id": "core_public_original-standard-macos",
+      "suite": "foveonic",
+      "environment": "standard",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "platforms": [
+        "macos"
+      ],
+      "tests": [
         "render::scheduler::tests::a_job_whose_gpu_work_failed_runs_once_more_and_keeps_none_of_its_stages",
         "render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged",
         "render::scheduler::tests::jobs_for_one_photo_take_turns_when_one_fails",
@@ -915,9 +928,22 @@
         "gpu::scheduling_tests::lower_tier_work_keeps_at_most_two_submissions_unfinished",
         "gpu::scheduling_tests::a_lower_tier_tick_keeps_its_bound_while_higher_demand_lasts",
         "gpu::completion::tests::a_mapping_wait_fails_once_the_device_is_lost",
-        "gpu::scheduling_tests::a_failed_submission_is_marked_failed_before_it_retires",
-        "gpu::scheduling_tests::a_readback_whose_copy_failed_fails",
         "gpu::scheduling_tests::sensor_uploads_leave_the_device_free_for_a_present"
+      ]
+    },
+    {
+      "id": "core_synthetic-none-macos",
+      "suite": "foveonic",
+      "environment": "none",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "change_gate": true,
+      "platforms": [
+        "macos"
+      ],
+      "tests": [
+        "gpu::scheduling_tests::a_failed_submission_is_marked_failed_before_it_retires",
+        "gpu::scheduling_tests::a_readback_whose_copy_failed_fails"
       ]
     },
     {
@@ -940,7 +966,6 @@
       "tests": [
         "batch::tests::copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error",
         "batch::tests::frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source",
-        "display::tests::a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks",
         "display::tests::floating_egui_keeps_white_transparency_white",
         "display::tests::photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback",
         "display_image::tests::failed_browser_uploads_report_errors_release_registration_and_allow_other_photos",
@@ -957,7 +982,6 @@
         "navigator::gpu_tests::gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channels",
         "previews::tests::cached_preview_keeps_wide_colors_while_srgb_viewing_is_selected",
         "previews::tests::display_readback_preserves_color_and_removes_row_padding",
-        "previews::tests::generating_a_preview_never_races_a_surface_reconfiguration",
         "rendering::worker::color_pick_tests::original_color_pick_reuses_loaded_photo_and_keeps_creative_hsl_out_of_the_guide",
         "rendering::worker::presentation::completed_sampling_tests::completed_finer_snapshots_seed_new_sampling_tasks_without_changing_inflight_matching",
         "rendering::worker::presentation::tests::a_new_full_zoom_pass_while_framing_is_active_is_numerical",
@@ -994,6 +1018,21 @@
         "rendering::worker::tests::kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is",
         "rendering::worker::tests::a_patch_that_waits_for_its_original_logs_its_queue_time_once",
         "batch::tests::a_finished_export_has_the_render_thread_trim_what_it_left"
+      ]
+    },
+    {
+      "id": "gui_correctness-standard-macos",
+      "suite": "foveonic-gui",
+      "environment": "standard",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "change_gate": true,
+      "platforms": [
+        "macos"
+      ],
+      "tests": [
+        "display::tests::a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks",
+        "previews::tests::generating_a_preview_never_races_a_surface_reconfiguration"
       ]
     },
     {
@@ -2093,17 +2132,13 @@
     },
     {
       "suite": "foveonic",
-      "test": "render::recipes::reach_tests::every_operation_reads_no_further_than_its_footprints",
-      "reason": "Reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin in the test inputs yet.",
-      "requirements": "GPU and FOVEONIC_FIXTURE_DIR holding the standard set plus dp3-quattro-iso800.x3f",
-      "source": "crates/foveonic/src/render/recipes/reach_test.rs"
-    },
-    {
-      "suite": "foveonic",
       "test": "render::memory::tests::counted_memory_matches_the_process_footprint",
-      "reason": "macOS-only memory check that must run alone in its own process. The plan runs a group in one shared process, and the inventory cannot yet mark a test as one platform's.",
+      "reason": "macOS-only memory check that must run alone in its own process. It is not yet part of a required group.",
       "requirements": "macOS (reads the process footprint, which counts Metal memory), GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example; run by name with --ignored --exact",
-      "source": "crates/foveonic/src/render/memory_test.rs"
+      "source": "crates/foveonic/src/render/memory_test.rs",
+      "platforms": [
+        "macos"
+      ]
     }
   ]
 }

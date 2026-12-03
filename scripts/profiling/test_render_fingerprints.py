@@ -83,6 +83,13 @@ class RenderFingerprintTests(unittest.TestCase):
                 self.assertEqual(differing, list(report['cases']) if name == 'failed' else
                                  [key for key in report['cases'] if key.startswith('photo-mono')])
 
+    def test_a_label_repeated_across_case_files_is_rejected_before_rendering(self):
+        with self.assertRaisesRegex(ValueError, 'repeat a label: photo, photo-mono$'):
+            with redirect_stdout(io.StringIO()):
+                render_fingerprints.compare([self.cases, self.cases], self.root / 'report',
+                                            {'before': (self.renderer('a'), 'a'), 'after': (self.renderer('b'), 'b')})
+        self.assertFalse((self.root / 'report').exists())
+
     def test_identical_renders_pass(self):
         arguments = ['render_fingerprints.py', '--cases', str(self.cases),
                      '--directory', str(self.root / 'same'), 'before=one', 'after=two']

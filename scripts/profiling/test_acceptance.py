@@ -273,7 +273,7 @@ class AcceptanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             job = {'id':'missing', 'driver':'scenario', 'evidence':'test'}
-            with patch.object(acceptance, 'command', return_value=([str(Path('/usr/bin/true'))], None, root/'missing.json')):
+            with patch.object(acceptance, 'command', return_value=([sys.executable, '-c', ''], None, root/'missing.json')):
                 result = acceptance.execute(job, Args(), root)
             self.assertEqual(result['outcome'], 'failed')
 

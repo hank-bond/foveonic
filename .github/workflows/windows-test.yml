@@ -166,6 +166,18 @@ jobs:
           # Test threads need room for nested fixtures. The packaged app keeps its normal stack.
           RUST_MIN_STACK: '8388608'
         run: cargo test --locked --release --workspace -- --test-threads=1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test supporting tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -c "import sys; sys.path.insert(0, 'scripts'); from setup_tests import prepare_python; prepare_python(install=True)"
+          foreach ($suite in 'crates/foveonic-gui/assets', 'scripts/profiling', 'scripts') {
+            .local/test-python/Scripts/python.exe -m unittest discover -s $suite -p 'test_*.py'
+            if ($LASTEXITCODE -ne 0) { throw "Python tests failed in $suite" }
+          }
       - name: Diagnose a failed Windows test process
         if: ${{ failure() && steps.windows_tests.outcome == 'failure' }}
         shell: pwsh

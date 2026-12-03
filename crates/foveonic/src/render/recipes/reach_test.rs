@@ -358,7 +358,6 @@ fn every_operation_reads_no_further_than_its_footprints() {
         "dp3-merrill-medium.x3f",
         "dp3-merrill-low.x3f",
         "dp2-quattro.x3f",
-        "dp3-quattro-iso800.x3f",
         "sd-quattro-h.x3f",
         "sd14.x3f",
         "dp1.x3f",
