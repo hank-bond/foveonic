@@ -356,6 +356,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_preview_extension_may_read_exactly_the_settings_file() {
         let entitlements = include_str!("../macos/Preview.entitlements");
