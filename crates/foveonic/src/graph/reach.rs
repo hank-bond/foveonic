@@ -37,6 +37,23 @@ pub(crate) enum Window {
     Keeps,
 }
 
+/// Whether an operation can store only the demanded rectangle of its main
+/// output, for consumers that read rectangles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Storage {
+    /// The main output covers its whole domain, or the rectangle the
+    /// operation keeps from its inputs.
+    Whole,
+    /// The main output can cover a demanded rectangle. `stored` is the
+    /// rectangle once it does. A session that kept the main output keeps
+    /// input `restart` instead while it is stored as a rectangle, since a
+    /// rectangle cannot feed a later whole render.
+    Rectangle {
+        stored: Option<[u32; 4]>,
+        restart: Option<usize>,
+    },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Input {
     pub footprint: Footprint,
@@ -44,11 +61,13 @@ pub(crate) struct Input {
 }
 
 /// One declaration per operation: the main output's footprint and window on
-/// each input slot, then each side output's footprint on the slots it reads,
-/// in `Operation::side_outputs` order. Lengths are checked when a node is added.
+/// each input slot, each side output's footprint on the slots it reads, in
+/// `Operation::side_outputs` order, and whether the main output can be stored
+/// as a rectangle. Lengths are checked when a node is added.
 pub(crate) struct Reach {
     pub inputs: Vec<Input>,
     pub sides: Vec<Vec<(usize, Footprint)>>,
+    pub storage: Storage,
 }
 
 fn whole(footprint: Footprint) -> Input {
@@ -78,10 +97,16 @@ fn halo(radius: u32) -> Footprint {
 fn aligned(radius: u32, alignment: u32) -> Footprint {
     Footprint::Halo { radius, alignment }
 }
+/// A main output only, stored whole.
 fn main(inputs: Vec<Input>) -> Reach {
+    sided(inputs, Vec::new())
+}
+/// A main output stored whole, and side outputs.
+fn sided(inputs: Vec<Input>, sides: Vec<Vec<(usize, Footprint)>>) -> Reach {
     Reach {
         inputs,
-        sides: Vec::new(),
+        sides,
+        storage: Storage::Whole,
     }
 }
 /// Every slot read the same way by the main output.
@@ -142,10 +167,7 @@ impl Operation {
             | Self::ShadowNeutralize { .. }
             | Self::AdvancedColor { .. } => main(vec![whole(Pointwise); 2]),
             Self::TransferLinearGain { .. } => main(vec![whole(Pointwise); 3]),
-            Self::FixedPointColor(_) => Reach {
-                inputs: vec![whole(Pointwise)],
-                sides: vec![vec![(0, Pointwise)]],
-            },
+            Self::FixedPointColor(_) => sided(vec![whole(Pointwise)], vec![vec![(0, Pointwise)]]),
             Self::Fppd(p) => main(vec![whole(if p.mono() {
                 halo(crate::nodes::sensor::fppd::MONO_SUPPORT)
             } else {
@@ -170,39 +192,46 @@ impl Operation {
                     None => vec![filter, whole(Pointwise), whole(Global)],
                 })
             }
-            Self::RootDetail(_) => Reach {
-                inputs: vec![whole(Pointwise)],
-                sides: vec![vec![(
+            Self::RootDetail(_) => sided(
+                vec![whole(Pointwise)],
+                vec![vec![(
                     0,
                     halo(crate::nodes::finish::root_detail::SIGNAL_SUPPORT),
                 )]],
-            },
+            ),
             Self::BlueRefresh(_) => main(vec![whole(Pointwise), whole(Global)]),
-            Self::HlpCalibration(_) => Reach {
-                inputs: vec![whole(Pointwise), whole(Global)],
-                sides: vec![global_side(0..2), global_side(0..2)],
-            },
+            Self::HlpCalibration(_) => sided(
+                vec![whole(Pointwise), whole(Global)],
+                vec![global_side(0..2), global_side(0..2)],
+            ),
             Self::Dehaze { .. } => main(vec![whole(Pointwise), whole(Global)]),
             Self::LinearColorEditor { params, .. } => {
                 main(vec![whole(Pointwise), whole(halo(params.guide_radius()))])
             }
-            Self::CalibratedDefects(_) => main(vec![whole(halo(2))]),
+            Self::CalibratedDefects(_) => main(vec![whole(halo(
+                crate::nodes::sensor::calibrated_defects::SUPPORT,
+            ))]),
             Self::RawColorBlend(p) => {
                 let slots = if p.requires_highlight_mask() { 2 } else { 1 };
                 let side: Vec<_> = (0..slots).map(|slot| (slot, Pointwise)).collect();
-                Reach {
-                    inputs: vec![
-                        whole(halo(crate::nodes::color::raw_color_blend::CHROMA_SUPPORT));
-                        slots
-                    ],
-                    sides: vec![side.clone(), side],
-                }
+                sided(
+                    vec![whole(halo(crate::nodes::color::raw_color_blend::CHROMA_SUPPORT)); slots],
+                    vec![side.clone(), side],
+                )
             }
-            Self::PurpleFringe(_) | Self::ColorSharpen(_) => main(vec![whole(halo(1))]),
+            Self::PurpleFringe(_) => main(vec![whole(halo(
+                crate::nodes::color::purple_fringe::SUPPORT,
+            ))]),
+            Self::ColorSharpen(_) => main(vec![whole(halo(
+                crate::nodes::finish::color_sharpen::SUPPORT,
+            ))]),
             Self::SharpSignal { scale, .. } => main(vec![whole(halo(
                 crate::nodes::finish::sharpen::signal_margin(*scale),
             ))]),
-            Self::ResidualDetail(_) => main(vec![whole(halo(1)), whole(halo(1)), whole(Pointwise)]),
+            Self::ResidualDetail(_) => {
+                let detail = whole(halo(crate::nodes::color::residual_finish::SUPPORT));
+                main(vec![detail, detail, whole(Pointwise)])
+            }
             Self::BoxContrast(p) => main(vec![whole(halo(p.support()))]),
             Self::WaveletContrast(p) => main(vec![whole(aligned(p.support(), p.alignment()))]),
             Self::LinearUniversalSharpen { params, .. } => {
@@ -220,30 +249,29 @@ impl Operation {
             Self::RgbDespeckle(p) => main(vec![whole(halo(p.radius())); 2]),
             Self::BlueMismatch(_) => main(vec![whole(aligned(
                 crate::nodes::sensor::blue_mismatch::SUPPORT,
-                2,
+                crate::nodes::sensor::blue_mismatch::PHASE,
             ))]),
             Self::BlueDespeckle(p) => {
-                use crate::nodes::sensor::blue_despeckle::Stage;
+                use crate::nodes::sensor::blue_despeckle::{self as despeckle, Stage};
                 main(vec![whole(match p.stage() {
                     Stage::DarkPairs => {
-                        aligned(crate::nodes::sensor::blue_despeckle::DARK_PAIR_SUPPORT, 2)
+                        aligned(despeckle::DARK_PAIR_SUPPORT, despeckle::DARK_PAIR_PHASE)
                     }
-                    Stage::General => halo(2),
-                    Stage::NeighborRange => halo(1),
+                    Stage::General => halo(despeckle::GENERAL_SUPPORT),
+                    Stage::NeighborRange => halo(despeckle::NEIGHBOR_RANGE_SUPPORT),
                 })])
             }
             // Compact despeckle reads rings up to its maximum radius. Native
             // extrema repair runs in order and replays its repairs.
             Self::Despeckle(p) => main(match p.needs_sensor_codes() {
-                true => vec![whole(halo(p.params.detector[1])), whole(halo(1))],
+                true => vec![
+                    whole(halo(p.params.detector[1])),
+                    whole(halo(crate::nodes::sensor::despeckle::SENSOR_CODE_REACH)),
+                ],
                 false => global(1),
             }),
             Self::ChromaSmooth(p) | Self::CodeChromaSmooth(p) => {
-                main(vec![whole(match p.support() {
-                    crate::nodes::color::chroma::Support::Binomial3 => halo(1),
-                    crate::nodes::color::chroma::Support::Box5 => halo(2),
-                    crate::nodes::color::chroma::Support::Recursive => Global,
-                })])
+                main(vec![whole(p.support().radius().map_or(Global, halo))])
             }
             Self::Monochrome {
                 stage, prepared, ..
@@ -255,10 +283,10 @@ impl Operation {
                     Stage::Histogram => {
                         vec![whole(halo(prepared.histogram_support())), whole(Pointwise)]
                     }
-                    // Neighbours two columns away, with special cases in the
-                    // first four columns of the image.
-                    Stage::Despeckle => vec![whole(halo(4)), whole(halo(4))],
-                    Stage::Signal => vec![whole(halo(1))],
+                    Stage::Despeckle => {
+                        vec![whole(halo(crate::nodes::monochrome::DESPECKLE_REACH)); 2]
+                    }
+                    Stage::Signal => vec![whole(halo(crate::nodes::monochrome::SIGNAL_REACH))],
                     // Column means over blocks whose phase follows the image height.
                     Stage::Column => global(2),
                 })
@@ -274,39 +302,66 @@ impl Operation {
                 tone_equalizer::support(),
                 tone_equalizer::GUIDE_ALIGNMENT,
             ))]),
-            // A doubled guide repeats each cell of two samples.
-            Self::ExpandBrightnessGuide { .. } => main(vec![whole(aligned(0, 2))]),
+            // An expanded guide repeats each of its cells.
+            Self::ExpandBrightnessGuide { .. } => {
+                main(vec![whole(aligned(0, tone_equalizer::GUIDE_SCALE))])
+            }
             // The fit table reaches every sample. The application guide may lie
             // on another grid whose mapping is not declared yet.
-            Self::AdaptiveTone { .. } => main(vec![
-                whole(aligned(adaptive_tone::REGIONAL_SUPPORT, 2)),
-                whole(Global),
-                whole(Global),
-            ]),
+            Self::AdaptiveTone { window, .. } => Reach {
+                storage: Storage::Rectangle {
+                    stored: window.output,
+                    restart: None,
+                },
+                ..main(vec![
+                    whole(aligned(
+                        adaptive_tone::REGIONAL_SUPPORT,
+                        tone_equalizer::GUIDE_SCALE,
+                    )),
+                    whole(Global),
+                    whole(Global),
+                ])
+            },
             // An unmapped guide shares the RGB's rectangle; a mapped one lies on
-            // another grid whose mapping is not declared yet.
-            Self::TonalRanges { sampling, .. } => main(match sampling {
-                None => vec![kept(Pointwise), kept(halo(2))],
-                Some(_) => vec![kept(aligned(2, 2)), whole(Global)],
-            }),
+            // another grid whose mapping is not declared yet. Gains interpolate
+            // between cells of at most a guide cell of samples.
+            Self::TonalRanges {
+                sampling, window, ..
+            } => {
+                let cell = tone_equalizer::GUIDE_SCALE;
+                Reach {
+                    storage: Storage::Rectangle {
+                        stored: window.output,
+                        restart: None,
+                    },
+                    ..main(match sampling {
+                        None => vec![kept(Pointwise), kept(halo(cell))],
+                        Some(_) => vec![kept(aligned(cell, cell)), whole(Global)],
+                    })
+                }
+            }
+            // A row correction stored as a rectangle restarts from its input.
             Self::Banding(p) => Reach {
-                inputs: vec![whole(Footprint::Rows {
-                    radius: p.patch_side(),
-                })],
-                sides: vec![global_side(0..1)],
+                storage: Storage::Rectangle {
+                    stored: p.compact_bounds(),
+                    restart: Some(0),
+                },
+                ..sided(
+                    vec![whole(Footprint::Rows {
+                        radius: p.patch_side(),
+                    })],
+                    vec![global_side(0..1)],
+                )
             },
-            Self::NoiseBase(p) if !p.uses_global_context() => Reach {
-                inputs: vec![read(Footprint::Fixed(p.required_sensor_bounds()))],
-                sides: vec![global_side(0..1); 3],
-            },
-            Self::NoiseBase(_) => Reach {
-                inputs: global(2),
-                sides: vec![global_side(0..2); 3],
-            },
-            Self::Column { params, .. } => Reach {
-                inputs: vec![read(Footprint::Fixed(params.required_sensor_bounds()))],
-                sides: vec![global_side(0..1)],
-            },
+            Self::NoiseBase(p) if !p.uses_global_context() => sided(
+                vec![read(Footprint::Fixed(p.required_sensor_bounds()))],
+                vec![global_side(0..1); 3],
+            ),
+            Self::NoiseBase(_) => sided(global(2), vec![global_side(0..2); 3]),
+            Self::Column { params, .. } => sided(
+                vec![read(Footprint::Fixed(params.required_sensor_bounds()))],
+                vec![global_side(0..1)],
+            ),
             Self::Encode { params, .. } if super::operation::native_encoding(params) => {
                 main(vec![read(Footprint::Fixed(params.crop))])
             }
@@ -327,79 +382,46 @@ impl Operation {
                 use crate::nodes::color::directional_banding::{Axis, Band, Stage};
                 match stage {
                     Stage::Tiles | Stage::Window | Stage::Measure(..) => main(global(1)),
-                    Stage::Correct(Band::Coarse, Axis::Rows) => Reach {
-                        inputs: vec![whole(Pointwise), whole(Global)],
-                        sides: vec![global_side(0..2)],
-                    },
+                    Stage::Correct(Band::Coarse, Axis::Rows) => sided(
+                        vec![whole(Pointwise), whole(Global)],
+                        vec![global_side(0..2)],
+                    ),
                     Stage::Correct(..) => main(vec![whole(Pointwise), whole(Global)]),
                 }
             }
-            Self::TwoScaleNoise(_) => Reach {
-                inputs: global(1),
-                sides: vec![vec![(0, Pointwise)]],
-            },
-            Self::ChannelNoise(_) => Reach {
-                inputs: global(1),
-                sides: vec![vec![(0, Pointwise)]],
-            },
-            Self::BlueGuidedReconstruct(_) => Reach {
-                inputs: global(4),
-                sides: vec![global_side(0..4)],
-            },
+            Self::TwoScaleNoise(_) => sided(global(1), vec![vec![(0, Pointwise)]]),
+            Self::ChannelNoise(_) => sided(global(1), vec![vec![(0, Pointwise)]]),
+            Self::BlueGuidedReconstruct(_) => sided(global(4), vec![global_side(0..4)]),
             Self::HighlightRestoration(p) => {
                 let slots = if p.requires_evidence() { 3 } else { 1 };
                 let side = global_side(0..slots);
-                Reach {
-                    inputs: global(slots),
-                    sides: if p.has_recovery_mask() {
+                sided(
+                    global(slots),
+                    if p.has_recovery_mask() {
                         vec![side.clone(), side]
                     } else {
                         vec![side]
                     },
-                }
+                )
             }
             Self::OrderedBlueRepair(p) => {
                 use crate::nodes::sensor::ordered_blue_repair::Stage;
                 match p.stage() {
                     Stage::General => main(global(2)),
-                    Stage::Directional => Reach {
-                        inputs: global(1),
-                        sides: vec![global_side(0..1)],
-                    },
+                    Stage::Directional => sided(global(1), vec![global_side(0..1)]),
                     Stage::DarkOffsets => main(global(1)),
                 }
             }
-            Self::SparseRepair(_) => Reach {
-                inputs: global(2),
-                sides: vec![global_side(0..2); 2],
-            },
-            Self::PhaseExtraction(_) => Reach {
-                inputs: global(1),
-                sides: vec![global_side(0..1)],
-            },
-            Self::Black(_) => Reach {
-                inputs: global(1),
-                sides: vec![global_side(0..1)],
-            },
-            Self::NoiseContext(_) => Reach {
-                inputs: global(1),
-                sides: vec![global_side(0..1)],
-            },
-            Self::Ratio(_) => Reach {
-                inputs: global(2),
-                sides: vec![global_side(0..2)],
-            },
-            Self::Pattern { .. } => Reach {
-                inputs: global(2),
-                sides: vec![global_side(0..2); 2],
-            },
+            Self::SparseRepair(_) => sided(global(2), vec![global_side(0..2); 2]),
+            Self::PhaseExtraction(_) => sided(global(1), vec![global_side(0..1)]),
+            Self::Black(_) => sided(global(1), vec![global_side(0..1)]),
+            Self::NoiseContext(_) => sided(global(1), vec![global_side(0..1)]),
+            Self::Ratio(_) => sided(global(2), vec![global_side(0..2)]),
+            Self::Pattern { .. } => sided(global(2), vec![global_side(0..2); 2]),
             Self::Texture { prepared, .. } => {
                 let slots =
                     1 + usize::from(prepared.needs_base()) + usize::from(prepared.needs_ratio());
-                Reach {
-                    inputs: global(slots),
-                    sides: vec![global_side(0..slots)],
-                }
+                sided(global(slots), vec![global_side(0..slots)])
             }
 
             // Grid changes whose mapping is not declared yet, and tile atlases.

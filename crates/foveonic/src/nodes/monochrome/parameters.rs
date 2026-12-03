@@ -17,7 +17,7 @@ pub(crate) struct Parameters {
     pub filter: [f32; 4], // directional divisor, histogram divisor, column gate, speckle gate
     pub area: [u32; 4],
     pub detail: [f32; 4], // estimated ISO, signed-detail magnitude limit, working scale, noise variance ratio
-    pub spatial: [u32; 4], // histogram radius, column block height, reserved
+    pub spatial: [u32; 4], // histogram radius, column block height, despeckle edge, reserved
 }
 
 pub(crate) struct Prepared {
@@ -94,7 +94,7 @@ impl Prepared {
                 ],
                 area,
                 detail: [iso, magnitude, 1., 1.],
-                spatial: [9, 40, 0, 0],
+                spatial: [9, 40, super::DESPECKLE_EDGE, 0],
             },
         })
     }

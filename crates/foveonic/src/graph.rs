@@ -5,7 +5,7 @@ mod operation;
 mod reach;
 mod regions;
 pub use operation::Operation;
-pub(crate) use reach::{Footprint, Window};
+pub(crate) use reach::{Footprint, Storage, Window};
 pub(crate) use regions::Demand;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

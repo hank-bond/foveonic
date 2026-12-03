@@ -11,6 +11,8 @@ use crate::{
     source::{MatrixEncoding, Metadata, Result},
 };
 
+/// Extrema repair checks each sample's eight sensor-code neighbours.
+pub(crate) const SENSOR_CODE_REACH: u32 = 1;
 const BANKS: u32 = 8;
 const BLOCK: u32 = 256;
 const CAPACITY: u32 = 624_999;

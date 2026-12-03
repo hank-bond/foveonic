@@ -8,6 +8,15 @@ pub(crate) mod texture;
 pub(crate) use apply::apply;
 pub(crate) use parameters::{Prepared, Stage};
 
+/// Despeckling leaves this many samples unchanged along the top, bottom and
+/// left edges, and one more along the right. The two columns inside the left
+/// edge read special-cased neighbours, so a sample that far inside a
+/// rectangle's edge matches the whole image. Its shader reads the edge.
+pub(crate) const DESPECKLE_EDGE: u32 = 2;
+pub(crate) const DESPECKLE_REACH: u32 = DESPECKLE_EDGE + 2;
+/// The detail signal reads a 3x3 neighbourhood and is zero on the outer edge.
+pub(crate) const SIGNAL_REACH: u32 = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Controls {

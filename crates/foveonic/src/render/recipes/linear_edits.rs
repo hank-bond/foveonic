@@ -1117,7 +1117,7 @@ pub(super) fn support(settings: &Settings) -> u32 {
         0
     };
     let local = if settings.tone_enabled && settings.photographic.local_contrast != 0. {
-        local_contrast::SUPPORT
+        local_contrast::support_at(1.)
     } else {
         0
     };
@@ -1127,12 +1127,12 @@ pub(super) fn support(settings: &Settings) -> u32 {
             .color_editor
             .basic_active(settings.is_monochrome())
     {
-        color_editor::NATIVE_RADIUS
+        color_editor::guide_radius_at(1.)
     } else {
         0
     };
     let shadows = if !settings.is_monochrome() && !settings.neutralize_shadows.is_neutral() {
-        crate::nodes::finish::shadow_neutralize::NATIVE_RADIUS
+        crate::nodes::finish::shadow_neutralize::guide_radius_at(1.)
     } else {
         0
     };

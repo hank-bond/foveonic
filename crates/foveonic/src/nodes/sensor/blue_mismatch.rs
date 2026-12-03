@@ -11,6 +11,8 @@ use crate::{
 
 /// Column scans over every second row and column reach five samples (blue_mismatch.wgsl).
 pub(crate) const SUPPORT: u32 = 5;
+/// The scans visit every second row and column.
+pub(crate) const PHASE: u32 = 2;
 const MAXIMUM_NEIGHBOR_DEFICIT: f32 = 2000.;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]

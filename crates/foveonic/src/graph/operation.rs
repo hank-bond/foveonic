@@ -407,12 +407,12 @@ impl Operation {
                 rectangle: Some([left, top, right, bottom]),
                 ..
             } => [right.saturating_sub(*left), bottom.saturating_sub(*top)],
-            Self::AdaptiveTone { window, .. } | Self::TonalRanges { window, .. }
-                if window.output.is_some() =>
-            {
-                let bounds = window.output.expect("regional output bounds");
-                [bounds[2] - bounds[0], bounds[3] - bounds[1]]
-            }
+            Self::Color {
+                rectangle: None, ..
+            } => inherited,
+            Self::AdaptiveTone { window, .. } | Self::TonalRanges { window, .. } => window
+                .output
+                .map_or(inherited, |b| [b[2] - b[0], b[3] - b[1]]),
             Self::StitchLayers { params } => params.output_extent(),
             Self::NoiseContext(p) => crate::nodes::color::reconstruction::context_extent(*p),
             Self::Banding(p) => {
@@ -431,11 +431,102 @@ impl Operation {
             Self::ProportionalSharpen(p) => p.extent(),
             Self::Encode { params, .. } => [params.output[0], params.output[1]],
             Self::BlueGuidedReconstruct(p) => p.output_extent(),
-            _ => inherited,
+            // Sources take the graph's source extent; the rest keep their input's.
+            Self::LinearCodeBase
+            | Self::LinearCodeRgb { .. }
+            | Self::ExtractBlue(_)
+            | Self::BoxContrast(_)
+            | Self::ColumnGain(_)
+            | Self::CalibratedDefects(_)
+            | Self::DirectionalBanding { .. }
+            | Self::BluePattern(_)
+            | Self::Fppd(_)
+            | Self::PurpleFringe(_)
+            | Self::CellGain(_)
+            | Self::SpatialColorGain { .. }
+            | Self::RawColorBlend(_)
+            | Self::SectorColor(_)
+            | Self::ByteMaskDouble(_)
+            | Self::MaskImage { .. }
+            | Self::ResidualRgb { .. }
+            | Self::ResidualDetail(_)
+            | Self::Source
+            | Self::SourcePhaseCells
+            | Self::EmptyDefectFlags(_)
+            | Self::TwoScaleNoise(_)
+            | Self::PhaseExtraction(_)
+            | Self::PhaseGain(_)
+            | Self::BlueRefresh(_)
+            | Self::HlpCalibration(_)
+            | Self::OrderedBlueRepair(_)
+            | Self::BlueMismatch(_)
+            | Self::HighlightRestoration(_)
+            | Self::BlueDespeckle(_)
+            | Self::LumaClusters(_)
+            | Self::SparseRepair(_)
+            | Self::RgbDespeckle(_)
+            | Self::ChromaClusters(_)
+            | Self::ChromaRepair { .. }
+            | Self::RenderedInput { .. }
+            | Self::FixedPointCalibration(_)
+            | Self::FixedPointColor(_)
+            | Self::ChromaSmooth(_)
+            | Self::CodeChromaSmooth(_)
+            | Self::SignedRepair(_)
+            | Self::SignedDespeckle(_)
+            | Self::RedDetail(_)
+            | Self::HighlightStream(_)
+            | Self::LogReconstruct(_)
+            | Self::CodeGain(_)
+            | Self::RangeReconstruct(_)
+            | Self::RootDetail(_)
+            | Self::SignedLinearDetail(_)
+            | Self::SignedPhotographic(_)
+            | Self::LinearSignedResponse(_)
+            | Self::LinearCodeResponse { .. }
+            | Self::CodeResponse { .. }
+            | Self::Black(_)
+            | Self::Calibrate(_)
+            | Self::Repair(_)
+            | Self::Despeckle(_)
+            | Self::Highlights(_)
+            | Self::HighlightDensity(_)
+            | Self::ColorField(_)
+            | Self::Monochrome { .. }
+            | Self::MonoTexture { .. }
+            | Self::MonoSharpen { .. }
+            | Self::NoiseBase(_)
+            | Self::Column { .. }
+            | Self::Ratio(_)
+            | Self::Pattern { .. }
+            | Self::Texture { .. }
+            | Self::ColorDq { .. }
+            | Self::Saturation { .. }
+            | Self::SharpSignal { .. }
+            | Self::Sharpen { .. }
+            | Self::ImageAlias { .. }
+            | Self::PhotographicTone { .. }
+            | Self::LinearUniversalSharpen { .. }
+            | Self::ShadowNeutralGuide { .. }
+            | Self::ShadowNeutralize { .. }
+            | Self::LinearColorEditor { .. }
+            | Self::PerceptualGrade { .. }
+            | Self::AdvancedColor { .. }
+            | Self::DehazeEstimate { .. }
+            | Self::Dehaze { .. }
+            | Self::LinearBasis { .. }
+            | Self::LinearWhiteBalance { .. }
+            | Self::TransferLinearGain { .. }
+            | Self::LinearBrightness { .. }
+            | Self::LinearLocalContrast { .. }
+            | Self::AdaptiveToneFit { .. }
+            | Self::Tone { .. } => inherited,
         }
     }
 
-    /// A candidate changes numerical storage, not the requested semantic domain.
+    /// A candidate that stores only the demanded rectangle of the main output,
+    /// for the operations whose reach declares one. It changes numerical
+    /// storage, not the requested semantic domain.
     pub(crate) fn regional_output(
         &self,
         demands: &[(&str, super::Demand)],
@@ -504,28 +595,119 @@ impl Operation {
                 }
                 Ok(None)
             }
-            _ => Ok(None),
-        }
-    }
-
-    /// A compact row correction cannot feed a later Whole correction. Preserve
-    /// its unchanged broad prerequisite instead of retaining both large layers.
-    pub(crate) fn regional_restart_input(&self) -> Option<usize> {
-        match self {
-            Self::Banding(p) if p.compact_bounds().is_some() => Some(0),
-            _ => None,
-        }
-    }
-
-    /// Only compact producers need an addressing handoff. Whole storage keeps
-    /// the existing operation parameters and requires no extra conversion.
-    pub(crate) fn output_storage(&self, output: &str) -> Option<[u32; 4]> {
-        match self {
-            Self::Banding(p) if output == "banding.layers" => p.compact_bounds(),
-            Self::AdaptiveTone { window, .. } | Self::TonalRanges { window, .. } => {
-                window.storage()
-            }
-            _ => None,
+            // Reach declares every other main output whole.
+            Self::HighlightEvidence(_)
+            | Self::PoolSignal(_)
+            | Self::ReduceLayers { .. }
+            | Self::ResampleRgb { .. }
+            | Self::ImageRegion { .. }
+            | Self::LinearCodeBase
+            | Self::LinearCodeRgb { .. }
+            | Self::CodeChannelMap(_)
+            | Self::ChannelNoise(_)
+            | Self::ExtractBlue(_)
+            | Self::BoxContrast(_)
+            | Self::ColumnGain(_)
+            | Self::CalibratedDefects(_)
+            | Self::Multiscale(_)
+            | Self::ShieldNoise(_)
+            | Self::RowGuard(_)
+            | Self::DirectionalBanding { .. }
+            | Self::BluePattern(_)
+            | Self::Fppd(_)
+            | Self::PurpleFringe(_)
+            | Self::PackedLab(_)
+            | Self::WaveletContrast(_)
+            | Self::ColorSharpen(_)
+            | Self::ProportionalSharpen(_)
+            | Self::CellGain(_)
+            | Self::SpatialColorGain { .. }
+            | Self::RawColorBlend(_)
+            | Self::SectorColor(_)
+            | Self::ByteMaskDouble(_)
+            | Self::MaskImage { .. }
+            | Self::BlueGuidedReconstruct(_)
+            | Self::ResidualRgb { .. }
+            | Self::ResidualDetail(_)
+            | Self::Source
+            | Self::SourcePhaseCells
+            | Self::CodeCrop(_)
+            | Self::EmptyDefectFlags(_)
+            | Self::TwoScaleNoise(_)
+            | Self::PhaseExtraction(_)
+            | Self::PhaseGain(_)
+            | Self::BlueRefresh(_)
+            | Self::HlpCalibration(_)
+            | Self::OrderedBlueRepair(_)
+            | Self::BlueMismatch(_)
+            | Self::HighlightRestoration(_)
+            | Self::BlueDespeckle(_)
+            | Self::LumaClusters(_)
+            | Self::SparseRepair(_)
+            | Self::RgbDespeckle(_)
+            | Self::ChromaClusters(_)
+            | Self::ChromaRepair { .. }
+            | Self::RenderedInput { .. }
+            | Self::FixedPointCalibration(_)
+            | Self::FixedPointColor(_)
+            | Self::ChromaSmooth(_)
+            | Self::CodeChromaSmooth(_)
+            | Self::SignedRepair(_)
+            | Self::SignedDespeckle(_)
+            | Self::RedDetail(_)
+            | Self::HighlightStream(_)
+            | Self::LogReconstruct(_)
+            | Self::CodeGain(_)
+            | Self::RangeReconstruct(_)
+            | Self::RootDetail(_)
+            | Self::SignedLinearDetail(_)
+            | Self::SignedPhotographic(_)
+            | Self::LinearSignedResponse(_)
+            | Self::LinearCodeResponse { .. }
+            | Self::CodeResponse { .. }
+            | Self::Black(_)
+            | Self::Calibrate(_)
+            | Self::Color { .. }
+            | Self::Repair(_)
+            | Self::Despeckle(_)
+            | Self::Highlights(_)
+            | Self::HighlightDensity(_)
+            | Self::ColorField(_)
+            | Self::Monochrome { .. }
+            | Self::MonoTexture { .. }
+            | Self::MonoSharpen { .. }
+            | Self::NoiseContext(_)
+            | Self::NoiseBase(_)
+            | Self::Column { .. }
+            | Self::Ratio(_)
+            | Self::Pattern { .. }
+            | Self::Texture { .. }
+            | Self::StitchLayers { .. }
+            | Self::ColorDq { .. }
+            | Self::Saturation { .. }
+            | Self::SharpSignal { .. }
+            | Self::Sharpen { .. }
+            | Self::ImageAlias { .. }
+            | Self::PhotographicTone { .. }
+            | Self::LinearUniversalSharpen { .. }
+            | Self::ShadowNeutralGuide { .. }
+            | Self::ShadowNeutralize { .. }
+            | Self::LinearColorEditor { .. }
+            | Self::PerceptualGrade { .. }
+            | Self::AdvancedColor { .. }
+            | Self::DehazeEstimate { .. }
+            | Self::Dehaze { .. }
+            | Self::LinearBasis { .. }
+            | Self::LinearWhiteBalance { .. }
+            | Self::TransferLinearGain { .. }
+            | Self::LinearBrightness { .. }
+            | Self::LinearLocalContrast { .. }
+            | Self::AdaptiveToneGuide { .. }
+            | Self::AdaptiveToneFit { .. }
+            | Self::ExpandBrightnessGuide { .. }
+            | Self::ToneMask { .. }
+            | Self::Tone { .. }
+            | Self::Encode { .. } => Ok(None),
         }
     }
 
@@ -594,11 +776,119 @@ impl Operation {
             }
             Self::NoiseBase(p) => *p = p.with_input_bounds(bounds)?,
             Self::Column { params, .. } => *params = params.with_input_bounds(bounds)?,
-            _ if reach.inputs[0].window == Window::Reads => {
-                return Err("operation reads a rectangle it does not move onto".into())
-            }
-            // Operations that keep their input's rectangle need no conversion.
-            _ => {}
+            // A whole-frame colour conversion keeps its input's rectangle.
+            Self::Color {
+                rectangle: None, ..
+            } => {}
+            // The rest keep their input's rectangle, or take none.
+            Self::HighlightEvidence(_)
+            | Self::PoolSignal(_)
+            | Self::ReduceLayers { .. }
+            | Self::ResampleRgb { .. }
+            | Self::LinearCodeBase
+            | Self::LinearCodeRgb { .. }
+            | Self::CodeChannelMap(_)
+            | Self::ChannelNoise(_)
+            | Self::ExtractBlue(_)
+            | Self::BoxContrast(_)
+            | Self::ColumnGain(_)
+            | Self::CalibratedDefects(_)
+            | Self::Multiscale(_)
+            | Self::ShieldNoise(_)
+            | Self::RowGuard(_)
+            | Self::DirectionalBanding { .. }
+            | Self::BluePattern(_)
+            | Self::Fppd(_)
+            | Self::PurpleFringe(_)
+            | Self::PackedLab(_)
+            | Self::WaveletContrast(_)
+            | Self::ColorSharpen(_)
+            | Self::ProportionalSharpen(_)
+            | Self::CellGain(_)
+            | Self::SpatialColorGain { .. }
+            | Self::RawColorBlend(_)
+            | Self::SectorColor(_)
+            | Self::ByteMaskDouble(_)
+            | Self::MaskImage { .. }
+            | Self::BlueGuidedReconstruct(_)
+            | Self::ResidualRgb { .. }
+            | Self::ResidualDetail(_)
+            | Self::Source
+            | Self::SourcePhaseCells
+            | Self::CodeCrop(_)
+            | Self::EmptyDefectFlags(_)
+            | Self::TwoScaleNoise(_)
+            | Self::PhaseExtraction(_)
+            | Self::PhaseGain(_)
+            | Self::BlueRefresh(_)
+            | Self::HlpCalibration(_)
+            | Self::OrderedBlueRepair(_)
+            | Self::BlueMismatch(_)
+            | Self::HighlightRestoration(_)
+            | Self::BlueDespeckle(_)
+            | Self::LumaClusters(_)
+            | Self::SparseRepair(_)
+            | Self::RgbDespeckle(_)
+            | Self::ChromaClusters(_)
+            | Self::ChromaRepair { .. }
+            | Self::RenderedInput { .. }
+            | Self::FixedPointCalibration(_)
+            | Self::FixedPointColor(_)
+            | Self::ChromaSmooth(_)
+            | Self::CodeChromaSmooth(_)
+            | Self::SignedRepair(_)
+            | Self::SignedDespeckle(_)
+            | Self::RedDetail(_)
+            | Self::HighlightStream(_)
+            | Self::LogReconstruct(_)
+            | Self::CodeGain(_)
+            | Self::RangeReconstruct(_)
+            | Self::RootDetail(_)
+            | Self::SignedLinearDetail(_)
+            | Self::SignedPhotographic(_)
+            | Self::LinearSignedResponse(_)
+            | Self::LinearCodeResponse { .. }
+            | Self::CodeResponse { .. }
+            | Self::Black(_)
+            | Self::Calibrate(_)
+            | Self::Repair(_)
+            | Self::Despeckle(_)
+            | Self::Highlights(_)
+            | Self::HighlightDensity(_)
+            | Self::ColorField(_)
+            | Self::Banding(_)
+            | Self::Monochrome { .. }
+            | Self::MonoTexture { .. }
+            | Self::MonoSharpen { .. }
+            | Self::NoiseContext(_)
+            | Self::Ratio(_)
+            | Self::Pattern { .. }
+            | Self::Texture { .. }
+            | Self::StitchLayers { .. }
+            | Self::ColorDq { .. }
+            | Self::Saturation { .. }
+            | Self::SharpSignal { .. }
+            | Self::Sharpen { .. }
+            | Self::ImageAlias { .. }
+            | Self::PhotographicTone { .. }
+            | Self::LinearUniversalSharpen { .. }
+            | Self::ShadowNeutralGuide { .. }
+            | Self::ShadowNeutralize { .. }
+            | Self::LinearColorEditor { .. }
+            | Self::PerceptualGrade { .. }
+            | Self::AdvancedColor { .. }
+            | Self::DehazeEstimate { .. }
+            | Self::Dehaze { .. }
+            | Self::LinearBasis { .. }
+            | Self::LinearWhiteBalance { .. }
+            | Self::TransferLinearGain { .. }
+            | Self::LinearBrightness { .. }
+            | Self::LinearLocalContrast { .. }
+            | Self::AdaptiveToneGuide { .. }
+            | Self::AdaptiveToneFit { .. }
+            | Self::AdaptiveTone { .. }
+            | Self::ExpandBrightnessGuide { .. }
+            | Self::Tone { .. } => {}
         }
         Ok(())
     }

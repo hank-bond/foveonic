@@ -31,6 +31,8 @@ fn pair(value: f64) -> [f32; 2] {
 
 // Spatial correction grows away from the optical center. The hue pass only
 // activates near the outside of that weight range.
+/// Each sample reads the horizontal neighbour on the side of the frame's centre.
+pub(crate) const SUPPORT: u32 = 1;
 const SPATIAL_DISTANCE_SQUARED_SCALE: f64 = 1_000_000.;
 const MAX_SPATIAL_WEIGHT: f32 = 0.2;
 const HUE_WEIGHT_START: f32 = 0.120_000_005;

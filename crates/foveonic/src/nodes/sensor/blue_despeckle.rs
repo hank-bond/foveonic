@@ -12,6 +12,12 @@ use crate::{
 
 /// Dark pairs on even rows are judged over an 11x12 window (blue_despeckle.wgsl).
 pub(crate) const DARK_PAIR_SUPPORT: u32 = 6;
+/// Dark pairs start on even rows and columns.
+pub(crate) const DARK_PAIR_PHASE: u32 = 2;
+/// The general stage judges each sample against its 5x5 neighbourhood.
+pub(crate) const GENERAL_SUPPORT: u32 = 2;
+/// The neighbour-range stage reads the eight neighbours.
+pub(crate) const NEIGHBOR_RANGE_SUPPORT: u32 = 1;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Stage {

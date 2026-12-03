@@ -4,6 +4,25 @@ use super::*;
 use crate::{graph::Operation, noise::Parameters};
 use bytemuck::Zeroable;
 
+/// The rectangle an operation's main output is stored on: its own, or the
+/// one an adaptive or tonal-ranges operation keeps from its input.
+trait Stored {
+    fn stored(&self) -> Option<[u32; 4]>;
+}
+impl Stored for Operation {
+    fn stored(&self) -> Option<[u32; 4]> {
+        match self {
+            Operation::AdaptiveTone { window, .. } | Operation::TonalRanges { window, .. } => {
+                window.output.or(window.input)
+            }
+            _ => match self.reach().storage {
+                super::super::Storage::Rectangle { stored, .. } => stored,
+                super::super::Storage::Whole => None,
+            },
+        }
+    }
+}
+
 fn parameters() -> Parameters {
     let mut p = Parameters::zeroed();
     p.source = [512, 384, 4, 4];
@@ -122,9 +141,7 @@ fn whole_table_demand_does_not_become_a_photographic_rectangle() {
         Demand::Whole
     );
     assert_eq!(
-        graph.nodes[graph.outputs[rows].producer]
-            .operation
-            .output_storage("banding.layers"),
+        graph.nodes[graph.outputs[rows].producer].operation.stored(),
         None
     );
 }
@@ -142,7 +159,7 @@ fn storage_choice_preserves_cached_whole_and_prefers_cached_compact() {
                 assert_eq!(id, rows);
                 let compact = graph.nodes[graph.outputs[id].producer]
                     .operation
-                    .output_storage("banding.layers")
+                    .stored()
                     .is_some();
                 cached == "both" || (cached == "whole" && !compact)
             })
@@ -179,7 +196,7 @@ fn global_context_and_unconverted_consumers_require_whole_storage() {
     assert_eq!(demands[source], Demand::Whole);
     assert!(graph.nodes[graph.outputs[rows].producer]
         .operation
-        .output_storage("banding.layers")
+        .stored()
         .is_none());
     let unused = graph
         .add(
@@ -353,10 +370,7 @@ fn finishing_windows_shrink_after_adaptive_and_hdr_without_replanning_camera_sup
     assert_eq!(demands[adaptive], Demand::Region(adaptive_bounds));
     assert_eq!(demands[0], Demand::Region([812, 212, 3268, 2668]));
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
-    assert_eq!(
-        operation(adaptive).output_storage("base-response.rgb"),
-        Some(adaptive_bounds)
-    );
+    assert_eq!(operation(adaptive).stored(), Some(adaptive_bounds));
     let Operation::ToneMask { guide, .. } = operation(mask) else {
         panic!("guide")
     };
@@ -388,11 +402,11 @@ fn whole_finishing_inspection_keeps_the_original_storage_and_keys() {
     }
     assert!(graph.nodes[graph.outputs[adaptive].producer]
         .operation
-        .output_storage("base-response.rgb")
+        .stored()
         .is_none());
     assert!(graph.nodes[graph.outputs[hdr].producer]
         .operation
-        .output_storage("tonal-ranges.rgb")
+        .stored()
         .is_none());
     let Operation::ToneMask { guide, .. } = graph.nodes[graph.outputs[mask].producer].operation
     else {
@@ -413,15 +427,13 @@ fn retained_broad_adaptive_storage_remains_usable_by_a_compact_hdr_output() {
                 id == adaptive
                     && graph.nodes[graph.outputs[id].producer]
                         .operation
-                        .output_storage("base-response.rgb")
+                        .stored()
                         .is_none()
             },
         )
         .unwrap();
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
-    assert!(operation(adaptive)
-        .output_storage("base-response.rgb")
-        .is_none());
+    assert!(operation(adaptive).stored().is_none());
     let Operation::ToneMask { guide, .. } = operation(mask) else {
         panic!("guide")
     };
@@ -464,10 +476,7 @@ fn unconverted_finishing_filter_keeps_its_preceding_adaptive_and_hdr_work_whole(
         .unwrap();
     for id in [adaptive, hdr] {
         let node = &graph.nodes[graph.outputs[id].producer];
-        assert!(node
-            .operation
-            .output_storage(graph.outputs[id].name)
-            .is_none());
+        assert!(node.operation.stored().is_none());
     }
 }
 
@@ -493,9 +502,7 @@ fn compact_finishing_cache_probe_uses_its_rebased_explicit_view() {
                 if id != adaptive {
                     return false;
                 }
-                let bounds = graph.nodes[graph.outputs[id].producer]
-                    .operation
-                    .output_storage("base-response.rgb");
+                let bounds = graph.nodes[graph.outputs[id].producer].operation.stored();
                 assert_eq!(bounds, Some([816, 216, 3264, 2664]));
                 assert_eq!(graph.outputs[id].view.unwrap().crop, [984, 984, 1464, 1464]);
                 probes.set(probes.get() + 1);
@@ -636,9 +643,6 @@ fn a_consumer_without_a_window_keeps_its_producers_whole() {
     // needs two samples of context to match the whole image.
     assert_eq!(demands[alias], Demand::Region([1798, 1198, 2282, 1682]));
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
-    assert_eq!(operation(hdr).output_storage("tonal-ranges.rgb"), None);
-    assert_eq!(
-        operation(adaptive).output_storage("base-response.rgb"),
-        None
-    );
+    assert_eq!(operation(hdr).stored(), None);
+    assert_eq!(operation(adaptive).stored(), None);
 }

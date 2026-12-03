@@ -75,10 +75,6 @@ pub struct Window {
     pub(crate) output: Option<[u32; 4]>,
 }
 impl Window {
-    pub(crate) fn storage(self) -> Option<[u32; 4]> {
-        self.output.or(self.input)
-    }
-
     pub(crate) fn key(self, key: Key) -> Key {
         match self.output {
             Some(bounds) => key.with(&bounds),

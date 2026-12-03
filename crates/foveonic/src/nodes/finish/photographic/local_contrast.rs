@@ -17,13 +17,15 @@ fn stride(level: u32, scale: f32) -> u32 {
 
 /// The levels run one after another, each reaching two strides.
 pub(crate) fn support(p: &Params) -> u32 {
-    (0..LEVELS)
-        .map(|level| 2 * stride(level, p.values[1]))
-        .sum()
+    support_at(p.values[1])
+}
+
+/// The support at a working scale.
+pub(crate) fn support_at(scale: f32) -> u32 {
+    (0..LEVELS).map(|level| 2 * stride(level, scale)).sum()
 }
 
 pub(crate) const LEVELS: u32 = 6;
-pub(crate) const SUPPORT: u32 = 2 * ((1 << LEVELS) - 1);
 // One base and one accumulated exposure correction per pixel.
 const STATE_BYTES: u64 = size_of::<[f32; 2]>() as u64;
 

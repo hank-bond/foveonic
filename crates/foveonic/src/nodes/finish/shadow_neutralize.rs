@@ -10,7 +10,7 @@ use crate::{
     source::Result,
 };
 
-pub(crate) const NATIVE_RADIUS: u32 = 8;
+const NATIVE_RADIUS: u32 = 8;
 const IMAGE_WORKGROUP: u32 = 8;
 const RGB_COMPONENTS: u64 = 3;
 const GUIDE_COMPONENTS: u64 = 4;
@@ -59,6 +59,13 @@ impl Controls {
         Ok(())
     }
 }
+/// The guide's bilateral radius at a working scale.
+pub(crate) fn guide_radius_at(scale: f32) -> u32 {
+    (NATIVE_RADIUS as f32 * scale)
+        .ceil()
+        .clamp(1., NATIVE_RADIUS as f32) as u32
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
@@ -76,9 +83,7 @@ impl Params {
     pub(crate) fn new(controls: Controls, space: ColorSpace, scale: f32) -> Self {
         Self {
             extent: [0; 2],
-            guide_radius: (NATIVE_RADIUS as f32 * scale)
-                .ceil()
-                .clamp(1., NATIVE_RADIUS as f32) as u32,
+            guide_radius: guide_radius_at(scale),
             filter_axis: 0,
             strength: controls.strength,
             shadow_limit: controls.shadow_ev.exp2(),

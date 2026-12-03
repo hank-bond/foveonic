@@ -10,6 +10,9 @@ use crate::{
     source::Result,
 };
 
+/// Each sample reads its 3x3 neighbourhood.
+pub(crate) const SUPPORT: u32 = 1;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {

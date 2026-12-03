@@ -91,7 +91,12 @@ impl Controls {
     }
 }
 /// Native-pixel support of the separable color-adjustment filter.
-pub(crate) const NATIVE_RADIUS: u32 = 8;
+const NATIVE_RADIUS: u32 = 8;
+
+/// The clean guide's bilateral radius at a working scale.
+pub(crate) fn guide_radius_at(scale: f32) -> u32 {
+    (NATIVE_RADIUS as f32 * scale).ceil().max(1.) as u32
+}
 
 #[cfg(test)]
 #[path = "color_editor_test.rs"]
@@ -136,12 +141,7 @@ impl Params {
             ]
         };
         Self {
-            shape: [
-                extent[0],
-                extent[1],
-                (NATIVE_RADIUS as f32 * scale).ceil().max(1.) as u32,
-                0,
-            ],
+            shape: [extent[0], extent[1], guide_radius_at(scale), 0],
             values: [
                 guide_white,
                 u32::from(!monochrome && controls.basic_chromatic_active()) as f32,

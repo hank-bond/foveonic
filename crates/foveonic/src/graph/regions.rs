@@ -1,6 +1,6 @@
 //! Resolves output demands backward through declared footprints, then selects regional storage that every consumer can take.
 
-use super::{Footprint, Graph, Operation, Window};
+use super::{Footprint, Graph, Operation, Storage, Window};
 use crate::source::Result;
 
 /// Bounds use the coordinate domain of the output they request.
@@ -215,15 +215,27 @@ impl Graph {
         }))
     }
 
-    /// The rectangle an output inherits from the input its node keeps.
-    fn kept_storage(operation: &Operation, storage: &[Option<[u32; 4]>]) -> Option<[u32; 4]> {
-        operation
-            .reach()
-            .inputs
-            .iter()
-            .zip(storage)
-            .find(|(input, _)| input.window == Window::Keeps)
-            .and_then(|(_, bounds)| *bounds)
+    /// The rectangle each output of `operation` is stored on: the main
+    /// output's own rectangle, if it stores one, otherwise the rectangle it
+    /// keeps from its inputs. Side outputs keep their inputs' rectangle.
+    fn stored(
+        operation: &Operation,
+        storage: &[Option<[u32; 4]>],
+        output: usize,
+    ) -> Option<[u32; 4]> {
+        let reach = operation.reach();
+        let own = match reach.storage {
+            Storage::Rectangle { stored, .. } if output == 0 => stored,
+            _ => None,
+        };
+        own.or_else(|| {
+            reach
+                .inputs
+                .iter()
+                .zip(storage)
+                .find(|(input, _)| input.window == Window::Keeps)
+                .and_then(|(_, bounds)| *bounds)
+        })
     }
 
     /// Views participate in cache identity, so each storage candidate must be
@@ -235,11 +247,8 @@ impl Graph {
         views: &[Option<crate::image::View>],
     ) {
         let node = &self.nodes[index];
-        for (&id, &view) in node.outputs.iter().zip(views) {
-            let bounds = node
-                .operation
-                .output_storage(self.outputs[id].name)
-                .or_else(|| Self::kept_storage(&node.operation, storage));
+        for (output, (&id, &view)) in node.outputs.iter().zip(views).enumerate() {
+            let bounds = Self::stored(&node.operation, storage, output);
             self.outputs[id].view = match (view, bounds) {
                 (Some(view), Some(bounds)) => {
                     Some(crate::nodes::finish::image_region::map_view(view, bounds))
@@ -300,7 +309,12 @@ impl Graph {
                 .iter()
                 .map(|&id| (self.outputs[id].name, demands[id]))
                 .collect();
-            let candidate = if self.nodes[index].outputs.iter().all(|&id| compact[id]) {
+            let rectangle = matches!(
+                self.nodes[index].operation.reach().storage,
+                Storage::Rectangle { .. }
+            );
+            let candidate = if rectangle && self.nodes[index].outputs.iter().all(|&id| compact[id])
+            {
                 self.nodes[index]
                     .operation
                     .regional_output(&output_demands)?
@@ -321,17 +335,21 @@ impl Graph {
             }
             self.resolve_output_views(index, &storage, &views);
             let operation = &self.nodes[index].operation;
-            for &id in &self.nodes[index].outputs {
-                let bounds = operation
-                    .output_storage(self.outputs[id].name)
-                    .or_else(|| Self::kept_storage(operation, &storage));
-                output_storage[id] = bounds;
+            for (output, &id) in self.nodes[index].outputs.iter().enumerate() {
+                output_storage[id] = Self::stored(operation, &storage, output);
             }
+            let restart = match operation.reach().storage {
+                Storage::Rectangle {
+                    stored: Some(_),
+                    restart,
+                } => restart,
+                _ => None,
+            };
             let main = self.nodes[index].outputs[0];
             if !self.sensor_data_outputs.contains(&main) {
                 if let (Some(priority), Some(slot)) = (
                     self.session_outputs.iter().position(|&id| id == main),
-                    self.nodes[index].operation.regional_restart_input(),
+                    restart,
                 ) {
                     let input = self.nodes[index].inputs[slot];
                     self.session_outputs.remove(priority);
