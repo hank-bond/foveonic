@@ -27,6 +27,14 @@ class BehavioralTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'no applicable'):
             select(fixtures,cases,families=['classic'],case_names=['speckle'])
 
+    def test_duplicate_fixture_or_case_names_are_rejected(self):
+        fixtures=[{'name':'m','family':'merrill'}]
+        cases=json.loads((Path(__file__).parent/'slider_cases.json').read_text())
+        select(fixtures,cases)
+        for duplicated in (lambda: select(fixtures*2,cases), lambda: select(fixtures,cases+cases[:1])):
+            with self.assertRaisesRegex(ValueError,'must be unique'):
+                duplicated()
+
     def test_observed_but_untested_controls_and_missing_families_are_visible(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); evidence=root/'trial-00/evidence';evidence.mkdir(parents=True)

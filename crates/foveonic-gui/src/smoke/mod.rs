@@ -21,6 +21,7 @@ mod lifecycle;
 mod loupe;
 mod motion;
 mod multi_edit;
+mod person_input;
 mod rotate;
 mod scenarios;
 mod screenshot;
@@ -516,7 +517,11 @@ impl Smoke {
             .as_ref()
             .is_some_and(|scenario| scenario.expects_failure(path))
     }
-    pub fn inject_direct_color(&mut self, input: &mut egui::RawInput, ctx: &egui::Context) {
+    /// Adds the running check's scripted input in place of a person's.
+    pub fn prepare_input(&mut self, input: &mut egui::RawInput, ctx: &egui::Context) {
+        if self.scenario.is_some() || self.index < self.targets.len() {
+            person_input::remove(&mut input.events);
+        }
         if self.targets == WHITE_BALANCE_TARGETS
             || self.targets == DIRECT_COLOR_TARGETS
             || self.targets == DEHAZE_TARGETS

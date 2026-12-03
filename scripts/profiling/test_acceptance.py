@@ -13,7 +13,7 @@ import acceptance
 
 class AcceptanceTests(unittest.TestCase):
     def setUp(self):
-        self.catalog = json.loads(acceptance.CATALOG.read_text())
+        self.catalog = acceptance.load_catalog()
 
     def test_explicit_selection_and_unknown_names(self):
         with self.assertRaises(ValueError):
@@ -27,6 +27,40 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(any(j['id'] == 'scenario-browser-journey' for j in jobs))
         jobs, _ = acceptance.select(self.catalog, ['editor'], [], False)
         self.assertIn('scenario-lifecycle-journey', {job['id'] for job in jobs})
+
+    def test_change_gate_selects_its_declared_jobs_and_narrows_the_slider_matrix(self):
+        jobs, paths = acceptance.select(self.catalog, [], [], False, True)
+        self.assertEqual({job['id'] for job in jobs}, set(self.catalog['change_gate']['jobs']))
+        self.assertTrue(paths)
+        slider = next(job for job in jobs if job['driver'] == 'behavioral')
+        class Args:
+            binary = fixtures = slider_cases = renderer = Path(__file__)
+            foreground = False
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd, _, _ = acceptance.command(slider, Args(), Path(tmp)/'out')
+        self.assertNotIn('--full', cmd)
+        self.assertIn('exposure-scrub', cmd)
+        for selectors in ((['startup'], []), ([], ['smoke-workspace'])):
+            with self.assertRaises(ValueError):
+                acceptance.select(self.catalog, *selectors, False, True)
+        with self.assertRaises(ValueError):
+            acceptance.select(self.catalog, [], [], True, True)
+
+    def test_a_repeated_change_gate_job_key_is_rejected(self):
+        text = acceptance.CATALOG.read_text().replace('"smoke-multi": {},', '"smoke-multi": {},\n      "smoke-multi": {},', 1)
+        self.assertNotEqual(text, acceptance.CATALOG.read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'catalog.json'; path.write_text(text)
+            with self.assertRaisesRegex(ValueError, 'repeats a key: smoke-multi'):
+                acceptance.load_catalog(path)
+
+    def test_duplicate_jobs_or_paths_are_rejected(self):
+        acceptance.select(self.catalog, [], [], True)
+        for key in ('jobs', 'paths'):
+            with self.subTest(key=key):
+                catalog = {**self.catalog, key: self.catalog[key] + self.catalog[key][:1]}
+                with self.assertRaisesRegex(ValueError, 'must be unique'):
+                    acceptance.select(catalog, [], [], True)
 
     def test_missing_and_partial_are_never_covered(self):
         paths = [{'domain':'x', 'path':'a', 'jobs':['one']},

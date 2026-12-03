@@ -27,6 +27,7 @@ Run performance checks serially on a quiet host. Correctness slider groups may r
 - **[mod.rs](./mod.rs)** Captures opt-in native workspace checks and the recipe-driven README image using isolated real GPU frames.
 - **[motion.rs](./motion.rs)** Drives a timed pointer path across native input frames without slowing the path when drawing stalls.
 - **[multi_edit.rs](./multi_edit.rs)** Exercises bounded multi-photo selection, edits and retained image delivery.
+- **[person_input.rs](./person_input.rs)** Keeps a person's pointer and keyboard input out of a running check.
 - **[rotate.rs](./rotate.rs)** Keeps rotation smoke gestures, readiness and assertions with their capture steps.
 - **[scenarios.rs](./scenarios.rs)** Runs declared native diagnostic cases through the existing application and capture controller.
 - **[screenshot.rs](./screenshot.rs)** Loads the fixed README screenshot recipe and defines its capture steps.

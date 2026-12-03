@@ -819,5 +819,32 @@
         "Native screenshots retain the lens for visual review at normal and low memory budgets."
       ]
     }
-  ]
+  ],
+  "change_gate": {
+    "jobs": {
+      "smoke-workspace": {},
+      "smoke-multi": {},
+      "scenario-transition-journey": {},
+      "scenario-lifecycle-journey": {},
+      "scenario-browser-journey": {},
+      "scenario-choice-journey": {},
+      "scenario-background-edit": {},
+      "slider-matrix": {
+        "selection": [
+          "--fixture",
+          "classic-high",
+          "--fixture",
+          "quattro-high",
+          "--fixture",
+          "merrill-high",
+          "--case",
+          "exposure-mixed",
+          "--case",
+          "exposure-scrub",
+          "--theme",
+          "dark"
+        ]
+      }
+    }
+  }
 }

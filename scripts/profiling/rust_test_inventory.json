@@ -614,6 +614,7 @@
       "environment": "none",
       "resource": "gpu",
       "one_test_per_process": false,
+      "change_gate": true,
       "tests": [
         "controls_test::shader_color_dq_matches_signed_lookup_math",
         "controls_test::shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing",
@@ -916,6 +917,7 @@
       "environment": "standard",
       "resource": "gpu",
       "one_test_per_process": false,
+      "change_gate": true,
       "tests": [
         "batch::tests::copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error",
         "batch::tests::frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source",

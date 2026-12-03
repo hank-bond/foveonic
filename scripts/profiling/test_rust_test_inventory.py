@@ -61,7 +61,7 @@ class InventoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError): reconcile(manifest(), rows)
 
     def test_classification_cannot_hide_duplicates_or_dependencies(self):
-        for mutation in ['group', 'test', 'excluded_required', 'reason', 'requirements', 'suite', 'environment']:
+        for mutation in ['group', 'test', 'excluded_required', 'reason', 'requirements', 'suite', 'environment', 'gate']:
             with self.subTest(mutation=mutation):
                 document = manifest()
                 if mutation == 'group': document['groups'].append(copy.deepcopy(document['groups'][0]))
@@ -69,6 +69,7 @@ class InventoryTests(unittest.TestCase):
                 elif mutation == 'excluded_required': document['excluded'][0]['test'] = 'source::decode'
                 elif mutation in ('reason', 'requirements'): document['excluded'][0][mutation] = ''
                 elif mutation == 'suite': document['groups'][0]['suite'] = 'unknown'
+                elif mutation == 'gate': document['groups'][0]['change_gate'] = 'yes'
                 else: document['environments']['original']['SOURCE'] = {'file': 'unknown.x3f'}
                 with self.assertRaises(ValueError): validate_inventory(document)
 
@@ -123,6 +124,10 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue(all(c['serial_per_adapter'] for c in plan['commands']))
         self.assertEqual([c['tests'] for c in plan['commands'][1:]], [['sdk::one'], ['sdk::two']])
         self.assertEqual(plan['excluded'][0]['requirements'], 'STUDY_INPUT')
+        self.assertEqual([c['change_gate'] for c in plan['commands']], [False, False, False])
+        document = manifest(); document['groups'][0]['change_gate'] = True
+        gated = command_plan(document, discovered(), fixtures)
+        self.assertEqual([c['change_gate'] for c in gated['commands']], [True, False, False])
 
     def test_library_path_matches_cargo_for_both_executable_layouts(self):
         profile = Path('/target/release')

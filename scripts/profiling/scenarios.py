@@ -184,8 +184,8 @@ def selection_setup_assertions(native_result, inputs, scenario):
              'failure':None if valid else 'selection preparation or action sequence differs from declared inputs'}]
 
 
-def check_export(image, expected_extent, decoded):
-    """Decode an actual exported image with macOS's image reader after the app exits."""
+def check_export(image, expected_extent):
+    """Decode every pixel of an actual exported image after the app exits."""
     assertion = {'name':'export_decode', 'expected':expected_extent, 'actual':None, 'outcome':'failed'}
     if (not isinstance(expected_extent, list) or len(expected_extent) != 2
             or any(type(value) is not int or value <= 0 for value in expected_extent)):
@@ -194,23 +194,29 @@ def check_export(image, expected_extent, decoded):
     if not image.is_file():
         assertion['failure'] = 'the batch did not produce its expected TIFF'
         return assertion
-    if platform.system() != 'Darwin':
-        assertion.update(outcome='unverified', failure='export decoding needs the macOS image reader')
-        return assertion
-    result = subprocess.run(['/usr/bin/sips', '-s', 'format', 'png', str(image), '--out', str(decoded)],
-                            capture_output=True, text=True)
-    if result.returncode:
-        assertion['failure'] = 'export could not be decoded: ' + result.stderr
+    # Imported here so scenarios that never export still run without the test environment.
+    try:
+        from PIL import Image
+    except ImportError:
+        assertion['failure'] = 'export decoding needs Pillow from the shared test environment'
         return assertion
     try:
-        with decoded.open('rb') as stream:
-            header = stream.read(24)
-        if len(header) != 24 or header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR':
-            raise ValueError('decoder did not produce a PNG image')
-        assertion['actual'] = list(struct.unpack('>II', header[16:24]))
-        assertion['outcome'] = 'passed' if assertion['actual'] == expected_extent else 'failed'
+        with Image.open(image) as decoded:
+            decoded.load()
+            assertion['actual'] = list(decoded.size)
+            bands = decoded.getextrema()
     except (OSError, ValueError) as error:
-        assertion['failure'] = str(error)
+        assertion['failure'] = 'export could not be decoded: ' + str(error)
+        return assertion
+    # A single-band image reports one (low, high) pair rather than one per band.
+    bands = [bands] if not isinstance(bands[0], tuple) else list(bands)
+    assertion['pixel_extrema'] = [list(band) for band in bands]
+    if assertion['actual'] != expected_extent:
+        assertion['failure'] = 'export dimensions differ'
+    elif all(low == high for low, high in bands):
+        assertion['failure'] = 'every exported pixel has the same value'
+    else:
+        assertion['outcome'] = 'passed'
     return assertion
 
 
@@ -456,7 +462,7 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
             'outcome':'passed' if complete else 'unverified'}])
         include_assertions(test_result, [check_export(
             directory/'background-output'/(Path(inputs[0]['staged_source']).stem+'.tiff'),
-            at_edit.get('expected_export_extent'), directory/'export-decoded.png')])
+            at_edit.get('expected_export_extent'))])
     fresh_binary = getattr(args, 'compare_images', None)
     if fresh_binary and native_result['passed']:
         manifest['fresh_renderer'] = {'path':str(fresh_binary), 'sha256':digest(fresh_binary)}

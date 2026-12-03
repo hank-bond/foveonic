@@ -26,6 +26,8 @@ def select(fixtures, cases, fixture_names=(), families=(), case_names=(), themes
     """Select declared work without silently accepting misspelled or empty selections."""
     known_fixtures = {row['name'] for row in fixtures}
     known_cases = {row['name'] for row in cases}
+    if len(known_fixtures) != len(fixtures) or len(known_cases) != len(cases):
+        raise ValueError('fixture and case names must be unique')
     known_families = {row['family'] for row in fixtures}
     for requested, available, label in ((set(fixture_names), known_fixtures, 'fixtures'),
                                        (set(families), known_families, 'families'),
