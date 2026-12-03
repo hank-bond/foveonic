@@ -20,19 +20,17 @@ impl std::error::Error for SharedPoolError {
     }
 }
 
-static HOST: LazyLock<std::result::Result<Arc<Pool>, PoolFailure>> = LazyLock::new(|| {
-    Pool::new(available_workers())
-        .map(Arc::new)
-        .map_err(|error| {
-            Arc::from(crate::support::reported_error(
-                "decode_pool.create",
-                error,
-                crate::support::OperationContext {
-                    component: Some("processing CPU pool".into()),
-                    ..Default::default()
-                },
-            ))
-        })
+static HOST: LazyLock<std::result::Result<Pool, PoolFailure>> = LazyLock::new(|| {
+    Pool::new(available_workers()).map_err(|error| {
+        Arc::from(crate::support::reported_error(
+            "decode_pool.create",
+            error,
+            crate::support::OperationContext {
+                component: Some("processing CPU pool".into()),
+                ..Default::default()
+            },
+        ))
+    })
 });
 
 pub(crate) fn available_workers() -> usize {
@@ -41,9 +39,8 @@ pub(crate) fn available_workers() -> usize {
 
 /// All processing CPU tasks share this persistent pool. It is
 /// independent of the UI's global Rayon pool and creates no workers per photo.
-pub(crate) fn shared() -> Result<Arc<Pool>> {
+pub(crate) fn shared() -> Result<&'static Pool> {
     HOST.as_ref()
-        .map(Arc::clone)
         .map_err(|error| Box::new(SharedPoolError(error.clone())) as _)
 }
 
@@ -64,7 +61,7 @@ pub(crate) fn cpu<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T>
     })
 }
 impl Pool {
-    pub fn new(threads: usize) -> Result<Self> {
+    fn new(threads: usize) -> Result<Self> {
         Ok(Self(
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)

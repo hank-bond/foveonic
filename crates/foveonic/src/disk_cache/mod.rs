@@ -68,7 +68,7 @@ pub struct Status {
     pub bytes: u64,
     pub entries: usize,
     pub writing: bool,
-    pub prefetching: Vec<PathBuf>,
+    pub reading_ahead: bool,
 }
 
 /// The status and whoever wants to hear that it changed.
@@ -220,16 +220,16 @@ impl Cache {
         let _ = self.writer.try_send(Command::Maintain);
     }
 
-    /// Unedited previews follow the application recipe without changing saved edits or RAW identities.
     /// The settings and family defaults last configured.
     pub fn configuration(&self) -> (Settings, crate::render::RecipeDefaults) {
         let state = self.control.lock().unwrap();
         (state.settings.clone(), state.photo_defaults.clone())
     }
+    /// Unedited previews follow these defaults. Saved edits and source identities stay unchanged.
     pub fn configure_photo_defaults(&self, defaults: &crate::render::RecipeDefaults) {
         self.control.lock().unwrap().photo_defaults = defaults.clone();
     }
-    /// Preview samples are specific to the selected calibration. RAW bundles remain shared.
+    /// Preview samples are specific to the selected calibration, so a pending preview is dropped.
     pub fn configure_noise_calibration(&self, signature: Option<String>) {
         let mut control = self.control.lock().unwrap();
         control.noise_calibration = signature;
@@ -377,8 +377,8 @@ impl Cache {
         Ok(summary)
     }
 
-    /// Decode a photograph from its original. Where the cache admits its family
-    /// and holds no complete entry for it, its selection record and embedded
+    /// Decode a photograph from its original. Where the cache is active and
+    /// holds no trusted entry for it, its selection record and embedded
     /// previews are written in the background. Reading ahead skips the
     /// selected photo, so this is how the photo on display gets its entry.
     pub fn open(&self, path: &Path, progress: impl Fn(LoadStage)) -> Result<Arc<Source>> {
@@ -445,7 +445,7 @@ fn boot_key() -> String {
         .filter(|out| out.status.success())
         .map(|out| out.stdout);
     #[cfg(target_os = "linux")]
-    let boot = fs::read("/proc/sys/kernel/random/boot_id").ok();
+    let boot = std::fs::read("/proc/sys/kernel/random/boot_id").ok();
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let boot = format!("{}-{:?}", std::process::id(), SystemTime::now()).into_bytes();
     #[cfg(any(target_os = "macos", target_os = "linux"))]

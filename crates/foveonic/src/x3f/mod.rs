@@ -48,8 +48,6 @@ const PROPERTY_ENTRY_BYTES: usize = 8;
 // Bound both the encoded section and its independently owned decoded strings.
 const MAXIMUM_PROPERTY_BYTES: usize = 1024 * 1024;
 
-#[cfg(test)]
-pub(crate) use camf::parse as parse_camera_metadata;
 pub(crate) use exif::color_space as jpeg_color_space;
 pub(crate) use exif::thumbnail as jpeg_thumbnail;
 

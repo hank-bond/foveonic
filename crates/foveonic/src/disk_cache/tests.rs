@@ -1,7 +1,7 @@
 //! Checks selection records, source identity, read-ahead without decoding and LRU eviction.
 
 use super::*;
-use crate::source::{Metadata, SourceStorage};
+use crate::source::{Metadata, MetadataSummary};
 use std::{
     fs,
     sync::atomic::Ordering,
@@ -76,30 +76,6 @@ fn diagnostic_namespace_is_confined_to_temporary_cache_storage() {
     }
 }
 
-/// Camera metadata holding only the photograph's rectangle, the whole 8 by 6 sensor.
-fn active_area_camf() -> Vec<u8> {
-    let name = b"ActiveImageArea\0";
-    let payload = 20 + name.len();
-    let data = payload + 24;
-    let mut block = vec![0_u8; data];
-    block[..4].copy_from_slice(b"CMbM");
-    block[20..payload].copy_from_slice(name);
-    for (at, value) in [
-        (4, 0x20000),
-        (8, data + 16),
-        (12, 20),
-        (16, payload),
-        (payload, crate::source::MatrixEncoding::Uint32 as usize),
-        (payload + 4, 1),
-        (payload + 8, data),
-        (payload + 12, 4),
-    ] {
-        block[at..at + 4].copy_from_slice(&(value as u32).to_le_bytes());
-    }
-    block.extend([0_u32, 0, 7, 5].into_iter().flat_map(u32::to_le_bytes));
-    block
-}
-
 struct Fixture {
     root: PathBuf,
     source: PathBuf,
@@ -116,30 +92,16 @@ impl Fixture {
         fs::write(&source, b"identity fixture").unwrap();
         Self { root, source }
     }
-    fn image(&self) -> Source {
-        Source {
-            origin: Default::default(),
-            metadata: Arc::new({
-                let mut metadata = Metadata::synthetic(
-                    crate::source::ProcessingFamily::Quattro,
-                    [8, 6],
-                    [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
-                )
-                .calibrated(crate::source::Calibration {
-                    processing_version: Some([3, 1, 2, 0]),
-                    matrices: crate::x3f::parse_camera_metadata(&active_area_camf())
-                        .unwrap()
-                        .0,
-                    ..Default::default()
-                });
-                metadata.record.extent.orientation = 90;
-                metadata
-            }),
-            pixels: (0..72).map(|i| i as f32 - 2048.).collect::<Vec<_>>().into(),
-            storage: SourceStorage::PackedRgbBluePhases,
-            camf: active_area_camf(),
-            timings: vec![],
-        }
+    /// A capture summary turned a quarter, as cached records hold them.
+    fn record(&self) -> MetadataSummary {
+        let mut record = Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [8, 6],
+            [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
+        )
+        .record;
+        record.extent.orientation = 90;
+        record
     }
     fn ready_cache(&self) -> (Cache, crate::priority::Demand, Identity) {
         let cache = Cache::at(self.root.join("cache"));
@@ -150,7 +112,7 @@ impl Fixture {
             &cache.root,
             &self.source,
             &identity,
-            &self.image().metadata.record,
+            &self.record(),
             &settings,
             &[],
             &|| true,
@@ -257,16 +219,13 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
 }
 
 #[test]
-fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
+fn a_prepared_selection_defers_publication_and_rechecks_recipe_policy_and_budget() {
     let fixture = Fixture::new();
     let root = fixture.root.join("prepared");
-    let source = fixture.image();
-    let original = fs::read(&fixture.source).unwrap();
+    let record = fixture.record();
     let identity = Identity::read(&fixture.source).unwrap();
-    let prepare_selection = || {
-        super::selection::prepare_assets(&fixture.source, &identity, &source.metadata.record)
-            .unwrap()
-    };
+    let prepare_selection =
+        || super::selection::prepare_assets(&fixture.source, &identity, &record).unwrap();
     let selection = prepare_selection();
     assert!(!root.exists(), "CPU preparation must not publish files");
     super::selection::publish(
@@ -300,11 +259,12 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     .is_err());
     assert!(
         !root.exists(),
-        "a stale recipe must be rejected before original publication"
+        "a stale recipe must be rejected before publication"
     );
 
+    // No record fits in one byte.
     let too_small = Settings {
-        max_bytes: original.len() as u64 - 1,
+        max_bytes: 1,
         ..Default::default()
     };
     assert!(super::selection::publish(
@@ -336,11 +296,9 @@ fn sidecar_change_during_publication_rejects_prepared_selection() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
     fs::create_dir_all(&root).unwrap();
-    let source = fixture.image();
+    let record = fixture.record();
     let identity = Identity::read(&fixture.source).unwrap();
-    let prepared =
-        super::selection::prepare_assets(&fixture.source, &identity, &source.metadata.record)
-            .unwrap();
+    let prepared = super::selection::prepare_assets(&fixture.source, &identity, &record).unwrap();
     let changed = std::cell::Cell::new(false);
     let updated = crate::render::Settings {
         exposure: 0.75,
@@ -376,7 +334,7 @@ fn sidecar_change_during_publication_rejects_prepared_selection() {
             .join(identity.name())
             .with_extension("metadata")
             .exists(),
-        "stale selection metadata must not make the bundle ready"
+        "a stale selection record must not be published"
     );
 }
 
@@ -392,7 +350,7 @@ fn background_writes_obey_budget_changes_disable_and_clear() {
         .send(Command::Store {
             path: fixture.source.clone(),
             identity,
-            record: Box::new(fixture.image().metadata.record.clone()),
+            record: Box::new(fixture.record()),
         })
         .unwrap();
     let wait_for = |done: &dyn Fn() -> bool| {
@@ -434,7 +392,7 @@ fn reading_ahead_yields_to_foreground_and_follows_sidecar_and_source_changes() {
         &cache.root,
         &fixture.source,
         &Identity::read(&fixture.source).unwrap(),
-        &fixture.image().metadata.record,
+        &fixture.record(),
         &Settings::default(),
         &[],
         &|| true,
@@ -580,7 +538,7 @@ fn foreground_open_holds_reading_ahead_then_it_resumes_in_browser_order() {
         Some(shown.clone()),
     );
     let opened = cache.open(&shown, |_| {}).unwrap();
-    assert!(cache.status().prefetching.is_empty());
+    assert!(!cache.status().reading_ahead);
     assert_eq!(
         cache
             .control
@@ -751,7 +709,7 @@ fn a_summary_outlives_its_photo_leaving_the_watched_rows() {
     let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
     let hidden = fixture.source.clone();
     let shown = fixture.root.join("other.x3f");
-    let record = fixture.image().metadata.record.clone();
+    let record = fixture.record();
     cache.remember_summary(&hidden, Identity::read(&hidden).unwrap(), &record);
     cache.prefetch_window(vec![hidden.clone(), shown.clone()], None);
     // A filter hides the photo, then every row.
@@ -816,7 +774,7 @@ fn a_failed_entry_write_stops_serving_the_shown_photo_old_entry() {
         .send(Command::Store {
             path: fixture.source.clone(),
             identity,
-            record: Box::new(fixture.image().metadata.record.clone()),
+            record: Box::new(fixture.record()),
         })
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -850,19 +808,56 @@ fn an_outside_sidecar_edit_replaces_an_in_app_recipe_once_written() {
     );
     // An editor elsewhere changes the sidecar, and reading ahead copies it.
     let outside = crate::render::Settings::new("Sunlight", "Standard");
-    super::selection::update_recipe(
+    crate::sidecar::save(&fixture.source, &outside).unwrap();
+    let shown = fixture.root.join("shown.x3f");
+    cache.prefetch_window(vec![shown.clone(), fixture.source.clone()], Some(shown));
+    while cache
+        .selection(&fixture.source)
+        .and_then(|selection| selection.settings)
+        != Some(outside.clone())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "reading ahead did not copy the outside recipe"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_browsed_record_outlives_an_unused_one_under_eviction() {
+    let fixture = Fixture::new();
+    let (cache, _foreground, browsed) = fixture.ready_cache();
+    let other = fixture.root.join("other.x3f");
+    fs::write(&other, b"another identity fixture").unwrap();
+    let unused = Identity::read(&other).unwrap();
+    let record = fixture.record();
+    let settings = Settings::default();
+    super::selection::prepare(
         &cache.root,
-        &identity,
-        Some(outside.clone()),
+        &other,
+        &unused,
+        &record,
         &settings,
         &[],
         &|| true,
     )
     .unwrap();
-    assert_eq!(
-        cache.selection(&fixture.source).unwrap().settings,
-        Some(outside)
-    );
+    let entry = |identity: &Identity| cache.root.join(identity.name()).with_extension("metadata");
+    // The browsed record is the older one until it is used.
+    for (identity, age) in [(&browsed, 1), (&unused, 2)] {
+        File::options()
+            .write(true)
+            .open(entry(identity))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(age))
+            .unwrap();
+    }
+    assert!(cache.selection(&fixture.source).is_some());
+    let room_for_one = fs::metadata(entry(&browsed)).unwrap().len();
+    prune(&cache.root, room_for_one, &[]).unwrap();
+    assert!(entry(&browsed).exists());
+    assert!(!entry(&unused).exists());
 }
 
 #[test]

@@ -2370,7 +2370,7 @@ pub(crate) mod tests {
         while !paths
             .iter()
             .all(|path| worker.cache.selection(path).is_some())
-            || !worker.cache.status().prefetching.is_empty()
+            || worker.cache.status().reading_ahead
         {
             assert!(
                 std::time::Instant::now() < deadline,

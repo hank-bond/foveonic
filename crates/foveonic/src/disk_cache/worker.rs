@@ -37,8 +37,7 @@ pub(super) fn start(
                 let work_ready = {
                     let state = control.lock().unwrap();
                     gate.ready(priority::Priority::Speculative)
-                        && state.settings.enabled
-                        && state.settings.max_bytes > 0
+                        && state.settings.active()
                         && !state.queue.is_empty()
                 };
                 // A queued neighborhood needs no idle poll delay between photos.
@@ -179,8 +178,7 @@ pub(super) fn start(
                     )
                 };
                 let prefetched = gate.ready(priority::Priority::Speculative)
-                    && prefetch_settings.enabled
-                    && prefetch_settings.max_bytes > 0
+                    && prefetch_settings.active()
                     && queued;
                 if prefetched {
                     priority::interruptible(gate.clone(), || {
@@ -244,7 +242,7 @@ fn prefetch_pass(
             fields.str("source", &path.to_string_lossy());
             fields.u64("generation", generation);
         });
-        status.update(|status| status.prefetching.push(path.clone()));
+        status.update(|status| status.reading_ahead = true);
         let current = || {
             let current = control.lock().unwrap();
             current.generation == generation && !current.clear
@@ -269,9 +267,8 @@ fn prefetch_pass(
             // Retry the interrupted photo first once foreground work finishes.
             control.lock().unwrap().queue.push_front(path.clone());
         }
-        status.update(|status| status.prefetching.retain(|p| p != &path));
     }
-    status.update(|status| status.prefetching.clear());
+    status.update(|status| status.reading_ahead = false);
 }
 
 /// Trust this identity for the photo's entry, which was just written or
