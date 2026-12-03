@@ -1,6 +1,7 @@
 //! Checks that a person's input cannot change a scripted check.
 
 use super::*;
+use crate::DiscardTextures as _;
 
 const SCREEN: egui::Vec2 = egui::vec2(400., 100.);
 
@@ -29,11 +30,13 @@ fn scripted_drag(person: &[egui::Event], remove_person: bool) -> f32 {
             remove(&mut input.events);
         }
         input.events.extend(events);
-        let _ = ctx.run_ui(input, |ui| {
-            *rect = ui
-                .add(egui::Slider::new(value, 0.0..=100.).show_value(false))
-                .rect;
-        });
+        let _ = ctx
+            .run_ui(input, |ui| {
+                *rect = ui
+                    .add(egui::Slider::new(value, 0.0..=100.).show_value(false))
+                    .rect;
+            })
+            .discard_textures();
     };
     frame(Vec::new(), &mut value, &mut rect);
     let at = |fraction: f32| {
