@@ -60,7 +60,7 @@ impl Controls {
     }
 }
 /// The guide's bilateral radius at a working scale.
-pub(crate) fn guide_radius_at(scale: f32) -> u32 {
+fn guide_radius_at(scale: f32) -> u32 {
     (NATIVE_RADIUS as f32 * scale)
         .ceil()
         .clamp(1., NATIVE_RADIUS as f32) as u32

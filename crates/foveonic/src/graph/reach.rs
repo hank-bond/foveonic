@@ -265,7 +265,7 @@ impl Operation {
             // extrema repair runs in order and replays its repairs.
             Self::Despeckle(p) => main(match p.needs_sensor_codes() {
                 true => vec![
-                    whole(halo(p.params.detector[1])),
+                    whole(halo(p.max_radius())),
                     whole(halo(crate::nodes::sensor::despeckle::SENSOR_CODE_REACH)),
                 ],
                 false => global(1),

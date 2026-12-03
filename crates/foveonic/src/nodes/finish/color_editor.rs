@@ -94,7 +94,7 @@ impl Controls {
 const NATIVE_RADIUS: u32 = 8;
 
 /// The clean guide's bilateral radius at a working scale.
-pub(crate) fn guide_radius_at(scale: f32) -> u32 {
+fn guide_radius_at(scale: f32) -> u32 {
     (NATIVE_RADIUS as f32 * scale).ceil().max(1.) as u32
 }
 
