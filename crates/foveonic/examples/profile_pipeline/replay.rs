@@ -1,7 +1,7 @@
 //! Shares complete render requests and optional output-grid checks between timing and resource probes.
 
 use foveonic::{
-    image::RenderedImage,
+    image::Shown,
     profile::RenderSettingsSnapshot,
     render::{ProcessingQuality, Scale, Settings},
 };
@@ -27,8 +27,8 @@ pub struct Grid {
     view_extent: [u32; 2],
 }
 
-impl From<&RenderedImage> for Grid {
-    fn from(image: &RenderedImage) -> Self {
+impl From<&dyn Shown> for Grid {
+    fn from(image: &dyn Shown) -> Self {
         Self {
             scale: image.settings().parameters.working_scale,
             quality: image.settings().parameters.processing_quality,

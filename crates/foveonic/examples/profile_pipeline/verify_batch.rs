@@ -128,9 +128,16 @@ fn render(engine: &Engine, request: &Request, settings: &Settings) -> Result<()>
         .as_bytes(),
     )?;
     let source = Source::open(&request.source)?;
-    let image = engine.render(&source, settings, &mut Profile::default())?;
+    settings.validate_for_camera(&source.metadata)?;
+    // A settings snapshot with a preview region renders a patch.
+    let content = engine
+        .render_artifacts(&source, settings, &["final"], &mut Profile::default())?
+        .pop()
+        .ok_or("missing final image")?
+        .content;
+    let image = content.shown().ok_or("final output is not an image")?;
     engine.device().poll(wgpu::PollType::wait_indefinitely())?;
-    let bytes = engine.readback_image(&image)?;
+    let bytes = engine.readback_image(image)?;
     let mut hasher = std::hash::DefaultHasher::new();
     hasher.write(&bytes);
     write_new(&request.golden, &bytes)?;

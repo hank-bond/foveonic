@@ -20,7 +20,7 @@ fn replay_request(
     source: &std::path::Path,
     output: &str,
     settings: &foveonic::render::Settings,
-    image: &foveonic::image::RenderedImage,
+    image: &dyn foveonic::image::Shown,
 ) -> replay::Request {
     replay::Request {
         source: source.into(),
@@ -150,6 +150,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         (settings, mode)
     };
+    if !render_only {
+        settings.validate_for_camera(&source.metadata)?;
+    }
     let engine = Engine::new()?;
     mode.check_gpu_features(engine.device().features())?;
     std::fs::create_dir(&output)?;
@@ -187,20 +190,14 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let mut profile = Profile::new(sample_mode);
         let before = engine.gpu_activity();
         let start = Instant::now();
-        let image = if render_only {
-            // Use the same named-output request path as interactive sessions.
-            // The convenience render API deliberately accepts whole photographs.
-            let artifact = engine
-                .render_artifacts(&source, &settings, &["final"], &mut profile)?
-                .pop()
-                .ok_or("missing final image")?;
-            let foveonic::inspection::Content::Image(image) = artifact.content else {
-                return Err("final output is not an image".into());
-            };
-            *image
-        } else {
-            engine.render(&source, &settings, &mut profile)?
-        };
+        // Use the same named-output request path as interactive sessions: a
+        // settings snapshot with a preview region renders a patch.
+        let content = engine
+            .render_artifacts(&source, &settings, &["final"], &mut profile)?
+            .pop()
+            .ok_or("missing final image")?
+            .content;
+        let image = content.shown().ok_or("final output is not an image")?;
         let render_call = milliseconds(start);
         engine
             .device()
@@ -218,12 +215,12 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         );
         // Regional previews are useful numerical outputs but cannot be exported
         // as authored whole photographs. Keep their measurements render-only.
-        if !render_only {
+        if let (false, foveonic::inspection::Content::Image(image)) = (render_only, &content) {
             let mut profile = Profile::new(sample_mode);
             let before = engine.gpu_activity();
             let start = Instant::now();
             let destination = output.join(format!("{stem}-{iteration}.tiff"));
-            engine.write_tiff(&image, &destination, &mut profile)?;
+            engine.write_tiff(image, &destination, &mut profile)?;
             engine
                 .device()
                 .poll(wgpu::PollType::wait_indefinitely())
@@ -260,7 +257,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     "validation",
                     sample_mode,
                     serde_json::json!({"source":input,"digest":format!("{:016x}",hasher.finish()),
-                        "replay":replay_request(&input, "final", &settings, &image),
+                        "replay":replay_request(&input, "final", &settings, image),
                         "extent":image.description().extent,"layout":format!("{:?}",image.description().layout),
                         "space":format!("{:?}",image.description().space),"linear_white":image.description().linear_white,
                         "view_baked":image.description().view_baked,

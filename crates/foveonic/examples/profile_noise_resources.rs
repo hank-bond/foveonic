@@ -104,7 +104,7 @@ fn main() -> Result<(), Error> {
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
-        let grid = replay::Grid::from(retained.as_ref());
+        let grid = replay::Grid::from(retained.as_ref() as &dyn foveonic::image::Shown);
         if let Some(expected) = &request.expected_grid {
             if grid != *expected {
                 return Err(format!(
