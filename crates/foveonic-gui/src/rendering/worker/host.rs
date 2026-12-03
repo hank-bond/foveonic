@@ -77,7 +77,7 @@ impl Job for WorkJob {
         self.rank
     }
     /// Patches come before whole frames: a whole image does not take the room
-    /// a patch is waiting for. Picks, scopes and preparation do not wait.
+    /// a patch is waiting for. Picks and scopes do not wait.
     fn waits_behind(&self, ahead: &Self) -> bool {
         match (&self.work, &ahead.work) {
             (Work::Render(this), Work::Render(ahead)) => {
