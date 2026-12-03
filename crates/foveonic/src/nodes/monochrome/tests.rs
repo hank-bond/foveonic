@@ -38,7 +38,7 @@ pub(super) fn prepared(width: u32, height: u32) -> Prepared {
             filter: [0.375, 0.3, 0.02, 0.0001],
             area: [0, 0, width, height],
             detail: [100., 500., 1., 1.],
-            spatial: [9, 40, 0, 0],
+            spatial: [9, 40, DESPECKLE_EDGE, 0],
         },
     }
 }
