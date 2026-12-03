@@ -681,6 +681,224 @@
       }
     }
   ],
+  "fingerprint_cases": [
+    {
+      "label": "blue-parking-sign-edited",
+      "source": "blue-parking-sign.x3f",
+      "family": "merrill",
+      "raw_size": "high",
+      "options": [
+        "--wb",
+        "Sunlight",
+        "--mode",
+        "Standard",
+        "--tone-method",
+        "universal",
+        "--base-response",
+        "natural",
+        "--local-contrast",
+        "0.2",
+        "--whites",
+        "-1",
+        "--dehaze",
+        "35",
+        "--haze-color",
+        "auto"
+      ],
+      "resolutions": [
+        "full",
+        "fast"
+      ],
+      "processing_qualities": [
+        "quality",
+        "speed"
+      ]
+    },
+    {
+      "label": "blue-parking-sign-mono",
+      "source": "blue-parking-sign.x3f",
+      "family": "merrill",
+      "raw_size": "high",
+      "options": [
+        "--wb",
+        "Sunlight",
+        "--mode",
+        "Standard",
+        "--rendering",
+        "monochrome"
+      ],
+      "resolutions": [
+        "full",
+        "fast"
+      ],
+      "processing_qualities": [
+        "quality",
+        "speed"
+      ]
+    },
+    {
+      "label": "dp3-merrill-medium-edited",
+      "source": "dp3-merrill-medium.x3f",
+      "family": "merrill",
+      "raw_size": "medium",
+      "options": [
+        "--wb",
+        "Sunlight",
+        "--mode",
+        "Standard",
+        "--tone-method",
+        "universal",
+        "--base-response",
+        "natural",
+        "--local-contrast",
+        "0.2",
+        "--whites",
+        "-1",
+        "--dehaze",
+        "35",
+        "--haze-color",
+        "auto"
+      ],
+      "resolutions": [
+        "full",
+        "fast"
+      ],
+      "processing_qualities": [
+        "quality",
+        "speed"
+      ]
+    },
+    {
+      "label": "dp3-merrill-medium-mono",
+      "source": "dp3-merrill-medium.x3f",
+      "family": "merrill",
+      "raw_size": "medium",
+      "options": [
+        "--wb",
+        "Sunlight",
+        "--mode",
+        "Standard",
+        "--rendering",
+        "monochrome"
+      ],
+      "resolutions": [
+        "full",
+        "fast"
+      ],
+      "processing_qualities": [
+        "quality",
+        "speed"
+      ]
+    },
+    {
+      "label": "dp2-quattro-edited",
+      "source": "dp2-quattro.x3f",
+      "family": "quattro",
+      "raw_size": "high",
+      "options": [
+        "--wb",
+        "Sunlight",
+        "--mode",
+        "Standard",
+        "--tone-method",
+        "universal",
+        "--base-response",
+        "natural",
+        "--local-contrast",
+        "0.2",
+        "--whites",
+        "-1",
+        "--dehaze",
+        "35",
+        "--haze-color",
+        "auto"
+      ],
+      "resolutions": [
+        "full",
+        "fast"
+      ],
+      "processing_qualities": [
+        "quality",
+        "speed"
+      ]
+    },
+    {
+      "label": "dp2-quattro-mono",
+      "source": "dp2-quattro.x3f",
+      "family": "quattro",
+      "raw_size": "high",
+      "options": [
+        "--wb",
+        "Sunlight",
+        "--mode",
+        "Standard",
+        "--rendering",
+        "monochrome"
+      ],
+      "resolutions": [
+        "full",
+        "fast"
+      ],
+      "processing_qualities": [
+        "quality",
+        "speed"
+      ]
+    },
+    {
+      "label": "sd14-edited",
+      "source": "sd14.x3f",
+      "family": "classic",
+      "raw_size": "high",
+      "options": [
+        "--wb",
+        "Sunlight",
+        "--mode",
+        "Standard",
+        "--tone-method",
+        "universal",
+        "--base-response",
+        "natural",
+        "--local-contrast",
+        "0.2",
+        "--whites",
+        "-1",
+        "--dehaze",
+        "35",
+        "--haze-color",
+        "auto"
+      ],
+      "resolutions": [
+        "full",
+        "fast"
+      ],
+      "processing_qualities": [
+        "quality",
+        "speed"
+      ]
+    },
+    {
+      "label": "sd14-mono",
+      "source": "sd14.x3f",
+      "family": "classic",
+      "raw_size": "high",
+      "options": [
+        "--wb",
+        "Sunlight",
+        "--mode",
+        "Standard",
+        "--rendering",
+        "monochrome"
+      ],
+      "resolutions": [
+        "full",
+        "fast"
+      ],
+      "processing_qualities": [
+        "quality",
+        "speed"
+      ]
+    }
+  ],
   "scenario_cases": [
     {
       "source": "blue-parking-sign.x3f",

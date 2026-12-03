@@ -2,14 +2,14 @@
 
 use super::Pending;
 use crossbeam_channel::{bounded, Receiver, Sender};
-use foveonic::{image::RenderedImage, render::Engine};
+use foveonic::{inspection::Content, render::Engine};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
 };
 
 struct Capture {
-    image: RenderedImage,
+    image: Content,
     destination: PathBuf,
     completed: Sender<Result<(), String>>,
 }
@@ -57,11 +57,7 @@ pub(super) fn channel(wake: Arc<(Mutex<Pending>, Condvar)>) -> (Handle, Service)
 }
 
 impl Handle {
-    pub fn capture(
-        &self,
-        image: RenderedImage,
-        destination: PathBuf,
-    ) -> Receiver<Result<(), String>> {
+    pub fn capture(&self, image: Content, destination: PathBuf) -> Receiver<Result<(), String>> {
         let (completed, result) = bounded(1);
         if let Err(error) = self.captures.try_send(Capture {
             image,
@@ -102,9 +98,15 @@ impl Service {
         let Ok(capture) = self.captures.try_recv() else {
             return false;
         };
-        let result = engine
-            .readback_image(&capture.image)
-            .map_err(|error| error.to_string())
+        let result = capture
+            .image
+            .shown()
+            .ok_or_else(|| "a captured artifact must be an image".to_string())
+            .and_then(|image| {
+                engine
+                    .readback_image(image)
+                    .map_err(|error| error.to_string())
+            })
             .and_then(|bytes| {
                 use std::io::Write;
                 std::fs::OpenOptions::new()

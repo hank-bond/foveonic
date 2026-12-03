@@ -2,7 +2,6 @@
 use super::*;
 use crate::render::Engine;
 use crate::{
-    inspection::Content,
     profile::Profile,
     render::{NativePhoto, PhotographicMethod, Rendering, Scale},
     source::{ProcessingFamily, Source},
@@ -83,9 +82,7 @@ fn session_image(
         .render_native_photo(session, settings, &["final"], || false, profile)
         .unwrap()
         .unwrap();
-    let Content::Image(image) = artifacts.remove(0).content else {
-        panic!("expected image")
-    };
+    let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     *image
 }
 
@@ -113,7 +110,7 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
             settings.tonal_ranges.shadows = edit as f32 * 0.15;
             settings.parameters.preview_region = None;
             let full = engine
-                .render(&source, &settings, &mut Profile::default())
+                .render_samples(&source, &settings, &mut Profile::default())
                 .unwrap();
             let full_bytes = engine.readback_image(&full).unwrap();
             let [w, h] = full.uncropped_view().extent;
@@ -600,12 +597,12 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
         settings.tonal_ranges = Default::default();
         settings.photographic.local_contrast = 0.;
         let full = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let bytes = engine.readback_image(&full).unwrap();
         settings.parameters.preview_region = Some([w / 2, h / 2, w / 2 + 320, h / 2 + 240]);
         let region = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let small = engine.readback_image(&region).unwrap();
         assert!(
@@ -660,7 +657,7 @@ fn gpu_monochrome_color_editor_regions_match_whole_pixels() {
         for [x, y] in [[0, 0], [w / 2, h / 2], [w - 320, h - 240]] {
             settings.parameters.preview_region = Some([x, y, x + 320, y + 240]);
             let region = engine
-                .render(&source, &settings, &mut Profile::default())
+                .render_samples(&source, &settings, &mut Profile::default())
                 .unwrap();
             let bytes = engine.readback_image(&region).unwrap();
             for yy in 0..240 {
@@ -715,9 +712,7 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
             .unwrap();
         let mut buffers = Vec::new();
         for artifact in artifacts.drain(..) {
-            let Content::Image(image) = artifact.content else {
-                panic!("image")
-            };
+            let image = Box::new(artifact.content.into_image().expect("image"));
             buffers.push(engine.readback_image(&image).unwrap());
         }
         if let Some(guide) = &canonical_guide {

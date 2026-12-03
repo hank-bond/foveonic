@@ -10,6 +10,8 @@ Use a stable recipe scope when repeating an operation with the same public outpu
 
 Preserve named output identities and exact parameter keys during organizational changes. Their identities drive inspection and interactive reuse.
 
+`Operation::reach` is each operation's one declaration of how far it reads every input and whether it can run on a rectangle of it, with no default; [rendering a rectangle](../../../../docs/specs/view-planning.md#rendering-a-rectangle) states the model.
+
 <!-- INDEX:START -->
 
 <!-- Generated from source summaries and document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->
@@ -17,6 +19,7 @@ Preserve named output identities and exact parameter keys during organizational 
 ### Source files
 
 - **[operation.rs](./operation.rs)** Defines supported operations, parameter keys, typed ports, and named side outputs.
-- **[regions.rs](./regions.rs)** Resolves output demands backward, then selects supported regional storage before cache planning.
+- **[reach.rs](./reach.rs)** Declares, per operation, how far each output reads each input and which inputs may be rectangles.
+- **[regions.rs](./regions.rs)** Resolves output demands backward through declared footprints, then selects regional storage that every consumer can take.
 
 <!-- INDEX:END -->

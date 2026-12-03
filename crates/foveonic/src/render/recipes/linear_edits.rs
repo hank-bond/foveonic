@@ -5,11 +5,7 @@ use crate::{
     color_space::ColorSpace,
     graph::{DataType, Graph, Operation},
     interactive::Execution,
-    nodes::finish::{
-        color_editor, perceptual_grade,
-        photographic::{local_contrast, Params},
-        tone_equalizer,
-    },
+    nodes::finish::{color_editor, perceptual_grade, photographic::Params, tone_equalizer},
     profile::Profile,
     render::{Engine, Rendering, Scale, Settings},
     source::Result,
@@ -163,7 +159,7 @@ pub(super) fn alias(
         },
         &[recipe.final_id],
     )?;
-    let mut view = super::camera_view(recipe.params);
+    let mut view = recipe.view();
     view.crop = recipe.rgb_bounds;
     recipe.graph.set_view(recipe.final_id, view);
     Ok(())
@@ -989,7 +985,13 @@ fn aligned_color_guide(
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
     let mut guide = color_guide(engine, source, settings, profile, execution)?;
-    let window = grid_window(&guide, recipe).ok_or("Color Editor guide framing mismatch")?;
+    let window = grid_window(
+        guide.rgb_to_native,
+        guide.rgb_extent,
+        recipe.rgb_to_native,
+        recipe.rgb_extent,
+    )
+    .ok_or("Color Editor guide framing mismatch")?;
     if window != [0, 0, guide.rgb_extent[0], guide.rgb_extent[1]] {
         guide.final_id = guide.graph.add(
             Operation::ImageRegion {
@@ -1012,22 +1014,37 @@ fn aligned_color_guide(
 }
 
 /// Where the main image's grid lies inside the guide's, when the guide covers it
-/// on the same sample lattice.
-fn grid_window(guide: &BuiltRecipe, main: &BuiltRecipe) -> Option<[u32; 4]> {
-    let [[gx, gxy, gox], [gyx, gy, goy]] = guide.rgb_to_native;
-    let [[mx, mxy, mox], [myx, my, moy]] = main.rgb_to_native;
-    if [gx, gxy, gyx, gy] != [mx, mxy, myx, my] || gxy != 0. || gyx != 0. {
+/// on the same sample lattice: the guide sample at the same native position
+/// as the main image's first one, from the lattice's shared linear part. A
+/// lattice may be turned by quarter turns, as a camera orientation that a
+/// recipe bakes turns it.
+fn grid_window(
+    guide: [[f64; 3]; 2],
+    guide_extent: [u32; 2],
+    main: [[f64; 3]; 2],
+    main_extent: [u32; 2],
+) -> Option<[u32; 4]> {
+    let [[a, b, gx], [c, d, gy]] = guide;
+    if [[a, b], [c, d]] != [[main[0][0], main[0][1]], [main[1][0], main[1][1]]] {
         return None;
     }
-    let [left, top] = [(mox - gox) / gx, (moy - goy) / gy];
+    let determinant = a * d - b * c;
+    if determinant == 0. {
+        return None;
+    }
+    let [dx, dy] = [main[0][2] - gx, main[1][2] - gy];
+    let [left, top] = [
+        (d * dx - b * dy) / determinant,
+        (a * dy - c * dx) / determinant,
+    ];
     let [right, bottom] = [
-        left + f64::from(main.rgb_extent[0]),
-        top + f64::from(main.rgb_extent[1]),
+        left + f64::from(main_extent[0]),
+        top + f64::from(main_extent[1]),
     ];
     let inside = left >= 0.
         && top >= 0.
-        && right <= f64::from(guide.rgb_extent[0])
-        && bottom <= f64::from(guide.rgb_extent[1]);
+        && right <= f64::from(guide_extent[0])
+        && bottom <= f64::from(guide_extent[1]);
     (inside && left.fract() == 0. && top.fract() == 0.).then_some([
         left as u32,
         top as u32,
@@ -1060,13 +1077,13 @@ fn color_guide(
     color.parameters.processing_sections.noise = true;
     color.parameters.processing_sections.detail = true;
     color.sharpen_amount = Some(0.);
-    // Keep the main recipe's spatial support, while requesting the technical
-    // boundary before shared edits. Universal also omits native creative sharpening.
+    // A patch keeps the main recipe's storage rectangle, while requesting the
+    // technical boundary before shared edits. Universal also omits native
+    // creative sharpening.
     if !settings.photographic.sharpening.is_active() {
         color.photographic.sharpening.amount = 0.;
     }
     color.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
-    color.parameters.context_rendering = Some(settings.rendering);
     let mut noise = family.default_noise_controls();
     noise.detail_enabled = false;
     color.reconstruction = Some(noise);
@@ -1107,52 +1124,6 @@ pub(super) fn prioritize_cache(graph: &mut Graph) {
     for input in boundaries.into_iter().chain(editor_inputs) {
         graph.prioritize_for_session(input);
     }
-}
-
-/// Native support for shared spatial edits, in physical image coordinates.
-pub(super) fn support(settings: &Settings) -> u32 {
-    let sharp = if settings.sharpening_enabled && settings.photographic.sharpening.is_active() {
-        settings.photographic.sharpening.support(1.)
-    } else {
-        0
-    };
-    let local = if settings.tone_enabled && settings.photographic.local_contrast != 0. {
-        local_contrast::SUPPORT
-    } else {
-        0
-    };
-    let editor = if settings.color_editor_enabled
-        && settings
-            .photographic
-            .color_editor
-            .basic_active(settings.is_monochrome())
-    {
-        color_editor::NATIVE_RADIUS
-    } else {
-        0
-    };
-    let shadows = if !settings.is_monochrome() && !settings.neutralize_shadows.is_neutral() {
-        crate::nodes::finish::shadow_neutralize::NATIVE_RADIUS
-    } else {
-        0
-    };
-    let adaptive = if settings.adaptive_tone_active() {
-        if settings.parameters.preview_region.is_some() {
-            crate::nodes::finish::adaptive_tone::REGIONAL_SUPPORT
-        } else {
-            crate::nodes::finish::adaptive_tone::support()
-        }
-    } else {
-        0
-    };
-    let tonal = if settings.tonal_ranges.is_neutral() {
-        0
-    } else if settings.parameters.preview_region.is_some() {
-        2
-    } else {
-        tone_equalizer::support()
-    };
-    sharp + local + editor + shadows + adaptive + tonal
 }
 
 pub(super) fn bake(

@@ -1,19 +1,46 @@
 //! Describes named inspection artifacts and preserves the configuration behind each result.
 
 use crate::{
-    image::RenderedImage,
+    image::{Patch, RenderedImage, Shown},
     render::Settings,
     source::{Metadata, ProcessingFamily},
 };
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub enum Content {
+    /// A whole render.
     Image(Box<RenderedImage>),
+    /// Part of a whole render, for drawing only.
+    Patch(Box<Patch>),
     /// Small diagnostic tables only. Photo samples stay on the GPU.
-    Table {
-        columns: usize,
-        values: Vec<f32>,
-    },
+    Table { columns: usize, values: Vec<f32> },
+}
+
+impl Content {
+    /// The image to draw, measure or pick from, whole render or patch.
+    pub fn shown(&self) -> Option<&dyn Shown> {
+        match self {
+            Self::Image(image) => Some(image.as_ref()),
+            Self::Patch(patch) => Some(patch.as_ref()),
+            Self::Table { .. } => None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Content {
+    /// The samples of a whole render or a patch, for tests that compare them.
+    pub(crate) fn into_image(self) -> Option<RenderedImage> {
+        match self {
+            Self::Image(image) => Some(*image),
+            Self::Patch(patch) => Some(patch.0),
+            Self::Table { .. } => None,
+        }
+    }
+    pub(crate) fn image(&self) -> Option<&RenderedImage> {
+        self.shown().map(crate::image::rendered)
+    }
 }
 
 /// Named outputs available for the selected recipe, independent of transient graph indexes.

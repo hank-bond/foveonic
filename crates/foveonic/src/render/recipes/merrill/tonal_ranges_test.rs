@@ -2,54 +2,11 @@
 
 use crate::{
     image::RenderedImage,
-    inspection::Content,
-    nodes::sensor::calibration,
     profile::{Mode, Profile},
     render::{Engine, NativePhoto, Scale, Settings},
     source::Source,
 };
 use std::sync::Arc;
-
-/// An image frame whose corner is not on the guide's alignment from the sensor's.
-const FRAME: [u32; 4] = [44, 28, 4880, 3232];
-
-#[test]
-fn regional_tonal_support_preserves_the_gain_grid_at_each_rotation() {
-    for rotation in [0, 90, 180, 270] {
-        let encode = calibration::EncodeParams {
-            mapping: [[0.; 4]; 2],
-            source: [4928, 3264, rotation, 0],
-            crop: [112, 64, 4816, 3200],
-            output: if rotation % 180 == 0 {
-                [4704, 3136, 0, 0]
-            } else {
-                [3136, 4704, 0, 0]
-            },
-        };
-        for rect in [[0, 0, 400, 300], [600, 800, 1100, 1300]] {
-            let ordinary =
-                super::region::Prepared::new(encode, FRAME, rect, super::region::FINISH_SUPPORT, 1)
-                    .unwrap();
-            let tonal = super::region::Prepared::new(
-                encode,
-                FRAME,
-                rect,
-                2 + super::region::FINISH_SUPPORT,
-                crate::nodes::finish::tone_equalizer::GUIDE_ALIGNMENT,
-            )
-            .unwrap();
-            for axis in 0..2 {
-                // Guide cells are counted from the frame's corner, as in a whole render.
-                assert!((tonal.physical[axis] - FRAME[axis])
-                    .is_multiple_of(crate::nodes::finish::tone_equalizer::GUIDE_ALIGNMENT));
-                assert!(tonal.physical[axis] <= ordinary.physical[axis]);
-                assert!(tonal.physical[axis + 2] >= ordinary.physical[axis + 2]);
-                assert!(tonal.physical[axis + 2] <= FRAME[axis + 2]);
-            }
-            assert_eq!(tonal.encode.output, ordinary.encode.output);
-        }
-    }
-}
 
 fn session_image(
     engine: &Engine,
@@ -61,9 +18,7 @@ fn session_image(
         .render_native_photo(session, settings, &["final"], || false, profile)
         .unwrap()
         .unwrap();
-    let Content::Image(image) = artifacts.remove(0).content else {
-        panic!("expected image")
-    };
+    let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     *image
 }
 
@@ -112,7 +67,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
         let rect = [600, 800, 1100, 1300];
         settings.parameters.preview_region = Some(rect);
         let regional = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let bytes = engine.readback_image(&regional).unwrap();
         let local: &[f32] = bytemuck::cast_slice(&bytes);
@@ -142,7 +97,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
         let shifted_rect = [620, 820, 1120, 1320];
         settings.parameters.preview_region = Some(shifted_rect);
         let shifted = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let shifted_bytes = engine.readback_image(&shifted).unwrap();
         let shifted_pixels: &[f32] = bytemuck::cast_slice(&shifted_bytes);
@@ -205,9 +160,7 @@ fn gpu_tonal_ranges_keep_monochrome_neutral_and_expose_the_mask() {
         )
         .unwrap();
     for artifact in artifacts {
-        let Content::Image(image) = artifact.content else {
-            panic!("expected image")
-        };
+        let image = Box::new(artifact.content.into_image().expect("image"));
         let bytes = engine.readback_image(&image).unwrap();
         let pixels: &[f32] = bytemuck::cast_slice(&bytes);
         assert!(pixels.iter().all(|v| v.is_finite()));

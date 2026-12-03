@@ -68,8 +68,8 @@ fn native_demand(count: usize, index: usize, step: Step) -> bool {
 }
 
 fn referenced_resources(frame: &RenderResult) -> serde_json::Value {
-    let backing = match &frame.artifact.content {
-        foveonic::inspection::Content::Image(image) => {
+    let backing = match frame.artifact.content.shown() {
+        Some(image) => {
             let description = image.description();
             serde_json::json!({"extent":description.extent,"layout":format!("{:?}",description.layout),
                 "byte_len":description.byte_len()})

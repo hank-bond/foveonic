@@ -15,9 +15,14 @@ mod handover;
 mod linear_edits;
 pub(super) mod merrill;
 #[cfg(test)]
+mod patch_test;
+#[cfg(test)]
 #[path = "preview_test.rs"]
 mod preview_tests;
 pub(super) mod quattro;
+#[cfg(test)]
+#[path = "reach_test.rs"]
+mod reach_tests;
 
 /// A recipe keeps the original camera metadata even when native samples have been released.
 #[derive(Clone, Copy)]
@@ -183,9 +188,19 @@ pub(super) struct BuiltRecipe {
     pub(super) rgb_extent: [u32; 2],
     /// Valid image bounds on that RGB grid, independent of sensor/output framing.
     pub(super) rgb_bounds: [u32; 4],
+    /// The whole photograph's sampling when this is a rectangle of a resampled photograph.
+    pub(super) sampling: Option<crate::image::Sampling>,
 }
 
 impl BuiltRecipe {
+    /// How the recipe's image shows its photograph.
+    pub(super) fn view(&self) -> crate::image::View {
+        crate::image::View {
+            sampling: self.sampling,
+            ..camera_view(self.params)
+        }
+    }
+
     /// Keep one rectangle of the image. Later steps see it as the whole
     /// image, with the photograph's position inside it restated. The image's
     /// samples must lie on the sensor's axes, as every camera grid's do.
@@ -217,7 +232,7 @@ impl BuiltRecipe {
         self.params.crop = inside(self.params.crop);
         self.rgb_to_native[0][2] += self.rgb_to_native[0][0] * f64::from(left);
         self.rgb_to_native[1][2] += self.rgb_to_native[1][1] * f64::from(top);
-        self.graph.set_view(self.final_id, camera_view(self.params));
+        self.graph.set_view(self.final_id, self.view());
         Ok(())
     }
 
@@ -263,13 +278,14 @@ impl BuiltRecipe {
         ];
         self.rgb_extent = output;
         self.rgb_bounds = self.params.crop;
-        self.graph.set_view(self.final_id, camera_view(self.params));
+        self.graph.set_view(self.final_id, self.view());
         Ok(())
     }
 }
 
 fn camera_view(params: calibration::EncodeParams) -> crate::image::View {
     crate::image::View {
+        sampling: None,
         crop: params.crop,
         rotation: params.source[2],
         extent: [params.output[0], params.output[1]],
@@ -344,9 +360,9 @@ impl PreparedRecipe {
         if let Some(region) = self.regional {
             for artifact in artifacts {
                 artifact.settings = self.requested.clone();
-                if let crate::inspection::Content::Image(image) = &mut artifact.content {
-                    image.settings = self.requested.clone();
-                    image.regional = Some(region);
+                if let crate::inspection::Content::Patch(patch) = &mut artifact.content {
+                    patch.0.settings = self.requested.clone();
+                    patch.0.regional = Some(region);
                 }
             }
         }
@@ -411,23 +427,45 @@ impl Engine {
             source.metadata(),
             matches!(recipe, Recipe::DngBase),
         )?;
-        let mut built = match recipe {
-            Recipe::Photographic(_) => build_photographic(
-                self, source, &effective, &authored, names, profile, execution,
-            )?,
-            Recipe::DngBase => build_dng(
-                self,
-                source.original()?,
-                &effective,
-                &authored,
-                profile,
-                execution,
-            )?,
+        let build = |effective: &Settings,
+                     authored: &Settings,
+                     profile: &mut Profile,
+                     execution: &mut Execution<'_>|
+         -> Result<BuiltRecipe> {
+            let mut built = match recipe {
+                Recipe::Photographic(_) => build_photographic(
+                    self, source, effective, authored, names, profile, execution,
+                )?,
+                Recipe::DngBase => build_dng(
+                    self,
+                    source.original()?,
+                    effective,
+                    authored,
+                    profile,
+                    execution,
+                )?,
+            };
+            if planned.parameters.preview_region.is_some() {
+                built.graph.set_view(built.final_id, built.view());
+            }
+            Ok(built)
         };
+        let mut built = build(&effective, &authored, profile, execution)?;
+        // A patch first builds over the whole frame. Its operations' footprints
+        // then say which rectangle it reads, and it is built again on that.
         if planned.parameters.preview_region.is_some() {
-            built
-                .graph
-                .set_view(built.final_id, camera_view(built.params));
+            if let Some(storage) = built.graph.patch_storage(
+                built.final_id,
+                built.view().reads(),
+                source.context().extent(),
+            )? {
+                let plan = |settings: &Settings| {
+                    let mut settings = settings.clone();
+                    settings.parameters.patch_storage = Some(storage);
+                    settings
+                };
+                built = build(&plan(&effective), &plan(&authored), profile, execution)?;
+            }
         }
         linear_edits::prioritize_cache(&mut built.graph);
         if let Some(start) = preparation {

@@ -44,12 +44,10 @@ pub(in crate::render) fn validate_photographic(settings: &Settings) -> Result<()
 
 pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool {
     let mut supported = Settings::new(&settings.white_balance, "Standard");
-    // Transient UI requests participate in validation equality too. Dropping
-    // them would reject a supported photograph before it can render.
+    // How this render is done is the caller's, not an authored control, so
+    // every Quattro render takes it as given.
+    supported.parameters = settings.parameters.clone();
     supported.dehaze = settings.dehaze;
-    supported.parameters.dehaze_estimate = settings.parameters.dehaze_estimate;
-    supported.parameters.color_range_preview = settings.parameters.color_range_preview;
-    supported.parameters.adaptive_tone_tuning = settings.parameters.adaptive_tone_tuning;
     supported.exposure_auto = settings.exposure_auto;
     supported.exposure_auto_compensation = settings.exposure_auto_compensation;
     supported.prevent_color_clipping = settings.prevent_color_clipping;
@@ -58,16 +56,12 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
     {
         supported.color_mode.clone_from(&settings.color_mode);
     }
-    supported.parameters.processing_sections = settings.parameters.processing_sections;
     supported.white_balance_bias = settings.white_balance_bias;
     if !settings.parameters.processing_sections.corrections {
         supported.repair = settings.repair;
         supported.despeckle = settings.despeckle;
         supported.highlight_restoration = settings.highlight_restoration;
     }
-    supported.parameters.working_scale = settings.parameters.working_scale;
-    supported.parameters.processing_quality = settings.parameters.processing_quality;
-    supported.parameters.preview_region = settings.parameters.preview_region;
     supported.rendering = settings.rendering;
     supported.monochrome.noise = settings.monochrome.noise;
     supported.monochrome.detail_enabled = settings.monochrome.detail_enabled;
@@ -99,8 +93,6 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
             detail_enabled: controls.detail_enabled,
             ..default_noise_controls()
         });
-    supported.parameters.tiff_color_space = settings.parameters.tiff_color_space;
-    supported.parameters.output_size = settings.parameters.output_size;
     supported.crop = settings.crop;
     supported.rotation = settings.rotation;
     if supported == *settings {

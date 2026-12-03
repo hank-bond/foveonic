@@ -1,7 +1,7 @@
-//! Checks destination color encoding, shadow preservation and automatic/manual sharpening equivalence.
+//! Checks destination color encoding, shadow preservation, automatic/manual sharpening equivalence and that only whole renders reach exports.
 
 use super::*;
-use crate::{image::ColorSpace, inspection::Content};
+use crate::image::ColorSpace;
 
 struct Directory(std::path::PathBuf);
 impl Directory {
@@ -44,6 +44,7 @@ fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
             space: Space::ToneMappedRgb(ColorSpace::Srgb),
         },
         view: crate::image::View {
+            sampling: None,
             crop: [0, 0, 32, 24],
             rotation: 0,
             extent: [32, 24],
@@ -156,6 +157,7 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
             space: Space::ToneMappedRgb(ColorSpace::Srgb),
         },
         view: crate::image::View {
+            sampling: None,
             crop: [1, 1, 7, 5],
             rotation: 0,
             extent: [6, 4],
@@ -267,6 +269,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
                 space: Space::ToneMappedRgb(source),
             },
             view: crate::image::View {
+                sampling: None,
                 crop: [0, 0, 10, 1],
                 rotation: 0,
                 extent: [10, 1],
@@ -394,6 +397,7 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
             space: Space::LinearRgb(ColorSpace::Srgb),
         },
         view: crate::image::View {
+            sampling: None,
             crop: [0, 0, 5, 5],
             rotation: 0,
             extent: [5, 5],
@@ -481,9 +485,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(image) = artifact.content else {
-            panic!("expected image");
-        };
+        let image = Box::new(artifact.content.into_image().expect("image"));
         *image
     };
     for route in 0..3 {
@@ -592,6 +594,7 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
                 space: Space::ToneMappedRgb(ColorSpace::ProPhotoRgb),
             },
             view: crate::image::View {
+                sampling: None,
                 crop: [0, 0, 64, 64],
                 rotation: 0,
                 extent: [64, 64],
@@ -666,6 +669,7 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
             buffer: engine.gpu.upload("Rotation whole", &pixels).unwrap(),
             description: Description::new([32, 24], Space::ToneMappedRgb(ColorSpace::Srgb)),
             view: crate::image::View {
+                sampling: None,
                 crop: [0, 0, 32, 24],
                 rotation: camera_rotation,
                 extent: camera,
@@ -706,21 +710,29 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                     270 => [32 - b, l, 32 - t, r],
                     _ => [l, t, r, b],
                 };
-                let storage = [pr - pl + 4, pb - pt + 6];
-                let mut data = vec![0.; (storage[0] * storage[1] * 3) as usize];
-                for y in pt..pb {
-                    for x in pl..pr {
-                        let src = ((y * 32 + x) * 3) as usize;
-                        let dst = (((y - pt + 3) * storage[0] + x - pl + 2) * 3) as usize;
-                        data[dst..dst + 3].copy_from_slice(&pixels[src..src + 3]);
-                    }
+                // The patch stores its camera rectangle and a margin of the
+                // whole image, and keeps the whole view's sampling.
+                let [sl, st] = [pl.saturating_sub(2), pt.saturating_sub(3)];
+                let [sr, sb] = [(pr + 2).min(32), (pb + 3).min(24)];
+                let storage = [sr - sl, sb - st];
+                let mut data = Vec::new();
+                for y in st..sb {
+                    data.extend_from_slice(
+                        &pixels[((y * 32 + sl) * 3) as usize..((y * 32 + sr) * 3) as usize],
+                    );
                 }
                 let mut detail = whole.clone();
                 detail.buffer = engine.gpu.upload("Rotation region", &data).unwrap();
                 detail.description =
                     Description::new(storage, Space::ToneMappedRgb(ColorSpace::Srgb));
                 detail.view = crate::image::View {
-                    crop: [2, 3, pr - pl + 2, pb - pt + 3],
+                    sampling: Some(crate::image::Sampling {
+                        crop: [0, 0, 32, 24],
+                        extent: camera,
+                        offset: [0; 2],
+                        origin: [sl, st],
+                    }),
+                    crop: [pl - sl, pt - st, pr - sl, pb - st],
                     rotation: camera_rotation,
                     extent: [r - l, b - t],
                 };
@@ -785,5 +797,58 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                 }
             }
         }
+    }
+}
+
+/// A render of a rectangle is a patch, its own type, for every camera
+/// family that renders rectangles: it can be shown but never reaches an
+/// export, which takes a whole render. Classic renders the whole frame for a
+/// rectangle, and that stays a whole image.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn every_family_renders_a_rectangle_as_a_patch() {
+    use crate::inspection::Content;
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let engine = Engine::test_executor();
+    for (name, rectangles) in [
+        ("blue-parking-sign.x3f", true),
+        ("dp2-quattro.x3f", true),
+        ("sd14.x3f", false),
+    ] {
+        let source = std::sync::Arc::new(Source::open(root.join(name)).unwrap());
+        let mut settings = Settings::new("Sunlight", "Standard");
+        crate::render::family_of(&source.metadata)
+            .unwrap()
+            .normalize(&mut settings);
+        let mut session = NativePhoto::new(source.clone());
+        for region in [None, Some([64, 48, 320, 240])] {
+            settings.parameters.preview_region = region;
+            assert_eq!(
+                settings.regional_preview_available(&source.metadata),
+                rectangles,
+                "{name}"
+            );
+            let artifacts = engine
+                .render_native_photo(
+                    &mut session,
+                    &settings,
+                    &["final"],
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap()
+                .unwrap();
+            let patch = matches!(artifacts[0].content, Content::Patch(_));
+            assert_eq!(patch, rectangles && region.is_some(), "{name}, {region:?}");
+            assert!(artifacts[0].content.shown().is_some(), "{name}");
+        }
+        // The whole-render entry point never returns a patch.
+        assert_eq!(
+            engine
+                .render(&source, &settings, &mut Profile::default())
+                .is_err(),
+            rectangles,
+            "{name}"
+        );
     }
 }

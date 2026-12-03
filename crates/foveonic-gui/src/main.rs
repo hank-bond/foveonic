@@ -862,7 +862,7 @@ impl App {
         let region = if self.preferences.value.scope_viewport {
             if frame.request.framing_preview {
                 // Drafts only move the texture. Analyze the visible part of the saved framing.
-                let foveonic::inspection::Content::Image(image) = &frame.artifact.content else {
+                let Some(image) = frame.artifact.content.shown() else {
                     return;
                 };
                 let [l, t, r, b] = frame
@@ -912,13 +912,13 @@ impl App {
         if self.scope_key == Some(key) {
             return;
         }
-        let foveonic::inspection::Content::Image(image) = &frame.artifact.content else {
+        if frame.artifact.content.shown().is_none() {
             return;
-        };
+        }
         // Keep the previous plots visible while the worker prepares their replacement.
         self.worker.submit_scopes(worker::ScopeRequest {
             key,
-            image: (**image).clone(),
+            image: frame.artifact.content.clone(),
             photo: foveonic::diagnostics::photo_id(&frame.request.path),
             parent_render_task: frame.diagnostic_task.id,
             parent_render_revision: frame.diagnostic_task.revision,

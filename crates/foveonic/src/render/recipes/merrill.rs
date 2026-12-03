@@ -22,6 +22,9 @@ mod noise_test;
 #[cfg(test)]
 mod sharpening_test;
 
+#[cfg(test)]
+mod patch_test;
+
 use super::{BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
     interactive::Execution,
@@ -114,8 +117,8 @@ impl FamilyRecipe for Merrill {
             && (settings.is_monochrome() || settings.automatic_color_dq_matches(other))
     }
 
-    fn regional_available(&self, settings: &Settings, metadata: &Metadata) -> bool {
-        settings.parameters.output_size.is_none() && region::available(metadata)
+    fn regional_available(&self, settings: &Settings, _: &Metadata) -> bool {
+        settings.parameters.output_size.is_none()
     }
 }
 

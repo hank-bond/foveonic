@@ -63,9 +63,7 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
                     }
                     color = Some(estimate);
                 }
-                let Content::Image(image) = artifact.content else {
-                    panic!("image")
-                };
+                let image = Box::new(artifact.content.into_image().expect("image"));
                 let pixels = engine.readback_image(&image).unwrap();
                 if amount == 0. {
                     assert!(
@@ -136,6 +134,7 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
                 let plan = engine
                     .plan_artifacts(
                         &settings,
+                        input.context().extent(),
                         &mut built.graph,
                         built.final_id,
                         &["dehaze.analysis", "final"],
@@ -155,9 +154,14 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
                 engine.package_artifacts(input, &settings, &built.graph, plan, values)
             }
             .unwrap();
-            let Content::Image(image) = artifacts.pop().unwrap().content else {
-                panic!("image")
-            };
+            let image = Box::new(
+                artifacts
+                    .pop()
+                    .unwrap()
+                    .content
+                    .into_image()
+                    .expect("image"),
+            );
             let Content::Table { values, .. } = artifacts.pop().unwrap().content else {
                 panic!("analysis")
             };
@@ -209,9 +213,14 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
                 .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = artifacts.pop().unwrap().content else {
-                panic!("image")
-            };
+            let image = Box::new(
+                artifacts
+                    .pop()
+                    .unwrap()
+                    .content
+                    .into_image()
+                    .expect("image"),
+            );
             let actual = engine.readback_image(&image).unwrap();
             assert_eq!(actual == *fast_pixels.as_ref().unwrap(), amount == 35.);
             if amount == 45. {
@@ -250,12 +259,22 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(after) = artifacts.pop().unwrap().content else {
-            panic!("image")
-        };
-        let Content::Image(before) = artifacts.pop().unwrap().content else {
-            panic!("image")
-        };
+        let after = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
+        let before = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
         let white = f64::from(after.description().linear_white);
         let expected = engine.readback_image(&after).unwrap();
         assert!(bytemuck::cast_slice::<u8, f32>(&expected)
@@ -331,9 +350,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(image) = artifacts.remove(0).content else {
-            panic!("image")
-        };
+        let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
         let expected = engine.readback_image(&image).unwrap();
         drop(image);
         assert!(profile
@@ -355,9 +372,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
                 )
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = artifacts.remove(0).content else {
-                panic!("image")
-            };
+            let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
             let cached = engine.readback_image(&image).unwrap();
             if amount == 35. {
                 assert!(
@@ -416,9 +431,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
                 &mut Profile::default(),
             )
             .unwrap();
-        let Content::Image(reference) = artifacts.remove(0).content else {
-            panic!("image")
-        };
+        let reference = Box::new(artifacts.remove(0).content.into_image().expect("image"));
         let white = reference.description().linear_white as f64;
         let expected = engine.readback_image(&reference).unwrap();
         drop(reference);
@@ -476,9 +489,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
                 )
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = result.remove(0).content else {
-                panic!("image")
-            };
+            let image = Box::new(result.remove(0).content.into_image().expect("image"));
             let cached = engine.readback_image(&image).unwrap();
             if enabled {
                 assert_eq!(cached, expected);
@@ -555,9 +566,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
                 .unwrap();
             let mut buffers = Vec::new();
             for image in a.drain(..) {
-                let Content::Image(image) = image.content else {
-                    panic!("image")
-                };
+                let image = Box::new(image.content.into_image().expect("image"));
                 assert!(matches!(image.description().space, Space::LinearRgb(_)));
                 let white = match family.id() {
                     crate::source::ProcessingFamily::Merrill => 4095,
@@ -629,10 +638,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
                 .render_native_photo(session, s, &["final"], || false, p)
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = a.remove(0).content else {
-                panic!("image")
-            };
-            image
+            Box::new(a.remove(0).content.into_image().expect("image"))
         };
         let _ = render(&mut session, &s, &mut Profile::default());
         s.photographic.local_contrast = 0.31;
@@ -794,9 +800,7 @@ fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() 
         "grading edit rebuilt reconstruction: {:?}",
         profile.host
     );
-    let Content::Image(cached) = cached.remove(0).content else {
-        panic!("image")
-    };
+    let cached = Box::new(cached.remove(0).content.into_image().expect("image"));
     let expected = engine.readback_image(&cached).unwrap();
     drop(cached);
     let fresh = engine.render(&source, &s, &mut Profile::default()).unwrap();
@@ -822,6 +826,7 @@ fn scope_normalization_follows_declared_linear_white() {
                 .unwrap(),
             description,
             view: View {
+                sampling: None,
                 crop: [0, 0, 4, 1],
                 rotation: 0,
                 extent: [4, 1],
@@ -952,9 +957,7 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
             &mut Profile::default(),
         )
         .unwrap();
-    let Content::Image(reference) = artifacts.remove(0).content else {
-        panic!("image")
-    };
+    let reference = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     let white = reference.description().linear_white as f64;
     let expected = engine.readback_image(&reference).unwrap();
     drop(reference);
@@ -1093,9 +1096,7 @@ fn check_white_balance_dng(custom: bool) {
         )
         .unwrap()
         .remove(0);
-    let Content::Image(baseline) = baseline.content else {
-        panic!("image")
-    };
+    let baseline = Box::new(baseline.content.into_image().expect("image"));
     let baseline_space = match baseline.description().space {
         crate::image::Space::LinearRgb(space) => space,
         _ => panic!("linear RGB"),
@@ -1129,9 +1130,7 @@ fn check_white_balance_dng(custom: bool) {
         )
         .unwrap()
         .remove(0);
-    let Content::Image(rendered) = rendered.content else {
-        panic!("image")
-    };
+    let rendered = Box::new(rendered.content.into_image().expect("image"));
     let expected = engine.readback_image(&rendered).unwrap();
     let project = appearance
         .technical_from_native()
@@ -1194,7 +1193,7 @@ fn original_advanced_color_builds_full_fast_and_regional_previews() {
         settings.parameters.working_scale = quality;
         settings.parameters.preview_region = region;
         let image = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let bytes = engine.readback_image(&image).unwrap();
         let pixels: &[f32] = bytemuck::cast_slice(&bytes);
@@ -1254,9 +1253,7 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
                 )
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = images.remove(0).content else {
-                panic!("photo")
-            };
+            let image = Box::new(images.remove(0).content.into_image().expect("image"));
             assert_eq!(
                 baseline,
                 engine.readback_image(&image).unwrap(),
@@ -1411,6 +1408,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         let plan = engine
                             .plan_artifacts(
                                 &settings,
+                                input.context().extent(),
                                 &mut built.graph,
                                 built.final_id,
                                 &[
@@ -1438,10 +1436,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                     .unwrap();
                     let images: Vec<_> = artifacts
                         .into_iter()
-                        .map(|a| match a.content {
-                            Content::Image(i) => i,
-                            _ => panic!("expected image"),
-                        })
+                        .map(|a| Box::new(a.content.into_image().expect("expected image")))
                         .collect();
                     let [input, mask, analysis_rgb, analysis_mask, actual] = images.as_slice()
                     else {
@@ -1597,9 +1592,14 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
                 )
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = artifacts.pop().unwrap().content else {
-                panic!("image")
-            };
+            let image = Box::new(
+                artifacts
+                    .pop()
+                    .unwrap()
+                    .content
+                    .into_image()
+                    .expect("image"),
+            );
             outputs.push(engine.readback_image(&image).unwrap());
         }
         assert_ne!(
@@ -1749,9 +1749,7 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
                     )
                     .unwrap()
                     .unwrap();
-                let Content::Image(image) = artifacts.remove(0).content else {
-                    panic!("image")
-                };
+                let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
                 assert_eq!(image.settings().parameters.preview_region, Some(region));
                 let built_guide = profile
                     .host
@@ -1804,5 +1802,54 @@ fn classic_dng_bakes_a_spatial_edit_into_the_photograph_alone() {
             engine.readback_image(&base).unwrap()
         });
         assert!(plain != edited, "{name}");
+    }
+}
+
+/// A guide larger than the main image, on its lattice turned by each quarter
+/// turn and at twice the native step, places the main image where every main
+/// sample meets the guide sample at the same native position.
+#[test]
+fn a_colour_guide_window_places_each_sample_on_a_turned_lattice() {
+    let native = |map: [[f64; 3]; 2], [x, y]: [u32; 2]| {
+        map.map(|[a, b, t]| a * f64::from(x) + b * f64::from(y) + t)
+    };
+    let main_extent = [10, 7];
+    let at = [5, 3];
+    for (linear, guide_extent) in [
+        ([[1., 0.], [0., 1.]], [40, 30]),
+        ([[0., 1.], [-1., 0.]], [30, 40]),
+        ([[-1., 0.], [0., -1.]], [40, 30]),
+        ([[0., -1.], [1., 0.]], [30, 40]),
+        ([[0., 2.], [-2., 0.]], [30, 40]),
+    ] {
+        let guide = [
+            [linear[0][0], linear[0][1], 101.],
+            [linear[1][0], linear[1][1], 57.],
+        ];
+        let [ox, oy] = native(guide, at);
+        let main = [
+            [linear[0][0], linear[0][1], ox],
+            [linear[1][0], linear[1][1], oy],
+        ];
+        let window = super::grid_window(guide, guide_extent, main, main_extent).unwrap();
+        assert_eq!(window, [5, 3, 15, 10], "{linear:?}");
+        for y in 0..main_extent[1] {
+            for x in 0..main_extent[0] {
+                assert_eq!(
+                    native(main, [x, y]),
+                    native(guide, [window[0] + x, window[1] + y]),
+                    "{linear:?}, sample {x}, {y}"
+                );
+            }
+        }
+        // Half a guide step apart, or reaching past the guide, there is no window.
+        let mut shifted = main;
+        shifted[0][2] += 0.5 * (linear[0][0] + linear[0][1]);
+        shifted[1][2] += 0.5 * (linear[1][0] + linear[1][1]);
+        assert_eq!(
+            super::grid_window(guide, guide_extent, shifted, main_extent),
+            None
+        );
+        assert_eq!(super::grid_window(guide, [14, 9], main, main_extent), None);
     }
 }

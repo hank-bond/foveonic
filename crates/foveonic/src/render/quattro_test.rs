@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     image::{Layout, Space},
-    inspection::Content,
     source::{Metadata, ProcessingFamily, Source, SourceStorage},
 };
 
@@ -106,9 +105,7 @@ fn planes_keep_their_extents_and_retained_siblings() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(image) = &artifacts[0].content else {
-            panic!("expected plane");
-        };
+        let image = artifacts[0].content.image().expect("image");
         let blue = name.ends_with("blue");
         let corrected = name.starts_with("extraction.");
         let extent = if blue { [5888, 3672] } else { [2944, 1836] };
@@ -229,9 +226,7 @@ fn original_quattro_planes_have_independent_geometry() {
         let result = engine
             .render_artifacts(&source, &settings, &[name], &mut Profile::default())
             .unwrap();
-        let Content::Image(image) = &result[0].content else {
-            panic!("expected plane");
-        };
+        let image = result[0].content.image().expect("image");
         let extent = source.storage_extent().map(|v| v as u32);
         assert_eq!(
             image.description().extent,
@@ -267,9 +262,7 @@ fn original_gain_stage_matches_independent_native_output() {
         )
         .unwrap()
         .unwrap();
-    let Content::Image(image) = &result[0].content else {
-        panic!("expected blue plane");
-    };
+    let image = result[0].content.image().expect("image");
     let native = std::path::PathBuf::from(std::env::var_os("PHASE_GAIN_REFERENCE").unwrap())
         .join("c81-original-output.f32");
     assert!(
@@ -327,9 +320,7 @@ fn composed_calibration_matches_stopped_native_boundaries() {
         .unwrap()
         .unwrap();
     for (name, result) in names.into_iter().zip(&results) {
-        let Content::Image(image) = &result.content else {
-            panic!("expected image");
-        };
+        let image = result.content.image().expect("image");
         let expected_name = match name {
             "blue-refresh.rgb" => "hlp-input-rgb.f32",
             "hlp.rgb" => "hlp-output-rgb.f32",
@@ -428,9 +419,7 @@ fn composed_preprocess_and_noise_match_native_active_image() {
         .unwrap()
         .unwrap();
     for (name, result) in names.into_iter().zip(&results) {
-        let Content::Image(image) = &result.content else {
-            panic!("expected image")
-        };
+        let image = result.content.image().expect("image");
         let expected = std::fs::read(match name {
             "highlight-restoration.rgb" => pre.join("rgb.f32"),
             "blue-mismatch.blue" => pre.join("blue.f32"),
@@ -498,17 +487,13 @@ fn complete_color_photograph_and_tiff() {
         )
         .unwrap()
         .unwrap();
-    let Content::Image(image) = &results[0].content else {
-        panic!("expected photograph")
-    };
+    let image = results[0].content.image().expect("image");
     assert_eq!(
         image.description().space,
         Space::ToneMappedRgb(crate::color_space::ColorSpace::Srgb)
     );
     assert_eq!(image.view().rotation, 0);
-    let Content::Image(working) = &results[1].content else {
-        panic!("expected working image")
-    };
+    let working = results[1].content.image().expect("image");
     let area = session
         .source
         .metadata
@@ -634,9 +619,7 @@ fn compare_complete_native_photograph(recorded_range_cutoff_witness: bool) {
         )
         .unwrap()
         .unwrap();
-    let Content::Image(image) = &results[0].content else {
-        panic!("expected photograph")
-    };
+    let image = results[0].content.image().expect("image");
     let mut graph = crate::graph::Graph::default();
     let input = graph
         .add(
@@ -884,9 +867,7 @@ fn composed_preprocess_matches_native_camera() {
         .unwrap();
     let mut within_bounds = true;
     for (name, result) in names.into_iter().zip(&results) {
-        let Content::Image(image) = &result.content else {
-            panic!("expected camera plane")
-        };
+        let image = result.content.image().expect("image");
         let blue = name.ends_with(".blue");
         let (filename, directory) = match name {
             "noise.rgb" => ("output-rgb.f32", noise_reference.as_ref().unwrap()),
@@ -955,12 +936,8 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(final_image) = &results[0].content else {
-            panic!("expected photograph")
-        };
-        let Content::Image(reconstruction) = &results[1].content else {
-            panic!("expected reconstruction")
-        };
+        let final_image = results[0].content.image().expect("image");
+        let reconstruction = results[1].content.image().expect("image");
         assert!(final_image.description().view_baked);
         assert_eq!(final_image.view().rotation, 0);
         let bytes = engine.readback_image(reconstruction).unwrap();
@@ -1033,9 +1010,7 @@ fn selected_recorded_balance_keeps_identity_shading_inspectable() {
     let bytes: Vec<_> = results
         .iter()
         .map(|artifact| {
-            let Content::Image(image) = &artifact.content else {
-                panic!("expected image")
-            };
+            let image = artifact.content.image().expect("image");
             engine.readback_image(image).unwrap()
         })
         .collect();
@@ -1069,9 +1044,7 @@ fn every_camera_white_balance_renders_and_restores_defaults() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(image) = &results[0].content else {
-            panic!("expected photograph")
-        };
+        let image = results[0].content.image().expect("image");
         let bytes = engine.readback_image(image).unwrap();
         let values: &[f32] = bytemuck::cast_slice(&bytes);
         assert!(
@@ -1131,9 +1104,7 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
         let bytes: Vec<_> = results
             .iter()
             .map(|artifact| {
-                let Content::Image(image) = &artifact.content else {
-                    panic!("expected image")
-                };
+                let image = artifact.content.image().expect("image");
                 engine.readback_image(image).unwrap()
             })
             .collect();
@@ -1237,9 +1208,7 @@ fn missing_white_balance_uses_the_recorded_file_choice() {
         let artifacts = engine
             .render_artifacts(&source, settings, &["final"], &mut Profile::default())
             .unwrap();
-        let Content::Image(image) = &artifacts[0].content else {
-            panic!("expected photograph")
-        };
+        let image = artifacts[0].content.image().expect("image");
         engine.readback_image(image).unwrap()
     };
     assert_eq!(render(&automatic), render(&explicit));
@@ -1332,9 +1301,7 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
                 .unwrap()
                 .pop()
                 .unwrap();
-            let Content::Image(cached) = cached.content else {
-                panic!("image required")
-            };
+            let cached = Box::new(cached.content.into_image().expect("image"));
             let fresh = engine
                 .render(session.source(), &full, &mut Profile::default())
                 .unwrap();
@@ -1457,15 +1424,20 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
                     "pan uploaded the complete original again: {name}"
                 );
             }
-            let Content::Image(regional) = result.pop().unwrap().content else {
-                panic!("image expected")
-            };
+            let regional = Box::new(result.pop().unwrap().content.into_image().expect("image"));
             assert_eq!(regional.view().extent, [480, 320]);
             assert_eq!(
                 regional.settings().parameters.preview_region,
                 settings.parameters.preview_region
             );
-            let actual = engine.readback_image(&regional).unwrap();
+            // The patch is stored on its planned rectangle and shows its crop of it.
+            let stored = engine.readback_image(&regional).unwrap();
+            let [left, top, ..] = regional.view().crop.map(|v| v as usize);
+            let stride = regional.description().extent[0] as usize * 12;
+            let actual: Vec<u8> = (top..top + 320)
+                .flat_map(|row| &stored[row * stride + left * 12..][..480 * 12])
+                .copied()
+                .collect();
             let mut expected = Vec::with_capacity(actual.len());
             for row in y..y + 320 {
                 let start = ((row * width + x) * 12) as usize;
@@ -1500,9 +1472,14 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
             )
             .unwrap()
             .unwrap();
-        let Content::Image(completed) = completed.pop().unwrap().content else {
-            panic!("image expected");
-        };
+        let completed = Box::new(
+            completed
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
         assert_eq!(completed.view().extent, [width, height]);
         assert!(
             engine.readback_image(&completed).unwrap() == bytes,
@@ -1549,9 +1526,14 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
             )
             .unwrap()
             .unwrap();
-        let Content::Image(observed) = artifacts.pop().unwrap().content else {
-            panic!("image required")
-        };
+        let observed = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
         let fresh = engine
             .render(session.source(), &settings, &mut Profile::default())
             .unwrap();
@@ -1576,5 +1558,31 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
             assert_eq!(counts, (1..=total).map(|i| (i, total)).collect::<Vec<_>>());
         }
         eprintln!("{quality:?} exposure={exposure}: {total} completed stages, pixels unchanged");
+    }
+}
+
+/// A Quattro recipe bakes the camera orientation, so a portrait photograph's
+/// grid is turned against the sensor. The colour editor's guide shares that
+/// turned grid, and the edit renders.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn the_colour_editor_renders_a_portrait_quattro() {
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let source = Source::open(root.join("dp3-quattro-iso800.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    crate::render::family_of(&source.metadata)
+        .unwrap()
+        .normalize(&mut settings);
+    settings.color_editor_enabled = true;
+    settings.photographic.color_editor.bands[0].lightness = 0.5;
+    for scale in [
+        crate::render::Scale::NATIVE,
+        crate::render::Scale::new(2).unwrap(),
+    ] {
+        settings.parameters.working_scale = scale;
+        engine
+            .render(&source, &settings, &mut crate::profile::Profile::default())
+            .unwrap_or_else(|error| panic!("scale {scale:?}: {error}"));
     }
 }

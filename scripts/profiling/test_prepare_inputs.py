@@ -24,6 +24,7 @@ class PrepareInputTests(unittest.TestCase):
         definitions = {'sample_hashes': {'camera.x3f': checksum},
                        'aliases': {'second.x3f': 'camera.x3f'},
                        'render_cases': [{'label': 'camera', 'source': 'camera.x3f', 'family': 'tiger'}],
+                       'fingerprint_cases': [{'label': 'camera-mono', 'source': 'second.x3f', 'family': 'tiger'}],
                        'scenario_cases': [{'source': 'camera.x3f', 'settings': {'exposure': 0.15}}],
                        'checkpoint_cases': [{'source': 'camera.x3f', 'edits': [{'label': 'exposure', 'a': {'exposure': 0.1}, 'b': {'exposure': 0.2}}]}],
                        'regional_cases': [{'source': 'camera.x3f', 'settings': {'rotation': {'degrees': 17.}}}],

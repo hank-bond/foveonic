@@ -40,3 +40,4 @@ pub(crate) mod linear_basis;
 pub(crate) mod white_balance;
 
 pub(crate) mod shadow_neutralize;
+pub(crate) mod sharpen;

@@ -1,19 +1,22 @@
 // Sample a region of the current floating buffer in its oriented view.
 @group(0) @binding(4) var<uniform> signal_white: vec4<f32>;
 @group(0) @binding(3) var<uniform> region: vec4<f32>;
+// A patch's storage origin on the whole image's storage.
+@group(0) @binding(5) var<uniform> origin: vec4<u32>;
 
 fn sample_region(id: vec2<u32>) -> vec3<f32> {
     if params.mapping[0].w != 0. {
         let uv=mix(region.xy,region.zw,(vec2<f32>(id)+0.5)/vec2<f32>(params.output_size.xy));
         let q=vec3(uv,1.);
-        return sample_storage(vec2(dot(params.mapping[0].xyz,q),dot(params.mapping[1].xyz,q)));
+        return sample_within(vec2(dot(params.mapping[0].xyz,q),dot(params.mapping[1].xyz,q)), params.crop, origin.xy);
     }
     let size = params.crop.zw - params.crop.xy;
     let oriented_size = select(size, size.yx, params.source.z == 90u || params.source.z == 270u);
     let start = region.xy * vec2<f32>(oriented_size);
     let end = region.zw * vec2<f32>(oriented_size);
     let point = start + (vec2<f32>(id) + vec2(0.5)) * (end - start) / vec2<f32>(params.output_size.xy) - vec2(0.5);
-    return sample_oriented(clamp(point, vec2(0.), vec2<f32>(oriented_size) - vec2(1.)));
+    let oriented = clamp(point, vec2(0.), vec2<f32>(oriented_size) - vec2(1.));
+    return sample_within(oriented_point(oriented, params.crop), params.crop, origin.xy);
 }
 @group(0) @binding(2) var<storage, read_write> counts: array<atomic<u32>>;
 const DENSITY: u32 = 1024u;

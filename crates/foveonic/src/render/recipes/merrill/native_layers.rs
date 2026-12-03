@@ -171,6 +171,7 @@ pub(super) fn build(
             execution.check()?;
             if requested(&graph, names) {
                 return Ok(Output::Requested(BuiltRecipe {
+                    sampling: None,
                     graph,
                     final_id: input,
                     params,
@@ -354,6 +355,7 @@ pub(super) fn build(
     };
     Ok(Output::Ready {
         recipe: BuiltRecipe {
+            sampling: None,
             graph,
             final_id: calibrated,
             params,

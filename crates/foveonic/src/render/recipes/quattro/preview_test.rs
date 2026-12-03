@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::{
-    inspection::Content,
     profile::Profile,
     render::{Rendering, Scale},
 };
@@ -174,7 +173,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
                 detail.parameters.preview_region = Some([32, 32, 160, 160]);
                 assert!(!detail.regional_preview_available(&source.metadata));
                 let whole = engine
-                    .render(&source, &detail, &mut Profile::default())
+                    .render_samples(&source, &detail, &mut Profile::default())
                     .unwrap();
                 assert_eq!(whole.view(), baseline.view());
                 assert_eq!(whole.params().mapping, baseline.params().mapping);
@@ -190,7 +189,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
             reduced.parameters.working_scale = Scale::new(divisor).unwrap();
             reduced.parameters.preview_region = None;
             let native = source.metadata.record.extent.shown();
-            let result = engine.render(&source, &reduced, &mut Profile::default());
+            let result = engine.render_samples(&source, &reduced, &mut Profile::default());
             if native.iter().any(|side| *side / 2 < divisor) {
                 // No whole cell is certain to lie inside the photograph.
                 if let Err(error) = &result {
@@ -293,6 +292,7 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
             let plan = engine
                 .plan_artifacts(
                     &settings,
+                    input.context().extent(),
                     &mut recipe.graph,
                     recipe.final_id,
                     &["phase-detection.blue", "extraction.blue"],
@@ -312,12 +312,22 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
             engine.package_artifacts(input, &settings, &recipe.graph, plan, values)
         }
         .unwrap();
-        let Content::Image(raw) = artifacts.pop().unwrap().content else {
-            panic!("raw blue")
-        };
-        let Content::Image(corrected) = artifacts.pop().unwrap().content else {
-            panic!("corrected blue")
-        };
+        let raw = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
+        let corrected = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
         assert_eq!(
             corrected.description().extent,
             source.metadata.record.extent.stored
@@ -507,9 +517,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(warm) = warm.content else {
-            panic!("final image")
-        };
+        let warm = Box::new(warm.content.into_image().expect("image"));
         assert!(engine.readback_image(&warm).unwrap() == bytes);
         let warm = engine
             .render_native_photo(
@@ -523,9 +531,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(warm) = warm.content else {
-            panic!("final image")
-        };
+        let warm = Box::new(warm.content.into_image().expect("image"));
         let fresh = engine
             .render(&source, &edited, &mut Profile::default())
             .unwrap();
@@ -590,9 +596,7 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
             .pop()
             .unwrap();
         assert_eq!(artifact.settings.parameters.working_scale, Scale::NATIVE);
-        let Content::Image(native) = artifact.content else {
-            panic!("native inspection image")
-        };
+        let native = Box::new(artifact.content.into_image().expect("image"));
         assert_eq!(
             native.description().extent,
             calibration::color_extent(&source.metadata).unwrap()
@@ -657,9 +661,7 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
                 .unwrap()
                 .pop()
                 .unwrap();
-            let Content::Image(initial) = initial.content else {
-                panic!("initial image")
-            };
+            let initial = Box::new(initial.content.into_image().expect("image"));
             let initial_bytes = engine.readback_image(&initial).unwrap();
             assert!(initial_profile.nodes.iter().any(|n| n.executed));
             if let Some(sparse) = initial_profile
@@ -712,9 +714,7 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
                 .pop()
                 .unwrap();
             let activity = engine.gpu_activity().since(before);
-            let Content::Image(edited) = edited.content else {
-                panic!("edited image")
-            };
+            let edited = Box::new(edited.content.into_image().expect("image"));
             let noise = profile
                 .nodes
                 .iter()

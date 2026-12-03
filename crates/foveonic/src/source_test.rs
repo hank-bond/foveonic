@@ -541,9 +541,7 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                     continue;
                 }
                 let artifacts = result.unwrap().unwrap();
-                let crate::inspection::Content::Image(image) = &artifacts[0].content else {
-                    panic!("expected photograph");
-                };
+                let image = artifacts[0].content.image().expect("image");
                 assert_eq!(
                     image.view().extent,
                     working_scale.extent(presentation),
@@ -567,12 +565,12 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                                 .render(&source, &detail, &mut Default::default())
                                 .unwrap()
                         } else {
-                            image.as_ref().clone()
+                            image.clone()
                         };
                         detail.parameters.preview_region = Some([32, 32, 160, 160]);
                         assert!(!detail.regional_preview_available(&source.metadata));
                         let whole = engine
-                            .render(&source, &detail, &mut Default::default())
+                            .render_samples(&source, &detail, &mut Default::default())
                             .unwrap();
                         assert_eq!(whole.view(), baseline.view());
                         assert_eq!(whole.params().mapping, baseline.params().mapping);

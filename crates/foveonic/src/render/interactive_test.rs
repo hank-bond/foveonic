@@ -48,9 +48,7 @@ fn white_balance_patch_samples_linear_input_and_rejects_invalid_samples() {
             &mut Profile::default(),
         )
         .unwrap();
-    let crate::inspection::Content::Image(mut guide) = artifacts.remove(0).content else {
-        panic!("linear guide");
-    };
+    let mut guide = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     let original = engine.readback_image(&guide).unwrap();
     let retained = guide.clone();
     guide.description.extent = [12, 10];
@@ -112,9 +110,7 @@ fn bright_neutral_patches_above_nominal_white_remain_sampleable() {
                 &mut Profile::default(),
             )
             .unwrap();
-        let crate::inspection::Content::Image(guide) = artifacts.remove(0).content else {
-            panic!("linear guide");
-        };
+        let guide = Box::new(artifacts.remove(0).content.into_image().expect("image"));
         let bytes = engine.readback_image(&guide).unwrap();
         let pixels: &[[f32; 3]] = bytemuck::cast_slice(&bytes);
         let view = guide.view();
@@ -272,10 +268,12 @@ fn session_image_profiled(
         .render_native_photo(session, settings, &["final"], || false, profile)
         .unwrap()
         .unwrap();
-    match artifacts.pop().unwrap().content {
-        crate::inspection::Content::Image(image) => *image,
-        _ => panic!("image expected"),
-    }
+    artifacts
+        .pop()
+        .unwrap()
+        .content
+        .into_image()
+        .expect("image expected")
 }
 
 #[test]
@@ -316,9 +314,14 @@ fn a_repair_copies_its_input_only_for_an_owner_the_profile_names() {
         "the requested output forces one named copy: {:?}",
         profile.copies
     );
-    let crate::inspection::Content::Image(cached) = artifacts.pop().unwrap().content else {
-        panic!("image expected")
-    };
+    let cached = Box::new(
+        artifacts
+            .pop()
+            .unwrap()
+            .content
+            .into_image()
+            .expect("image"),
+    );
     assert_same_pixels(
         "copied repair",
         &engine.gpu.readback(&cached.buffer).unwrap(),
@@ -708,9 +711,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
             .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
             .unwrap()
             .unwrap();
-        let crate::inspection::Content::Image(cached) = &results[0].content else {
-            panic!("expected image")
-        };
+        let cached = results[0].content.image().expect("image");
         engine
             .device()
             .poll(wgpu::PollType::wait_indefinitely())
@@ -723,7 +724,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
         );
         let actual = engine.readback_image(cached).unwrap();
         let fresh = engine
-            .render(&session.source, &settings, &mut Profile::default())
+            .render_samples(&session.source, &settings, &mut Profile::default())
             .unwrap();
         assert_same_pixels(
             "first/repeated exposure cached/fresh",
@@ -751,7 +752,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
         settings.parameters.preview_region = rect;
         let cached = session_image(&engine, &mut session, &settings);
         let fresh = engine
-            .render(&session.source, &settings, &mut Profile::default())
+            .render_samples(&session.source, &settings, &mut Profile::default())
             .unwrap();
         assert_same_pixels(
             "resumed noise edit across Smart grids",
@@ -813,9 +814,7 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
             .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
             .unwrap()
             .unwrap();
-        let crate::inspection::Content::Image(cached) = result.pop().unwrap().content else {
-            panic!("expected image")
-        };
+        let cached = Box::new(result.pop().unwrap().content.into_image().expect("image"));
         engine
             .device()
             .poll(wgpu::PollType::wait_indefinitely())
@@ -849,9 +848,7 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
     assert_eq!(artifacts.len(), names.len());
     assert!(!mask_profile.host.iter().any(|p| p.stage == "submit color"));
     for artifact in artifacts {
-        let crate::inspection::Content::Image(image) = artifact.content else {
-            panic!("expected band image")
-        };
+        let image = Box::new(artifact.content.into_image().expect("image"));
         assert_eq!(image.description.space, crate::image::Space::LuminanceRatio);
         // Reconstruction's outputs lie on the image frame and show the
         // photograph from its place inside it.

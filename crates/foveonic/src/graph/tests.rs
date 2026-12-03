@@ -221,7 +221,10 @@ fn demand_tracks_ports_without_requiring_siblings_or_unrelated_nodes() {
 fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
     let mut graph = Graph::default();
     let mut params = <crate::noise::Parameters as bytemuck::Zeroable>::zeroed();
+    params.source = [512, 384, 4, 4];
+    params.tile = [144, 112, 8, 11];
     params.reduction[0] = 1.;
+    let params = params.full_frame();
     let raw = graph
         .add(
             Operation::RenderedInput {
@@ -664,6 +667,7 @@ fn high_pass_working_scale_invalidates_its_stage_identity() {
 #[test]
 fn appended_camera_views_remain_owned_by_each_output() {
     let view = crate::image::View {
+        sampling: None,
         crop: [2, 4, 30, 36],
         rotation: 90,
         extent: [32, 28],

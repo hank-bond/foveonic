@@ -4,6 +4,25 @@ use super::*;
 use crate::{graph::Operation, noise::Parameters};
 use bytemuck::Zeroable;
 
+/// The rectangle an operation's main output is stored on: its own, or the
+/// one an adaptive or tonal-ranges operation keeps from its input.
+trait Stored {
+    fn stored(&self) -> Option<[u32; 4]>;
+}
+impl Stored for Operation {
+    fn stored(&self) -> Option<[u32; 4]> {
+        match self {
+            Operation::AdaptiveTone { window, .. } | Operation::TonalRanges { window, .. } => {
+                window.output.or(window.input)
+            }
+            _ => match self.reach().storage {
+                super::super::Storage::Rectangle { stored, .. } => stored,
+                super::super::Storage::Whole => None,
+            },
+        }
+    }
+}
+
 fn parameters() -> Parameters {
     let mut p = Parameters::zeroed();
     p.source = [512, 384, 4, 4];
@@ -69,7 +88,7 @@ fn demands_union_branches_before_propagating_to_shared_inputs() {
         )
         .unwrap();
     let demands = graph
-        .demands(&[(a, Demand::Whole), (b, Demand::Whole)])
+        .demands(&[(a, Demand::Whole), (b, Demand::Whole)], [512, 384])
         .unwrap();
     let expected = Demand::Region(p.required_sensor_bounds())
         .union(Demand::Region(q.required_sensor_bounds()));
@@ -81,13 +100,22 @@ fn demands_union_branches_before_propagating_to_shared_inputs() {
     else {
         panic!("banding")
     };
+    // Whole rows within a patch side, inside the layers.
+    let side = operation.patch_side();
     assert_eq!(
         demands[source],
-        Demand::Region(operation.required_input_bounds(bounds).unwrap())
+        Demand::Region([
+            0,
+            bounds[1].saturating_sub(side),
+            512,
+            (bounds[3] + side).min(384)
+        ])
     );
     assert_eq!(Demand::Unused.union(expected), expected);
     assert_eq!(Demand::Whole.union(expected), Demand::Whole);
-    assert!(graph.demands(&[(usize::MAX, Demand::Whole)]).is_err());
+    assert!(graph
+        .demands(&[(usize::MAX, Demand::Whole)], [512, 384])
+        .is_err());
 }
 
 #[test]
@@ -97,20 +125,23 @@ fn whole_table_demand_does_not_become_a_photographic_rectangle() {
     let image = graph.add(Operation::NoiseBase(p), &[rows]).unwrap();
     let table = graph.named_output(rows, "banding.rows").unwrap();
     graph
-        .resolve_regions(&[(image, Demand::Whole), (table, Demand::Whole)], |_, _| {
-            false
-        })
+        .resolve_regions(
+            &[(image, Demand::Whole), (table, Demand::Whole)],
+            [512, 384],
+            |_, _| false,
+        )
         .unwrap();
     assert_eq!(
         graph
-            .demands(&[(image, Demand::Whole), (table, Demand::Whole)])
+            .demands(
+                &[(image, Demand::Whole), (table, Demand::Whole)],
+                [512, 384]
+            )
             .unwrap()[source],
         Demand::Whole
     );
     assert_eq!(
-        graph.nodes[graph.outputs[rows].producer]
-            .operation
-            .output_storage("banding.layers"),
+        graph.nodes[graph.outputs[rows].producer].operation.stored(),
         None
     );
 }
@@ -124,11 +155,11 @@ fn storage_choice_preserves_cached_whole_and_prefers_cached_compact() {
         let bounds = p.required_sensor_bounds();
         let image = graph.add(Operation::NoiseBase(p), &[rows]).unwrap();
         graph
-            .resolve_regions(&[(image, Demand::Whole)], |graph, id| {
+            .resolve_regions(&[(image, Demand::Whole)], [512, 384], |graph, id| {
                 assert_eq!(id, rows);
                 let compact = graph.nodes[graph.outputs[id].producer]
                     .operation
-                    .output_storage("banding.layers")
+                    .stored()
                     .is_some();
                 cached == "both" || (cached == "whole" && !compact)
             })
@@ -159,13 +190,13 @@ fn global_context_and_unconverted_consumers_require_whole_storage() {
         .add(Operation::NoiseContext(parameters()), &[rows])
         .unwrap();
     let demands = graph
-        .resolve_regions(&[(context, Demand::Whole)], |_, _| false)
+        .resolve_regions(&[(context, Demand::Whole)], [512, 384], |_, _| false)
         .unwrap();
     assert_eq!(demands[rows], Demand::Whole);
     assert_eq!(demands[source], Demand::Whole);
     assert!(graph.nodes[graph.outputs[rows].producer]
         .operation
-        .output_storage("banding.layers")
+        .stored()
         .is_none());
     let unused = graph
         .add(
@@ -176,7 +207,9 @@ fn global_context_and_unconverted_consumers_require_whole_storage() {
         )
         .unwrap();
     assert_eq!(
-        graph.demands(&[(context, Demand::Whole)]).unwrap()[unused],
+        graph
+            .demands(&[(context, Demand::Whole)], [512, 384])
+            .unwrap()[unused],
         Demand::Unused
     );
 }
@@ -205,7 +238,7 @@ fn repeated_bindings_union_each_input_slots_requirements() {
         .unwrap();
     let bounds = [[1, 2, 4, 6], [8, 9, 12, 15], [20, 21, 23, 25]];
     let demands = graph
-        .propagate_demands(&[(output, Demand::Whole)], |_, _, _, slot| {
+        .propagate_demands(&[(output, Demand::Whole)], |_, slot, _, _| {
             Ok(Demand::Region(bounds[slot]))
         })
         .unwrap();
@@ -318,24 +351,26 @@ fn finishing_windows_shrink_after_adaptive_and_hdr_without_replanning_camera_sup
     graph.set_view(
         tone,
         crate::image::View {
+            sampling: None,
             crop: requested,
             rotation: 0,
             extent: [480, 480],
         },
     );
     let demands = graph
-        .resolve_regions(&[(tone, Demand::Region(requested))], |_, _| false)
+        .resolve_regions(
+            &[(tone, Demand::Region(requested))],
+            [4096, 3072],
+            |_, _| false,
+        )
         .unwrap();
     // The HDR guide's existing 976-pixel support plus interpolation belongs on
-    // its Adaptive input. Adaptive's own evidence remains unchanged and Whole.
+    // its Adaptive input. Adaptive reads its own regional support around that.
     let adaptive_bounds = [816, 216, 3264, 2664];
     assert_eq!(demands[adaptive], Demand::Region(adaptive_bounds));
-    assert_eq!(demands[0], Demand::Whole);
+    assert_eq!(demands[0], Demand::Region([812, 212, 3268, 2668]));
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
-    assert_eq!(
-        operation(adaptive).output_storage("base-response.rgb"),
-        Some(adaptive_bounds)
-    );
+    assert_eq!(operation(adaptive).stored(), Some(adaptive_bounds));
     let Operation::ToneMask { guide, .. } = operation(mask) else {
         panic!("guide")
     };
@@ -360,18 +395,18 @@ fn whole_finishing_inspection_keeps_the_original_storage_and_keys() {
         .map(|node| node.operation.key(graph.outputs[node.outputs[0]].name))
         .collect();
     graph
-        .resolve_regions(&[(tone, Demand::Whole)], |_, _| false)
+        .resolve_regions(&[(tone, Demand::Whole)], [4096, 3072], |_, _| false)
         .unwrap();
     for (node, key) in graph.nodes.iter().zip(keys) {
         assert!(node.operation.key(graph.outputs[node.outputs[0]].name) == key);
     }
     assert!(graph.nodes[graph.outputs[adaptive].producer]
         .operation
-        .output_storage("base-response.rgb")
+        .stored()
         .is_none());
     assert!(graph.nodes[graph.outputs[hdr].producer]
         .operation
-        .output_storage("tonal-ranges.rgb")
+        .stored()
         .is_none());
     let Operation::ToneMask { guide, .. } = graph.nodes[graph.outputs[mask].producer].operation
     else {
@@ -385,18 +420,20 @@ fn retained_broad_adaptive_storage_remains_usable_by_a_compact_hdr_output() {
     let (mut graph, adaptive, mask, hdr, tone) = finishing_graph();
     let requested = [1800, 1200, 2280, 1680];
     graph
-        .resolve_regions(&[(tone, Demand::Region(requested))], |graph, id| {
-            id == adaptive
-                && graph.nodes[graph.outputs[id].producer]
-                    .operation
-                    .output_storage("base-response.rgb")
-                    .is_none()
-        })
+        .resolve_regions(
+            &[(tone, Demand::Region(requested))],
+            [4096, 3072],
+            |graph, id| {
+                id == adaptive
+                    && graph.nodes[graph.outputs[id].producer]
+                        .operation
+                        .stored()
+                        .is_none()
+            },
+        )
         .unwrap();
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
-    assert!(operation(adaptive)
-        .output_storage("base-response.rgb")
-        .is_none());
+    assert!(operation(adaptive).stored().is_none());
     let Operation::ToneMask { guide, .. } = operation(mask) else {
         panic!("guide")
     };
@@ -433,15 +470,13 @@ fn unconverted_finishing_filter_keeps_its_preceding_adaptive_and_hdr_work_whole(
     graph
         .resolve_regions(
             &[(filter, Demand::Region([1800, 1200, 2280, 1680]))],
+            [4096, 3072],
             |_, _| false,
         )
         .unwrap();
     for id in [adaptive, hdr] {
         let node = &graph.nodes[graph.outputs[id].producer];
-        assert!(node
-            .operation
-            .output_storage(graph.outputs[id].name)
-            .is_none());
+        assert!(node.operation.stored().is_none());
     }
 }
 
@@ -452,6 +487,7 @@ fn compact_finishing_cache_probe_uses_its_rebased_explicit_view() {
     graph.set_view(
         adaptive,
         crate::image::View {
+            sampling: None,
             crop: requested,
             rotation: 0,
             extent: [480, 480],
@@ -459,18 +495,20 @@ fn compact_finishing_cache_probe_uses_its_rebased_explicit_view() {
     );
     let probes = std::cell::Cell::new(0);
     graph
-        .resolve_regions(&[(tone, Demand::Region(requested))], |graph, id| {
-            if id != adaptive {
-                return false;
-            }
-            let bounds = graph.nodes[graph.outputs[id].producer]
-                .operation
-                .output_storage("base-response.rgb");
-            assert_eq!(bounds, Some([816, 216, 3264, 2664]));
-            assert_eq!(graph.outputs[id].view.unwrap().crop, [984, 984, 1464, 1464]);
-            probes.set(probes.get() + 1);
-            true
-        })
+        .resolve_regions(
+            &[(tone, Demand::Region(requested))],
+            [4096, 3072],
+            |graph, id| {
+                if id != adaptive {
+                    return false;
+                }
+                let bounds = graph.nodes[graph.outputs[id].producer].operation.stored();
+                assert_eq!(bounds, Some([816, 216, 3264, 2664]));
+                assert_eq!(graph.outputs[id].view.unwrap().crop, [984, 984, 1464, 1464]);
+                probes.set(probes.get() + 1);
+                true
+            },
+        )
         .unwrap();
     assert_eq!(probes.get(), 1);
 }
@@ -491,9 +529,11 @@ fn extraction_requests_its_complete_authored_rect_until_it_can_materialize_a_sub
         )
         .unwrap();
     let demands = graph
-        .resolve_regions(&[(extract, Demand::Region([20, 30, 100, 110]))], |_, _| {
-            false
-        })
+        .resolve_regions(
+            &[(extract, Demand::Region([20, 30, 100, 110]))],
+            [4096, 3072],
+            |_, _| false,
+        )
         .unwrap();
     assert_eq!(demands[adaptive], Demand::Region([1200, 800, 2600, 2200]));
     let Operation::ImageRegion { prepared, .. } =
@@ -553,7 +593,9 @@ fn mapped_hdr_keeps_its_guide_whole_and_requests_only_local_rgb() {
         .unwrap();
     let requested = [101, 203, 301, 403];
     let demands = graph
-        .resolve_regions(&[(hdr, Demand::Region(requested))], |_, _| false)
+        .resolve_regions(&[(hdr, Demand::Region(requested))], [4096, 3072], |_, _| {
+            false
+        })
         .unwrap();
     assert_eq!(demands[rgb], Demand::Region([98, 200, 304, 406]));
     assert_eq!(demands[mask], Demand::Whole);
@@ -566,11 +608,41 @@ fn mapped_hdr_keeps_its_guide_whole_and_requests_only_local_rgb() {
     assert_eq!(window.input, None);
     let compact = &mut graph.nodes[graph.outputs[hdr].producer].operation;
     compact
-        .resolve_input_storage(&[Some([98, 200, 304, 406]), None])
+        .take_input_windows(&[Some([98, 200, 304, 406]), None])
         .unwrap();
     let Operation::TonalRanges { window, .. } = compact else {
         panic!("HDR")
     };
     assert_eq!(window.input, Some([98, 200, 304, 406]));
     assert_eq!(window.output, Some(requested));
+}
+
+#[test]
+fn a_consumer_without_a_window_keeps_its_producers_whole() {
+    use crate::color_space::ColorSpace;
+    let (mut graph, adaptive, _, hdr, _) = finishing_graph();
+    let alias = graph
+        .outputs
+        .iter()
+        .position(|o| o.name == "regional.finishing")
+        .unwrap();
+    let space = ColorSpace::Srgb;
+    // Sharpening reads one sample around each output but processes a whole buffer.
+    let signal = graph
+        .add(Operation::SharpSignal { space, scale: 1. }, &[alias])
+        .unwrap();
+    let requested = [1800, 1200, 2280, 1680];
+    let demands = graph
+        .resolve_regions(
+            &[(signal, Demand::Region(requested))],
+            [4096, 3072],
+            |_, _| false,
+        )
+        .unwrap();
+    // Its high-pass is zero within two samples of an edge, so a rectangle
+    // needs two samples of context to match the whole image.
+    assert_eq!(demands[alias], Demand::Region([1798, 1198, 2282, 1682]));
+    let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
+    assert_eq!(operation(hdr).stored(), None);
+    assert_eq!(operation(adaptive).stored(), None);
 }

@@ -67,6 +67,13 @@ Use `pipeline_benchmark.py export REPORT.json --output NEW_BASELINE.json` to ret
 
 Retained-edit measurements use the existing checkpoint probe. Native and multi-photo behavior use the native scenario reports and their separate [Off comparison](#compare-controlled-off-baselines). A fresh-processing matrix alone does not establish complete release workflow coverage.
 
+To check only that whole renders stay byte-identical, while other work uses the machine, compare two revisions' floating samples and exported TIFFs with `render_fingerprints.py`. It records no timing. Resolve `RENDER_CASES.json` and `FINGERPRINT_CASES.json`, whose edited and monochrome variants cover one original per family and Merrill Medium, with `prepare_inputs.py`. Each renderer is built from its revision, or from the working tree with `worktree`, by the same build as `pipeline_benchmark.py`. The report records each renderer's source revision and binary hash and each original's hash, and the run fails on any difference or render error:
+
+```sh
+python3 scripts/profiling/render_fingerprints.py --cases RENDER_CASES.json \
+  --cases FINGERPRINT_CASES.json --directory .local/fingerprints before=REVISION after=worktree
+```
+
 ## Native-detail transitions
 
 Compare detail-first refinement with direct Full from equivalent Merrill or Quattro Fast sessions:

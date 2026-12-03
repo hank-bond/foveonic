@@ -17,6 +17,17 @@ pub(crate) enum Support {
     /// Quarter-resolution recursive support with a five-pixel decay in both axes.
     Recursive,
 }
+impl Support {
+    /// How far a smoothed sample reads, or None for the recursive support,
+    /// which can reach any sample.
+    pub(crate) fn radius(self) -> Option<u32> {
+        match self {
+            Self::Binomial3 => Some(1),
+            Self::Box5 => Some(2),
+            Self::Recursive => None,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -151,6 +162,13 @@ impl Prepared {
         Ok(self)
     }
 
+    pub(crate) fn support(&self) -> Support {
+        match self.params.shape[2] {
+            0 => Support::Binomial3,
+            1 => Support::Box5,
+            _ => Support::Recursive,
+        }
+    }
     pub(crate) fn key(&self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.params).slice(&self.tables)
     }

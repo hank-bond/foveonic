@@ -10,8 +10,22 @@ use crate::{
     source::Result,
 };
 
+/// Each level is a separable five-tap blur at this stride.
+fn stride(level: u32, scale: f32) -> u32 {
+    ((1u32 << level) as f32 * scale).round().max(1.) as u32
+}
+
+/// The levels run one after another, each reaching two strides.
+pub(crate) fn support(p: &Params) -> u32 {
+    support_at(p.values[1])
+}
+
+/// The support at a working scale.
+pub(crate) fn support_at(scale: f32) -> u32 {
+    (0..LEVELS).map(|level| 2 * stride(level, scale)).sum()
+}
+
 pub(crate) const LEVELS: u32 = 6;
-pub(crate) const SUPPORT: u32 = 2 * ((1 << LEVELS) - 1);
 // One base and one accumulated exposure correction per pixel.
 const STATE_BYTES: u64 = size_of::<[f32; 2]>() as u64;
 
@@ -48,7 +62,7 @@ pub(crate) fn apply(
     // The native table runs from coarsest to finest. This undecimated
     // decomposition builds outward from the finest band instead.
     for (level, gain) in gains.into_iter().rev().enumerate() {
-        p.shape[2] = ((1u32 << level) as f32 * p.values[1]).round().max(1.) as u32;
+        p.shape[2] = stride(level as u32, p.values[1]);
         p.values[0] = (gain - 1.) * amount;
         for axis in 0..2 {
             p.shape[3] = axis;

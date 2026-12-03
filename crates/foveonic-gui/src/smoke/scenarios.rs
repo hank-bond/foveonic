@@ -284,7 +284,7 @@ pub(super) struct Scenario {
     screenshot_finished: bool,
     /// Each target's settled image, taken in the frame the last step settled, so a
     /// later speculative full-size image cannot replace what is checked.
-    final_images: Vec<(serde_json::Value, foveonic::image::RenderedImage)>,
+    final_images: Vec<(serde_json::Value, foveonic::inspection::Content)>,
     image_captures: Option<Vec<ImageCapture>>,
     journey: Option<super::selection::SelectionJourney>,
     prefetched_exposure: Option<super::journey::ExposureJourney>,
@@ -1621,7 +1621,7 @@ impl Scenario {
             let frame = self
                 .frame(app, path)
                 .ok_or("missing settled frame for capture")?;
-            let foveonic::inspection::Content::Image(image) = &frame.artifact.content else {
+            let Some(image) = frame.artifact.content.shown() else {
                 return Err("settled frame does not contain an image".into());
             };
             let description = image.description();
@@ -1636,7 +1636,8 @@ impl Scenario {
                     "view_crop":view.crop,"view_rotation":view.rotation,
                     "endianness":if cfg!(target_endian="little") {"little"} else {"big"},
             });
-            self.final_images.push((evidence, (**image).clone()));
+            self.final_images
+                .push((evidence, frame.artifact.content.clone()));
         }
         Ok(())
     }

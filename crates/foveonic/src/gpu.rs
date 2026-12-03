@@ -1260,11 +1260,13 @@ impl Gpu {
         &self,
         input: &ReadGuard,
         params: &crate::nodes::sensor::calibration::EncodeParams,
+        sampling: &[u32; 12],
         texture: &wgpu::TextureView,
         kernel: Kernel,
         trace: &mut GpuTrace,
     ) {
         let uniform = self.uniform(params);
+        let sampling = self.uniform(sampling);
         self.dispatch_entries(
             kernel,
             &[
@@ -1279,6 +1281,10 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(texture),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: sampling.binding(),
                 },
             ],
             [params.output[0].div_ceil(8), params.output[1].div_ceil(8)],

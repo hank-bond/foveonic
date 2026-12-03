@@ -28,6 +28,9 @@ mod tiger;
 mod portability_tests;
 
 #[cfg(test)]
+#[path = "quattro/patch_test.rs"]
+mod patch_tests;
+#[cfg(test)]
 #[path = "quattro/preview_test.rs"]
 mod preview_tests;
 
@@ -145,10 +148,29 @@ impl FamilyRecipe for Quattro {
         profile: &mut crate::profile::Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
+        // A patch is built on the rectangle of the photograph its footprints
+        // plan, and shows the requested one from it. Without a plan it covers
+        // the whole photograph, which is how the plan is made.
         let mut regional = settings.clone();
-        let crop = region::expand_shared_edits(source.metadata(), &mut regional, names)?;
+        let patch = match settings.parameters.preview_region {
+            Some(rect) if names == ["final"] || names == ["linear.base"] => {
+                let whole =
+                    calibration::encode(source.metadata(), crate::color_space::ColorSpace::Srgb)?
+                        .output;
+                let whole = [whole[0], whole[1]];
+                let storage = settings
+                    .parameters
+                    .patch_storage
+                    .unwrap_or([0, 0, whole[0], whole[1]]);
+                regional.parameters.preview_region = Some(storage);
+                Some((rect, storage, whole))
+            }
+            _ => None,
+        };
         let mut recipe = compose(engine, source, &regional, names, profile, execution, false)?;
-        region::crop_shared_edits(&mut recipe, crop)?;
+        if let Some((rect, storage, whole)) = patch {
+            region::show(&mut recipe, rect, storage, whole);
+        }
         Ok(recipe)
     }
 
@@ -294,6 +316,7 @@ fn compose(
         &[input],
     )?;
     let sensor_view = |extent: [u32; 2]| crate::image::View {
+        sampling: None,
         crop: [0, 0, extent[0], extent[1]],
         rotation: metadata.record.extent.orientation,
         extent: if matches!(metadata.record.extent.orientation, 90 | 270) {
@@ -325,6 +348,7 @@ fn compose(
             execution.check()?;
             if requested(&graph, names) {
                 return Ok(BuiltRecipe {
+                    sampling: None,
                     graph,
                     final_id: $output,
                     params,
@@ -810,9 +834,7 @@ fn compose(
     let region = settings
         .parameters
         .preview_region
-        .filter(|_| {
-            !dng && (names == ["final"] || names == ["linear.base"]) && fast_available(metadata)
-        })
+        .filter(|_| !dng && (names == ["final"] || names == ["linear.base"]))
         .map(|rect| {
             // Box contrast without Reference sharpening is the only native color
             // finish whose support fits the smaller patch margin.
@@ -1017,7 +1039,13 @@ fn compose(
             rgb_to_native[axis][2] -= 0.5;
         }
     }
+    let patch = regional_origin.is_some();
     let cropped = graph.add(Operation::CodeCrop(crop), &[sharpened])?;
+    // The shared edits after the crop plan how much of the photograph a
+    // patch needs around its rectangle.
+    if patch {
+        graph.mark_patch_input(cropped);
+    }
     finish!(cropped);
     validate_photographic(settings)?;
     let response_input = if settings.is_monochrome() {
@@ -1040,6 +1068,7 @@ fn compose(
         // The unsigned precision does not imply a photographic transfer curve.
         let final_id = graph.add(Operation::LinearCodeBase, &[response_input])?;
         return Ok(BuiltRecipe {
+            sampling: None,
             graph,
             final_id,
             params,
@@ -1063,6 +1092,7 @@ fn compose(
             &[codes],
         )?;
         let recipe = BuiltRecipe {
+            sampling: None,
             graph,
             final_id: id,
             params,
@@ -1126,6 +1156,7 @@ fn compose(
         )?;
     }
     Ok(BuiltRecipe {
+        sampling: None,
         graph,
         final_id,
         params,

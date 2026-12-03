@@ -662,6 +662,7 @@ fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_
             .unwrap();
         buffer.description.extent = [width, 1];
         buffer.view = View {
+            sampling: None,
             crop: [0, 0, width, 1],
             rotation: 0,
             extent: [width, 1],
@@ -724,6 +725,7 @@ fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
             space: Space::ToneMappedRgb(ColorSpace::Srgb),
         },
         view: View {
+            sampling: None,
             crop: [1, 0, 3, 2],
             rotation: 90,
             extent: [2, 2],
@@ -770,6 +772,7 @@ fn retained_results_survive_storage_recycling() {
             ..small.description
         },
         view: View {
+            sampling: None,
             crop: [0, 0, EXTENT[0], EXTENT[1]],
             rotation: 0,
             extent: EXTENT,
@@ -1485,6 +1488,7 @@ fn color_pick_uses_cropped_rotated_guide_coordinates_and_small_readback() {
     guide.description.space = Space::LinearRgb(ColorSpace::Srgb);
     guide.description.linear_white = 1;
     guide.view = View {
+        sampling: None,
         crop: [2, 2, 14, 10],
         rotation: 0,
         extent: [12, 8],

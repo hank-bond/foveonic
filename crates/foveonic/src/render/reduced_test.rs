@@ -6,9 +6,14 @@ fn rendered(outcome: PhotoRender) -> crate::image::RenderedImage {
     let PhotoRender::Rendered(mut artifacts) = outcome else {
         panic!("expected source-free image");
     };
-    let crate::inspection::Content::Image(image) = artifacts.pop().unwrap().content else {
-        panic!("expected image");
-    };
+    let image = Box::new(
+        artifacts
+            .pop()
+            .unwrap()
+            .content
+            .into_image()
+            .expect("image"),
+    );
     *image
 }
 
@@ -278,12 +283,8 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     expected.dehaze_estimate.map(|v| v.map(f32::to_bits)),
                     "analysis {name} scale{divisor} edit{edit}"
                 );
-                let crate::inspection::Content::Image(image) = artifact.content else {
-                    panic!("image");
-                };
-                let crate::inspection::Content::Image(fresh) = expected.content else {
-                    panic!("fresh image");
-                };
+                let image = Box::new(artifact.content.into_image().expect("image"));
+                let fresh = Box::new(expected.content.into_image().expect("image"));
                 assert_eq!(
                     image.settings.parameters.working_scale, settings.parameters.working_scale,
                     "actual scale {name} scale{divisor}"
@@ -442,9 +443,7 @@ fn shared_working_set_orders_native_reduced_and_speculative_owners() {
         .flatten()
         .unwrap()
         .remove(0);
-    let crate::inspection::Content::Image(first_native) = first_native.content else {
-        panic!("image")
-    };
+    let first_native = Box::new(first_native.content.into_image().expect("image"));
     assert!(working.record_use(reduced, Purpose::Edit).is_some());
     assert!(working.record_use(edited, Purpose::Edit).is_some());
     assert!(working.contains(reduced));
@@ -478,9 +477,7 @@ fn shared_working_set_orders_native_reduced_and_speculative_owners() {
         .flatten()
         .unwrap()
         .remove(0);
-    let crate::inspection::Content::Image(replay) = replay.content else {
-        panic!("image")
-    };
+    let replay = Box::new(replay.content.into_image().expect("image"));
     assert_eq!(
         engine.readback_image(&first_native).unwrap(),
         engine.readback_image(&replay).unwrap()
@@ -804,9 +801,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
             engine.readback_image(&expected).unwrap()
         );
     }
-    let crate::inspection::Content::Image(image) = artifact.content else {
-        panic!("image");
-    };
+    let image = Box::new(artifact.content.into_image().expect("image"));
     let expected = engine
         .render(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -827,9 +822,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         mixed.settings.parameters.preview_region.is_none(),
         "a whole mixed-output graph cannot claim regional coverage"
     );
-    let crate::inspection::Content::Image(mixed) = mixed.content else {
-        panic!("mixed photograph")
-    };
+    let mixed = Box::new(mixed.content.into_image().expect("image"));
     let whole = engine
         .render(&source, &cropped_native, &mut Profile::default())
         .unwrap();

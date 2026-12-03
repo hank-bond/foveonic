@@ -3,8 +3,7 @@
 use super::stage2::Signals;
 use crate::{
     graph::{Graph, Operation},
-    nodes::finish::{code_crop, image_region, tone_equalizer},
-    render::Settings,
+    nodes::finish::{code_crop, image_region},
     source::{Metadata, Result},
 };
 
@@ -91,69 +90,25 @@ impl Prepared {
     }
 }
 
-/// Extend the output tile for shared pre-curve filters; sensor context is planned separately.
-pub(super) fn expand_shared_edits(
-    metadata: &Metadata,
-    settings: &mut Settings,
-    names: &[&str],
-) -> Result<Option<[u32; 4]>> {
-    if names != ["final"] {
-        return Ok(None);
-    }
-    let Some(rect) = settings.parameters.preview_region else {
-        return Ok(None);
-    };
-    let margin = super::super::linear_edits::support(settings);
-    if margin == 0 {
-        return Ok(None);
-    }
-    let encode = super::calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
-    let alignment = tone_equalizer::GUIDE_ALIGNMENT;
-    let expanded = [
-        rect[0].saturating_sub(margin) / alignment * alignment,
-        rect[1].saturating_sub(margin) / alignment * alignment,
-        rect[2]
-            .saturating_add(margin)
-            .div_ceil(alignment)
-            .saturating_mul(alignment)
-            .min(encode.output[0]),
-        rect[3]
-            .saturating_add(margin)
-            .div_ceil(alignment)
-            .saturating_mul(alignment)
-            .min(encode.output[1]),
-    ];
-    settings.parameters.preview_region = Some(expanded);
-    Ok(Some([
-        rect[0] - expanded[0],
-        rect[1] - expanded[1],
-        rect[2] - expanded[0],
-        rect[3] - expanded[1],
-    ]))
-}
-
-pub(super) fn crop_shared_edits(
+/// Show `rect` of the whole view, `whole` in size, from a patch built on
+/// `storage`. The patch keeps the whole view's sampling and its place in it,
+/// so it reads each sample where the whole view does. Its image is already
+/// cropped and turned to the camera's orientation.
+pub(super) fn show(
     recipe: &mut super::BuiltRecipe,
-    rect: Option<[u32; 4]>,
-) -> Result<()> {
-    let Some(rect) = rect else {
-        return Ok(());
-    };
-    let data = recipe.graph.outputs[recipe.final_id].data;
-    recipe.final_id = recipe.graph.add(
-        Operation::ImageRegion {
-            prepared: image_region::Prepared::new(recipe.rgb_extent, rect, 3)?,
-            data,
-            output: "region.output",
-        },
-        &[recipe.final_id],
-    )?;
-    let extent = [rect[2] - rect[0], rect[3] - rect[1]];
-    for row in &mut recipe.rgb_to_native {
-        row[2] += row[0] * f64::from(rect[0]) + row[1] * f64::from(rect[1]);
-    }
-    recipe.rgb_extent = extent;
-    recipe.params.output[..2].copy_from_slice(&extent);
-    recipe.params.crop = [0, 0, extent[0], extent[1]];
-    Ok(())
+    rect: [u32; 4],
+    storage: [u32; 4],
+    whole: [u32; 2],
+) {
+    let [x0, y0, x1, y1] = rect;
+    let [left, top, right, bottom] = storage;
+    recipe.params.source[..3].copy_from_slice(&[right - left, bottom - top, 0]);
+    recipe.params.crop = [x0 - left, y0 - top, x1 - left, y1 - top];
+    recipe.params.output[..2].copy_from_slice(&[x1 - x0, y1 - y0]);
+    recipe.sampling = Some(crate::image::Sampling {
+        crop: [0, 0, whole[0], whole[1]],
+        extent: whole,
+        offset: [x0, y0],
+        origin: [left, top],
+    });
 }

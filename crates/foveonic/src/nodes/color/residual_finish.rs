@@ -8,6 +8,8 @@ use crate::{
     recipe::Key,
     source::Result,
 };
+/// Detail reads each sample's eight neighbours and is zero on the outer edge.
+pub(crate) const SUPPORT: u32 = 1;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Params {

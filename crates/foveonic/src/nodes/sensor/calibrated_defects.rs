@@ -9,6 +9,8 @@ use crate::{
     recipe::Key,
     source::Result,
 };
+/// A repaired sample reads its 5x5 neighbourhood.
+pub(crate) const SUPPORT: u32 = 2;
 #[derive(Clone, Debug)]
 pub struct Prepared {
     map: SensorDefects,

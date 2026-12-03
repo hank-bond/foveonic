@@ -1,7 +1,7 @@
 //! Checks Tiger's complete recipe, channel masks, supported looks and immutable session results.
 
 use super::*;
-use crate::{inspection::Content, source::Source};
+use crate::source::Source;
 use std::hash::{Hash, Hasher};
 
 fn fingerprint(bytes: &[u8]) -> u64 {
@@ -38,14 +38,10 @@ fn original_tiger_modes_masks_and_retained_results() {
         )
         .unwrap()
         .unwrap();
-    let Content::Image(retained) = &results[0].content else {
-        panic!("expected photograph")
-    };
+    let retained = results[0].content.image().expect("image");
     assert_eq!(retained.view().extent, [600, 400]);
     let original = engine.readback_image(retained).unwrap();
-    let Content::Image(mask) = &results[1].content else {
-        panic!("expected channel mask")
-    };
+    let mask = results[1].content.image().expect("image");
     assert_eq!(mask.description().extent, [3328, 2240]);
     assert_eq!(mask.view().crop, [0, 0, 3328, 2240]);
     assert_eq!(mask.view().extent, [3328, 2240]);
@@ -72,9 +68,7 @@ fn original_tiger_modes_masks_and_retained_results() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(image) = image.content else {
-            panic!("expected photograph")
-        };
+        let image = Box::new(image.content.into_image().expect("image"));
         let bytes = engine.readback_image(&image).unwrap();
         assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
             .iter()
@@ -103,9 +97,7 @@ fn session_image(
         .unwrap()
         .pop()
         .unwrap();
-    let Content::Image(image) = artifact.content else {
-        panic!("expected photograph")
-    };
+    let image = Box::new(artifact.content.into_image().expect("image"));
     *image
 }
 
@@ -218,10 +210,14 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
             }
             let bytes = engine.readback_image(&tile).unwrap();
             assert_eq!(tile.view().extent, [480, 320]);
-            for (row, actual) in bytes.as_chunks::<{ 480 * 12 }>().0.iter().enumerate() {
+            // The patch is stored on its planned rectangle and shows its crop of it.
+            let [left, top, ..] = tile.view().crop.map(|v| v as usize);
+            let stored = tile.description().extent[0] as usize;
+            for row in 0..320 {
+                let at = ((top + row) * stored + left) * 12;
                 let start = (((y as usize + row) * width as usize + x as usize) * 3) * 4;
                 assert_eq!(
-                    actual,
+                    &bytes[at..at + 480 * 12],
                     &expected[start..start + 480 * 12],
                     "Tiger regional Full differs at {x},{y}, rotation {rotation}"
                 );

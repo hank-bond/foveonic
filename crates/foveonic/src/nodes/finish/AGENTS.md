@@ -41,6 +41,7 @@ Linear gain transfer accepts a reference pair related by scalar brightness multi
 - **[root_detail.rs](./root_detail.rs)** Maps signed linear codes into root space and extracts detail with a signed separable filter.
 - **[saturation_guard.rs](./saturation_guard.rs)** Samples the native saturation shoulder for DNG appearance fitting.
 - **[shadow_neutralize.rs](./shadow_neutralize.rs)** Selectively reduces green and magenta chroma in dark, nearly neutral regions on GPU.
+- **[sharpen.rs](./sharpen.rs)** Owns the native high-pass signal's edge margin, shared by its shader and its footprint.
 - **[signed_response.rs](./signed_response.rs)** Restores linear detail or applies photographic response to signed root-domain samples.
 - **[tone.rs](./tone.rs)** Prepares a camera-derived color-mode tone table for application in a shader.
 - **[tone_equalizer.rs](./tone_equalizer.rs)** Prepares coordinated HDR ranges and a reusable multiscale log-brightness base.

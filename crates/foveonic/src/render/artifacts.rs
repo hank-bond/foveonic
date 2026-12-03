@@ -23,9 +23,11 @@ impl ArtifactPlan {
 }
 
 impl Engine {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_artifacts(
         &self,
         settings: &Settings,
+        source: [u32; 2],
         graph: &mut Graph,
         final_id: usize,
         names: &[&str],
@@ -76,7 +78,7 @@ impl Engine {
                         graph.outputs[id]
                             .view
                             .map_or(crate::graph::Demand::Whole, |view| {
-                                crate::graph::Demand::Region(view.crop)
+                                crate::graph::Demand::Region(view.reads())
                             })
                     } else {
                         crate::graph::Demand::Whole
@@ -84,7 +86,7 @@ impl Engine {
                     (id, demand)
                 })
                 .collect();
-            graph.resolve_regions(&demands, |graph, id| execution.can_reuse(graph, id))
+            graph.resolve_regions(&demands, source, |graph, id| execution.can_reuse(graph, id))
         })?;
         profile.measure("plan interactive checkpoints", || {
             execution.plan(graph, &roots)
@@ -132,15 +134,18 @@ impl Engine {
                 actual.parameters.working_scale = value.working_scale;
                 let settings = &actual;
                 let content = if let Some(description) = value.description {
-                    Content::Image(Box::new(RenderedImage {
+                    let image = RenderedImage {
                         buffer: value.buffer,
                         description,
+                        // A baked image shows all of its storage, unless its
+                        // recipe states a view, as a patch does.
                         view: if description.view_baked {
-                            View {
+                            output.view.unwrap_or(View {
+                                sampling: None,
                                 crop: [0, 0, description.extent[0], description.extent[1]],
                                 rotation: 0,
                                 extent: description.extent,
-                            }
+                            })
                         } else if description.space.uses_full_sensor_view() {
                             let extent = description.extent;
                             let rotation = value
@@ -149,6 +154,7 @@ impl Engine {
                                     view.rotation
                                 });
                             View {
+                                sampling: None,
                                 crop: [0, 0, extent[0], extent[1]],
                                 rotation,
                                 extent: if matches!(rotation, 90 | 270) {
@@ -172,7 +178,13 @@ impl Engine {
                         },
                         owner: self.owner.clone(),
                         regional: None,
-                    }))
+                    };
+                    // A render of a rectangle smaller than the frame is drawn, never exported.
+                    if settings.parameters.preview_region.is_some() {
+                        Content::Patch(Box::new(crate::image::Patch(image)))
+                    } else {
+                        Content::Image(Box::new(image))
+                    }
                 } else {
                     let bytes = self.gpu.readback(&value.buffer)?;
                     let values = match output.data {

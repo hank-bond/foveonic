@@ -138,13 +138,151 @@ pub struct View {
     pub rotation: u32,
     /// Final oriented dimensions, including requested output resizing.
     pub extent: [u32; 2],
+    /// For a patch, the whole photograph's sampling and the patch's place in
+    /// it. None for an image that is its own whole.
+    pub sampling: Option<Sampling>,
+}
+
+/// The whole photograph's sampling, kept by a patch. Each of its samples is
+/// read exactly where the whole image reads it, so the patch equals the same
+/// part of the whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Sampling {
+    /// The whole view's crop on the whole image's storage.
+    pub crop: [u32; 4],
+    /// The whole view's oriented dimensions.
+    pub extent: [u32; 2],
+    /// This image's first sample within the whole view.
+    pub offset: [u32; 2],
+    /// This image's storage origin on the whole image's storage.
+    pub origin: [u32; 2],
 }
 
 impl View {
-    /// Map a picker position in the oriented crop back into physical storage.
-    pub(crate) fn pixel_at_uv(self, uv: [f32; 2]) -> crate::source::Result<[u32; 2]> {
+    /// The storage a render must compute for this view: its crop and the
+    /// neighbour that bilinear reads of its scopes and pickers reach.
+    pub(crate) fn reads(self) -> [u32; 4] {
+        let [l, t, r, b] = self.crop;
+        [l.saturating_sub(1), t.saturating_sub(1), r + 1, b + 1]
+    }
+
+    /// The whole view this view is part of, and its place in it. A whole
+    /// image is its own whole.
+    pub(crate) fn whole(self) -> Sampling {
+        self.sampling.unwrap_or(Sampling {
+            crop: self.crop,
+            extent: self.extent,
+            offset: [0; 2],
+            origin: [0; 2],
+        })
+    }
+
+    /// The view kernel's uniform: the whole view's crop, extent, this image's
+    /// offset in it and its storage origin.
+    pub(crate) fn sampling_uniform(self) -> [u32; 12] {
+        let Sampling {
+            crop,
+            extent,
+            offset,
+            origin,
+        } = self.whole();
+        let [l, t, r, b] = crop;
+        [
+            l, t, r, b, extent[0], extent[1], offset[0], offset[1], origin[0], origin[1], 0, 0,
+        ]
+    }
+}
+
+impl View {
+    /// The storage rectangle the view shows for `output`, a rectangle of its
+    /// extent. An axis shown at its stored size shows exactly the matching
+    /// samples. A resampled axis covers both bilinear neighbours of every
+    /// sample position, widened by one sample against floating rounding.
+    pub(crate) fn source_rectangle(self, output: [u32; 4]) -> crate::source::Result<[u32; 4]> {
+        let [left, top, right, bottom] = self.crop;
+        let [x0, y0, x1, y1] = output;
+        if left >= right
+            || top >= bottom
+            || x0 >= x1
+            || y0 >= y1
+            || x1 > self.extent[0]
+            || y1 > self.extent[1]
+        {
+            return Err("invalid view rectangle".into());
+        }
+        let size = [right - left, bottom - top];
+        let oriented = if self.rotation.is_multiple_of(180) {
+            size
+        } else {
+            [size[1], size[0]]
+        };
+        // The oriented rectangle each output axis reads, as in sample.wgsl.
+        let [a0, b0, a1, b1] = {
+            let axis = |first: u32, end: u32, axis: usize| {
+                let (size, shown) = (oriented[axis], self.extent[axis]);
+                if size == shown {
+                    return (first, end);
+                }
+                let position = |x: f64| {
+                    ((x + 0.5) * f64::from(size) / f64::from(shown) - 0.5)
+                        .clamp(0., f64::from(size - 1))
+                        .floor() as u32
+                };
+                (
+                    position(f64::from(first)).saturating_sub(1),
+                    (position(f64::from(end) - 1.) + 3).min(size),
+                )
+            };
+            let (a0, a1) = axis(x0, x1, 0);
+            let (b0, b1) = axis(y0, y1, 1);
+            [a0, b0, a1, b1]
+        };
+        Ok(match self.rotation {
+            0 => [left + a0, top + b0, left + a1, top + b1],
+            90 => [left + b0, bottom - a1, left + b1, bottom - a0],
+            180 => [right - a1, bottom - b1, right - a0, bottom - b0],
+            270 => [right - b1, top + a0, right - b0, top + a1],
+            _ => return Err("invalid view rotation".into()),
+        })
+    }
+
+    /// Refuse a picker position outside the view.
+    fn check_pick(uv: [f32; 2]) -> crate::source::Result<()> {
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("Pick inside the photograph.".into());
+        }
+        Ok(())
+    }
+
+    /// Where a picker position lies in the whole view, normalised to it.
+    fn whole_uv(self, uv: [f32; 2]) -> [f32; 2] {
+        let Some(sampling) = self.sampling else {
+            return uv;
+        };
+        std::array::from_fn(|axis| {
+            ((sampling.offset[axis] as f32 + uv[axis] * self.extent[axis] as f32)
+                / sampling.extent[axis] as f32)
+                .min(1.)
+        })
+    }
+
+    /// Map a picker position in the oriented crop back into physical storage.
+    /// A patch picks the sample the whole view shows there.
+    pub(crate) fn pixel_at_uv(self, uv: [f32; 2]) -> crate::source::Result<[u32; 2]> {
+        Self::check_pick(uv)?;
+        if let Some(sampling) = self.sampling {
+            let whole = View {
+                crop: sampling.crop,
+                rotation: self.rotation,
+                extent: sampling.extent,
+                sampling: None,
+            };
+            let [x, y] = whole.pixel_at_uv(self.whole_uv(uv))?;
+            let [l, t, r, b] = self.crop;
+            return Ok([
+                (x - sampling.origin[0]).clamp(l, r - 1),
+                (y - sampling.origin[1]).clamp(t, b - 1),
+            ]);
         }
         let [l, t, r, b] = self.crop;
         if l >= r || t >= b {
@@ -176,6 +314,7 @@ fn picker_coordinates_follow_crop_rotation_and_inclusive_uv_edges() {
         (270, [29, 20], [10, 49]),
     ] {
         let view = View {
+            sampling: None,
             crop: [10, 20, 30, 50],
             rotation,
             extent: [20, 30],
@@ -184,6 +323,58 @@ fn picker_coordinates_follow_crop_rotation_and_inclusive_uv_edges() {
         assert_eq!(view.pixel_at_uv([1., 1.]).unwrap(), last);
         assert!(view.pixel_at_uv([f32::NAN, 0.]).is_err());
         assert!(view.pixel_at_uv([-0.1, 0.]).is_err());
+    }
+}
+
+/// Lets only this crate reach the image a shown value holds.
+pub struct Token(());
+
+/// An image that can be shown: a whole render or a patch. Views, scopes and
+/// picks take either. Exports take a whole render, which a patch never is.
+pub trait Shown {
+    #[doc(hidden)]
+    fn rendered(&self, token: Token) -> &RenderedImage;
+    fn view(&self) -> View {
+        self.rendered(Token(())).view()
+    }
+    fn description(&self) -> Description {
+        self.rendered(Token(())).description
+    }
+    fn settings(&self) -> &Settings {
+        &self.rendered(Token(())).settings
+    }
+    fn source_metadata(&self) -> &Metadata {
+        &self.rendered(Token(())).metadata
+    }
+}
+impl Shown for RenderedImage {
+    fn rendered(&self, _: Token) -> &RenderedImage {
+        self
+    }
+}
+impl<T: Shown + ?Sized> Shown for Box<T> {
+    fn rendered(&self, token: Token) -> &RenderedImage {
+        (**self).rendered(token)
+    }
+}
+impl<T: Shown + ?Sized> Shown for &T {
+    fn rendered(&self, token: Token) -> &RenderedImage {
+        (**self).rendered(token)
+    }
+}
+
+/// The image a shown value holds, for the views, scopes and picks of this crate.
+pub(crate) fn rendered(shown: &(impl Shown + ?Sized)) -> &RenderedImage {
+    shown.rendered(Token(()))
+}
+
+/// Part of a whole render, for drawing: it can be shown, measured and
+/// picked like the whole render it is part of, and never exported.
+#[derive(Clone)]
+pub struct Patch(pub(crate) RenderedImage);
+impl Shown for Patch {
+    fn rendered(&self, _: Token) -> &RenderedImage {
+        &self.0
     }
 }
 
@@ -205,36 +396,87 @@ impl RenderedImage {
     pub(crate) fn buffer(&self) -> &crate::gpu::ReadGuard {
         &self.buffer
     }
+    /// The storage sample a picker position shows, read where the view
+    /// kernel reads it.
     pub(crate) fn pixel_at_uv(&self, uv: [f32; 2]) -> crate::source::Result<[u32; 2]> {
         let view = self.view();
-        view.pixel_at_uv(uv)?;
-        let params = self.params();
-        if params.mapping[0][3] == 0. {
+        let Some(mapping) = self.affine_mapping() else {
             return view.pixel_at_uv(uv);
-        }
-        let q = uv.map(f64::from);
+        };
+        View::check_pick(uv)?;
+        let whole = view.whole();
+        let q = view.whole_uv(uv).map(f64::from);
         Ok(std::array::from_fn(|i| {
-            (f64::from(params.mapping[i][0]) * q[0]
-                + f64::from(params.mapping[i][1]) * q[1]
-                + f64::from(params.mapping[i][2]))
+            let [l, r] = [whole.crop[i], whole.crop[i + 2] - 1].map(f64::from);
+            let at = (f64::from(mapping[i][0]) * q[0]
+                + f64::from(mapping[i][1]) * q[1]
+                + f64::from(mapping[i][2]))
             .round()
-            .clamp(f64::from(view.crop[i]), f64::from(view.crop[i + 2] - 1)) as u32
+            .clamp(l, r) as u32;
+            (at - whole.origin[i]).clamp(view.crop[i], view.crop[i + 2] - 1)
         }))
+    }
+
+    /// The affine map from positions in the whole view, normalised to it, to
+    /// whole storage, when the view shows a finely rotated composition, and
+    /// None when it reads its crop. This is the one choice between the two:
+    /// the view kernel, scopes and picks follow it. A patch keeps the whole
+    /// photograph's sampling and reads through the whole view's map.
+    pub(crate) fn affine_mapping(&self) -> Option<[[f32; 4]; 2]> {
+        let rotation = self.settings.rotation;
+        if rotation.degrees == 0. {
+            return None;
+        }
+        if self.regional.is_some() {
+            let whole = self.view.whole();
+            let whole = View {
+                crop: whole.crop,
+                rotation: self.view.rotation,
+                extent: whole.extent,
+                sampling: None,
+            };
+            return Some(rotation.mapping(whole, self.settings.crop));
+        }
+        if self.description.space.uses_full_sensor_view()
+            || self.settings.parameters.preview_region.is_some()
+        {
+            return None;
+        }
+        Some(rotation.mapping(self.view, self.settings.crop))
     }
     pub fn description(&self) -> Description {
         self.description
     }
     pub fn view(&self) -> View {
         if let Some(region) = self.regional {
+            let turned = self.settings.rotation.degrees == 0.;
+            let turns = if turned {
+                u32::from(self.settings.rotation.turns)
+            } else {
+                0
+            };
+            // Quarter turns show the camera's whole view turned, before the
+            // authored crop, with the patch at its requested place in it. Fine
+            // rotation shows the whole view as the whole render does, through
+            // its crop, whose window the patch's place is relative to.
+            let sampling = self.view.sampling.map(|mut sampling| {
+                let rotation = self.settings.rotation;
+                let window = if turned {
+                    let [width, height] = rotation.oriented_extent(sampling.extent);
+                    [0, 0, width, height]
+                } else {
+                    self.settings.crop.pixels(rotation.extent(sampling.extent))
+                };
+                sampling.extent = [window[2] - window[0], window[3] - window[1]];
+                if let Some([x, y, ..]) = self.settings.parameters.preview_region {
+                    sampling.offset = [x - window[0], y - window[1]];
+                }
+                sampling
+            });
             View {
                 extent: region.extent,
-                rotation: (self.view.rotation
-                    + if self.settings.rotation.degrees == 0. {
-                        u32::from(self.settings.rotation.turns) * 90
-                    } else {
-                        0
-                    })
-                    % 360,
+                rotation: (self.view.rotation + turns * 90) % 360,
+                sampling,
                 ..self.view
             }
         } else if self.description.space.uses_full_sensor_view()
@@ -314,35 +556,7 @@ impl RenderedImage {
             | Space::SignedDetail => 0,
         };
         EncodeParams {
-            mapping: if let Some(region) = self
-                .regional
-                .filter(|_| self.settings.rotation.degrees != 0.)
-            {
-                let mut map = region.mapping;
-                map[0][2] -= region.camera[0] as f32;
-                map[1][2] -= region.camera[1] as f32;
-                let [l, t, r, b] = self.view.crop.map(|v| v as f32);
-                let [x, y] = map;
-                let neg = |v: [f32; 4], offset: f32| [-v[0], -v[1], offset - v[2], 1.];
-                let add = |mut v: [f32; 4], offset: f32| {
-                    v[2] += offset;
-                    v
-                };
-                match self.view.rotation {
-                    90 => [add(y, l), neg(x, b - 1.)],
-                    180 => [neg(x, r - 1.), neg(y, b - 1.)],
-                    270 => [neg(y, r - 1.), add(x, t)],
-                    _ => [add(x, l), add(y, t)],
-                }
-            } else if self.description.space.uses_full_sensor_view()
-                || self.settings.parameters.preview_region.is_some()
-            {
-                [[0.; 4]; 2]
-            } else {
-                self.settings
-                    .rotation
-                    .mapping(self.view, self.settings.crop)
-            },
+            mapping: self.affine_mapping().unwrap_or_default(),
             source: [
                 self.description.extent[0],
                 self.description.extent[1],
@@ -385,6 +599,7 @@ mod composition_tests {
                 .unwrap(),
             description: Description::new([2, 2], Space::ToneMappedRgb(ColorSpace::Srgb)),
             view: View {
+                sampling: None,
                 crop: [0, 0, 2, 2],
                 rotation: 0,
                 extent: [2, 2],

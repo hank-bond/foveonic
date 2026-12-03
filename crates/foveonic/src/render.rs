@@ -2,7 +2,7 @@
 
 use crate::gpu::Gpu;
 use crate::graph::{Graph, Operation};
-use crate::image::{Description, ImageTexture, Layout, RenderedImage, Space};
+use crate::image::{Description, ImageTexture, Layout, RenderedImage, Shown, Space};
 use crate::inspection::Artifact;
 pub use crate::interactive::NativePhoto;
 use crate::interactive::{Execution, Superseded};
@@ -365,7 +365,8 @@ impl Engine {
     }
     /// Read stored samples for diagnostics, not for CPU photo processing.
     /// This transfer counts as engine activity, so keep it outside render timings.
-    pub fn readback_image(&self, image: &RenderedImage) -> Result<Vec<u8>> {
+    pub fn readback_image(&self, image: &(impl Shown + ?Sized)) -> Result<Vec<u8>> {
+        let image = crate::image::rendered(image);
         self.check_owner(image)?;
         self.gpu.readback(&image.buffer)
     }
@@ -374,9 +375,10 @@ impl Engine {
     /// Only selection weights and wheel coordinates leave the GPU.
     pub fn pick_color_range(
         &self,
-        guide: &RenderedImage,
+        guide: &(impl Shown + ?Sized),
         uv: [f32; 2],
     ) -> Result<ColorRangeSample> {
+        let guide = crate::image::rendered(guide);
         self.check_owner(guide)?;
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("color pick must be inside the photograph".into());
@@ -403,9 +405,10 @@ impl Engine {
     /// Pick a neutral patch before shared edits. Only a small XYZ statistic leaves the GPU.
     pub fn pick_white_balance(
         &self,
-        image: &RenderedImage,
+        image: &(impl Shown + ?Sized),
         uv: [f32; 2],
     ) -> Result<WhiteBalanceBias> {
+        let image = crate::image::rendered(image);
         self.check_owner(image)?;
         use crate::nodes::finish::white_balance::{self, PickParams};
         let crate::image::Space::LinearRgb(space) = image.description().space else {
@@ -427,7 +430,8 @@ impl Engine {
 
     /// Estimate a shadow tone from an uncorrected linear image patch in oriented view coordinates.
     /// The returned color is normalized linear sRGB. Only this small result leaves the GPU.
-    pub fn pick_haze_color(&self, image: &RenderedImage, uv: [f32; 2]) -> Result<[f32; 3]> {
+    pub fn pick_haze_color(&self, image: &(impl Shown + ?Sized), uv: [f32; 2]) -> Result<[f32; 3]> {
+        let image = crate::image::rendered(image);
         self.check_owner(image)?;
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("haze pick must be inside the photograph".into());
@@ -465,10 +469,11 @@ impl Engine {
     /// Right and bottom bounds are excluded. Only counts and weights leave the GPU.
     pub fn scopes(
         &self,
-        image: &RenderedImage,
+        image: &(impl Shown + ?Sized),
         region: Option<crate::scopes::Region>,
         profile: &mut Profile,
     ) -> Result<crate::scopes::Scopes> {
+        let image = crate::image::rendered(image);
         profile.mode.check_gpu_features(self.device().features())?;
         self.check_owner(image)?;
         if !matches!(
@@ -498,9 +503,24 @@ impl Engine {
             .pop()
             .ok_or("missing final image")?;
         let crate::inspection::Content::Image(image) = artifact.content else {
-            return Err("final output is not an image".into());
+            return Err("final output is not a whole image".into());
         };
         Ok(*image)
+    }
+
+    /// The samples of a whole render or a patch, for tests that compare them.
+    #[cfg(test)]
+    pub(crate) fn render_samples(
+        &self,
+        source: &Source,
+        settings: &Settings,
+        profile: &mut Profile,
+    ) -> Result<RenderedImage> {
+        settings.validate_for_camera(&source.metadata)?;
+        self.render_artifacts(source, settings, &["final"], profile)?
+            .pop()
+            .and_then(|artifact| artifact.content.into_image())
+            .ok_or_else(|| "final output is not an image".into())
     }
 
     /// Request outputs by name so graph positions can change without changing callers.
@@ -776,11 +796,16 @@ impl Engine {
     /// Colors stay in the working space so the presenter can apply display conversion.
     pub fn view_texture(
         &self,
-        image: &RenderedImage,
+        image: &(impl Shown + ?Sized),
         extent: Option<[u32; 2]>,
         profile: &mut Profile,
     ) -> Result<ImageTexture> {
-        self.make_view_texture(image, extent, ViewPrecision::Full, profile)
+        self.make_view_texture(
+            crate::image::rendered(image),
+            extent,
+            ViewPrecision::Full,
+            profile,
+        )
     }
 
     /// The same view in half floats, with half the memory, for a photograph
@@ -789,11 +814,16 @@ impl Engine {
     /// differences up to 1024 times.
     pub fn display_texture(
         &self,
-        image: &RenderedImage,
+        image: &(impl Shown + ?Sized),
         extent: Option<[u32; 2]>,
         profile: &mut Profile,
     ) -> Result<ImageTexture> {
-        self.make_view_texture(image, extent, ViewPrecision::Half, profile)
+        self.make_view_texture(
+            crate::image::rendered(image),
+            extent,
+            ViewPrecision::Half,
+            profile,
+        )
     }
 
     fn make_view_texture(
@@ -824,8 +854,14 @@ impl Engine {
             return Err("texture preparation requires floating image storage".into());
         }
         let mut params = image.params();
+        let mut view = image.view();
         if let Some(size) = extent {
+            // A patch's place in the whole view is at the whole view's scale.
+            if view.sampling.is_some() && size != view.extent {
+                return Err("a patch is shown at its own size".into());
+            }
             params.output[..2].copy_from_slice(&size);
+            view.extent = size;
         }
         let size = [params.output[0], params.output[1]];
         self.check_extent(size)?;
@@ -865,6 +901,7 @@ impl Engine {
         self.gpu.view(
             &image.buffer,
             &params,
+            &view.sampling_uniform(),
             &texture.create_view(&wgpu::TextureViewDescriptor::default()),
             kernel,
             &mut trace,

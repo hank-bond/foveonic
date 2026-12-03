@@ -59,21 +59,7 @@ pub(super) fn build(
         .preview_region
         .filter(|_| mode.is_some() && (names == ["final"] || names == ["linear.base"]))
         .map(|rect| {
-            let alignment =
-                if settings.adaptive_tone_active() || !settings.tonal_ranges.is_neutral() {
-                    crate::nodes::finish::tone_equalizer::GUIDE_ALIGNMENT
-                } else {
-                    1
-                };
-            region::Prepared::new(
-                params,
-                image_frame,
-                rect,
-                super::super::linear_edits::support(settings)
-                    + region::FINISH_SUPPORT
-                    + super::monochrome::support(settings),
-                alignment,
-            )
+            region::Prepared::new(params, image_frame, rect, settings.parameters.patch_storage)
         })
         .transpose()?;
     // A moved patch reuses whole-sensor results that a whole render does not keep.
@@ -131,6 +117,7 @@ pub(super) fn build(
             execution.check()?;
             if requested(&graph, names) {
                 return Ok(Prepared::Requested(BuiltRecipe {
+                    sampling: None,
                     graph,
                     final_id: calibrated,
                     params,
@@ -175,6 +162,7 @@ pub(super) fn build(
             source.metadata(),
             settings,
             BuiltRecipe {
+                sampling: None,
                 graph,
                 final_id: calibrated,
                 params,
@@ -255,6 +243,7 @@ pub(super) fn build(
         match result {
             None => {
                 return Ok(Prepared::Requested(BuiltRecipe {
+                    sampling: None,
                     graph,
                     final_id: calibrated,
                     params,
@@ -276,13 +265,16 @@ pub(super) fn build(
     };
     // A whole or patch render shows the photograph from its rectangle at every
     // output from here on. Nothing later frames a DNG base.
-    let framed = region.is_some().then(|| super::super::camera_view(params));
+    let framed = region.as_ref().map(region::Prepared::view);
     // Restored tiles become one layer image first, so color conversion and
     // ColorDQ run once on whole images whether or not reconstruction ran.
     let layers = if let Some((params, restored)) = reconstruction {
         let layers = graph.add(Operation::StitchLayers { params }, &[restored])?;
         if let Some(view) = framed {
             reconstruction::show(&mut graph, layers, view);
+        }
+        if patch {
+            graph.mark_patch_input(layers);
         }
         finish!();
         layers
@@ -305,6 +297,9 @@ pub(super) fn build(
     )?;
     if let Some(view) = framed {
         reconstruction::show(&mut graph, linear, view);
+    }
+    if patch && rectangle.is_some() {
+        graph.mark_patch_input(linear);
     }
     finish!();
     if settings.color_dq_selected() {
@@ -351,6 +346,7 @@ pub(super) fn build(
             // Outputs before the cut keep the identity mapping; the cut starts
             // from the grid's mapping.
             let mut framed = BuiltRecipe {
+                sampling: None,
                 graph,
                 final_id: linear,
                 params,
@@ -432,6 +428,7 @@ pub(super) fn build(
         rgb_bounds: region
             .as_ref()
             .map_or(params.crop, |region| region.rgb_bounds),
+        sampling: region.as_ref().and_then(|region| region.sampling),
     };
     Ok(Prepared::Linear(recipe, mode, preview))
 }

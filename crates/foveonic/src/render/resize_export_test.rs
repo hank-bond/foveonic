@@ -70,6 +70,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
                 space: Space::ToneMappedRgb(space),
             },
             view: View {
+                sampling: None,
                 crop: [3, 3, 9, 8],
                 rotation: 0,
                 extent: [6, 5],
@@ -127,6 +128,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
             }
         }
         image.view = View {
+            sampling: None,
             crop: [0, 0, 12, 10],
             rotation: 0,
             extent: [3, 2],

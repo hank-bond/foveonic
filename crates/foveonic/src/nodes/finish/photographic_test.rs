@@ -146,7 +146,7 @@ fn gpu_local_contrast_weights_fine_bands_above_broad_bands() {
             let output =
                 local_contrast::apply(&gpu, &source, p, extent, &mut Profile::default()).unwrap();
             let actual = samples(&gpu, &output);
-            let margin = local_contrast::SUPPORT;
+            let margin = local_contrast::support(&p);
             for y in margin..extent[1] - margin {
                 for x in margin..extent[0] - margin {
                     let expected =

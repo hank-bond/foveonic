@@ -17,7 +17,7 @@ pub(crate) struct Parameters {
     pub filter: [f32; 4], // directional divisor, histogram divisor, column gate, speckle gate
     pub area: [u32; 4],
     pub detail: [f32; 4], // estimated ISO, signed-detail magnitude limit, working scale, noise variance ratio
-    pub spatial: [u32; 4], // histogram radius, column block height, reserved
+    pub spatial: [u32; 4], // histogram radius, column block height, despeckle edge, reserved
 }
 
 pub(crate) struct Prepared {
@@ -34,6 +34,10 @@ pub(crate) enum Stage {
     Expand,
 }
 impl Prepared {
+    /// The horizontal reach of the directional window.
+    pub(crate) fn directional_support(&self) -> u32 {
+        self.params.source[2] / 2
+    }
     pub(crate) fn new(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Self> {
         controls.validate()?;
         let iso = noise::monochrome_iso(metadata, wb)?;
@@ -86,7 +90,7 @@ impl Prepared {
                 ],
                 area,
                 detail: [iso, magnitude, 1., 1.],
-                spatial: [9, 40, 0, 0],
+                spatial: [9, 40, super::DESPECKLE_EDGE, 0],
             },
         })
     }
