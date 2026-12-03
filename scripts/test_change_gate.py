@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from change_gate import Gate, group_commands, native_arguments
+from change_gate import Gate, group_commands, native_arguments, require_pillow
 
 
 def plan():
@@ -31,6 +31,11 @@ class ChangeGateTests(unittest.TestCase):
         unmarked = {'commands': [{**command, 'change_gate': False} for command in plan()['commands']]}
         with self.assertRaisesRegex(ValueError, 'no change-gate group'):
             list(group_commands(unmarked))
+
+    def test_a_missing_pillow_stops_the_gate_before_any_step(self):
+        with patch('importlib.util.find_spec', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'no Pillow'):
+                require_pillow()
 
     def test_a_failing_step_is_recorded_and_stops_the_gate(self):
         with tempfile.TemporaryDirectory() as temporary, patch('builtins.print'):
