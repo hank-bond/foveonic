@@ -1709,7 +1709,7 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         if let Some(smoke) = &mut self.smoke {
             smoke.receive_screenshots();
-            smoke.inject_direct_color(input, ctx);
+            smoke.prepare_input(input, ctx);
         }
         timing::pointer_input(input, photo_tools::selects_photos(ctx));
         self.capture_actions(ctx, input);

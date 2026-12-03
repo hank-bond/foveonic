@@ -21,7 +21,7 @@ Run performance checks serially on a quiet host. Correctness slider groups may r
 - **[choices.rs](./choices.rs)** Drives the shared white-balance menu and Tone bypass through egui input.
 - **[collection.rs](./collection.rs)** Exercises bounded editing in a large folder of explicit source aliases.
 - **[damaged.rs](./damaged.rs)** Checks recovery after the running app attempts to load an isolated truncated RAW.
-- **[foreign_pointer.rs](./foreign_pointer.rs)** Records pointer input from the operating system while a scenario runs its actions.
+- **[foreign_pointer.rs](./foreign_pointer.rs)** Records pointer input from the operating system while a smoke check or scenario runs.
 - **[journey.rs](./journey.rs)** Tracks independent per-photo Exposure expectations for native journeys.
 - **[lifecycle.rs](./lifecycle.rs)** Exercises recipe persistence and import review in the running application.
 - **[loupe.rs](./loupe.rs)** Exercises held native-detail gestures, cancellation and the loupe on unedited viewport photos in the real app.

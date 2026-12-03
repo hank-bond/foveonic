@@ -108,6 +108,17 @@ def merge_reports(reports, catalog, jobs, paths):
     return report
 
 
+def load_catalog(path=None):
+    """The acceptance catalog. A key written twice in one object would silently keep only the last."""
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        repeated = sorted({key for key in keys if keys.count(key) > 1})
+        if repeated:
+            raise ValueError('catalog repeats a key: ' + ', '.join(repeated))
+        return dict(pairs)
+    return json.loads((path or CATALOG).read_text(), object_pairs_hook=unique)
+
+
 def select(catalog, domains, jobs, full, change_gate=False):
     known_domains = {p['domain'] for p in catalog['paths']}
     known_jobs = {j['id'] for j in catalog['jobs']}
@@ -295,8 +306,11 @@ def execute(job, args, root):
         result.update(returncode=code, log=str(log), evidence=str(required))
         # Runners exit nonzero for an invalid trial too, since it did not pass.
         completion = completion_report(required)
-        if completion is not None and completion.get('invalid'):
-            result.update(outcome='unverified', reason='trial invalid: ' + '; '.join(completion['invalid']))
+        invalid = (completion or {}).get('invalid')
+        if job['driver'] == 'smoke' and code == 0 and required.is_file():
+            invalid = smoke_foreign_pointer(out/'evidence'/'foreign-pointer.json')
+        if invalid:
+            result.update(outcome='unverified', reason='trial invalid: ' + '; '.join(invalid))
         elif code != 0:
             result.update(outcome='failed', reason='runner returned nonzero')
         elif not required.is_file():
@@ -343,6 +357,14 @@ def execute(job, args, root):
     except (OSError, ValueError, RuntimeError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
         result['reason'] = str(error)
     return result
+
+
+def smoke_foreign_pointer(path):
+    """Why a smoke run is invalid, from the pointer input the app saw from outside the check."""
+    if not path.is_file():
+        raise ValueError('foreign pointer evidence is missing')
+    record = json.loads(path.read_text())
+    return ['foreign pointer input during ' + ', '.join(record['actions'])] if record['events'] else []
 
 
 def completion_report(path):
@@ -422,7 +444,7 @@ def main():
             raise ValueError('physical-footprint limit must be positive')
         if args.record_latency_baseline and args.latency_before is not None:
             raise ValueError('choose latency baseline recording or comparison')
-        catalog = json.loads(CATALOG.read_text())
+        catalog = load_catalog()
         jobs, paths = select(catalog, args.domain, args.job, args.full, args.change_gate)
         if args.merge and args.list:
             raise ValueError('--merge cannot be combined with --list')

@@ -499,6 +499,8 @@ pub struct Smoke {
     screenshots: Vec<Screenshot>,
     /// Whether the previous frame's injected events set the held modifiers.
     injected_modifiers: bool,
+    /// Pointer input from outside the check, kept across reused-session cases.
+    foreign_pointer: foreign_pointer::ForeignPointer,
 }
 type Screenshot = (&'static str, std::sync::Arc<egui::ColorImage>);
 impl Smoke {
@@ -517,10 +519,21 @@ impl Smoke {
             .as_ref()
             .is_some_and(|scenario| scenario.expects_failure(path))
     }
-    pub fn inject_direct_color(&mut self, input: &mut egui::RawInput, ctx: &egui::Context) {
-        if let Some(scenario) = &mut self.scenario {
-            scenario.observe_os_pointer(&input.events);
-        }
+    /// Records the operating system's pointer input, then adds the check's own input.
+    pub fn prepare_input(&mut self, input: &mut egui::RawInput, ctx: &egui::Context) {
+        let step = match &self.scenario {
+            Some(scenario) => scenario.measured_action(),
+            None => self.targets.get(self.index).copied(),
+        };
+        let viewport = input.viewports.get(&input.viewport_id);
+        let origin = viewport
+            .and_then(|viewport| viewport.inner_rect)
+            .map_or(egui::Vec2::ZERO, |rect| rect.min.to_vec2());
+        let pixels_per_point = viewport
+            .and_then(|viewport| viewport.native_pixels_per_point)
+            .unwrap_or(1.);
+        self.foreign_pointer
+            .observe(&input.events, origin, pixels_per_point, step);
         if self.targets == WHITE_BALANCE_TARGETS
             || self.targets == DIRECT_COLOR_TARGETS
             || self.targets == DEHAZE_TARGETS
@@ -680,6 +693,7 @@ impl Smoke {
             delivered_screenshots: Default::default(),
             screenshots: Vec::new(),
             injected_modifiers: false,
+            foreign_pointer: Default::default(),
         })
     }
     pub(super) fn configure_cache(&self, settings: &mut foveonic::decode_cache::Settings) {
@@ -1717,6 +1731,11 @@ impl App {
                 smoke.awaiting = false;
                 smoke.scope_capture = None;
                 if smoke.index == smoke.targets.len() {
+                    std::fs::write(
+                        smoke.directory.join("foreign-pointer.json"),
+                        serde_json::to_vec_pretty(&smoke.foreign_pointer.take()).unwrap(),
+                    )
+                    .unwrap();
                     if smoke.targets == screenshot::TARGETS {
                         smoke.capture.request_close(ctx);
                         break 'tick;
