@@ -26,7 +26,6 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
     };
     let engine = Engine::new().unwrap();
     let before = serde_json::to_value(engine.gpu_activity()).unwrap();
-    let cache = Cache::new();
     let mut output = Output {
         formats: vec![],
         tiff_color_space: None,
@@ -36,7 +35,6 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
     };
     let error = import_photo(
         &engine,
-        &cache,
         &photo,
         destination.path(),
         &output,
@@ -80,7 +78,6 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
     output.conflict = ConflictPolicy::Rename;
     let renamed = import_photo(
         &engine,
-        &cache,
         &photo,
         destination.path(),
         &output,
@@ -417,7 +414,6 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let before = engine.gpu_activity();
     let relative = import_photo(
         &engine,
-        &cache,
         &Photo {
             rating: Default::default(),
             path: path.clone(),
@@ -456,7 +452,6 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     );
     let error = import_photo(
         &engine,
-        &cache,
         &Photo {
             rating: Default::default(),
             path: path.clone(),

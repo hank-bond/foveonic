@@ -1959,15 +1959,6 @@ impl eframe::App for App {
                 .cache
                 .prefetch_window(paths, self.selected.clone());
         }
-        let (_, preparation_paths) = self.worker.cache.preparation_window();
-        self.worker
-            .configure_preparation(worker::PreparationConfig {
-                processing_quality: self.preferences.value.processing_quality,
-                recipes: self.sidecars.cached_recipes(&preparation_paths),
-                calibration: self
-                    .noise_calibration
-                    .selected(self.preferences.value.noise_profile),
-            });
         self.editor_ui
             .dialog(ctx, &mut self.preferences.value.shared.editor);
         let support_photo = (self.selected.clone(), self.view_images.last_request_id());

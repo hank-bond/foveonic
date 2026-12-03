@@ -1,4 +1,4 @@
-//! Applies the shared disk budget while favoring nearby source bundles and display previews.
+//! Applies the shared disk budget while favoring nearby selection records and display previews.
 
 use super::{previews, Identity};
 use crate::source::Result;
@@ -12,10 +12,9 @@ use std::{
 
 pub(super) type Entry = (PathBuf, u64, SystemTime);
 
-// Lower priorities survive longer. Prefer a photo's decode over its preview.
+// Lower priorities survive longer. Prefer a photo's selection record over its preview.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum EntryKind {
-    Decoded,
     Metadata,
     Preview,
 }
@@ -43,6 +42,7 @@ fn evict(entry: &Entry, reason: &'static str, budget: u64) -> bool {
 }
 
 pub(super) fn prune(root: &Path, budget: u64, nearby: &[PathBuf]) -> Result<Vec<Entry>> {
+    remove_decoded_samples(root);
     let entries = entries(root)?;
     let remove = evictions(entries, budget, &priorities(root, nearby)?);
     let mut retained = Vec::new();
@@ -109,6 +109,19 @@ pub(super) fn reserve(
     Ok(room)
 }
 
+/// Earlier versions stored decoded sensor samples here. Photos are now always
+/// decoded from their originals, so those entries are only removed.
+fn remove_decoded_samples(root: &Path) {
+    let Ok(listing) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in listing.flatten() {
+        if entry.path().extension().is_some_and(|s| s == "decode") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn entries(root: &Path) -> Result<Vec<Entry>> {
     if !root.exists() {
         return Ok(Vec::new());
@@ -119,7 +132,7 @@ fn entries(root: &Path) -> Result<Vec<Entry>> {
             let path = entry.path();
             if !path
                 .extension()
-                .is_some_and(|s| s == "decode" || s == "preview" || s == "metadata")
+                .is_some_and(|s| s == "preview" || s == "metadata")
             {
                 return None;
             }
@@ -134,7 +147,6 @@ fn priorities(root: &Path, nearby: &[PathBuf]) -> Result<HashMap<PathBuf, Priori
     for (rank, path) in nearby.iter().enumerate() {
         crate::priority::checkpoint_or_cancel()?;
         if let Ok(identity) = Identity::read(path) {
-            priorities.insert(root.join(identity.name()), (rank, EntryKind::Decoded));
             priorities.insert(
                 root.join(identity.name()).with_extension("metadata"),
                 (rank, EntryKind::Metadata),

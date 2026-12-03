@@ -106,30 +106,6 @@ fn restore(
     (settings, warning)
 }
 
-/// An immutable recipe snapshot for optional work on already-local sources.
-/// Resolution stays here with foreground recipe restoration and never probes a card.
-#[derive(Clone, PartialEq)]
-pub(crate) struct CachedRecipes {
-    defaults: foveonic::render::RecipeDefaults,
-    enabled: bool,
-    recent: BTreeMap<PathBuf, Settings>,
-}
-impl CachedRecipes {
-    pub fn resolve(
-        &self,
-        path: &std::path::Path,
-        selection: foveonic::decode_cache::Selection,
-    ) -> foveonic::source::Result<Settings> {
-        if let Some(settings) = self.recent.get(path) {
-            return Ok(settings.clone());
-        }
-        if let Some(settings) = selection.settings.filter(|_| self.enabled) {
-            return Ok(settings);
-        }
-        self.defaults.for_record(&selection.record)
-    }
-}
-
 struct Store {
     pending: Arc<(Mutex<Pending>, Condvar)>,
     replies: mpsc::Receiver<Reply>,
@@ -295,20 +271,6 @@ impl Session {
     /// Batch submission uses the latest controls even after an asynchronous save finishes.
     pub fn requested_settings(&self, path: &std::path::Path) -> Option<&Settings> {
         self.requested.get(path).or_else(|| self.unsaved.get(path))
-    }
-
-    pub fn cached_recipes(&self, paths: &[PathBuf]) -> CachedRecipes {
-        CachedRecipes {
-            defaults: self.defaults.clone(),
-            enabled: self.enabled,
-            recent: paths
-                .iter()
-                .filter_map(|path| {
-                    self.requested_settings(path)
-                        .map(|settings| (path.clone(), settings.clone()))
-                })
-                .collect(),
-        }
     }
 
     /// Resolve one replaceable editing subset on the existing background recipe owner.

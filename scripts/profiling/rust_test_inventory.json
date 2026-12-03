@@ -410,8 +410,6 @@
         "decode_cache::previews::tests::original_large_previews_keep_orientation_and_skip_cropped_camera_jpegs",
         "decode_cache::tests::complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_unavailable",
         "decode_cache::tests::foreground_open_interrupts_inflight_prefetch_then_resumes_browser_order",
-        "decode_cache::tests::navigation_keeps_nearest_decodes_when_the_window_exceeds_the_disk_budget",
-        "decode_cache::tests::original_families_roundtrip_exact_samples_metadata_and_camera_order",
         "decode_cache::tests::original_folder_prefetch_waits_for_foreground_and_skips_disabled_families",
         "diagnostics::tests::original_decoding_preserves_samples_and_metadata_while_recording",
         "dng::appearance::tests::classic_original_profile_appearance_residuals",
@@ -952,7 +950,6 @@
         "rendering::worker::presentation::tests::whole_detail_stays_native_after_reduced_composition_changes",
         "rendering::worker::processing::tests::native_photo_return_reuses_source_and_replacement_invalidates_both_grids",
         "rendering::worker::processing::tests::reduced_photo_switches_reprepare_and_native_promotion_match_fresh",
-        "rendering::worker::processing::tests::speculative_thumb_reuses_pixels_preserves_active_and_releases_source",
         "rendering::worker::tests::comparison_frames_pair_operation_inputs_with_the_same_configuration",
         "rendering::worker::tests::continuous_drag_makes_progress_then_settles_with_matching_scopes",
         "rendering::worker::tests::dropping_the_worker_waits_for_its_thread_to_release_the_engine",
@@ -974,6 +971,7 @@
         "rendering::worker::tests::a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view",
         "rendering::worker::tests::run_ahead_work_waits_until_viewport_work_rests",
         "rendering::worker::tests::a_trim_asked_for_during_motion_waits_for_it_to_end",
+        "rendering::worker::tests::browsing_and_selection_changes_decode_only_displayed_photos",
         "rendering::worker::tests::the_cache_and_the_device_follow_one_gate",
         "rendering::worker::tests::kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is",
         "batch::tests::a_finished_export_has_the_render_thread_trim_what_it_left"
@@ -1010,20 +1008,6 @@
     }
   ],
   "excluded": [
-    {
-      "suite": "foveonic",
-      "test": "decode_cache::tests::compare_active_and_speculative_decode_wall_time",
-      "reason": "Timing experiment, not correctness.",
-      "requirements": "requires QUATTRO_X3F",
-      "source": "crates/foveonic/src/decode_cache/tests.rs"
-    },
-    {
-      "suite": "foveonic",
-      "test": "decode_cache::tests::parallel_prefetch_throughput_preserves_exact_samples_and_disk_budget",
-      "reason": "Throughput profiling with expensive storage workloads; inspect as supplementary correctness.",
-      "requirements": "requires QUATTRO_X3F",
-      "source": "crates/foveonic/src/decode_cache/tests.rs"
-    },
     {
       "suite": "foveonic",
       "test": "diagnostics::tests::disabled_and_enabled_recording_overhead",
@@ -2052,13 +2036,6 @@
       "reason": "Profiling, timing, or benchmark, not a maintained correctness gate.",
       "requirements": "requires a GPU; reports completed old/new navigator drawing without profiling synchronization",
       "source": "crates/foveonic-gui/src/navigator_draw_test.rs"
-    },
-    {
-      "suite": "foveonic-gui",
-      "test": "rendering::worker::tests::profile_cached_import_selection_and_warm_edits",
-      "reason": "Profiling, timing, or benchmark, not a maintained correctness gate.",
-      "requirements": "requires GPU and CACHED_SELECTION_FILES with existing local decoded entries",
-      "source": "crates/foveonic-gui/src/rendering/worker/mod.rs"
     },
     {
       "suite": "foveonic-gui",

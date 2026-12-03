@@ -1,10 +1,10 @@
-//! Keeps complete local selection metadata and thumbnails beside decoded sources.
+//! Keeps complete local selection metadata and thumbnails beside display previews.
 
 use super::{lru, previews, Cache, Identity, Settings, TEMP_SEQUENCE};
 use crate::{
     preview::Preview,
     render, sidecar,
-    source::{Metadata, Result},
+    source::{MetadataSummary, Result},
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::atomic::Ordering};
@@ -63,6 +63,15 @@ impl Cache {
 }
 
 pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Result<Selection> {
+    let selection = read_stored(root, identity)?;
+    if !settings.permits(selection.record.family) {
+        return Err("cached selection family is not cached".into());
+    }
+    Ok(selection)
+}
+
+/// Read and check a selection record, whatever the cache settings say about it.
+pub(super) fn read_stored(root: &Path, identity: &Identity) -> Result<Selection> {
     let path = root.join(identity.name()).with_extension("metadata");
     let file = fs::File::open(&path)?;
     use std::io::Read;
@@ -88,10 +97,7 @@ pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Res
         return Err("cached selection checksum mismatch".into());
     }
     let record: Record = serde_json::from_slice(json)?;
-    if record.version != FORMAT_VERSION
-        || &record.identity != identity
-        || !settings.permits(record.selection.record.family)
-    {
+    if record.version != FORMAT_VERSION || &record.identity != identity {
         return Err("obsolete cached selection".into());
     }
     if let Some(recipe) = &record.selection.settings {
@@ -113,19 +119,19 @@ fn resize(preview: Preview, side: u32) -> Result<Preview> {
     preview.resized(side)
 }
 
-/// All image sections come from the buffer already used by the RAW decoder.
+/// All image sections come from the original buffer already read.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     root: &Path,
     path: &Path,
     identity: &Identity,
-    metadata: &Metadata,
+    record: &MetadataSummary,
     original: &[u8],
     settings: &Settings,
     nearby: &[std::path::PathBuf],
     current: &impl Fn() -> bool,
 ) -> Result<()> {
-    let prepared = prepare_assets(path, identity, metadata, original)?;
+    let prepared = prepare_assets(path, identity, record, original)?;
     publish(root, path, prepared, settings, nearby, current)
 }
 
@@ -141,17 +147,17 @@ pub(super) struct PreparedSelection {
 pub(super) fn prepare_assets(
     path: &Path,
     identity: &Identity,
-    metadata: &Metadata,
+    record: &MetadataSummary,
     original: &[u8],
 ) -> Result<PreparedSelection> {
     let recipe = recorded_recipe(path)?;
-    crate::decode_pool::cpu(|| prepare_assets_cpu(path, identity, metadata, original, recipe))
+    crate::decode_pool::cpu(|| prepare_assets_cpu(path, identity, record, original, recipe))
 }
 
 fn prepare_assets_cpu(
     path: &Path,
     identity: &Identity,
-    metadata: &Metadata,
+    record: &MetadataSummary,
     original: &[u8],
     recipe: Option<render::Settings>,
 ) -> Result<PreparedSelection> {
@@ -170,7 +176,7 @@ fn prepare_assets_cpu(
             path,
             identity.clone(),
             recipe.as_ref(),
-            metadata.record.family,
+            record.family,
             resize(large, previews::MAX_SIDE)?,
         )?)
     } else {
@@ -178,7 +184,7 @@ fn prepare_assets_cpu(
     };
     crate::priority::checkpoint_or_cancel()?;
     let selection = Selection {
-        record: metadata.record.clone(),
+        record: record.clone(),
         settings: recipe.clone(),
         thumbnail,
     };
@@ -291,6 +297,7 @@ fn publish_record(
     if bytes > MAX_SELECTION_BYTES || !current() {
         return Err("cached selection exceeds limit or was superseded".into());
     }
+    fs::create_dir_all(root)?;
     let destination = root.join(identity.name()).with_extension("metadata");
     if !lru::reserve(root, &destination, bytes, settings.max_bytes, nearby)? {
         // Callers must keep the newer in-memory recipe until it reaches disk.

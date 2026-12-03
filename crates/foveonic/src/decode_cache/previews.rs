@@ -1,6 +1,6 @@
-//! Stores bounded display previews under the decoded cache's identity, recipe, and shared LRU budget.
+//! Stores bounded display previews under the cache's source identity, recipe, and shared LRU budget.
 
-use super::{lru, Cache, Command, Control, Identity, Settings, MAX_HEADER, TEMP_SEQUENCE};
+use super::{lru, Cache, Command, Control, Identity, Settings, TEMP_SEQUENCE};
 use crate::{
     preview::Preview,
     sidecar,
@@ -19,7 +19,8 @@ pub const MAX_SIDE: u32 = 2048;
 const PREVIEW_MAGIC: &[u8; 8] = b"FOVPRE26";
 // Allow the largest RGB16 image plus its TIFF and compression overhead.
 const MAX_ENCODED: u64 = 32 * 1024 * 1024;
-// Signature, JSON length, and JSON CRC32 share the decoded source prefix layout.
+const MAX_HEADER: u64 = 1024 * 1024;
+// Signature, JSON length, and JSON CRC32 precede the header.
 const HEADER_LENGTH_OFFSET: usize = PREVIEW_MAGIC.len();
 const HEADER_CHECKSUM_OFFSET: usize = HEADER_LENGTH_OFFSET + size_of::<u64>();
 const PREVIEW_PREFIX_BYTES: u64 = (HEADER_CHECKSUM_OFFSET + size_of::<u32>()) as u64;

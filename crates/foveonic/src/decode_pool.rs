@@ -1,11 +1,7 @@
-//! Runs independent processing CPU work on one host-sized pool with decode-specific FIFO admission.
+//! Runs independent processing CPU work on one host-sized pool in FIFO order.
 
 use crate::{priority, source::Result};
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, Condvar, LazyLock, Mutex},
-    time::Duration,
-};
+use std::sync::{Arc, LazyLock};
 
 pub(crate) struct Pool(rayon::ThreadPool);
 
@@ -43,7 +39,7 @@ pub(crate) fn available_workers() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
 }
 
-/// Foreground and speculative CPU tasks share this persistent pool. It is
+/// All processing CPU tasks share this persistent pool. It is
 /// independent of the UI's global Rayon pool and creates no workers per photo.
 pub(crate) fn shared() -> Result<Arc<Pool>> {
     HOST.as_ref()
@@ -58,10 +54,7 @@ pub(crate) fn cpu<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T>
     let diagnostic = crate::diagnostics::current_context();
     let _admission = crate::diagnostics::scope(crate::diagnostics::Category::Cpu, "cpu.install");
     let scheduling = priority::context();
-    let pool = priority::decoder_context()
-        .map(|task| task.pool)
-        .map_or_else(shared, Ok)?;
-    pool.0.install(|| {
+    shared()?.0.install(|| {
         let _context = diagnostic.map(crate::diagnostics::enter);
         let _work = crate::diagnostics::scope(crate::diagnostics::Category::Cpu, "cpu.execute");
         priority::with_context(scheduling, || {
@@ -69,73 +62,6 @@ pub(crate) fn cpu<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T>
             work()
         })
     })
-}
-#[derive(Clone)]
-pub(crate) struct Task {
-    pub pool: Arc<Pool>,
-    pub turn: Arc<Turn>,
-}
-#[derive(Default)]
-pub(crate) struct Order {
-    state: Mutex<OrderState>,
-    wake: Condvar,
-}
-#[derive(Default)]
-struct OrderState {
-    issued: usize,
-    next: usize,
-    released: BTreeSet<usize>,
-}
-pub(crate) struct Turn {
-    order: Arc<Order>,
-    ticket: usize,
-}
-impl Order {
-    pub fn issue(self: &Arc<Self>) -> Arc<Turn> {
-        let mut state = self.state.lock().unwrap();
-        let ticket = state.issued;
-        state.issued += 1;
-        Arc::new(Turn {
-            order: self.clone(),
-            ticket,
-        })
-    }
-}
-impl Turn {
-    pub fn wait(&self) -> Result<()> {
-        let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Cpu, "cpu.fifo_wait");
-        const TURN_POLL: Duration = Duration::from_millis(5);
-        loop {
-            // Thumbnail demand can pause admission. Leave the order lock free
-            // so already-admitted photos can release their turns while paused.
-            priority::checkpoint_or_cancel()?;
-            let state = self.order.state.lock().unwrap();
-            if self.ticket == state.next {
-                return Ok(());
-            }
-            drop(self.order.wake.wait_timeout(state, TURN_POLL).unwrap());
-        }
-    }
-    pub fn release(&self) {
-        let mut state = self.order.state.lock().unwrap();
-        if self.ticket < state.next {
-            return;
-        }
-        state.released.insert(self.ticket);
-        loop {
-            let next = state.next;
-            if !state.released.remove(&next) {
-                break;
-            }
-            state.next += 1;
-        }
-        self.order.wake.notify_all();
-    }
-}
-impl Drop for Turn {
-    fn drop(&mut self) {
-        self.release();
-    }
 }
 impl Pool {
     pub fn new(threads: usize) -> Result<Self> {
@@ -154,7 +80,6 @@ impl Pool {
     pub fn parts<I: Send, T: Send>(
         &self,
         parts: impl ExactSizeIterator<Item = I>,
-        turn: Option<&Turn>,
         decode: impl Fn(I) -> Result<T> + Sync,
     ) -> Result<Vec<T>> {
         let mut results: Vec<_> = (0..parts.len()).map(|_| None).collect();
@@ -178,10 +103,6 @@ impl Pool {
                     }));
                 });
             }
-            // The next photo can now read and queue its layers while these run.
-            if let Some(turn) = turn {
-                turn.release();
-            }
         });
         results
             .into_iter()
@@ -194,7 +115,6 @@ impl Pool {
     }
     fn rows<T: Send>(
         &self,
-        turn: Option<&Turn>,
         output: &mut [T],
         row_size: usize,
         decode: &(impl Fn(usize, &mut [T]) -> Result<()> + Sync),
@@ -224,9 +144,6 @@ impl Pool {
                     }));
                 });
             }
-            if let Some(turn) = turn {
-                turn.release();
-            }
         });
         // Scope completion joins every chunk. Row order, rather than completion
         // order, chooses the earliest damaged row when several chunks fail.
@@ -236,20 +153,15 @@ impl Pool {
     }
 }
 
-/// Run one flat phase of plane work on the caller's decoding pool, or the shared one.
-/// The file caller waits outside the pool, so a worker never waits on its own fragments.
+/// Run one flat phase of plane work on the shared pool. The file caller waits
+/// outside the pool, so a worker never waits on its own fragments.
 pub(crate) fn plane_parts<I: Send, T: Send>(
     parts: impl ExactSizeIterator<Item = I>,
     decode: impl Fn(I) -> Result<T> + Sync,
 ) -> Result<Vec<T>> {
-    let task = priority::decoder_context();
-    let pool = task
-        .as_ref()
-        .map(|task| task.pool.clone())
-        .map_or_else(shared, Ok)?;
+    let pool = shared()?;
     debug_assert!(pool.0.current_thread_index().is_none());
-    let turn = task.as_ref().map(|task| task.turn.as_ref());
-    pool.parts(parts, turn, decode)
+    pool.parts(parts, decode)
 }
 
 /// Decode independent rows into disjoint output slices on the same processing
@@ -263,20 +175,11 @@ pub(crate) fn rows<T: Send>(
         return Ok(());
     }
     assert!(row_size != 0 && output.len().is_multiple_of(row_size));
-    let task = priority::decoder_context();
-    let pool = task
-        .as_ref()
-        .map(|task| task.pool.clone())
-        .map_or_else(shared, Ok)?;
+    let pool = shared()?;
     // A processing-pool worker waiting here can take a paused lower-tier job
     // and never resume.
     debug_assert!(pool.0.current_thread_index().is_none());
-    pool.rows(
-        task.as_ref().map(|task| task.turn.as_ref()),
-        output,
-        row_size,
-        &decode,
-    )
+    pool.rows(output, row_size, &decode)
 }
 
 #[cfg(test)]

@@ -6,6 +6,8 @@ summary: "Deferred idea: use the disk cache as a warm tier of processing checkpo
 
 Deferred by the owner on 2026-11-29 for a later look. Nothing here is implemented or approved.
 
+On 2026-12-03 the owner removed decoded samples and all decoding ahead of use from the disk cache ([no pre-decode plan](./no-predecode.md)). Photos now always decode from their originals when shown or exported.
+
 ## Why the disk cache needs a new purpose
 
 The decoded-source cache was built to hide a decode of about 500 ms by decoding neighbours ahead of the cursor. Decoding now takes 35–52 ms. On an M1 Pro's internal SSD, opening photographs with the cache off against warm measured the same within noise (one Merrill 362 against 342 ms, eight Merrill 1620 against 1670 ms, eight mixed cameras 2120 against 2179 ms). A 10 GB budget holds about 70 Merrill photographs as decoded samples (88 MB) plus an original copy (about 50 MB), preview and metadata.

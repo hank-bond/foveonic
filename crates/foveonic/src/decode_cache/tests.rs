@@ -1,8 +1,13 @@
-//! Checks exact decoded persistence, source identity, corruption recovery and LRU eviction.
+//! Checks selection records, source identity, read-ahead without decoding and LRU eviction.
 
 use super::worker::{entry_state, FamilyCatalog};
 use super::*;
-use std::time::{Duration, UNIX_EPOCH};
+use crate::source::{Metadata, SourceStorage};
+use std::{
+    fs,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn background_work_waiting_behind_an_export_gives_up_when_cancelled() {
@@ -49,30 +54,6 @@ fn speculative_executor_never_waits_for_foreground_on_its_own_thread() {
         Some(7)
     );
     assert_eq!(cache.priority().speculate(|cancel| !cancel()), Some(true));
-}
-
-#[test]
-fn preparation_snapshot_uses_only_verified_local_neighborhood_entries() {
-    let fixture = Fixture::new();
-    let (cache, _foreground, identity) = fixture.ready_cache();
-    {
-        let mut state = cache.control.lock().unwrap();
-        state.nearby = vec![fixture.source.clone(), fixture.root.join("not-ready.x3f")];
-    }
-    fs::remove_file(&fixture.source).unwrap();
-    let (generation, paths) = cache.preparation_window();
-    assert_eq!(paths, vec![fixture.source.clone()]);
-    assert!(cache.preparation_is_current(generation));
-    assert_eq!(
-        cache.source_origin(&fixture.source),
-        Some(SourceOrigin::File(identity))
-    );
-    cache.configure(Settings {
-        enabled: false,
-        ..Default::default()
-    });
-    assert!(!cache.preparation_is_current(generation));
-    assert!(cache.preparation_window().1.is_empty());
 }
 
 #[test]
@@ -166,19 +147,11 @@ impl Fixture {
         let foreground = cache.priority().demand(crate::priority::Priority::Viewport);
         let identity = Identity::read(&self.source).unwrap();
         let settings = Settings::default();
-        store(
-            &cache.root,
-            &self.source,
-            identity.clone(),
-            &self.image(),
-            DEFAULT_BUDGET,
-        )
-        .unwrap();
         super::selection::prepare(
             &cache.root,
             &self.source,
             &identity,
-            &self.image().metadata,
+            &self.image().metadata.record,
             &fs::read(&self.source).unwrap(),
             &settings,
             &[],
@@ -235,32 +208,6 @@ fn family_toggles_default_per_family_and_ignore_the_retired_booleans() {
 }
 
 #[test]
-fn integer_samples_reload_as_integers_whatever_the_camera() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let identity = Identity::read(&fixture.source).unwrap();
-    let mut source = fixture.image();
-    source.pixels = SensorSamples::Unsigned((0..source.pixels.len() as u16).collect());
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &source,
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    let restored = load(
-        &root.join(identity.name()),
-        &identity,
-        &Settings::default(),
-        &|_| {},
-    )
-    .unwrap();
-    assert!(matches!(restored.pixels, SensorSamples::Unsigned(_)));
-    assert_eq!(restored.samples(), source.samples());
-}
-
-#[test]
 fn defaults_enable_only_merrill_and_quattro_with_ten_decimal_gigabytes() {
     let settings = Settings::default();
     assert_eq!(settings.max_bytes, 10_000_000_000);
@@ -268,101 +215,6 @@ fn defaults_enable_only_merrill_and_quattro_with_ten_decimal_gigabytes() {
     assert!(settings.permits(ProcessingFamily::Merrill));
     assert!(settings.permits(ProcessingFamily::Quattro));
     assert!(!settings.permits(ProcessingFamily::Classic));
-}
-
-#[test]
-fn failed_payload_read_revokes_ready_and_header_refresh_cannot_restore_it() {
-    let fixture = Fixture::new();
-    let (cache, _foreground, identity) = fixture.ready_cache();
-    let file = cache.root.join(identity.name());
-    let valid = fs::read(&file).unwrap();
-    let mut corrupt = valid.clone();
-    *corrupt.last_mut().unwrap() ^= 1;
-    fs::write(&file, corrupt).unwrap();
-    assert!(read_header(
-        &mut File::open(&file).unwrap(),
-        &identity,
-        &Settings::default()
-    )
-    .is_ok());
-
-    assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
-    let status = cache.status();
-    assert!(!status.ready.contains(&fixture.source));
-    assert_eq!(
-        status.files.get(&fixture.source),
-        Some(&EntryState::Uncached)
-    );
-    assert!(cache.source_origin(&fixture.source).is_none());
-    assert!(cache.selection(&fixture.source).is_none());
-    super::worker::refresh(
-        &cache.root,
-        &cache.control,
-        &cache.status,
-        &mut FamilyCatalog::new(),
-    )
-    .unwrap();
-    assert!(!cache.status().ready.contains(&fixture.source));
-    assert!(file.exists(), "cache-read failures do not delete bundles");
-
-    fs::write(&file, valid).unwrap();
-    assert!(cache.open_cached(&fixture.source, |_| {}).is_some());
-    super::worker::refresh(
-        &cache.root,
-        &cache.control,
-        &cache.status,
-        &mut FamilyCatalog::new(),
-    )
-    .unwrap();
-    assert!(cache.status().ready.contains(&fixture.source));
-}
-
-#[test]
-fn missing_ready_decode_immediately_loses_its_trusted_identity() {
-    let fixture = Fixture::new();
-    let (cache, _foreground, identity) = fixture.ready_cache();
-    fs::remove_file(cache.root.join(identity.name())).unwrap();
-    assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
-    assert!(!cache.status().ready.contains(&fixture.source));
-    assert_eq!(
-        cache.status().files.get(&fixture.source),
-        Some(&EntryState::Uncached)
-    );
-    assert!(cache.import_identity(&fixture.source).is_none());
-}
-
-#[test]
-fn interrupted_cache_reads_and_policy_misses_do_not_reject_valid_payloads() {
-    let fixture = Fixture::new();
-    let (cache, _foreground, identity) = fixture.ready_cache();
-    crate::priority::interruptible(cache.gate.clone(), || {
-        let _interrupt = cache.priority().demand(crate::priority::Priority::Viewport);
-        assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
-    });
-    assert!(cache.status().ready.contains(&fixture.source));
-    assert!(!cache.control.lock().unwrap().rejected.contains(&identity));
-    cache
-        .control
-        .lock()
-        .unwrap()
-        .settings
-        .family_choices
-        .insert(ProcessingFamily::Quattro, false);
-    assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
-    cache.control.lock().unwrap().settings = Settings {
-        max_bytes: 1,
-        ..Settings::default()
-    };
-    assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
-    assert!(!cache.control.lock().unwrap().rejected.contains(&identity));
-    assert!(cache
-        .control
-        .lock()
-        .unwrap()
-        .identities
-        .contains_key(&fixture.source));
-    cache.control.lock().unwrap().settings = Settings::default();
-    assert!(cache.open_cached(&fixture.source, |_| {}).is_some());
 }
 
 #[test]
@@ -413,9 +265,10 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
         Some(recipe)
     );
     assert_eq!(cache.preview(&fixture.source).unwrap().rgb, preview.rgb);
+    fs::rename(fixture.root.join("removed.x3f"), &fixture.source).unwrap();
     let source = cache.open(&fixture.source, |_| {}).unwrap();
     assert_eq!(source.metadata.record, selection.record);
-    assert_eq!(cache.status().hits, 1);
+    fs::rename(&fixture.source, fixture.root.join("removed.x3f")).unwrap();
     let mut changed = crate::render::Settings::new("Shade", "Vivid");
     changed.exposure = 0.5;
     cache.saved_settings(&fixture.source, &changed);
@@ -437,245 +290,6 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
 }
 
 #[test]
-fn compact_payload_preserves_signed_and_unsigned_codes_across_chunks() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let identity = Identity::read(&fixture.source).unwrap();
-    for signed in [false, true] {
-        let mut source = fixture.image();
-        Arc::make_mut(&mut source.metadata).record.extent.stored[0] = 1024;
-        Arc::make_mut(&mut source.metadata).record.extent.stored[1] = 344;
-        *source.samples_mut() = (0..1024 * 172 * 3)
-            .map(|i| {
-                let code = i as u16;
-                if signed {
-                    f32::from(code as i16)
-                } else {
-                    f32::from(code)
-                }
-            })
-            .collect();
-        assert!(source.pixels.len() > SAMPLES_PER_CHUNK);
-        store(
-            &root,
-            &fixture.source,
-            identity.clone(),
-            &source,
-            DEFAULT_BUDGET,
-        )
-        .unwrap();
-        let path = root.join(identity.name());
-        let mut file = File::open(&path).unwrap();
-        let header = read_header(&mut file, &identity, &Settings::default()).unwrap();
-        let header_bytes = serde_json::to_vec(&header).unwrap().len() as u64;
-        assert_eq!(
-            file.metadata().unwrap().len(),
-            PREFIX_BYTES + header_bytes + source.pixels.len() as u64 * 2 + source.camf.len() as u64
-        );
-        let restored = load(&path, &identity, &Settings::default(), &|_| {}).unwrap();
-        assert_eq!(
-            bytemuck::cast_slice::<f32, u8>(source.samples().as_ref()),
-            bytemuck::cast_slice::<f32, u8>(restored.samples().as_ref())
-        );
-    }
-}
-
-#[test]
-fn merrill_unsigned_cache_stays_compact_and_preserves_codes() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let identity = Identity::read(&fixture.source).unwrap();
-    let mut source = fixture.image();
-    let metadata = Arc::make_mut(&mut source.metadata);
-    metadata.record.extent.stored[0] = 2464;
-    metadata.record.extent.stored[1] = 1632;
-    metadata.record.family = crate::source::ProcessingFamily::Merrill;
-    metadata
-        .record
-        .properties
-        .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
-    metadata
-        .record
-        .properties
-        .insert("RESOLUTION".into(), "LOW".into());
-    source.storage = SourceStorage::InterleavedRgb;
-    let codes: Vec<u16> = (0..2464 * 1632 * 3).map(|i| (i % 4096) as u16).collect();
-    source.pixels = crate::source::SensorSamples::Unsigned(codes);
-    source.validate().unwrap();
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &source,
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    let restored = load(
-        &root.join(identity.name()),
-        &identity,
-        &Settings::default(),
-        &|_| {},
-    )
-    .unwrap();
-    let crate::source::SensorSamples::Unsigned(actual) = &restored.pixels else {
-        panic!("Merrill codes should remain compact");
-    };
-    let crate::source::SensorSamples::Unsigned(expected) = &source.pixels else {
-        unreachable!()
-    };
-    assert_eq!(actual, expected);
-    let mut planes: [Vec<u16>; 3] = std::array::from_fn(|_| Vec::with_capacity(expected.len() / 3));
-    for pixel in expected.as_chunks::<3>().0 {
-        for (plane, &sample) in planes.iter_mut().zip(pixel) {
-            plane.push(sample);
-        }
-    }
-    let planar_root = fixture.root.join("planar-cache");
-    source.pixels = crate::source::SensorSamples::UnsignedPlanes(planes);
-    source.validate().unwrap();
-    store(
-        &planar_root,
-        &fixture.source,
-        identity.clone(),
-        &source,
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    assert_eq!(
-        fs::read(root.join(identity.name())).unwrap(),
-        fs::read(planar_root.join(identity.name())).unwrap()
-    );
-    let crate::source::SensorSamples::UnsignedPlanes(planes) = &mut source.pixels else {
-        unreachable!()
-    };
-    planes[1].pop();
-    assert!(source.validate().is_err());
-    let expected_bytes = std::mem::size_of::<Source>()
-        + actual.capacity() * std::mem::size_of::<u16>()
-        + restored.camf.capacity()
-        + restored.timings.capacity() * std::mem::size_of::<crate::profile::Timing>()
-        + restored.origin.allocated_bytes();
-    assert_eq!(restored.retained_source_bytes(), expected_bytes as u64);
-
-    use std::io::{Read, Seek, SeekFrom, Write};
-    let path = root.join(identity.name());
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .unwrap();
-    read_header(&mut file, &identity, &Settings::default()).unwrap();
-    let position = file.stream_position().unwrap() + 17;
-    file.seek(SeekFrom::Start(position)).unwrap();
-    let mut byte = [0];
-    file.read_exact(&mut byte).unwrap();
-    file.seek(SeekFrom::Start(position)).unwrap();
-    file.write_all(&[byte[0] ^ 1]).unwrap();
-    drop(file);
-    assert!(load(&path, &identity, &Settings::default(), &|_| {}).is_err());
-}
-
-#[test]
-fn unrepresentable_samples_leave_existing_entry_intact() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let identity = Identity::read(&fixture.source).unwrap();
-    let mut source = fixture.image();
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &source,
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    let path = root.join(identity.name());
-    let original = fs::read(&path).unwrap();
-    source.samples_mut()[0] = 0.5;
-    assert!(store(&root, &fixture.source, identity, &source, DEFAULT_BUDGET).is_err());
-    assert_eq!(fs::read(path).unwrap(), original);
-}
-
-#[test]
-fn obsolete_float_cache_is_a_miss() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let identity = Identity::read(&fixture.source).unwrap();
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &fixture.image(),
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    let path = root.join(identity.name());
-    let mut bytes = fs::read(&path).unwrap();
-    bytes[..8].copy_from_slice(b"FOVDEC01");
-    fs::write(&path, bytes).unwrap();
-    assert!(!ready(&root, &fixture.source, &Settings::default()));
-    assert!(load(&path, &identity, &Settings::default(), &|_| {}).is_err());
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &fixture.image(),
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    assert!(load(&path, &identity, &Settings::default(), &|_| {}).is_ok());
-}
-
-#[test]
-fn persistence_preserves_sample_bits_geometry_and_source_location() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let source = fixture.image();
-    let identity = Identity::read(&fixture.source).unwrap();
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &source,
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    let file = root.join(identity.name());
-    let restored = load(&file, &identity, &Settings::default(), &|_| {}).unwrap();
-    assert_eq!(
-        bytemuck::cast_slice::<f32, u8>(source.samples().as_ref()),
-        bytemuck::cast_slice::<f32, u8>(restored.samples().as_ref())
-    );
-    assert_eq!(
-        serde_json::to_value(&*source.metadata).unwrap(),
-        serde_json::to_value(&*restored.metadata).unwrap()
-    );
-    assert_eq!(source.storage(), restored.storage());
-    let other = fixture.root.join("moved.x3f");
-    fs::copy(&fixture.source, &other).unwrap();
-    assert!(load(
-        &file,
-        &Identity::read(&other).unwrap(),
-        &Settings::default(),
-        &|_| {}
-    )
-    .is_err());
-    File::options()
-        .write(true)
-        .open(&fixture.source)
-        .unwrap()
-        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(123))
-        .unwrap();
-    assert!(load(
-        &file,
-        &Identity::read(&fixture.source).unwrap(),
-        &Settings::default(),
-        &|_| {}
-    )
-    .is_err());
-}
-
-#[test]
 fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     let fixture = Fixture::new();
     let root = fixture.root.join("prepared");
@@ -683,13 +297,16 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     let original = fs::read(&fixture.source).unwrap();
     let identity = Identity::read(&fixture.source).unwrap();
     let prepare_selection = || {
-        super::selection::prepare_assets(&fixture.source, &identity, &source.metadata, &original)
-            .unwrap()
+        super::selection::prepare_assets(
+            &fixture.source,
+            &identity,
+            &source.metadata.record,
+            &original,
+        )
+        .unwrap()
     };
     let selection = prepare_selection();
-    let decoded = crate::decode_pool::cpu(|| prepare_decoded(identity.clone(), &source)).unwrap();
     assert!(!root.exists(), "CPU preparation must not publish files");
-    publish_decoded(&root, &fixture.source, &source, decoded, 0, &[], || true).unwrap();
     super::selection::publish(
         &root,
         &fixture.source,
@@ -739,17 +356,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     .is_err());
     assert!(!root.exists());
 
-    let decoded = crate::decode_pool::cpu(|| prepare_decoded(identity.clone(), &source)).unwrap();
-    publish_decoded(
-        &root,
-        &fixture.source,
-        &source,
-        decoded,
-        DEFAULT_BUDGET,
-        &[],
-        || true,
-    )
-    .unwrap();
     super::selection::publish(
         &root,
         &fixture.source,
@@ -761,17 +367,6 @@ fn prepared_bundle_defers_publication_and_rechecks_recipe_policy_and_budget() {
     .unwrap();
     let selection = super::selection::read(&root, &identity, &Settings::default()).unwrap();
     assert_eq!(selection.settings, Some(recipe));
-    let restored = load(
-        &root.join(identity.name()),
-        &identity,
-        &Settings::default(),
-        &|_| {},
-    )
-    .unwrap();
-    assert_eq!(
-        bytemuck::cast_slice::<f32, u8>(restored.samples().as_ref()),
-        bytemuck::cast_slice::<f32, u8>(source.samples().as_ref())
-    );
 }
 
 #[test]
@@ -782,9 +377,13 @@ fn sidecar_change_during_publication_rejects_prepared_selection() {
     let source = fixture.image();
     let original = fs::read(&fixture.source).unwrap();
     let identity = Identity::read(&fixture.source).unwrap();
-    let prepared =
-        super::selection::prepare_assets(&fixture.source, &identity, &source.metadata, &original)
-            .unwrap();
+    let prepared = super::selection::prepare_assets(
+        &fixture.source,
+        &identity,
+        &source.metadata.record,
+        &original,
+    )
+    .unwrap();
     let changed = std::cell::Cell::new(false);
     let updated = crate::render::Settings {
         exposure: 0.75,
@@ -825,118 +424,18 @@ fn sidecar_change_during_publication_rejects_prepared_selection() {
 }
 
 #[test]
-fn corrupt_truncated_and_oversized_entries_are_rejected() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let identity = Identity::read(&fixture.source).unwrap();
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &fixture.image(),
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    let file = root.join(identity.name());
-    let original = fs::read(&file).unwrap();
-    let mut metadata_corruption = original.clone();
-    metadata_corruption[PREFIX_BYTES as usize + 1] ^= 1;
-    fs::write(&file, metadata_corruption).unwrap();
-    assert!(load(&file, &identity, &Settings::default(), &|_| {}).is_err());
-    let mut corrupt = original.clone();
-    *corrupt.last_mut().unwrap() ^= 1;
-    fs::write(&file, corrupt).unwrap();
-    assert!(load(&file, &identity, &Settings::default(), &|_| {}).is_err());
-    fs::write(&file, &original[..original.len() - 1]).unwrap();
-    assert!(load(&file, &identity, &Settings::default(), &|_| {}).is_err());
-    fs::write(&file, &original).unwrap();
-    let small = Settings {
-        max_bytes: original.len() as u64 - 1,
-        ..Settings::default()
-    };
-    assert!(load(&file, &identity, &small, &|_| {}).is_err());
-    let disabled = Settings {
-        family_choices: [(ProcessingFamily::Quattro, false)].into(),
-        ..Settings::default()
-    };
-    assert!(load(&file, &identity, &disabled, &|_| {}).is_err());
-}
-
-#[test]
-fn read_only_decoded_entry_remains_usable() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let identity = Identity::read(&fixture.source).unwrap();
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &fixture.image(),
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    let path = root.join(identity.name());
-    let original = fs::read(&path).unwrap();
-    let permissions = fs::metadata(&path).unwrap().permissions();
-    let mut read_only = permissions.clone();
-    read_only.set_readonly(true);
-    fs::set_permissions(&path, read_only).unwrap();
-    let loaded = load(&path, &identity, &Settings::default(), &|_| {});
-    fs::set_permissions(&path, permissions).unwrap();
-    assert!(loaded.is_ok());
-    assert_eq!(fs::read(&path).unwrap(), original);
-}
-
-#[test]
-fn successful_reuse_updates_lru_before_eviction() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let identity = Identity::read(&fixture.source).unwrap();
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &fixture.image(),
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    let oldest = root.join(identity.name());
-    let other = root.join("other.decode");
-    fs::copy(&oldest, &other).unwrap();
-    let size = fs::metadata(&oldest).unwrap().len();
-    File::options()
-        .write(true)
-        .open(&oldest)
-        .unwrap()
-        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1))
-        .unwrap();
-    File::options()
-        .write(true)
-        .open(&other)
-        .unwrap()
-        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(2))
-        .unwrap();
-    load(&oldest, &identity, &Settings::default(), &|_| {}).unwrap();
-    let retained = prune(&root, size, &[]).unwrap();
-    assert_eq!(retained.len(), 1);
-    assert!(oldest.exists());
-    assert!(!other.exists());
-    assert!(prune(&root, 0, &[]).unwrap().is_empty());
-}
-
-#[test]
 fn background_writes_obey_budget_changes_disable_and_clear() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("cache"));
     cache.configure(Settings::default());
     let identity = Identity::read(&fixture.source).unwrap();
-    let path = cache.root.join(identity.name());
+    let path = cache.root.join(identity.name()).with_extension("metadata");
     cache
         .writer
         .send(Command::Store {
             path: fixture.source.clone(),
             identity,
-            source: Arc::new(fixture.image()),
+            record: Box::new(fixture.image().metadata.record.clone()),
             original: fs::read(&fixture.source).unwrap(),
         })
         .unwrap();
@@ -972,63 +471,14 @@ fn background_writes_obey_budget_changes_disable_and_clear() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR with Quattro, Merrill and Classic originals"]
-fn original_families_roundtrip_exact_samples_metadata_and_camera_order() {
-    let fixtures = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let settings = Settings {
-        family_choices: ProcessingFamily::ALL.map(|family| (family, true)).into(),
-        ..Settings::default()
-    };
-    for name in [
-        "dp0-quattro.x3f",
-        "sd-quattro-h.x3f",
-        "merrill",
-        "sd9.x3f",
-        "sd15.x3f",
-    ] {
-        let path = if name == "merrill" {
-            PathBuf::from(std::env::var_os("MERRILL_X3F").unwrap())
-        } else {
-            fixtures.join(name)
-        };
-        let original = Source::open(&path).unwrap();
-        let identity = Identity::read(&path).unwrap();
-        store(&root, &path, identity.clone(), &original, DEFAULT_BUDGET).unwrap();
-        let restored = load(&root.join(identity.name()), &identity, &settings, &|_| {}).unwrap();
-        assert!(
-            bytemuck::cast_slice::<f32, u8>(original.samples().as_ref())
-                == bytemuck::cast_slice::<f32, u8>(restored.samples().as_ref()),
-            "cached samples changed: {name}"
-        );
-        assert_eq!(
-            serde_json::to_value(&*original.metadata).unwrap(),
-            serde_json::to_value(&*restored.metadata).unwrap()
-        );
-        assert_eq!(original.camf, restored.camf);
-        assert_eq!(original.storage(), restored.storage());
-    }
-}
-
-#[test]
 fn folder_readiness_obeys_foreground_priority_identity_and_policy() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("cache"));
-    let identity = Identity::read(&fixture.source).unwrap();
-    store(
-        &cache.root,
-        &fixture.source,
-        identity,
-        &fixture.image(),
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
     super::selection::prepare(
         &cache.root,
         &fixture.source,
         &Identity::read(&fixture.source).unwrap(),
-        &fixture.image().metadata,
+        &fixture.image().metadata.record,
         &fs::read(&fixture.source).unwrap(),
         &Settings::default(),
         &[],
@@ -1065,7 +515,6 @@ fn folder_readiness_obeys_foreground_priority_identity_and_policy() {
     cache.writer.send(Command::Maintain).unwrap();
     wait(&|| !cache.status().ready.contains(&fixture.source));
     assert!(cache.selection(&fixture.source).is_none());
-    assert!(cache.open_cached(&fixture.source, |_| {}).is_none());
     cache.configure(Settings {
         family_choices: [(ProcessingFamily::Quattro, false)].into(),
         ..Settings::default()
@@ -1075,7 +524,6 @@ fn folder_readiness_obeys_foreground_priority_identity_and_policy() {
         cache.root.read_dir().unwrap().next().is_some(),
         "disabled families retain disposable entries"
     );
-    assert!(!ready(&cache.root, &fixture.source, &Settings::default()));
     cache.clear();
     wait(&|| cache.status().entries == 0);
 }
@@ -1120,9 +568,14 @@ fn original_folder_prefetch_waits_for_foreground_and_skips_disabled_families() {
     assert!(status.ready.contains(&quattro));
     assert!(status.ready.contains(&merrill));
     assert!(!status.ready.contains(&classic));
-    cache.open(&quattro, |_| {}).unwrap();
-    cache.open(&merrill, |_| {}).unwrap();
-    assert_eq!(cache.status().hits, 2);
+    for path in [&quattro, &merrill, &classic] {
+        assert_eq!(
+            crate::source::decodes(path),
+            0,
+            "reading ahead decodes nothing: {}",
+            path.display()
+        );
+    }
     assert!(cache.status().bytes <= DEFAULT_BUDGET);
 }
 
@@ -1159,7 +612,7 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
     let identity = Identity::read(&fixture.source).unwrap();
     let mut families = FamilyCatalog::from([(
         fixture.source.clone(),
-        (identity.clone(), ProcessingFamily::Quattro),
+        (identity, ProcessingFamily::Quattro),
     )]);
     let policy = Settings::default();
     assert_eq!(
@@ -1170,7 +623,6 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             true,
             &mut families,
             &HashMap::new(),
-            &HashSet::new()
         ),
         EntryState::Queued
     );
@@ -1182,23 +634,14 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             false,
             &mut families,
             &HashMap::new(),
-            &HashSet::new()
         ),
         EntryState::Uncached
     );
-    store(
-        &root,
-        &fixture.source,
-        identity,
-        &fixture.image(),
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
     super::selection::prepare(
         &root,
         &fixture.source,
         &Identity::read(&fixture.source).unwrap(),
-        &fixture.image().metadata,
+        &fixture.image().metadata.record,
         &fs::read(&fixture.source).unwrap(),
         &Settings::default(),
         &[],
@@ -1213,7 +656,6 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             true,
             &mut families,
             &HashMap::new(),
-            &HashSet::new()
         ),
         EntryState::Ready
     );
@@ -1229,7 +671,6 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             false,
             &mut families,
             &HashMap::new(),
-            &HashSet::new()
         ),
         EntryState::Ready,
         "only an import reads the original, so it is not part of being ready"
@@ -1248,7 +689,6 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             false,
             &mut families,
             &HashMap::new(),
-            &HashSet::new()
         ),
         EntryState::Uncached
     );
@@ -1265,7 +705,6 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             false,
             &mut families,
             &HashMap::new(),
-            &HashSet::new()
         ),
         EntryState::Disabled
     );
@@ -1293,7 +732,6 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             false,
             &mut families,
             &HashMap::new(),
-            &HashSet::new()
         ),
         EntryState::Uncached
     );
@@ -1306,7 +744,6 @@ fn file_status_tracks_queue_ready_eviction_and_architecture_policy() {
             false,
             &mut families,
             &HashMap::new(),
-            &HashSet::new()
         ),
         EntryState::Unavailable
     );
@@ -1356,7 +793,7 @@ fn foreground_open_interrupts_inflight_prefetch_then_resumes_browser_order() {
         began.elapsed().as_secs_f64() * 1000.
     );
     assert!(!cache.gate.ready(crate::priority::Priority::Speculative));
-    assert!(!ready(&cache.root, &first, &Settings::default()));
+    assert_eq!(crate::source::decodes(&first), 0);
     drop(active);
     let deadline = Instant::now() + Duration::from_secs(20);
     while !cache.status().ready.contains(&first) {
@@ -1367,56 +804,13 @@ fn foreground_open_interrupts_inflight_prefetch_then_resumes_browser_order() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let resumed = cache.open(&first, |_| {}).unwrap();
     assert_eq!(
-        bytemuck::cast_slice::<f32, u8>(selected.samples().as_ref()),
-        bytemuck::cast_slice::<f32, u8>(resumed.samples().as_ref())
+        crate::source::decodes(&first),
+        0,
+        "reading ahead decodes nothing"
     );
-}
-
-#[test]
-#[ignore = "requires QUATTRO_X3F"]
-fn parallel_prefetch_throughput_preserves_exact_samples_and_disk_budget() {
-    let original = PathBuf::from(std::env::var_os("QUATTRO_X3F").unwrap());
-    let fixture = Fixture::new();
-    const PHOTOS: usize = 6;
-    let paths: Vec<_> = (0..PHOTOS)
-        .map(|i| {
-            let path = fixture.root.join(format!("{i}.x3f"));
-            link_or_copy(&original, &path);
-            path
-        })
-        .collect();
-    let expected = Source::open(&original).unwrap();
-    let threads = crate::decode_pool::shared().unwrap().threads();
-    let cache = Cache::at(fixture.root.join("cache"));
-    let settings = Settings::default();
-    cache.configure(settings.clone());
-    let began = Instant::now();
-    cache.prefetch_window(paths.clone(), paths.first().cloned());
-    while cache.status().ready.len() != PHOTOS {
-        assert!(
-            began.elapsed() < Duration::from_secs(60),
-            "prefetch stalled: {:?}",
-            cache.status()
-        );
-        assert!(cache.status().prefetching.len() <= threads.min(3));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    eprintln!(
-        "{PHOTOS} Quattro photos, {threads} shared processing workers, at most three admitted photos: {:.1} ms",
-        began.elapsed().as_secs_f64() * 1000.
-    );
-    assert!(cache.status().bytes <= settings.max_bytes);
-    let active = cache.priority().demand(crate::priority::Priority::Viewport);
-    for path in &paths {
-        let restored = cache.open_cached(path, |_| {}).unwrap();
-        assert_eq!(
-            bytemuck::cast_slice::<f32, u8>(expected.samples().as_ref()),
-            bytemuck::cast_slice::<f32, u8>(restored.samples().as_ref())
-        );
-    }
-    drop(active);
+    assert_eq!(crate::source::decodes(&second), 1);
+    drop(selected);
 }
 
 #[test]
@@ -1465,166 +859,6 @@ fn selection_replaces_the_window_without_restarting_a_finished_or_cleared_pass()
             .collect::<Vec<_>>(),
         files[20..22]
     );
-}
-
-#[test]
-#[ignore = "requires QUATTRO_X3F"]
-fn navigation_keeps_nearest_decodes_when_the_window_exceeds_the_disk_budget() {
-    let original = PathBuf::from(std::env::var_os("QUATTRO_X3F").unwrap());
-    let expected = Source::open(&original).unwrap();
-    let fixture = Fixture::new();
-    let files: Vec<_> = (0..24)
-        .map(|i| {
-            let path = fixture.root.join(format!("{i:02}.x3f"));
-            link_or_copy(&original, &path);
-            path
-        })
-        .collect();
-    let probe = fixture.root.join("probe");
-    let identity = Identity::read(&files[0]).unwrap();
-    store(
-        &probe,
-        &files[0],
-        identity.clone(),
-        &expected,
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    super::selection::prepare(
-        &probe,
-        &files[0],
-        &identity,
-        &expected.metadata,
-        &fs::read(&files[0]).unwrap(),
-        &Settings::default(),
-        &[],
-        &|| true,
-    )
-    .unwrap();
-    // Readiness now includes every local companion, not just the decoded planes.
-    let entry_bytes = prune(&probe, DEFAULT_BUDGET, &[])
-        .unwrap()
-        .iter()
-        .map(|entry| entry.1)
-        .sum::<u64>();
-    fs::remove_dir_all(probe).unwrap();
-    let cache = Cache::at(fixture.root.join("cache"));
-    let settings = Settings {
-        max_bytes: entry_bytes * 3 + entry_bytes / 2,
-        prefetch_behind: 1,
-        prefetch_ahead: 2,
-        ..Settings::default()
-    };
-    cache.configure(settings.clone());
-    for index in [5, 18] {
-        let began = Instant::now();
-        cache.prefetch_window(files.clone(), Some(files[index].clone()));
-        let nearest: HashSet<_> = [index, index + 1, index - 1]
-            .map(|i| files[i].clone())
-            .into();
-        let mut observed = HashSet::new();
-        loop {
-            let status = cache.status();
-            for path in status.ready.intersection(&nearest) {
-                if observed.insert(path.clone()) {
-                    eprintln!(
-                        "selection {index}: {} dot ready at {:.1} ms",
-                        path.file_name().unwrap().to_string_lossy(),
-                        began.elapsed().as_secs_f64() * 1000.
-                    );
-                }
-            }
-            if status.ready == nearest
-                && status.prefetching.is_empty()
-                && cache.control.lock().unwrap().queue.is_empty()
-            {
-                break;
-            }
-            assert!(
-                began.elapsed() < Duration::from_secs(60),
-                "neighborhood stalled: {status:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // A partial fourth decoded entry may remain. Complete readiness also
-        // requires its companions, and all physical files share this budget.
-        let stored_bytes: u64 = fs::read_dir(&cache.root)
-            .unwrap()
-            .map(|entry| entry.unwrap().metadata().unwrap())
-            .filter(|metadata| metadata.is_file())
-            .map(|metadata| metadata.len())
-            .sum();
-        assert!(stored_bytes <= settings.max_bytes);
-        assert!(cache.status().bytes <= settings.max_bytes);
-        let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
-        for path in &nearest {
-            let identity = Identity::read(path).unwrap();
-            let original_copy = cache.root.join(identity.name()).with_extension("original");
-            assert!(
-                !original_copy.exists(),
-                "browsing keeps no original: {}",
-                path.display()
-            );
-            assert!(cache.selection(path).is_some());
-            let decoded = cache.open_cached(path, |_| {}).unwrap();
-            assert!(
-                bytemuck::cast_slice::<f32, u8>(decoded.samples().as_ref())
-                    == bytemuck::cast_slice::<f32, u8>(expected.samples().as_ref()),
-                "complete neighbor decoded samples changed: {}",
-                path.display()
-            );
-        }
-        eprintln!(
-            "selection {index}: retained current/+1/-1 in a three-decode budget, {:.1} ms",
-            began.elapsed().as_secs_f64() * 1000.
-        );
-    }
-    std::thread::sleep(Duration::from_millis(250));
-    assert!(cache.control.lock().unwrap().queue.is_empty());
-    assert!(cache.status().prefetching.is_empty());
-    assert!(cache.status().bytes <= settings.max_bytes);
-}
-
-#[test]
-#[ignore = "requires QUATTRO_X3F"]
-fn compare_active_and_speculative_decode_wall_time() {
-    let path = PathBuf::from(std::env::var_os("QUATTRO_X3F").unwrap());
-    let began = Instant::now();
-    let source = Source::open(&path).unwrap();
-    eprintln!(
-        "active: {:.1} ms {:?}",
-        began.elapsed().as_secs_f64() * 1000.,
-        source.load_timings()
-    );
-    drop(source);
-    for workers in [3, 5] {
-        let gate = Arc::new(crate::priority::Gate::default());
-        let pool = Arc::new(crate::decode_pool::Pool::new(workers).unwrap());
-        let order = Arc::new(crate::decode_pool::Order::default());
-        std::thread::scope(|scope| {
-            for photo in 0..3 {
-                let gate = gate.clone();
-                let pool = pool.clone();
-                let turn = order.issue();
-                let path = &path;
-                scope.spawn(move || {
-                    crate::priority::interruptible(gate, || {
-                        let began = Instant::now();
-                        crate::priority::decoder(crate::decode_pool::Task { pool, turn }, || {
-                            let source = Source::open(path).unwrap();
-                            eprintln!(
-                                "{workers} layer workers, photo {photo}: {:.1} ms {:?}",
-                                began.elapsed().as_secs_f64() * 1000.,
-                                source.load_timings()
-                            );
-                            Ok(())
-                        })
-                        .unwrap();
-                    })
-                });
-            }
-        });
-    }
 }
 
 pub(crate) fn small_x3f_with_exif() -> Vec<u8> {
@@ -1686,65 +920,6 @@ pub(crate) fn small_x3f_with_exif() -> Vec<u8> {
 }
 
 #[test]
-fn an_entry_from_an_earlier_format_version_is_a_miss() {
-    let fixture = Fixture::new();
-    let (cache, _foreground, identity) = fixture.ready_cache();
-    let path = cache.root.join(identity.name());
-    let mut bytes = fs::read(&path).unwrap();
-    let length = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
-    let json = &mut bytes[20..20 + length];
-    let current = format!("\"version\":{FORMAT_VERSION}");
-    let offset = json
-        .windows(current.len())
-        .position(|w| w == current.as_bytes())
-        .unwrap();
-    json[offset + current.len() - 1] -= 1;
-    let checksum = crc32fast::hash(json);
-    bytes[16..20].copy_from_slice(&checksum.to_le_bytes());
-    fs::write(&path, bytes).unwrap();
-    assert!(load(&path, &identity, &Settings::default(), &|_| {}).is_err());
-}
-
-#[test]
-fn float_samples_reload_as_floats_whatever_the_camera() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    let identity = Identity::read(&fixture.source).unwrap();
-    let mut source = fixture.image();
-    let metadata = Arc::make_mut(&mut source.metadata);
-    metadata.record.extent.stored[0] = 2464;
-    metadata.record.extent.stored[1] = 1632;
-    metadata.record.family = crate::source::ProcessingFamily::Merrill;
-    metadata
-        .record
-        .properties
-        .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
-    metadata
-        .record
-        .properties
-        .insert("RESOLUTION".into(), "LOW".into());
-    source.storage = SourceStorage::InterleavedRgb;
-    *source.samples_mut() = (0..2464 * 1632 * 3).map(|i| (i % 4096) as f32).collect();
-    store(
-        &root,
-        &fixture.source,
-        identity.clone(),
-        &source,
-        DEFAULT_BUDGET,
-    )
-    .unwrap();
-    let restored = load(
-        &root.join(identity.name()),
-        &identity,
-        &Settings::default(),
-        &|_| {},
-    )
-    .unwrap();
-    assert!(matches!(restored.pixels, SensorSamples::Float(_)));
-    assert_eq!(restored.samples(), source.samples());
-}
-
-#[test]
 fn a_malformed_recipe_is_never_recorded_in_a_cached_selection() {
     let fixture = Fixture::new();
     let recorded = || super::selection::recorded_recipe(&fixture.source);
@@ -1759,7 +934,7 @@ fn a_malformed_recipe_is_never_recorded_in_a_cached_selection() {
 }
 
 #[test]
-fn a_summary_takes_its_extent_from_the_cached_decode_while_offline() {
+fn a_summary_takes_its_extent_from_the_selection_record_while_offline() {
     let fixture = Fixture::new();
     let (cache, _foreground, _identity) = fixture.ready_cache();
     fs::remove_file(&fixture.source).unwrap();

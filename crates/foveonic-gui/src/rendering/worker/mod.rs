@@ -1,13 +1,11 @@
 //! Keeps rendering off the UI thread and replaces outdated requests instead of queuing edits.
 
 mod diagnostics;
-mod preparation;
 pub(crate) use super::source_loader::LoadHold;
 pub(crate) use diagnostics::DeliveryHold;
 mod host;
 pub(crate) mod presentation;
 mod processing;
-pub(crate) use preparation::Config as PreparationConfig;
 
 use super::{
     matching::{presentation_changed, same_pixel_settings, same_request_context},
@@ -313,7 +311,6 @@ pub(super) struct Pending {
     /// Tests cap how many jobs run together. None leaves width to memory.
     #[cfg(test)]
     pub(super) width_cap: Option<usize>,
-    pub(super) preparation: Option<Arc<PreparationConfig>>,
     pub(super) plan: Arc<crate::rendering::coordinator::WorkPlan>,
     pub(super) activity: Option<foveonic::priority::Demand>,
     pub(super) auxiliary_activity: Option<foveonic::priority::Demand>,
@@ -477,7 +474,6 @@ impl Worker {
                 memory: None,
                 #[cfg(test)]
                 width_cap: None,
-                preparation: None,
                 plan: Arc::default(),
                 activity: None,
                 auxiliary_activity: None,
@@ -505,7 +501,6 @@ impl Worker {
         let memory = Arc::new(Mutex::new(MemoryStatus::default()));
         let memory_updates = memory.clone();
         let image_cache = foveonic::render::ImageCache::default();
-        let worker_cache = image_cache.clone();
         let worker_gate = gate.clone();
         #[cfg(test)]
         let checks = Arc::new(Checks::default());
@@ -517,8 +512,7 @@ impl Worker {
             CHECKS.with(|slot| *slot.borrow_mut() = Some(observations.clone()));
             #[cfg(test)]
             let released = observations.clone();
-            let mut scheduler =
-                Scheduler::new(engine, MemoryTarget::default().bytes, worker_cache.clone());
+            let mut scheduler = Scheduler::new(engine, MemoryTarget::default().bytes, image_cache);
             let mut host = host::WorkerHost::new(
                 sources,
                 slot.clone(),
@@ -528,7 +522,6 @@ impl Worker {
                 memory_updates,
                 context.clone(),
                 diagnostic_work,
-                worker_cache,
                 #[cfg(test)]
                 observations,
             );
@@ -568,7 +561,6 @@ impl Worker {
                         host.photos
                             .clear(working, engine)
                             .expect("jobs retire before clear");
-                        host.reset_preparation();
                     }
                     host.trim(&mut scheduler);
                     continue;
@@ -702,9 +694,6 @@ impl Worker {
     pub fn hold_source(&self, path: PathBuf) -> LoadHold {
         self.source_control.hold(path)
     }
-    pub fn configure_preparation(&self, config: PreparationConfig) {
-        self.runtime.preparation(config);
-    }
     pub fn pick_color(
         &self,
         request: ColorPickRequest,
@@ -830,7 +819,7 @@ fn record_source_load(revision: u64, path: &std::path::Path, loaded: &foveonic::
     if crate::timing::enabled() {
         crate::timing::emit(
             "source_load",
-            || serde_json::json!({"revision":revision,"source":path,"timings":loaded.load_timings(),"read_cache_state":"uncontrolled","input":if loaded.load_timings().iter().any(|t|t.stage=="decoded cache read"){"decoded-cache"}else{"original"},"extent":[loaded.metadata.width(),loaded.metadata.height()]}),
+            || serde_json::json!({"revision":revision,"source":path,"timings":loaded.load_timings(),"read_cache_state":"uncontrolled","extent":[loaded.metadata.width(),loaded.metadata.height()]}),
         );
     }
 }
@@ -2262,82 +2251,95 @@ pub(crate) mod tests {
         assert_eq!(worker.checks.yielded.0.lock().unwrap().len(), 1);
     }
 
+    /// Browsing reads capture details and previews of nearby photos ahead,
+    /// and selection changes move that neighborhood, but only the photos the
+    /// view shows are decoded, once each, with no decoded copy kept on disk.
     #[test]
-    #[ignore = "requires GPU and CACHED_SELECTION_FILES with existing local decoded entries"]
-    fn profile_cached_import_selection_and_warm_edits() {
-        let _capture = if std::env::var_os("FOVEONIC_PROFILE").is_some() {
-            crate::timing::configure().expect("run the profiled worker test with --exact");
-            crate::diagnostics::test_capture()
-        } else {
-            None
-        };
-        let paths: Vec<_> =
-            std::env::split_paths(&std::env::var_os("CACHED_SELECTION_FILES").unwrap()).collect();
-        assert!(!paths.is_empty());
+    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    fn browsing_and_selection_changes_decode_only_displayed_photos() {
+        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let folder = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = ["blue-parking-sign.x3f", "merrill-hazy-coast.x3f"]
+            .iter()
+            .cycle()
+            .take(4)
+            .enumerate()
+            .map(|(index, name)| {
+                let path = folder.path().join(format!("{index}.x3f"));
+                std::fs::copy(root.join(name), &path).unwrap();
+                path
+            })
+            .collect();
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
         );
-        // Reuse existing entries without admitting prefetch or pruning the owner's cache.
-        worker.cache.configure(foveonic::decode_cache::Settings {
-            max_bytes: u64::MAX,
-            family_choices: foveonic::source::ProcessingFamily::ALL
-                .map(|family| (family, true))
-                .into(),
-            ..Default::default()
-        });
-        let mut frames = std::collections::HashMap::new();
-        for revision in 1..=2 {
-            let requests = paths
-                .iter()
-                .map(|path| {
-                    let mut settings = foveonic::render::Settings::new("", "");
-                    if revision == 2 {
-                        settings.exposure = 0.1;
-                    }
-                    super::RenderRequest {
-                        detail: false,
-                        framing_preview: false,
-                        calibration: None,
-                        rendition: Default::default(),
-                        id: RequestId(revision),
-                        path: path.clone(),
-                        settings,
-                        preview_scale: Scale::new(8).unwrap(),
-                        processing_quality: ProcessingQuality::Quality,
-                        output: "final".into(),
-                        comparison: false,
-                    }
-                })
-                .collect();
-            let began = std::time::Instant::now();
-            worker.show(requests, &[]);
-            for _ in &paths {
-                let reply = receive(&worker);
-                let frame = reply.result.unwrap_rendered();
-                assert_eq!(
-                    frame.artifact.settings.parameters.working_scale.divisor(),
-                    8
-                );
-                eprintln!(
-                    "CACHED_SELECTION revision={revision} photo={} worker_ms={:.3} group_elapsed_ms={:.3}",
-                    reply.request.path.display(),
-                    frame.milliseconds,
-                    began.elapsed().as_secs_f64() * 1000.
-                );
-                frames.insert(reply.request.path.clone(), frame);
+        worker
+            .cache
+            .configure(foveonic::decode_cache::Settings::default());
+        let request = |revision: u64, path: &std::path::Path, exposure: f32| {
+            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+            settings.exposure = exposure;
+            super::RenderRequest {
+                detail: false,
+                framing_preview: false,
+                calibration: None,
+                rendition: Default::default(),
+                id: RequestId(revision),
+                path: path.to_owned(),
+                settings,
+                preview_scale: Scale::new(8).unwrap(),
+                processing_quality: ProcessingQuality::Quality,
+                output: "final".into(),
+                comparison: false,
             }
+        };
+        let show = |revision, path: &std::path::Path, exposure| {
+            worker.show(vec![request(revision, path, exposure)], &[]);
+            loop {
+                let reply = receive(&worker);
+                if reply.request.id == RequestId(revision) {
+                    assert!(reply.result.rendered().is_some());
+                    break;
+                }
+            }
+        };
+        worker
+            .cache
+            .prefetch_window(paths.clone(), Some(paths[0].clone()));
+        show(1, &paths[0], 0.);
+        // An edit of the shown photo reuses its working photo.
+        show(2, &paths[0], 0.5);
+        worker
+            .cache
+            .prefetch_window(paths.clone(), Some(paths[1].clone()));
+        show(3, &paths[1], 0.);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while {
             let status = worker.cache.status();
-            assert_eq!(status.misses, 0, "selection must use local decoded entries");
-            assert_eq!(status.hits, paths.len() as u64);
-            eprintln!(
-                "CACHED_SELECTION revision={revision} photos={} total_ms={:.3} cache_hits={} cache_misses={}",
-                paths.len(),
-                began.elapsed().as_secs_f64() * 1000.,
-                status.hits,
-                status.misses
+            !paths.iter().all(|path| status.ready.contains(path)) || !status.prefetching.is_empty()
+        } {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "reading ahead did not finish"
             );
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        let decodes: Vec<_> = paths.iter().map(|p| foveonic::source::decodes(p)).collect();
+        assert_eq!(
+            decodes,
+            [1, 1, 0, 0],
+            "only the shown photos decode, once each"
+        );
+        let stored: Vec<_> = std::fs::read_dir(worker.cache.directory())
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| entry.path().extension().map(|e| e.to_owned()))
+            .collect();
+        assert!(
+            stored.iter().all(|extension| extension != "decode"),
+            "no decoded samples are stored"
+        );
     }
 
     #[test]

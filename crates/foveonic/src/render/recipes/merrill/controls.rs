@@ -34,7 +34,7 @@ impl Family for Merrill {
         "Merrill"
     }
 
-    fn decoded_cache_default(&self) -> bool {
+    fn disk_cache_default(&self) -> bool {
         true
     }
 

@@ -37,9 +37,9 @@ One `Priority` type in core **must** define the order and govern both the queue 
 | Thumbnail | Browser thumbnails needed to use the app. |
 | Summary | Capture summaries the browser lists, sorts and filters by, read for every photograph of an opened folder. |
 | Export | User-requested file output from the app or CLI. |
-| Speculative | Run-ahead work: decoding neighbors into the disk cache, preparing reduced working photos ahead of use and full-image completion after a zoomed region. |
+| Speculative | Run-ahead work: reading neighbors' capture details and previews into the [disk cache](./decode-cache.md) and full-image completion after a zoomed region. Nothing decodes or prepares a photo ahead of use. |
 
-Higher tiers come first. [Motion](#motion) adds entries to this order that hold GPU work alone. Summary ranks above Export and Speculative because a summary takes a few milliseconds and the browser cannot sort or filter a photograph without it. Export ranks above Speculative so that, once interaction stops, exports run at roughly command-line speed. Speculative work uses leftover compute. Requested decoding for a job keeps that job's tier. Only run-ahead decoding is Speculative. Work in a lower tier **must** yield to new higher-tier demand at its next step or I/O checkpoint and return to the queue without reporting failure. Its stored intermediate results remain in its working photo, so a retry repeats little work. Earlier finer orderings, such as prefetching visible photos before invisible thumbnails, may return later as ordering within a tier.
+Higher tiers come first. [Motion](#motion) adds entries to this order that hold GPU work alone. Summary ranks above Export and Speculative because a summary takes a few milliseconds and the browser cannot sort or filter a photograph without it. Export ranks above Speculative so that, once interaction stops, exports run at roughly command-line speed. Speculative work uses leftover compute. Decoding for a job keeps that job's tier. Work in a lower tier **must** yield to new higher-tier demand at its next step or I/O checkpoint and return to the queue without reporting failure. Its stored intermediate results remain in its working photo, so a retry repeats little work. Earlier finer orderings, such as prefetching visible photos before invisible thumbnails, may return later as ordering within a tier.
 
 ## Working set
 
@@ -51,7 +51,7 @@ Memory serves the photos being edited. The rules below follow from seven stateme
 4. A stage is held in one version. A newer version replaces the older at once.
 5. Within an editing target, only the stages its latest edit restarts from are kept. Its other valid stages are cache. Its finishing input, where camera stages end and every finishing edit restarts, is released only to meet the target and never to let photos render together: losing it to run wider turned a photo's next finishing edit into a rerun of its camera stages.
 6. A group renders as wide as it can. Cache is released whenever that lets another editing target render alongside the rest. Targets that still cannot render together take turns, and none is served twice while another waits.
-7. Disk is the tier underneath. The [decode cache](./decode-cache.md) already holds decoded sensor data where it is enabled, so releasing a working photo costs a read to rebuild, or a decode where no disk copy exists.
+7. The original file is the tier underneath. Releasing a working photo costs a decode from its file to rebuild.
 
 - The Scheduler **must** own the working set. The working set holds everything rendering keeps in memory: working photos and cached images.
 - A working photo **must** hold one photo at one resolution: Native or Reduced. Native keeps full-resolution sensor data. Reduced keeps sensor data downsampled to its working scale, so the file is no longer needed. Quality and Speed are a separate processing choice applied to either resolution.
@@ -129,7 +129,7 @@ Motion is part of the one priority order. It adds four entries that hold GPU wor
 
 - While a motion lasts, the tiers below it **must** give the GPU no work. Where each motion sits in the order is the whole policy, stated once in `priority.rs`. With several in force, a tier waits if any holds it.
 - A motion holds GPU work only. Decoding, file reads and thumbnail reads are CPU work, delay no frame, and **must not** wait for a motion. Browser thumbnails are read on the CPU from cached previews and embedded images, so no motion holds them.
-- The priority gate holds the motions. Everything that shares a GPU device shares one gate with the decode cache, so one question decides whether a tier may give the GPU work.
+- The priority gate holds the motions. Everything that shares a GPU device shares one gate with the disk cache, so one question decides whether a tier may give the GPU work.
 - Work asks the gate wherever it is about to give the GPU something: before it encodes a dispatch or a batch of dispatches, before it uploads, before it submits, and each time it polls for submitted work to finish. A held tier does none of these, in the middle of a job as at its start.
 - A GPU step already running cannot be recalled. One step submitted just before a motion begins can still land in a frame. This is the accepted cost, and it is why motion stops steps from starting instead of relying on their size.
 - While a photo view moves, the frame being drawn is the photo, so nothing ranks above the motion and Viewport work waits where it is.

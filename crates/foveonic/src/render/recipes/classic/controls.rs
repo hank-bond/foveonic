@@ -35,7 +35,7 @@ impl Family for Classic {
         "Classic"
     }
 
-    fn decoded_cache_default(&self) -> bool {
+    fn disk_cache_default(&self) -> bool {
         false
     }
 

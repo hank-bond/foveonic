@@ -50,7 +50,7 @@ def run(args):
         row = {'name': name, 'poll_us': poll, 'scenario': scenario, 'count': count,
                'command': command, 'isolated_disposable_disk_cache': True, 'passed': False}
         result['rows'].append(row)
-        # The ordinary decoded cache lives under TMPDIR, independently of HOME.
+        # The ordinary disk cache lives under TMPDIR, independently of HOME.
         # Unique diagnostic namespaces otherwise accumulate across these trials.
         with tempfile.TemporaryDirectory(prefix=name + '-', dir=directory) as temporary:
             env['TMPDIR'] = temporary

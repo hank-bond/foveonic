@@ -262,15 +262,6 @@
       "mode": "wall"
     },
     {
-      "id": "scenario-prefetched-selection",
-      "domain": "cache",
-      "driver": "scenario",
-      "scenario": "prefetched-selection",
-      "evidence": "Native scenario result and settlement checks; inspect its detailed report for individual assertions.",
-      "disk_cache_bytes": 1073741824,
-      "mode": "wall"
-    },
-    {
       "id": "scenario-warm-edit",
       "domain": "editor",
       "driver": "scenario",
@@ -702,7 +693,6 @@
       "path": "Disk and memory cache, pressure and eviction",
       "jobs": [
         "scenario-warm-disk",
-        "scenario-prefetched-selection",
         "scenario-memory-pressure",
         "scenario-selection-pressure",
         "scenario-source-loading"

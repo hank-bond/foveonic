@@ -402,12 +402,8 @@ impl Table {
 
 /// Fragments per compressed stream decoded together, so one photo fills the
 /// processing pool. Decoding work follows compressed length, so a longer stream
-/// gets more fragments. Photos prefetched for the cache already fill the pool
-/// together, so each of their streams is one fragment.
+/// gets more fragments.
 pub(super) fn fragments<const N: usize>(lengths: [usize; N]) -> [usize; N] {
-    if crate::priority::decoder_context().is_some() {
-        return [1; N];
-    }
     let workers = decode_pool::available_workers();
     let total = lengths.iter().sum::<usize>().max(1);
     lengths.map(|length| {

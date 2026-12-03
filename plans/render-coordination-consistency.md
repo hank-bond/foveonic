@@ -208,7 +208,7 @@ Sources: [reply handling](../crates/foveonic-gui/src/main.rs), [view planning](.
 
 ## E. Cache reuse and preparation
 
-Sources: [decoded cache API](../crates/foveonic/src/decode_cache/mod.rs), [disk retention](../crates/foveonic/src/decode_cache/lru.rs), [preview identity](../crates/foveonic/src/decode_cache/previews.rs), [source identity snapshot](../crates/foveonic/src/decode_cache/mod.rs), [processing adapter](../crates/foveonic-gui/src/rendering/worker/processing.rs), [idle preparation](../crates/foveonic-gui/src/rendering/worker/preparation.rs), [graph cache](../crates/foveonic/src/interactive.rs), [shared analysis](../crates/foveonic/src/render/recipes/linear_edits.rs).
+Sources: [decoded cache API](../crates/foveonic/src/decode_cache/mod.rs), [disk retention](../crates/foveonic/src/decode_cache/lru.rs), [preview identity](../crates/foveonic/src/decode_cache/previews.rs), [source identity snapshot](../crates/foveonic/src/decode_cache/mod.rs), [processing adapter](../crates/foveonic-gui/src/rendering/worker/processing.rs), [graph cache](../crates/foveonic/src/interactive.rs), [shared analysis](../crates/foveonic/src/render/recipes/linear_edits.rs).
 
 | ID | Observed concern | Contract to establish before changing it |
 | --- | --- | --- |
@@ -246,7 +246,7 @@ Sources: [frontend inventory](../crates/foveonic-gui/src/memory.rs), [shared tri
 
 ## G. Background and auxiliary worker consistency
 
-Sources: [idle preparation](../crates/foveonic-gui/src/rendering/worker/preparation.rs), [cache prefetch](../crates/foveonic/src/decode_cache/worker.rs), [browser loader](../crates/foveonic-gui/src/browser/loader.rs), [navigator](../crates/foveonic-gui/src/navigator.rs), [rendered previews](../crates/foveonic-gui/src/previews.rs), [capture metadata](../crates/foveonic-gui/src/browser/metadata_loader.rs), [folder discovery](../crates/foveonic-gui/src/folder_loader.rs), [batch](../crates/foveonic-gui/src/batch.rs).
+Sources: [cache prefetch](../crates/foveonic/src/decode_cache/worker.rs), [browser loader](../crates/foveonic-gui/src/browser/loader.rs), [navigator](../crates/foveonic-gui/src/navigator.rs), [rendered previews](../crates/foveonic-gui/src/previews.rs), [capture metadata](../crates/foveonic-gui/src/browser/metadata_loader.rs), [folder discovery](../crates/foveonic-gui/src/folder_loader.rs), [batch](../crates/foveonic-gui/src/batch.rs).
 
 | ID | Observed concern | Contract to establish before changing it |
 | --- | --- | --- |

@@ -1,46 +1,29 @@
-//! Reuses decoded sources, selection metadata and previews in a bounded temporary disk LRU.
+//! Keeps selection metadata and display previews in a bounded temporary disk LRU.
 
 use crate::priority::{Gate, Priority};
 mod lru;
 mod window;
 use lru::prune;
 mod previews;
-mod samples;
 mod selection;
 pub use selection::Selection;
 mod worker;
-use crate::source::{
-    FileIdentity as Identity, LoadStage, Metadata, ProcessingFamily, Result, SensorSamples, Source,
-    SourceOrigin, SourceStorage,
-};
+use crate::source::{FileIdentity as Identity, LoadStage, ProcessingFamily, Result, Source};
 pub use previews::MAX_SIDE as PREVIEW_MAX_SIDE;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{hash_map::DefaultHasher, BTreeMap, HashMap, HashSet, VecDeque},
-    fs::{self, File, OpenOptions},
+    fs::File,
     hash::{Hash, Hasher},
-    io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Mutex,
-    },
-    time::{Instant, SystemTime},
+    sync::{atomic::AtomicU64, mpsc, Arc, Mutex},
+    time::SystemTime,
 };
 
-// Bump when decoder semantics, the stored source representation, a family's
-// extent or how a family names a recorded choice change.
-const FORMAT_VERSION: u32 = 7;
 const NAMESPACE: &str = "foveonic-decoded-v1";
 pub const DEFAULT_BUDGET: u64 = 10_000_000_000;
 const DEFAULT_PREFETCH_BEHIND: usize = 3;
 const DEFAULT_PREFETCH_AHEAD: usize = 7;
-const MAGIC: &[u8; 8] = b"FOVDEC02";
-// Signature, JSON length and JSON checksum precede the versioned header.
-const PREFIX_BYTES: u64 = (MAGIC.len() + size_of::<u64>() + size_of::<u32>()) as u64;
-const MAX_HEADER: u64 = 1024 * 1024;
-const MAX_CAMF: u64 = 64 * 1024 * 1024;
-const SAMPLES_PER_CHUNK: usize = crate::priority::IO_CHUNK_BYTES / size_of::<u16>();
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Recency is best effort. A readable cache entry remains useful if it cannot be updated.
@@ -56,11 +39,12 @@ fn mark_used(path: &Path) {
 pub struct Settings {
     pub enabled: bool,
     pub max_bytes: u64,
-    /// Browser neighbors to decode around the current photo, independently of CPU concurrency.
+    /// Browser neighbors whose selection records and embedded previews are read
+    /// ahead around the current photo. Nothing is decoded ahead.
     pub prefetch_behind: usize,
     pub prefetch_ahead: usize,
-    /// Whether a camera family's decoded sensor data is kept on disk, where
-    /// the owner has chosen. A family without a choice follows its own default,
+    /// Whether a camera family's photos use the disk cache, where the owner
+    /// has chosen. A family without a choice follows its own default,
     /// so one added later is not read as switched off.
     pub family_choices: BTreeMap<ProcessingFamily, bool>,
 }
@@ -80,12 +64,12 @@ impl Settings {
         self.enabled && self.max_bytes > 0 && self.caches(family)
     }
 
-    /// Whether this family's decoded sensor data is kept on disk.
+    /// Whether this family's photos use the disk cache.
     pub fn caches(&self, family: ProcessingFamily) -> bool {
         self.family_choices
             .get(&family)
             .copied()
-            .unwrap_or_else(|| crate::render::family(family).decoded_cache_default())
+            .unwrap_or_else(|| crate::render::family(family).disk_cache_default())
     }
 }
 
@@ -103,8 +87,6 @@ pub enum EntryState {
 pub struct Status {
     pub bytes: u64,
     pub entries: usize,
-    pub hits: u64,
-    pub misses: u64,
     pub writing: bool,
     pub prefetching: Vec<PathBuf>,
     pub ready: HashSet<PathBuf>,
@@ -112,30 +94,14 @@ pub struct Status {
 }
 
 impl Identity {
+    /// The file stem a photo's entries share. The full identity is checked in
+    /// each entry, so a hash collision is a disposable miss and can never
+    /// select another photograph.
     fn name(&self) -> String {
-        // The full identity is checked in the header. Hash collisions cause a
-        // disposable miss/replacement and can never select another photograph.
         let mut hash = DefaultHasher::new();
         self.hash(&mut hash);
-        format!("{:016x}.decode", hash.finish())
+        format!("{:016x}", hash.finish())
     }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Header {
-    version: u32,
-    identity: Identity,
-    little_endian: bool,
-    /// Kept whole, so a summary needs no calibration from the payload.
-    record: crate::source::MetadataSummary,
-    processing_version: Option<[u16; 4]>,
-    packed_phases: bool,
-    sample_encoding: samples::Encoding,
-    /// The decoder kept 16-bit integers in memory, so loading restores them unwidened.
-    integer_samples: bool,
-    samples: u64,
-    camf_bytes: u64,
-    checksum: u32,
 }
 
 struct Control {
@@ -152,7 +118,6 @@ struct Control {
     preview: Option<previews::PendingPreview>,
     identities: HashMap<PathBuf, Identity>,
     summaries: HashMap<PathBuf, (Identity, crate::source::MetadataSummary)>,
-    rejected: HashSet<Identity>,
     recipes: HashMap<PathBuf, crate::render::Settings>,
     recipe_updates: BTreeMap<PathBuf, crate::render::Settings>,
 }
@@ -173,14 +138,13 @@ enum Command {
     Store {
         path: PathBuf,
         identity: Identity,
-        source: Arc<Source>,
+        record: Box<crate::source::MetadataSummary>,
         original: Vec<u8>,
     },
 }
 
-/// Prefetch admits at most three photos independently of CPU worker count. Foreground insertion
-/// allows one source write and one pending source. A full queue drops cache
-/// insertion, never an image request. Sources are shared, not copied for writing.
+/// Foreground insertion allows one selection write and one pending original. A
+/// full queue drops cache insertion, never an image request.
 pub struct Cache {
     root: PathBuf,
     control: Arc<Mutex<Control>>,
@@ -231,7 +195,6 @@ impl Cache {
             preview: None,
             identities: HashMap::new(),
             summaries: HashMap::new(),
-            rejected: HashSet::new(),
             recipes: HashMap::new(),
             recipe_updates: BTreeMap::new(),
         }));
@@ -263,7 +226,6 @@ impl Cache {
         state.clear = true;
         state.identities.clear();
         state.recipes.clear();
-        state.rejected.clear();
         state.recipe_updates.clear();
         state.preview = None;
         state.queue.clear();
@@ -346,30 +308,6 @@ impl Cache {
         crate::priority::lower_priority();
         self.gate.when_ready(Priority::Speculative, cancel, work)
     }
-    /// Background-verified ready paths in the current bounded prefetch order.
-    /// This snapshot never reads or stats an original file.
-    pub fn preparation_window(&self) -> (u64, Vec<PathBuf>) {
-        let control = self.control.lock().unwrap();
-        let paths = if control.settings.enabled && control.settings.max_bytes > 0 && !control.clear
-        {
-            control
-                .nearby
-                .iter()
-                .filter(|path| control.identities.contains_key(*path))
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        (control.generation, paths)
-    }
-    pub fn preparation_is_current(&self, generation: u64) -> bool {
-        let control = self.control.lock().unwrap();
-        control.generation == generation
-            && control.settings.enabled
-            && control.settings.max_bytes > 0
-            && !control.clear
-    }
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
     }
@@ -409,7 +347,7 @@ impl Cache {
             .map(crate::source::SourceOrigin::File)
     }
 
-    /// A photograph's metadata summary, from verified cached header metadata
+    /// A photograph's metadata summary, from its verified selection record
     /// when present, so selection and editing defaults do not seek through the card again.
     pub fn metadata_summary(&self, path: &Path) -> Result<crate::source::MetadataSummary> {
         let identity = self
@@ -425,16 +363,7 @@ impl Cache {
                 return Ok(cached);
             }
         }
-        let settings = self.control.lock().unwrap().settings.clone();
-        let header = || {
-            let identity = identity.as_ref()?;
-            let mut file = File::open(self.root.join(identity.name())).ok()?;
-            read_header(&mut file, identity, &settings).ok()
-        };
-        let cached = self
-            .selection(path)
-            .map(|selection| selection.record)
-            .or_else(|| header().map(|header| header.record));
+        let cached = self.selection(path).map(|selection| selection.record);
         let summary = match (cached, identity.as_ref()) {
             (Some(summary), _) => summary,
             (None, Some(identity)) => self.refresh_summary(path, identity)?,
@@ -489,179 +418,38 @@ impl Cache {
         Ok(summary)
     }
 
+    /// Decode a photograph from its original. Where the cache admits its family
+    /// and holds no complete entry for it, the original that was just read also
+    /// prepares its selection record and embedded previews in the background.
     pub fn open(&self, path: &Path, progress: impl Fn(LoadStage)) -> Result<Arc<Source>> {
-        if let Some(source) = self.open_cached(path, &progress) {
-            return Ok(source);
-        }
-        let settings = self.control.lock().unwrap().settings.clone();
-        let identity = settings
-            .enabled
-            .then(|| Identity::read(path).ok())
-            .flatten();
+        let enabled = self.control.lock().unwrap().settings.enabled;
+        let identity = enabled.then(|| Identity::read(path).ok()).flatten();
         let (source, original) = Source::open_with_original(path, progress)?;
         let source = Arc::new(source);
-        if let Some(identity) = identity {
-            let mut control = self.control.lock().unwrap();
-            if control.settings.permits(source.metadata.record.family) {
-                control.stores.insert(path.to_owned());
-                if self
-                    .writer
-                    .try_send(Command::Store {
-                        path: path.to_owned(),
-                        identity,
-                        source: source.clone(),
-                        original,
-                    })
-                    .is_ok()
-                {
-                    let mut status = self.status.lock().unwrap();
-                    if !status.ready.contains(path) {
-                        Arc::make_mut(&mut status.files)
-                            .insert(path.to_owned(), EntryState::Queued);
-                    }
-                } else {
-                    control.stores.remove(path);
+        let Some(identity) = identity else {
+            return Ok(source);
+        };
+        let mut control = self.control.lock().unwrap();
+        if control.settings.permits(source.metadata.record.family)
+            && control.identities.get(path) != Some(&identity)
+        {
+            control.stores.insert(path.to_owned());
+            let store = Command::Store {
+                path: path.to_owned(),
+                identity,
+                record: Box::new(source.metadata.record.clone()),
+                original,
+            };
+            if self.writer.try_send(store).is_ok() {
+                let mut status = self.status.lock().unwrap();
+                if !status.ready.contains(path) {
+                    Arc::make_mut(&mut status.files).insert(path.to_owned(), EntryState::Queued);
                 }
+            } else {
+                control.stores.remove(path);
             }
         }
         Ok(source)
-    }
-
-    /// Reuse a verified decode without decoding the original again.
-    /// Older entries may refresh capture metadata using a small source read.
-    pub fn open_cached(&self, path: &Path, progress: impl Fn(LoadStage)) -> Option<Arc<Source>> {
-        let _scope = crate::diagnostics::scope_with(
-            crate::diagnostics::Category::Cache,
-            "cache.decoded.lookup",
-            |fields| {
-                fields.str("source", &path.to_string_lossy());
-            },
-        );
-        crate::priority::decode_priority();
-        let settings = self.control.lock().unwrap().settings.clone();
-        if !settings.enabled {
-            crate::diagnostics::event(
-                crate::diagnostics::Category::Cache,
-                "cache.decoded.miss",
-                |fields| {
-                    fields.str("reason", "disabled");
-                    fields.str("source", &path.to_string_lossy());
-                },
-            );
-            return None;
-        }
-        let lookup_started = Instant::now();
-        let identity_scope = crate::diagnostics::scope(
-            crate::diagnostics::Category::Cache,
-            "cache.decoded.identity",
-        );
-        let known = self.control.lock().unwrap().identities.get(path).cloned();
-        let Some(identity) = known
-            .clone()
-            .map_or_else(|| Identity::read(path).ok(), Some)
-        else {
-            crate::diagnostics::event(
-                crate::diagnostics::Category::Cache,
-                "cache.decoded.miss",
-                |fields| {
-                    fields.str("reason", "source identity unavailable");
-                    fields.str("source", &path.to_string_lossy());
-                },
-            );
-            return None;
-        };
-        let location = self.root.join(identity.name());
-        let lookup =
-            crate::profile::Timing::elapsed("decoded cache identity lookup", lookup_started);
-        drop(identity_scope);
-        match load(&location, &identity, &settings, &progress) {
-            Ok(mut source)
-                if {
-                    let _scope = crate::diagnostics::scope(
-                        crate::diagnostics::Category::Cache,
-                        "cache.decoded.identity.verify",
-                    );
-                    if known.is_some() {
-                        self.control.lock().unwrap().identities.get(path) == Some(&identity)
-                    } else {
-                        Identity::read(path).ok().as_ref() == Some(&identity)
-                    }
-                } =>
-            {
-                crate::diagnostics::event(
-                    crate::diagnostics::Category::Cache,
-                    "cache.decoded.hit",
-                    |fields| {
-                        fields.str("source", &path.to_string_lossy());
-                        fields.u64("bytes", source.retained_source_bytes());
-                    },
-                );
-                self.control.lock().unwrap().rejected.remove(&identity);
-                source.timings.insert(0, lookup);
-                self.status.lock().unwrap().hits += 1;
-                Some(Arc::new(source))
-            }
-            result => {
-                crate::diagnostics::event(
-                    crate::diagnostics::Category::Cache,
-                    "cache.decoded.miss",
-                    |fields| {
-                        fields.str("source", &path.to_string_lossy());
-                        fields.str(
-                            "reason",
-                            &result.as_ref().err().map_or_else(
-                                || "source identity changed".to_owned(),
-                                |error| error.to_string(),
-                            ),
-                        );
-                    },
-                );
-                let rejected = result.as_ref().is_err_and(|error| {
-                    !error.is::<crate::priority::Interrupted>() && !error.is::<PolicyMiss>()
-                });
-                if let Err(error) = &result {
-                    if reportable_lookup_error(error.as_ref()) {
-                        static OCCURRENCES: std::sync::atomic::AtomicUsize =
-                            std::sync::atomic::AtomicUsize::new(0);
-                        let count =
-                            OCCURRENCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        if count.is_power_of_two() {
-                            crate::support::warning_error(
-                                "decode_cache.read",
-                                error.as_ref(),
-                                crate::support::OperationContext {
-                                    source: Some(path.display().to_string()),
-                                    settings: Some(serde_json::json!({"occurrences":count})),
-                                    ..Default::default()
-                                },
-                            );
-                        }
-                    }
-                }
-                if rejected || result.is_ok() {
-                    let mut control = self.control.lock().unwrap();
-                    if control.settings == settings
-                        && control
-                            .identities
-                            .get(path)
-                            .is_none_or(|current| current == &identity)
-                    {
-                        if rejected {
-                            control.rejected.insert(identity);
-                        }
-                        control.identities.remove(path);
-                        let mut status = self.status.lock().unwrap();
-                        status.ready.remove(path);
-                        if !matches!(status.files.get(path), Some(EntryState::Disabled)) {
-                            Arc::make_mut(&mut status.files)
-                                .insert(path.to_owned(), EntryState::Uncached);
-                        }
-                    }
-                }
-                self.status.lock().unwrap().misses += 1;
-                None
-            }
-        }
     }
 }
 
@@ -686,452 +474,6 @@ fn diagnostic_root(root: PathBuf, namespace: Option<&std::ffi::OsStr>) -> Result
         );
     }
     Ok(root.join("diagnostics").join(name))
-}
-
-#[derive(Debug)]
-struct PolicyMiss(&'static str);
-
-fn reportable_lookup_error(error: &(dyn std::error::Error + 'static)) -> bool {
-    !error.is::<crate::priority::Interrupted>()
-        && !error.is::<PolicyMiss>()
-        && !error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-}
-
-#[cfg(test)]
-#[test]
-fn cache_warning_excludes_misses_and_cooperative_cancellation() {
-    assert!(!reportable_lookup_error(&crate::priority::Interrupted));
-    assert!(!reportable_lookup_error(&PolicyMiss("disabled")));
-    assert!(!reportable_lookup_error(&std::io::Error::from(
-        std::io::ErrorKind::NotFound
-    )));
-    assert!(reportable_lookup_error(&std::io::Error::from(
-        std::io::ErrorKind::PermissionDenied
-    )));
-    assert!(reportable_lookup_error(&std::io::Error::other(
-        "checksum mismatch"
-    )));
-}
-impl std::fmt::Display for PolicyMiss {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.0)
-    }
-}
-impl std::error::Error for PolicyMiss {}
-
-fn load(
-    path: &Path,
-    identity: &Identity,
-    settings: &Settings,
-    progress: &impl Fn(LoadStage),
-) -> Result<Source> {
-    use crate::diagnostics::{scope, scope_with, Category};
-
-    let start = Instant::now();
-    let mut file = {
-        let _scope = scope(Category::Cache, "cache.decoded.file.open");
-        File::open(path)?
-    };
-    let header = {
-        let _scope = scope(Category::Cache, "cache.decoded.header");
-        read_header(&mut file, identity, settings)?
-    };
-    let header_timing = crate::profile::Timing::elapsed("decoded cache header", start);
-    let location = String::from_utf8_lossy(&identity.location);
-    let mut file = crate::diagnostics::io::ObservedReader::new(
-        file,
-        "decoded-cache",
-        Path::new(location.as_ref()),
-    );
-    let payload_started = Instant::now();
-    let (pixels, camf) = {
-        let _scope = scope_with(Category::Cache, "cache.decoded.payload", |fields| {
-            fields
-                .u64("samples", header.samples)
-                .u64("camf_bytes", header.camf_bytes)
-                .u64("chunk_bytes", crate::priority::IO_CHUNK_BYTES as u64);
-        });
-        let (mut pixels, mut camf) = {
-            let _scope = scope(Category::Cache, "cache.decoded.payload.allocate");
-            let len = usize::try_from(header.samples)?;
-            let pixels = {
-                let _scope = scope(Category::Cache, "cache.decoded.samples.allocate");
-                if header.integer_samples {
-                    SensorSamples::Unsigned(vec![0; len])
-                } else {
-                    SensorSamples::Float(vec![0.; len])
-                }
-            };
-            let camf = {
-                let _scope = scope(Category::Cache, "cache.decoded.camf.allocate");
-                vec![0; usize::try_from(header.camf_bytes)?]
-            };
-            (pixels, camf)
-        };
-        let mut checksum = crc32fast::Hasher::new();
-        match &mut pixels {
-            SensorSamples::Unsigned(pixels) => {
-                for output in pixels.chunks_mut(SAMPLES_PER_CHUNK) {
-                    crate::priority::checkpoint_or_cancel()?;
-                    let bytes = bytemuck::cast_slice_mut::<u16, u8>(output);
-                    {
-                        let _scope = scope(Category::Cache, "cache.decoded.samples.read");
-                        file.read_exact(bytes)?;
-                    }
-                    {
-                        let _scope = scope(Category::Cache, "cache.decoded.samples.checksum");
-                        checksum.update(bytes);
-                    }
-                }
-            }
-            SensorSamples::Float(pixels) => {
-                let mut codes = vec![0_u16; SAMPLES_PER_CHUNK.min(pixels.len())];
-                for output in pixels.chunks_mut(SAMPLES_PER_CHUNK) {
-                    crate::priority::checkpoint_or_cancel()?;
-                    let codes = &mut codes[..output.len()];
-                    let bytes = bytemuck::cast_slice_mut::<u16, u8>(codes);
-                    {
-                        let _scope = scope(Category::Cache, "cache.decoded.samples.read");
-                        file.read_exact(bytes)?;
-                    }
-                    {
-                        let _scope = scope(Category::Cache, "cache.decoded.samples.checksum");
-                        checksum.update(bytes);
-                    }
-                    {
-                        let _scope = scope(Category::Cache, "cache.decoded.samples.convert");
-                        header.sample_encoding.decode(codes, output);
-                    }
-                }
-            }
-            SensorSamples::UnsignedPlanes(_) => unreachable!("cache reads use interleaved storage"),
-        }
-        for chunk in camf.chunks_mut(crate::priority::IO_CHUNK_BYTES) {
-            crate::priority::checkpoint_or_cancel()?;
-            {
-                let _scope = scope(Category::Cache, "cache.decoded.camf.read");
-                file.read_exact(chunk)?;
-            }
-            {
-                let _scope = scope(Category::Cache, "cache.decoded.camf.checksum");
-                checksum.update(chunk);
-            }
-        }
-        {
-            let _scope = scope(Category::Cache, "cache.decoded.payload.verify");
-            if checksum.finalize() != header.checksum {
-                return Err("decoded cache checksum mismatch".into());
-            }
-        }
-        (pixels, camf)
-    };
-    file.complete();
-    let payload_timing = crate::profile::Timing::elapsed(
-        if matches!(pixels, SensorSamples::Unsigned(_)) {
-            "decoded cache payload read and checksum"
-        } else {
-            "decoded cache payload read, checksum and conversion"
-        },
-        payload_started,
-    );
-    progress(LoadStage::FileRead);
-    let metadata_started = Instant::now();
-    let (matrices, lists) = {
-        let _scope = scope(Category::Cache, "cache.decoded.camf.parse");
-        crate::x3f::cached_camera_metadata(&camf)?
-    };
-    let source = Source {
-        origin: SourceOrigin::File(identity.clone()),
-        metadata: Arc::new(Metadata {
-            record: header.record,
-            calibration: crate::source::Calibration {
-                processing_version: header.processing_version,
-                matrices,
-                lists,
-            },
-        }),
-        pixels,
-        storage: if header.packed_phases {
-            SourceStorage::PackedRgbBluePhases
-        } else {
-            SourceStorage::InterleavedRgb
-        },
-        camf,
-        timings: vec![
-            header_timing,
-            payload_timing,
-            crate::profile::Timing::elapsed("cached camera metadata", metadata_started),
-            crate::profile::Timing::elapsed("decoded cache read", start),
-        ],
-    };
-    {
-        let _scope = scope(Category::Cache, "cache.decoded.source.validate");
-        source.validate()?;
-    }
-    {
-        let _scope = scope(Category::Cache, "cache.decoded.recency");
-        mark_used(path);
-    }
-    progress(LoadStage::Decoded);
-    Ok(source)
-}
-
-/// Read an entry's header when the cache settings admit the entry.
-fn read_header(file: &mut File, identity: &Identity, settings: &Settings) -> Result<Header> {
-    if file.metadata()?.len() > settings.max_bytes {
-        return Err(Box::new(PolicyMiss("decoded cache entry exceeds budget")));
-    }
-    let header = read_stored_header(file, identity)?;
-    if !settings.permits(header.record.family) {
-        return Err(Box::new(PolicyMiss("source family cache disabled")));
-    }
-    Ok(header)
-}
-
-/// Read and check an entry's header, whatever the cache settings say about it.
-fn read_stored_header(file: &mut File, identity: &Identity) -> Result<Header> {
-    let total = file.metadata()?.len();
-    let mut magic = [0; 8];
-    file.read_exact(&mut magic)?;
-    if &magic != MAGIC {
-        return Err("invalid decoded cache signature".into());
-    }
-    let mut length = [0; 8];
-    file.read_exact(&mut length)?;
-    let length = u64::from_le_bytes(length);
-    if length > MAX_HEADER {
-        return Err("decoded cache header too large".into());
-    }
-    let mut header_checksum = [0; 4];
-    file.read_exact(&mut header_checksum)?;
-    let mut json = vec![0; usize::try_from(length)?];
-    file.read_exact(&mut json)?;
-    if crc32fast::hash(&json) != u32::from_le_bytes(header_checksum) {
-        return Err("decoded cache metadata checksum mismatch".into());
-    }
-    let header: Header = serde_json::from_slice(&json)?;
-    if header.version != FORMAT_VERSION
-        || &header.identity != identity
-        || header.little_endian != cfg!(target_endian = "little")
-    {
-        return Err("obsolete decoded cache entry".into());
-    }
-    let payload = header
-        .samples
-        .checked_mul(size_of::<u16>() as u64)
-        .and_then(|n| n.checked_add(header.camf_bytes))
-        .ok_or("decoded cache size overflow")?;
-    if header.camf_bytes > MAX_CAMF || payload.checked_add(length + PREFIX_BYTES) != Some(total) {
-        return Err("truncated decoded cache entry".into());
-    }
-    let [width, height] = header.record.extent.stored.map(|side| side as usize);
-    let cells = width
-        .checked_mul(height)
-        .ok_or("cached source geometry overflow")?;
-    let expected_samples = if header.packed_phases {
-        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-            return Err("invalid cached cell geometry".into());
-        }
-        // Each 2×2 sensor cell stores R, G, and four blue phases.
-        cells.checked_div(4).and_then(|v| v.checked_mul(6))
-    } else {
-        cells.checked_mul(3)
-    };
-    if expected_samples.and_then(|n| u64::try_from(n).ok()) != Some(header.samples) {
-        return Err("cached sample count mismatch".into());
-    }
-    if header.integer_samples && !matches!(header.sample_encoding, samples::Encoding::Unsigned16) {
-        return Err("cached integer samples must be unsigned".into());
-    }
-    Ok(header)
-}
-
-fn ready(root: &Path, path: &Path, settings: &Settings) -> bool {
-    (|| -> Result<()> {
-        let identity = Identity::read(path)?;
-        let mut file = File::open(root.join(identity.name()))?;
-        read_header(&mut file, &identity, settings)?;
-        Ok(())
-    })()
-    .is_ok()
-}
-
-#[cfg(test)]
-fn store(root: &Path, path: &Path, identity: Identity, source: &Source, budget: u64) -> Result<()> {
-    store_checked(root, path, identity, source, budget, &[], || true).map(|_| ())
-}
-fn store_checked(
-    root: &Path,
-    path: &Path,
-    identity: Identity,
-    source: &Source,
-    budget: u64,
-    nearby: &[PathBuf],
-    current: impl Fn() -> bool,
-) -> Result<bool> {
-    if !current() {
-        return Ok(false);
-    }
-    if Identity::read(path)? != identity {
-        return Err("source changed before caching".into());
-    }
-    let prepared = crate::decode_pool::cpu(|| prepare_decoded(identity, source))?;
-    publish_decoded(root, path, source, prepared, budget, nearby, current)
-}
-
-struct PreparedDecoded {
-    identity: Identity,
-    sample_encoding: samples::Encoding,
-    json: Vec<u8>,
-    header_checksum: u32,
-    bytes: u64,
-}
-
-fn for_code_chunks(
-    values: &SensorSamples,
-    encoding: samples::Encoding,
-    mut consume: impl FnMut(&[u16]) -> Result<()>,
-) -> Result<()> {
-    match values {
-        SensorSamples::Unsigned(values) => {
-            for chunk in values.chunks(SAMPLES_PER_CHUNK) {
-                crate::priority::checkpoint_or_cancel()?;
-                consume(chunk)?;
-            }
-        }
-        SensorSamples::UnsignedPlanes(planes) => {
-            let pixels_per_chunk = SAMPLES_PER_CHUNK / 3;
-            let mut codes = Vec::with_capacity(pixels_per_chunk.min(planes[0].len()) * 3);
-            for ((red, green), blue) in planes[0]
-                .chunks(pixels_per_chunk)
-                .zip(planes[1].chunks(pixels_per_chunk))
-                .zip(planes[2].chunks(pixels_per_chunk))
-            {
-                crate::priority::checkpoint_or_cancel()?;
-                codes.clear();
-                codes.extend(
-                    red.iter()
-                        .zip(green)
-                        .zip(blue)
-                        .flat_map(|((&r, &g), &b)| [r, g, b]),
-                );
-                consume(&codes)?;
-            }
-        }
-        SensorSamples::Float(values) => {
-            let mut codes = vec![0_u16; SAMPLES_PER_CHUNK.min(values.len())];
-            for chunk in values.chunks(SAMPLES_PER_CHUNK) {
-                crate::priority::checkpoint_or_cancel()?;
-                let codes = &mut codes[..chunk.len()];
-                encoding.encode(chunk, codes)?;
-                consume(codes)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Check compact sample encoding without allocating another full sensor buffer.
-fn prepare_decoded(identity: Identity, source: &Source) -> Result<PreparedDecoded> {
-    let sample_encoding = match &source.pixels {
-        SensorSamples::Unsigned(_) | SensorSamples::UnsignedPlanes(_) => {
-            samples::Encoding::Unsigned16
-        }
-        SensorSamples::Float(values) => samples::Encoding::for_samples(values),
-    };
-    let mut checksum = crc32fast::Hasher::new();
-    for_code_chunks(&source.pixels, sample_encoding, |codes| {
-        checksum.update(bytemuck::cast_slice::<u16, u8>(codes));
-        Ok(())
-    })?;
-    checksum.update(&source.camf);
-    let header = Header {
-        version: FORMAT_VERSION,
-        identity: identity.clone(),
-        little_endian: cfg!(target_endian = "little"),
-        record: source.metadata.record.clone(),
-        processing_version: source.metadata.processing_version,
-        packed_phases: source.storage() == SourceStorage::PackedRgbBluePhases,
-        sample_encoding,
-        integer_samples: !matches!(source.pixels, SensorSamples::Float(_)),
-        samples: source.pixels.len() as u64,
-        camf_bytes: source.camf.len() as u64,
-        checksum: checksum.finalize(),
-    };
-    let json = serde_json::to_vec(&header)?;
-    let bytes = PREFIX_BYTES
-        + json.len() as u64
-        + source.pixels.len() as u64 * size_of::<u16>() as u64
-        + source.camf.len() as u64;
-    Ok(PreparedDecoded {
-        identity,
-        sample_encoding,
-        header_checksum: crc32fast::hash(&json),
-        json,
-        bytes,
-    })
-}
-
-fn publish_decoded(
-    root: &Path,
-    path: &Path,
-    source: &Source,
-    prepared: PreparedDecoded,
-    budget: u64,
-    nearby: &[PathBuf],
-    current: impl Fn() -> bool,
-) -> Result<bool> {
-    let PreparedDecoded {
-        identity,
-        sample_encoding,
-        json,
-        header_checksum,
-        bytes,
-    } = prepared;
-    if bytes > budget || json.len() as u64 > MAX_HEADER {
-        return Ok(false);
-    }
-    if !current() {
-        return Ok(false);
-    }
-    if Identity::read(path)? != identity {
-        return Err("source changed before caching".into());
-    }
-    fs::create_dir_all(root)?;
-    if !lru::reserve(root, &root.join(identity.name()), bytes, budget, nearby)? {
-        return Ok(false);
-    }
-    let temporary = root.join(format!(
-        "{}.{}.writing",
-        std::process::id(),
-        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(MAGIC)?;
-        file.write_all(&(json.len() as u64).to_le_bytes())?;
-        file.write_all(&header_checksum.to_le_bytes())?;
-        file.write_all(&json)?;
-        for_code_chunks(&source.pixels, sample_encoding, |codes| {
-            file.write_all(bytemuck::cast_slice::<u16, u8>(codes))?;
-            Ok(())
-        })?;
-        file.write_all(&source.camf)?;
-        file.flush()?;
-        drop(file);
-        if !current() || Identity::read(path)? != identity {
-            return Err("source or cache policy changed during caching".into());
-        }
-        fs::rename(&temporary, root.join(identity.name()))?;
-        Ok(())
-    })();
-    let _ = fs::remove_file(temporary);
-    result.map(|()| true)
 }
 
 fn boot_key() -> String {

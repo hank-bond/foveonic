@@ -305,7 +305,7 @@ def main():
     parser.add_argument('--reuse-session',action='store_true',help='opt-in slider correctness groups sharing one app per fixture, theme and quality; requires --mode off and --compare-images')
     parser.add_argument('--trace-processor',type=Path)
     parser.add_argument('--compare-images',type=Path,metavar='RENDERER',help='compare settled app frames with fresh renders')
-    parser.add_argument('--disk-cache-bytes',type=int,default=0,help='optional owned decoded-cache budget; disabled by default')
+    parser.add_argument('--disk-cache-bytes',type=int,default=0,help='optional owned disk-cache budget; disabled by default')
     parser.add_argument('--foreground',action='store_true',help='show scenario windows in the foreground')
     parser.add_argument('--max-memory-mb',type=int,help='guard each owned app and fresh renderer physical footprint on macOS')
     parser.add_argument('--prune-verified-images',action='store_true',help='keep JSON proofs while pruning only independently checked successful raw samples')

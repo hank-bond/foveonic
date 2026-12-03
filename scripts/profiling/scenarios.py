@@ -24,7 +24,7 @@ from cache_workflow import associate_trace, retention_assertion
 from process_memory import MemoryGuardExceeded, wait_guarded
 from correctness_cohort import CohortStopped
 
-NAMES = ('initial', 'warm-disk', 'prefetched-selection', 'warm-edit', 'cached-switch', 'rapid-supersession', 'memory-pressure', 'slider-drag', 'selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'collection-journey', 'choice-journey', 'source-loading', 'cache-workflow', 'smoothness')
+NAMES = ('initial', 'warm-disk', 'warm-edit', 'cached-switch', 'rapid-supersession', 'memory-pressure', 'slider-drag', 'selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'collection-journey', 'choice-journey', 'source-loading', 'cache-workflow', 'smoothness')
 EDIT_KINDS = ('exposure', 'shadows', 'highlights', 'saturation', 'clarity', 'sharpen', 'wb', 'noise')
 
 
@@ -122,38 +122,6 @@ def application_result(native_result, scenario, quality, inputs, binary_sha256=N
     environment = {'binary_sha256':binary_sha256, 'adapter':native_result.get('hardware', {}).get('adapter')}
     return render_result('application', scenario, quality, observations,
                          native_result['passed'] and not missing, failure, environment)
-
-
-def prefetched_assertions(native_result, inputs, repeats):
-    """Check every prepared and warm result against declared exposure recipes."""
-    steps = native_result.get('steps', [])
-    expected_actions = ['initial-selection', 'prepare-demand-grid'] + ['warm-edit'] * repeats
-    actual_actions = [step.get('action') for step in steps]
-    valid = actual_actions == expected_actions
-    expected = {item['staged_source']: struct.unpack('f', struct.pack('f', item['settings']['exposure']))[0]
-                for item in inputs}
-    for index, step in enumerate(steps):
-        if index >= len(expected_actions):
-            valid = False
-            break
-        if step.get('step') != index + 1:
-            valid = False
-        delta = 0.125 if index == 1 else (0.25 if index % 2 == 0 else -0.25) if index >= 2 else 0.
-        if index == 1 and step.get('exposure_delta') != delta:
-            valid = False
-        expected = {path: struct.unpack('f', struct.pack('f', max(-4., min(4., value + delta))))[0]
-                    for path, value in expected.items()}
-        photos = {photo['source']: photo for photo in step.get('photos', [])}
-        if len(step.get('photos', [])) != len(expected) or set(photos) != set(expected):
-            valid = False
-            continue
-        for path, value in expected.items():
-            settings = photos[path].get('settings', {})
-            if settings.get('exposure_auto') is not False or not same_numeric(settings.get('exposure'), value):
-                valid = False
-    return [{'name':'prefetched_edits', 'outcome':'passed' if valid else 'failed',
-             'expected':expected_actions, 'actual':actual_actions,
-             'failure':None if valid else 'prepared or warm steps differ from declared exposure edits'}]
 
 
 def selection_setup_assertions(native_result, inputs, scenario):
@@ -432,8 +400,6 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
              'outcome':'passed' if native_result.get('scenario') == manifest['scenario'] else 'failed'},
         ])
     include_assertions(test_result, result.pop('trace_assertions', []))
-    if args.scenario == 'prefetched-selection':
-        include_assertions(test_result, prefetched_assertions(native_result, inputs, args.repeats))
     if args.scenario in ('selection-journey', 'selection-pressure'):
         include_assertions(test_result, selection_setup_assertions(native_result, inputs, args.scenario))
     if manifest['scenario']['save_on_exit']:
@@ -564,16 +530,8 @@ def validated_inputs(args):
     validate_shutdown(args, selected)
     if getattr(args, 'save_on_exit', False) and (args.mode == 'off' or getattr(args, 'compare_images', None)):
         raise ValueError('save-on-exit needs an enabled capture and no post-scenario image readback')
-    if args.disk_cache_bytes < 0 or (args.scenario in ('warm-disk', 'prefetched-selection') and args.disk_cache_bytes == 0):
+    if args.disk_cache_bytes < 0 or (args.scenario == 'warm-disk' and args.disk_cache_bytes == 0):
         raise ValueError('disk cache budget must be nonnegative and the requested cache scenario requires an enabled disk cache')
-    if args.scenario == 'prefetched-selection' and (args.count < 2):
-        raise ValueError('prefetched-selection requires at least two photographs')
-    if args.scenario == 'prefetched-selection' and any(
-            not isinstance(case.get('settings'), dict)
-            or case['settings'].get('exposure_auto') is not False
-            or type(case['settings'].get('exposure')) not in (int, float)
-            or not -4 <= case['settings']['exposure'] <= 3.625 for case in selected):
-        raise ValueError('prefetched-selection needs manual exposures between -4 and 3.625')
     if args.memory_cache_bytes < 1:
         raise ValueError('memory cache budget must be positive')
     if args.repeats is None:

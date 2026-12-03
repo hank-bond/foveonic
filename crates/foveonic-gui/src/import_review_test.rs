@@ -353,8 +353,8 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     }
     for path in &paths {
         assert!(
-            cache.open_cached(path, |_| {}).is_none(),
-            "batch cache misses must not populate the browsing cache"
+            cache.selection(path).is_none(),
+            "exports must not populate the browsing cache"
         );
     }
     for (index, name) in ["photo.tiff", "photo-1.tiff"].into_iter().enumerate() {

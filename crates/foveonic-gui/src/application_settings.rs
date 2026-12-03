@@ -108,8 +108,8 @@ pub fn show(
                 })
                 .response
                 .on_hover_text(concat!(
-                    "Keep these nearby photos decoded around the selected image, ",
-                    "following the visible browser order. Zero disables prefetch in that direction.",
+                    "Read capture details and previews of these nearby photos ahead, ",
+                    "following the visible browser order. Zero disables reading ahead in that direction.",
                 ));
                 for family in foveonic::source::ProcessingFamily::ALL {
                     let mut cached = settings.caches(family);
@@ -127,14 +127,14 @@ pub fn show(
                 "photographs"
             };
             let activity = if !status.prefetching.is_empty() {
-                " · decoding neighbors"
+                " · reading neighbors"
             } else if status.writing {
                 " · writing"
             } else {
                 ""
             };
             ui.label(format!(
-                "{:.2} GB · {} decoded {noun}{activity}",
+                "{:.2} GB · {} {noun}{activity}",
                 status.bytes as f64 / BYTES_PER_GB,
                 status.entries,
             ));
@@ -143,9 +143,9 @@ pub fn show(
             }
             ui.weak("Temporary storage only. Entries expire after reboot.")
                 .on_hover_text(cache.directory().display().to_string());
-            ui.weak("Decoded sources and display previews share this space limit.");
+            ui.weak("Capture details and display previews share this space limit.");
             ui.weak(concat!(
-                "Nearby photos are decoded in the background. ",
+                "Nearby photos are read ahead in the background. ",
                 "Dots beside filenames show cache readiness.",
             ));
             // Only macOS has the Finder preview extension that reads these.

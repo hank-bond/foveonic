@@ -91,7 +91,6 @@ impl Smoke {
             fields.u64("step_count", self.targets.len() as u64);
             if phase == "begin" && self.targets[self.index] == "cache-reopen" {
                 fields.u64("expect_original_reads", 0);
-                fields.u64("expect_local_reads", 0);
                 fields.u64("expect_photographic_dispatches", 0);
             }
             if phase == "checked" {

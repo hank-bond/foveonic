@@ -31,17 +31,15 @@ pub(super) enum JobTarget {
     Render(Target),
     Pick,
     Scopes,
-    Prepare,
 }
 
 pub(super) enum Work {
     Render(RenderWork),
     Pick(Arc<PickTask>),
     Scopes(Arc<ScopeTask>),
-    Prepare(Arc<super::PreparationConfig>),
 }
 
-/// Picks, scopes and idle preparation follow the planned renders of their tier.
+/// Picks and scopes follow the planned renders of their tier.
 const AFTER_PLAN: usize = usize::MAX;
 /// A planned task's rank: patches before whole images. Tasks of one kind share
 /// a rank, so the queue serves a group's photos in turn. A rank per photo
@@ -104,8 +102,6 @@ pub(super) struct WorkerHost {
     pub(super) presented: Presentation,
     pub(super) target: MemoryTarget,
     pub(super) pending_images: Vec<crate::memory::PendingImage>,
-    preparation: super::preparation::Preparation,
-    preparation_exhausted: Option<super::preparation::Exhausted>,
     pub(super) sources: crate::rendering::source_loader::Handle,
     slot: Slot,
     tx: crossbeam_channel::Sender<Update>,
@@ -133,7 +129,6 @@ pub(super) struct WorkerHost {
     emptied: bool,
     /// The working photo each target last rendered from, kept while it is loaded.
     rendered_from: HashMap<crate::rendering::coordinator::Target, PhotoKey>,
-    image_cache: foveonic::render::ImageCache,
     #[cfg(test)]
     pub(super) observations: Arc<super::Checks>,
     #[cfg(test)]
@@ -151,7 +146,6 @@ impl WorkerHost {
         memory_updates: Arc<Mutex<MemoryStatus>>,
         context: egui::Context,
         diagnostic_work: super::diagnostics::Service,
-        image_cache: foveonic::render::ImageCache,
         #[cfg(test)] observations: Arc<super::Checks>,
     ) -> Self {
         Self {
@@ -159,8 +153,6 @@ impl WorkerHost {
             presented: Presentation::default(),
             target: MemoryTarget::default(),
             pending_images: Vec::new(),
-            preparation: Default::default(),
-            preparation_exhausted: None,
             sources,
             slot,
             tx,
@@ -179,7 +171,6 @@ impl WorkerHost {
             finished_since_trim: false,
             photo_open: false,
             emptied: false,
-            image_cache,
             #[cfg(test)]
             observations,
             #[cfg(test)]
@@ -194,11 +185,6 @@ impl WorkerHost {
         self.served_pick = None;
         self.served_scopes = None;
         self.resubmit.clear();
-    }
-
-    pub(super) fn reset_preparation(&mut self) {
-        self.preparation = Default::default();
-        self.preparation_exhausted = None;
     }
 
     /// Submit new or changed work from the current plan and drop work it no longer wants.
@@ -227,10 +213,6 @@ impl WorkerHost {
                 .scopes
                 .as_ref()
                 .is_some_and(|current| current.id == scopes.id),
-            Work::Prepare(config) => state
-                .preparation
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, config)),
         });
         // Queued renders take their place in the new plan without losing
         // whether they wait for an original or were deferred.
@@ -300,19 +282,6 @@ impl WorkerHost {
                 });
             }
         }
-        if let Some(config) = self.preparation_wanted(&state) {
-            if !scheduler
-                .queued()
-                .any(|job| job.target == JobTarget::Prepare)
-            {
-                scheduler.submit(WorkJob {
-                    target: JobTarget::Prepare,
-                    purpose: Purpose::Speculative,
-                    rank: AFTER_PLAN,
-                    work: Work::Prepare(config),
-                });
-            }
-        }
         self.observed = (
             plan.clone(),
             state.source.as_ref().map(|source| source.path.clone()),
@@ -343,17 +312,6 @@ impl WorkerHost {
                 .filter(|(target, _)| plan.eviction_protected.contains(target))
                 .map(|(_, key)| *key),
         );
-    }
-
-    /// The run-ahead preparation still to do, if any.
-    fn preparation_wanted(&self, state: &Pending) -> Option<Arc<super::PreparationConfig>> {
-        let config = state.preparation.clone()?;
-        let window = self.cache.preparation_window();
-        let exhausted = self
-            .preparation_exhausted
-            .as_ref()
-            .is_some_and(|done| done.covers(&config, &window));
-        (!exhausted).then_some(config)
     }
 
     /// Whether a trim is owed though no job finished: another thread asked
@@ -392,13 +350,8 @@ impl WorkerHost {
         let (_, trim) = scheduler.release_cache(inventory.reservation(), target);
         // Spare storage and cached uploads serve the next render. With no
         // photo shown or loading and nothing left to run, nothing would reuse
-        // them. Run-ahead preparation submits one job at a time, so it counts
-        // as work left while any of it remains.
-        let preparing = self
-            .preparation_wanted(&self.slot.0.lock().unwrap())
-            .is_some();
+        // them.
         if !plan.open
-            && !preparing
             && scheduler.admitted().next().is_none()
             && scheduler.queued().next().is_none()
         {
@@ -959,49 +912,6 @@ impl WorkerHost {
         Start::Finished
     }
 
-    fn start_prepare(
-        &mut self,
-        engine: &mut Engine,
-        working: &mut WorkingSet,
-        config: &Arc<super::PreparationConfig>,
-    ) -> Start {
-        let mut reservation = memory_inventory(
-            &self.presented,
-            &self.target,
-            &mut self.pending_images,
-            &self.slot,
-        )
-        .reservation()
-        .clone();
-        reservation.merge(&self.image_cache.reservation());
-        let slot = self.slot.clone();
-        let pending = || {
-            let state = slot.0.lock().unwrap();
-            state.stop
-                || state.clear
-                || state.memory.is_some()
-                || state
-                    .preparation
-                    .as_ref()
-                    .is_none_or(|current| !Arc::ptr_eq(current, config))
-        };
-        let window = self.cache.preparation_window();
-        if !self.preparation.run_one(
-            config,
-            &self.cache,
-            engine,
-            working,
-            &mut self.photos,
-            &reservation,
-            self.target.bytes,
-            &pending,
-        ) {
-            self.preparation_exhausted =
-                Some(super::preparation::Exhausted::new(config.clone(), window));
-        }
-        Start::Finished
-    }
-
     fn defer(&self, stamp: &Stamp) {
         crate::timing::task(
             stamp,
@@ -1024,7 +934,7 @@ impl WorkerHost {
         match &job.work {
             Work::Render(render) => Some(&render.task.request.path),
             Work::Pick(pick) => Some(&pick.request.path),
-            Work::Scopes(_) | Work::Prepare(_) => None,
+            Work::Scopes(_) => None,
         }
     }
 }
@@ -1113,10 +1023,6 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
                     self.disconnected = true;
                 }
                 Start::Finished
-            }
-            Work::Prepare(config) => {
-                let config = config.clone();
-                self.start_prepare(engine, working, &config)
             }
         }
     }

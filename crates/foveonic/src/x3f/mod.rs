@@ -48,6 +48,7 @@ const PROPERTY_ENTRY_BYTES: usize = 8;
 // Bound both the encoded section and its independently owned decoded strings.
 const MAXIMUM_PROPERTY_BYTES: usize = 1024 * 1024;
 
+#[cfg(test)]
 pub(crate) use camf::parse as cached_camera_metadata;
 pub(crate) use exif::color_space as jpeg_color_space;
 pub(crate) use exif::thumbnail as jpeg_thumbnail;
@@ -64,24 +65,22 @@ pub(crate) fn read_owned(path: &Path, read_complete: impl FnOnce()) -> Result<(S
     Ok((source, original))
 }
 
-/// Inspect cache eligibility from the same original buffer before spending CPU on its sensor planes.
-pub(crate) fn read_cacheable(
+/// Read an original whole with its summary, without decoding its sensor planes,
+/// when `permits` admits its family. The cache prepares display assets from it.
+pub(crate) fn read_summary_with_original(
     path: &Path,
     permits: impl Fn(crate::source::ProcessingFamily) -> bool,
-) -> Result<Option<(Source, Vec<u8>)>> {
+) -> Result<Option<(crate::source::MetadataSummary, Vec<u8>)>> {
     let identity = crate::source::FileIdentity::read(path)?;
-    let (data, read) = read_original(path, || {})?;
-    let properties = capture::read(&mut std::io::Cursor::new(&data))?;
-    let family = crate::source::ProcessingFamily::from_properties(&properties)?;
-    if !permits(family) {
+    let (data, _) = read_original(path, || {})?;
+    let record = capture::read_metadata(&mut std::io::Cursor::new(&data))?.record;
+    if !permits(record.family) {
         return Ok(None);
     }
-    let (mut source, original) = decode_owned(data, read)?;
     if crate::source::FileIdentity::read(path)? != identity {
-        return Err("X3F file changes during decoding".into());
+        return Err("X3F file changed while reading".into());
     }
-    source.origin = crate::source::SourceOrigin::File(identity);
-    Ok(Some((source, original)))
+    Ok(Some((record, data)))
 }
 
 fn read_original(path: &Path, read_complete: impl FnOnce()) -> Result<(Vec<u8>, Timing)> {

@@ -1,4 +1,4 @@
-//! Orders a bounded selection neighborhood for prefetch and cache retention.
+//! Orders a bounded selection neighborhood for reading ahead and cache retention.
 
 use std::path::{Path, PathBuf};
 

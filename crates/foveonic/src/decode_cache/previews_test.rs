@@ -336,7 +336,7 @@ fn late_embedded_and_stale_recipe_jobs_cannot_replace_rendered_previews() {
 }
 
 #[test]
-fn previews_share_the_decoded_entry_budget_and_clear_policy() {
+fn previews_share_the_selection_budget_and_clear_policy() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
     write_checked(
@@ -349,11 +349,11 @@ fn previews_share_the_decoded_entry_budget_and_clear_policy() {
     .unwrap();
     let key = Key::read(&fixture.source).unwrap();
     let bytes = fs::metadata(key.location(&root)).unwrap().len();
-    let decoded = root.join("old.decode");
-    fs::write(&decoded, vec![0; 1000]).unwrap();
+    let selection = root.join("old.metadata");
+    fs::write(&selection, vec![0; 1000]).unwrap();
     File::options()
         .write(true)
-        .open(&decoded)
+        .open(&selection)
         .unwrap()
         .set_modified(UNIX_EPOCH)
         .unwrap();
@@ -369,7 +369,7 @@ fn previews_share_the_decoded_entry_budget_and_clear_policy() {
         &|| true,
     )
     .unwrap();
-    assert!(!decoded.exists());
+    assert!(!selection.exists());
     assert!(key.location(&root).exists());
     assert!(
         prune(&root, settings.max_bytes, &[])

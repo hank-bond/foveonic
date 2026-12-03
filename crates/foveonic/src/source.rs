@@ -3,8 +3,8 @@
 //! Adapted from the reference implementation's source types and camera checks.
 
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 /// Completed source-load boundaries, observed without changing decoded samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -830,7 +830,7 @@ pub enum SourceStorage {
     PackedRgbBluePhases,
 }
 
-/// The existing decoded-cache freshness contract, shared by every source loader.
+/// The disk cache's freshness contract for a source file, shared by every source loader.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize, Hash)]
 pub struct FileIdentity {
     pub(crate) location: Vec<u8>,
@@ -944,6 +944,17 @@ pub struct Source {
     pub(crate) timings: Vec<crate::profile::Timing>,
 }
 
+/// Decode attempts per original path in this process.
+static DECODES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// How many times this original has been opened for decoding in this process.
+/// Checks use it to show that nothing decodes a photo before the display or an
+/// export needs it.
+pub fn decodes(path: &Path) -> u64 {
+    DECODES.lock().unwrap().get(path).copied().unwrap_or(0)
+}
+
 impl Source {
     /// Decoded codes, retained CAMF and source bookkeeping. Metadata may have
     /// other shared owners and is inventoried independently.
@@ -1007,6 +1018,7 @@ impl Source {
         path: &Path,
         progress: impl Fn(LoadStage),
     ) -> Result<(Self, Vec<u8>)> {
+        *DECODES.lock().unwrap().entry(path.to_owned()).or_default() += 1;
         crate::input_error::read(path, || {
             crate::priority::decode_priority();
             let (source, original) =

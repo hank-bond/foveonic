@@ -332,7 +332,7 @@ impl crate::render::Family for super::Quattro {
         "Quattro"
     }
 
-    fn decoded_cache_default(&self) -> bool {
+    fn disk_cache_default(&self) -> bool {
         true
     }
 
