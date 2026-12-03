@@ -219,3 +219,31 @@ fn preview_misses_are_quiet_and_thumbnail_read_failures_keep_support_details() {
         .iter()
         .any(|cause| cause["io_kind"] == "NotFound" && cause["os_code"].is_number()));
 }
+
+/// In the owner's trace a larger preview of a browser item on screen waited
+/// 3.9 s and 5.9 s at the Speculative tier, behind thumbnail and export work.
+/// It is read at the Thumbnail tier: viewport demand holds it, and lower
+/// tiers do not.
+#[test]
+fn a_larger_preview_waits_for_viewport_demand_but_not_for_lower_tiers() {
+    let cache = Arc::new(Cache::new());
+    let (tx, rx) = mpsc::sync_channel(REPLY_CAPACITY);
+    let worker = Worker::start_with(
+        Kind::Preview,
+        Some(cache.clone()),
+        egui::Context::default(),
+        tx,
+        |_| Err("fixture".into()),
+    );
+    let lower = [Priority::Thumbnail, Priority::Summary, Priority::Export]
+        .map(|priority| cache.priority().demand(priority));
+    worker.request(request(1));
+    assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+    let viewport = cache.priority().demand(Priority::Viewport);
+    worker.request(request(2));
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    drop(viewport);
+    assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+    drop(lower);
+    worker.stop();
+}

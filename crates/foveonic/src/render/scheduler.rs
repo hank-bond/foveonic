@@ -29,6 +29,11 @@ pub trait Job {
     fn rank(&self) -> usize {
         0
     }
+    /// Whether this job waits while `ahead`, which did not fit beside the
+    /// admitted jobs, waits for room. Whole images wait behind a patch.
+    fn waits_behind(&self, _ahead: &Self) -> bool {
+        false
+    }
 }
 
 /// What starting a job needs next.
@@ -175,16 +180,32 @@ impl<J: Job> Scheduler<J> {
         limit: u64,
         target_bytes: u64,
     ) -> (MemoryReservation, MemoryTrim) {
-        let held = loop {
-            let held = self.with_cached_images(retained.clone());
-            let total = self
+        // Each dropped image states an upper bound of what it freed, so memory
+        // is walked again only once that bound could have met the limit.
+        let walk = |scheduler: &Self| {
+            let held = scheduler.with_cached_images(retained.clone());
+            let total = scheduler
                 .engine
-                .memory_resources(&self.working, &held)
+                .memory_resources(&scheduler.working, &held)
                 .total_bytes;
-            if total <= limit || !self.image_cache.drop_oldest() {
-                break held;
-            }
+            (held, total)
         };
+        let (mut held, mut at_most) = walk(self);
+        let mut stale = false;
+        while at_most > limit {
+            let Some(freed) = self.image_cache.drop_oldest() else {
+                break;
+            };
+            at_most = at_most.saturating_sub(freed);
+            stale = true;
+            if at_most <= limit {
+                (held, at_most) = walk(self);
+                stale = false;
+            }
+        }
+        if stale {
+            held = self.with_cached_images(retained.clone());
+        }
         // Dropped image storage returns as spare, which the trim counts.
         let trim = self
             .engine
@@ -660,6 +681,7 @@ impl<J: Job> Scheduler<J> {
                     order,
                     waiting: false,
                     deferred: false,
+                    short_of_room: false,
                 });
                 return;
             }
@@ -696,6 +718,9 @@ impl<J: Job> Scheduler<J> {
             &mut profile,
         );
         queued.deferred = true;
+        // A first job that missed free memory waits for room no admitted
+        // job will free, so it holds nothing back.
+        queued.short_of_room = !self.admitted.is_empty();
         self.queue.put_back(queued);
     }
 
@@ -705,9 +730,10 @@ impl<J: Job> Scheduler<J> {
     }
 
     /// Return a started job to the queue. Its released memory may let deferred jobs fit.
-    fn requeue(&mut self, admitted: Admitted<J>, deferred: bool) {
+    fn requeue(&mut self, admitted: Admitted<J>, short_of_room: bool) {
         let mut queued = self.release(admitted);
-        queued.deferred = deferred;
+        queued.deferred = short_of_room;
+        queued.short_of_room = short_of_room;
         self.queue.put_back(queued);
     }
 
@@ -732,6 +758,7 @@ impl<J: Job> Scheduler<J> {
             order,
             waiting: false,
             deferred: false,
+            short_of_room: false,
         }
     }
 

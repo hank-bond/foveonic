@@ -65,8 +65,8 @@ impl Queue {
             self.requests.push_front(request);
         }
     }
-    fn reserve(&mut self, kind: Kind, cache: Option<&Cache>) {
-        if kind == Kind::Thumbnail && self.demand.is_none() && !self.requests.is_empty() {
+    fn reserve(&mut self, cache: Option<&Cache>) {
+        if self.demand.is_none() && !self.requests.is_empty() {
             self.demand = cache.map(|cache| cache.priority().demand(Priority::Thumbnail));
         }
         if self.requests.is_empty() && self.active.is_none() {
@@ -78,7 +78,6 @@ impl Queue {
 pub(super) struct Worker {
     state: Arc<(Mutex<Queue>, Condvar)>,
     cache: Option<Arc<Cache>>,
-    kind: Kind,
     staging: crate::display_image::Staging,
 }
 impl Worker {
@@ -167,9 +166,10 @@ impl Worker {
                         error.to_string()
                     })
                 };
+                // A larger preview is requested only for an item on screen, so
+                // it is needed to use the app like a thumbnail, not run-ahead work.
                 let image = match source.as_ref() {
-                    Some(cache) if kind == Kind::Thumbnail => cache.priority().run(Priority::Thumbnail, load),
-                    Some(cache) => cache.background(load),
+                    Some(cache) => cache.priority().run(Priority::Thumbnail, load),
                     None => load(),
                 };
                 let current = {
@@ -179,7 +179,7 @@ impl Worker {
                         state.wanted.remove(&request.path);
                     }
                     state.active = None;
-                    state.reserve(kind, source.as_deref());
+                    state.reserve(source.as_deref());
                     current
                 };
                 trace::event(
@@ -236,7 +236,6 @@ impl Worker {
         Self {
             state,
             cache,
-            kind,
             staging,
         }
     }
@@ -258,7 +257,7 @@ impl Worker {
             .collect();
         state.visible = visible.to_vec();
         state.promote();
-        state.reserve(self.kind, self.cache.as_deref());
+        state.reserve(self.cache.as_deref());
         self.state.1.notify_one();
     }
     pub fn request(&self, request: Request) {
@@ -273,7 +272,7 @@ impl Worker {
         } else {
             state.requests.push_back(request);
         }
-        state.reserve(self.kind, self.cache.as_deref());
+        state.reserve(self.cache.as_deref());
         self.state.1.notify_one();
     }
     pub fn visible(&self, paths: &[PathBuf]) {
@@ -287,20 +286,20 @@ impl Worker {
         let mut state = self.state.0.lock().unwrap();
         state.requests.retain(|r| r.path != path);
         state.wanted.remove(path);
-        state.reserve(self.kind, self.cache.as_deref());
+        state.reserve(self.cache.as_deref());
     }
     pub fn retain(&self, paths: &[PathBuf]) {
         let mut state = self.state.0.lock().unwrap();
         state.requests.retain(|r| paths.contains(&r.path));
         state.wanted.retain(|path, _| paths.contains(path));
-        state.reserve(self.kind, self.cache.as_deref());
+        state.reserve(self.cache.as_deref());
     }
     pub fn stop(&self) {
         let mut state = self.state.0.lock().unwrap();
         state.stop = true;
         state.requests.clear();
         state.wanted.clear();
-        state.reserve(self.kind, self.cache.as_deref());
+        state.reserve(self.cache.as_deref());
         self.state.1.notify_one();
     }
 }

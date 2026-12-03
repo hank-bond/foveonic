@@ -1108,7 +1108,8 @@ impl Cache {
     /// useful and least recently used. Sensor data is never removed, so
     /// pressure cannot silently turn a photo into a source miss.
     /// The finishing input goes only when `finishing_input` allows it.
-    pub(crate) fn trim_optional(&mut self, finishing_input: bool) -> bool {
+    /// Returns an upper bound of the bytes it freed, or None when nothing was optional.
+    pub(crate) fn trim_optional(&mut self, finishing_input: bool) -> Option<u64> {
         let candidate = self
             .optional()
             .filter(|(_, entry)| {
@@ -1122,10 +1123,19 @@ impl Cache {
                 )
             })
             .map(|(index, _)| index);
-        let Some(index) = candidate else { return false };
+        let index = candidate?;
+        let freed = self.removal_bound(index);
         self.remove_entry(index, "optional-version");
         self.prune_identities();
-        true
+        Some(freed)
+    }
+    /// What removing an entry can free: its storage and the storage's own
+    /// bookkeeping, and at most every recipe and bookkeeping byte this cache holds.
+    fn removal_bound(&self, index: usize) -> u64 {
+        let mut retained = crate::recipe::RetainedBytes::default();
+        let keys = self.account_keys(&mut retained);
+        let buffer = &self.entries[index].value.buffer;
+        buffer.capacity() + (buffer.owned_cpu_bytes() + keys + retained.bytes()) as u64
     }
     fn restart_input(&self) -> Option<usize> {
         self.entries.iter().position(|entry| {
@@ -1137,17 +1147,17 @@ impl Cache {
     pub(crate) fn restart_use(&self) -> Option<u64> {
         self.restart_input().map(|_| self.restart_use)
     }
-    pub(crate) fn drop_restart_input(&mut self) -> bool {
-        let Some(index) = self.restart_input() else {
-            return false;
-        };
+    /// Returns an upper bound of the bytes it freed, or None when no restart input is held.
+    pub(crate) fn drop_restart_input(&mut self) -> Option<u64> {
+        let index = self.restart_input()?;
+        let freed = self.removal_bound(index);
         let generation = self.entries[index].version.generation;
         self.remove_entry(index, "shared-restart-recency");
         for image in self.produced.values_mut() {
             image.restart.remove(&generation);
         }
         self.prune_identities();
-        true
+        Some(freed)
     }
     pub(crate) fn finish(&mut self) {
         self.prune_identities();
@@ -1529,10 +1539,13 @@ mod tests {
         let identities = cache.planned.versions.len();
         let restart = cache.planned.restart.clone();
         assert_eq!(cache.entries.len(), 4);
-        assert!(cache.trim_optional(true), "the session hint is optional");
+        assert!(
+            cache.trim_optional(true).is_some(),
+            "the session hint is optional"
+        );
         assert_eq!(cache.entries.len(), 3);
         assert!(
-            !cache.trim_optional(true),
+            !cache.trim_optional(true).is_some(),
             "restart inputs leave only through the recency pass"
         );
         assert_eq!(cache.planned.versions.len(), identities);

@@ -54,6 +54,8 @@ struct Checks {
     engine_released: std::sync::atomic::AtomicBool,
     /// Trims the render thread has completed at another thread's request.
     trims: std::sync::atomic::AtomicU64,
+    /// Each render task whose time in the queue was logged, once per log.
+    queue_logs: Mutex<Vec<super::coordinator::Stamp>>,
 }
 #[cfg(test)]
 thread_local! { static CHECKS: std::cell::RefCell<Option<Arc<Checks>>> = const { std::cell::RefCell::new(None) }; }
@@ -2082,6 +2084,55 @@ pub(crate) mod tests {
             worker.submit(request(4, 0));
             assert!(receive(&worker).result.rendered().is_some());
             assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), 3);
+        }
+    }
+
+    /// A task logged its time in the queue at every start, and one that waits
+    /// for its original starts at least twice: the owner's trace had 1526
+    /// render_queue events for 1142 tasks.
+    #[test]
+    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    fn a_patch_that_waits_for_its_original_logs_its_queue_time_once() {
+        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        let patch = |name: &str| {
+            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+            settings.parameters.preview_region = Some([600, 600, 800, 800]);
+            super::RenderRequest {
+                detail: true,
+                framing_preview: false,
+                calibration: None,
+                rendition: Default::default(),
+                id: RequestId(1),
+                path: root.join(name),
+                settings,
+                preview_scale: Scale::NATIVE,
+                processing_quality: ProcessingQuality::Quality,
+                output: "final".into(),
+                comparison: false,
+            }
+        };
+        worker.plan_images(vec![
+            (patch("blue-parking-sign.x3f"), false),
+            (patch("merrill-hazy-coast.x3f"), false),
+        ]);
+        let mut delivered = Vec::new();
+        while delivered.len() < 2 {
+            let reply = receive(&worker);
+            reply.result.unwrap_rendered();
+            delivered.push(reply.stamp);
+        }
+        assert_eq!(
+            worker.checks.deferred.0.lock().unwrap().len(),
+            2,
+            "both waited for their originals and started again"
+        );
+        let logs = worker.checks.queue_logs.lock().unwrap();
+        for stamp in &delivered {
+            assert_eq!(logs.iter().filter(|logged| *logged == stamp).count(), 1);
         }
     }
 
