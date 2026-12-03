@@ -95,9 +95,8 @@ impl Engine {
             graph_id,
             "graph.execute",
         );
-        // Declared after the reuse scope, so it waits before storage returns there.
         let mut own_work = self.gpu.own_work();
-        (|| {
+        let result = (|| {
             let mut traversal = own_work.record(&self.gpu, || {
                 self.start_graph(context, graph, targets, profile, execution, graph_id)
             })?;
@@ -112,12 +111,14 @@ impl Engine {
                     break;
                 }
             }
-            let values = own_work.record(&self.gpu, || traversal.finish(self, profile))?;
-            // Values whose work did not run must not be kept or delivered.
-            own_work.retire()?;
-            Ok(values)
-        })()
-        .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
+            own_work.record(&self.gpu, || traversal.finish(self, profile))
+        })();
+        // Work that did not run fails the graph whatever else ended it, so
+        // the caller keeps nothing it wrote.
+        own_work
+            .retire()
+            .and(result)
+            .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
     }
 }
 
@@ -588,7 +589,7 @@ impl Engine {
             )
             .map(Some)
         })();
-        let begun = match begun {
+        let failed = match begun {
             Ok(Some(recipe)) => {
                 return Ok(RenderExecutionStart::Ready(RenderExecution {
                     recipe: Box::new(recipe),
@@ -598,22 +599,21 @@ impl Engine {
                     edit_use: None,
                 }))
             }
-            Ok(None) => Ok(()),
-            Err(error) => Err(error),
+            Ok(None) => None,
+            Err(error) => Some(Err::<(), _>(error)),
         };
-        // A cache that started here only ends here when beginning failed.
-        if cache_started {
+        if let (true, Some(failed)) = (cache_started, &failed) {
             match working.execution_mut(&guard) {
                 WorkingPhoto::Native(session) => {
                     profile.measure("finish session cache", || {
-                        settle(&mut session.cache, &begun, false, None);
+                        settle(&mut session.cache, failed, false, None);
                     });
                 }
-                WorkingPhoto::Reduced(session) => settle(&mut session.cache, &begun, false, None),
+                WorkingPhoto::Reduced(session) => settle(&mut session.cache, failed, false, None),
             }
         }
         drop(guard);
-        let Err(error) = begun else {
+        let Some(Err(error)) = failed else {
             return Ok(RenderExecutionStart::NeedsOriginal(
                 NeedsOriginal::EngineChanged,
             ));

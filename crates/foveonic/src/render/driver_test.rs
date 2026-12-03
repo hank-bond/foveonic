@@ -1211,6 +1211,16 @@ fn a_graph_whose_work_did_not_run_is_not_kept_or_encoded() {
         || false,
         &mut Profile::default()
     )));
+    // Cancelled after its failed first submission, it still fails for the
+    // work that did not run.
+    let submissions = engine.gpu_activity().submissions;
+    engine.gpu.fail_submission(1);
+    assert!(did_not_run(engine.prepare_reduced_photo(
+        source.clone(),
+        &settings,
+        || engine.gpu_activity().submissions > submissions,
+        &mut Profile::default()
+    )));
     let mut photo = session(&engine, &source, &settings);
     let rendered = image(
         engine
