@@ -174,29 +174,34 @@ impl Engine {
         target_bytes: u64,
         reservation: &MemoryReservation,
     ) -> MemoryTrim {
-        self.trim_memory_with(working, target_bytes, reservation, |_| {})
+        self.release_memory(working, target_bytes, target_bytes, reservation)
     }
 
-    pub(super) fn trim_memory_with(
+    /// Trim as `trim_memory` does, down to `limit`, which admission sets
+    /// below the target to make room for running photos together. Optional
+    /// checkpoints on eviction-protected photos go only to meet the target:
+    /// an editing photo's next edit restarts from them, which is worth more
+    /// than running wider.
+    pub fn release_memory(
         &self,
         working: &mut WorkingSet,
+        limit: u64,
         target_bytes: u64,
         reservation: &MemoryReservation,
-        account: impl Fn(&mut RetainedBytes),
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
-        let mut resources = self.memory_resources_with(working, reservation, &account);
+        let mut resources = self.memory_resources(working, reservation);
         // Spare and cached uploads are resident too. They only make later work
         // cheaper, so whatever of them does not fit beside what is retained
         // goes before anything retained. Admission does not count them,
         // because the next render allocates out of them.
         self.gpu
-            .trim_kept_for_reuse(target_bytes.saturating_sub(resources.total_bytes));
-        while resources.total_bytes > target_bytes && working.trim_optional_unprotected() {
-            resources = self.memory_resources_with(working, reservation, &account);
+            .trim_kept_for_reuse(limit.saturating_sub(resources.total_bytes));
+        while resources.total_bytes > limit && working.trim_optional_unprotected() {
+            resources = self.memory_resources(working, reservation);
         }
         let mut evicted_photos = Vec::new();
-        while resources.total_bytes > target_bytes {
+        while resources.total_bytes > limit {
             let (retained, origins): (Vec<_>, Vec<_>) = working.retained_inputs().unzip();
             if !self.trim_cold_preparation(&retained, &origins) {
                 match working.trim_least_recent() {
@@ -223,14 +228,14 @@ impl Engine {
                     }
                 }
             }
-            resources = self.memory_resources_with(working, reservation, &account);
+            resources = self.memory_resources(working, reservation);
         }
-        while resources.total_bytes > target_bytes && working.trim_optional_protected() {
-            resources = self.memory_resources_with(working, reservation, &account);
+        while resources.total_bytes > limit.max(target_bytes) && working.trim_optional_protected() {
+            resources = self.memory_resources(working, reservation);
         }
         // Storage released above returns as spare.
         self.gpu
-            .trim_kept_for_reuse(target_bytes.saturating_sub(resources.total_bytes));
+            .trim_kept_for_reuse(limit.saturating_sub(resources.total_bytes));
         crate::diagnostics::counter(
             crate::diagnostics::Category::Memory,
             "memory.retained_bytes",

@@ -1070,6 +1070,7 @@ impl Cache {
         })
     }
     /// What the optional versions hold, counting shared storage more than once.
+    #[cfg(test)]
     pub(crate) fn optional_bytes(&self) -> u64 {
         self.optional()
             .map(|(_, entry)| entry.value.buffer.capacity())

@@ -150,6 +150,8 @@ impl<J: Job> Scheduler<J> {
     /// The one way memory is released. Cached images go first, oldest first,
     /// then the working set in its trimming order, until held memory is at most
     /// `limit` or only what jobs and eviction-protected photos need is left.
+    /// Below the target, eviction-protected photos keep their optional
+    /// checkpoints: their next edits restart from them.
     /// Returns host memory plus the cached images that remain, and the trim.
     pub fn release_cache(
         &mut self,
@@ -167,7 +169,9 @@ impl<J: Job> Scheduler<J> {
             }
         };
         // Dropped image storage returns as spare, which the trim counts.
-        let trim = self.engine.trim_memory(&mut self.working, limit, &held);
+        let trim = self
+            .engine
+            .release_memory(&mut self.working, limit, self.target_bytes, &held);
         (held, trim)
     }
 
