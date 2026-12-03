@@ -49,9 +49,12 @@ Keep plans self-contained. Referenced filesystem paths must be checked in; do no
 - **[loupe-motion-diagnostics](./loupe-motion-diagnostics.md)** Attribute loupe-motion stuttering through sustained input and native presentation timing before changing scheduling.
 - **[memory-sweep](./memory-sweep.md)** Reduce peak and retained application memory through measured, behavior-preserving changes.
 - **[merrill-banding-width](./merrill-banding-width.md)** Compare scale-separated native row and column correction against the accepted fine-band baseline.
+- **[monochrome-patch-latency](./monochrome-patch-latency.md)** Zoomed Merrill monochrome patches compute the whole-frame histogram before the patch is cut, so they cost 1.6–1.8 times a colour patch per photo until the histogram is limited to the patch.
 - **[multi-edit-latency](./multi-edit-latency.md)** Reduce multi-edit application latency through work avoidance, reusable preparation, scale-aware execution and coordinated delivery.
 - **[multi-edit](./multi-edit.md)** Implement independent viewport editing selection, Pointer-only selection routing and shared mixed-value controls before finalizing memory policy.
 - **[no-predecode](./no-predecode.md)** Decode photos only when the display or an export needs them: remove decoded samples from the disk cache and all decoding or preparation ahead of use.
+- **[one-memory-ledger](./one-memory-ledger.md)** Hold derived products in memory stores that share one ledger, so one budget and one trim order replace the fixed splits and per-cache trim rules.
+- **[one-original-reader](./one-original-reader.md)** Take everything from an original through one read-through reader that reads each part once, in display order, and hands the same bytes to the disk cache.
 - **[perceptual-editing](./perceptual-editing.md)** Evaluate shared colorfulness and an Exposure, spatial HDR and anchored Brightness workflow.
 - **[performance-diagnostics](./performance-diagnostics.md)** Integrate the owner-approved Perfetto recorder and application scenarios, then validate causal coverage, capture completeness and overhead before renderer experiments.
 - **[photographic-help](./photographic-help.md)** Replace technical hover copy with photographic explanations, then review a small set of obvious A/B examples before expanding coverage.
@@ -60,7 +63,7 @@ Keep plans self-contained. Referenced filesystem paths must be checked in; do no
 - **[reference-banding-verification](./reference-banding-verification.md)** Record native Merrill banding presets, reached pixel consumers, and the remaining application-export checks.
 - **[regional-bounds](./regional-bounds.md)** Inventory regional storage, active samples and delivered coverage before a separate geometry consolidation slice.
 - **[regional-preview-completion](./regional-preview-completion.md)** Complete native visible-region rendering for adaptive tone, monochrome and authored rotation, with whole-image comparisons and measured app latency.
-- **[release-0.10.0](./release-0.10.0.md)** 0.10.0 ships smooth interactive editing on wgpu 30, the camera family and the first capture record slices. The camera description, steps with methods and the Fujifilm RAF path move to 0.11.
+- **[release-0.10.0](./release-0.10.0.md)** 0.10.0 ships smooth interactive editing on wgpu 30, the camera family and the first capture record slices. The camera description, steps with methods and the Fujifilm RAF path are not in this release.
 - **[release-0.8.4](./release-0.8.4.md)** Prepare and validate 0.8.4 with reviewed capture-metadata and TIFF interoperability fixes.
 - **[release-0.9.0](./release-0.9.0.md)** 0.9.0 is held until the render scheduler replaces the serial and Merrill-only wide paths. Its viewing features and release lanes remain in scope.
 - **[release-0.9.1](./release-0.9.1.md)** Remove the last-selected photograph from editing and display, and release 0.9.1.
@@ -77,6 +80,7 @@ Keep plans self-contained. Referenced filesystem paths must be checked in; do no
 - **[tiff-color-and-auto-sharpen](./tiff-color-and-auto-sharpen.md)** Add selectable TIFF destination color spaces and camera-derived Auto sharpening without changing existing defaults.
 - **[tonal-ranges](./tonal-ranges.md)** Implement and evaluate coordinated Merrill HDR controls after researching spatial tone mapping.
 - **[ui-responsiveness](./ui-responsiveness.md)** Measure full-quality slider feedback with active-edit input reuse, image-first replies, deferred navigator presentation, and safe supersession.
+- **[upstream-wgpu-issues](./upstream-wgpu-issues.md)** Two wgpu 30 defects for the owner to file upstream: dropped work-done callbacks during surface configuration, and Metal command-buffer aborts counted as completed.
 - **[view-planning](./view-planning.md)** Move each viewport photo's request staging and layer choice into one view planner, then add settling and cancellation for moving views.
 - **[viewport-overnight](./viewport-overnight.md)** Complete the approved viewport workflow slices in reviewed commits, then investigate wide execution with isolated measurements.
 - **[viewport-workflows](./viewport-workflows.md)** Review small ownership and quality-policy changes supporting Smart comparisons, persistent zoom and a Full-detail loupe.

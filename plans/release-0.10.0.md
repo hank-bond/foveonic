@@ -1,5 +1,5 @@
 ---
-summary: "0.10.0 ships smooth interactive editing on wgpu 30, the camera family and the first capture record slices. The camera description, steps with methods and the Fujifilm RAF path move to 0.11."
+summary: "0.10.0 ships smooth interactive editing on wgpu 30, the camera family and the first capture record slices. The camera description, steps with methods and the Fujifilm RAF path are not in this release."
 ---
 
 # Release 0.10.0
@@ -12,11 +12,11 @@ Foveonic is becoming a general raw editor. Fujifilm RAF is the first camera outs
 
 Deferred beyond 0.10.0: generalizing the Universal nodes for mosaic sensors, a general denoiser, lens corrections, film simulations and other makers.
 
-Simplification comes first (owner, 2026-11-26). Supporting several cameras will add much more complexity, so the current app must be as simple and clean as possible before that path starts, even if it takes many passes. Every item already recorded in the [coherence cleanup](./coherence-cleanup.md) stays in 0.10.0. Superseded by the scope change below: open cleanup items move to 0.11.
+Simplification comes first (owner, 2026-11-26). Supporting several cameras will add much more complexity, so the current app must be as simple and clean as possible before that path starts, even if it takes many passes. Every item already recorded in the [coherence cleanup](./coherence-cleanup.md) stays in 0.10.0. Superseded by the scope change below: open cleanup items leave this release.
 
 Each item below needs a design discussion and owner approval before implementation. This plan does not authorize implementation.
 
-Scope change (owner, 2026-12-03): the release stops taking features. 0.10.0 ships smooth editing (item 12), the interactive rendering foundation (item 13), the camera family slices, the capture record through step 3, decoding only when needed and the disk cache. The open items move to [Deferred to 0.11](#deferred-to-011).
+Scope change (owner, 2026-12-03): the release stops taking features. 0.10.0 ships smooth editing (item 12), the interactive rendering foundation (item 13), the camera family slices, the capture record through step 3, decoding only when needed and the disk cache. The open items move to [Not in this release](#not-in-this-release).
 
 ## Decided
 
@@ -97,7 +97,7 @@ FlashRaw findings come from its source at `b833a3c` and were not run:
 
 Order follows dependency. The probe starts early so that it shapes items 2 to 5.
 
-- [ ] **5. A camera-neutral capture record.** Slices 1 and 2 and step 3 ship in 0.10.0. Step 4 is deferred to 0.11. Shared code and the GUI read extent, orientation, capture details and recorded choices from it. Format calibration stays with its own recipe.
+- [ ] **5. A camera-neutral capture record.** Slices 1 and 2 and step 3 ship in 0.10.0. Step 4 is not in this release. Shared code and the GUI read extent, orientation, capture details and recorded choices from it. Format calibration stays with its own recipe.
   - Specified in [capture record](../docs/specs/capture-record.md) (owner, 2026-12-01), in four slices.
   - [x] Slice 1, extent and orientation. Every family states an `Extent` (stored size, window, size before orientation, orientation) and one rule turns it into encoding parameters; Classic's copy of that rule is gone. The summary carries the extent, read from the original with its calibration and without its samples, and the disk cache stores it in the decoded entry and the selection record (both format versions rise, so existing caches rebuild). The declared size is a typed field and the `X3F_ROTATION` and `X3F_IMAGE_*` properties are gone. The Metadata panel's dimensions and the Merrill banding labels read the extent; the labels had fallen back to a `"ROTATION"` property the core never wrote, so before the first render they read every photograph as unrotated.
     - Review fixes: a background summary read decoded calibration under its caller's priority, so an interrupted pass would have left a photograph marked unreadable; it now decodes without that priority. Building a summary from metadata lives in `render`, where the family is reachable, until item 6 gives an original one owner.
@@ -117,7 +117,7 @@ Order follows dependency. The probe starts early so that it shapes items 2 to 5.
     - Changed by step 3: the Metadata panel and the browser show the name the family lists a choice by, so a file recorded as "Daylight" shows "Sunlight" and a label is shown in the list's capitalisation. A choice no list names, and a color space this app does not know, is shown in the file's own wording, as before. A Quattro file with a choice saved in its header shows that choice; if the saved code names nothing in the camera's lists, the row is empty, where the camera's label was shown.
     - Found while checking step 3: `scripts/profiling/rust_test_inventory.json` still named `capture_read_describes_every_fixture_as_full_decoding_does`, which slice 1 renamed to `the_summary_read_describes_every_fixture_as_full_decoding_does`. The focused runs for slices 1 to 3 reused a test plan written on 30 November, because the inventory script does not overwrite a plan, so they passed the old exact name and that test did not run in them. The inventory names it correctly now, a fresh plan differs from the old one by that name alone, and the test passes.
     - Left after step 3: Classic's two exposure-bias reads (`classic/white_balance.rs`, `classic/spatial_gain.rs`) prefer the embedded EXIF bias over `EXPCOMP` and accept any number, which is not what the record's exposure compensation does, so they stay the family's own. The EXIF writer still reads `WB_DESC` for the white balance tag, and `CaptureFacts` still resolves from the property map; both go with step 4. `Metadata::new` lives in the source module and calls up into the family code for `describe`. Metadata dereferences to its calibration for reading only; tests change `metadata.calibration` by name and describe the metadata again where they then read a choice or the window. `MetadataSummary::new` still has only test callers and `Metadata::synthetic` still states a family beside the model. `render::family_of` still returns a `Result` at about 80 call sites though it cannot fail. About twenty stored-size casts remain where four-value rectangles are built.
-    - Step 4, the property map leaves the record, is deferred to 0.11 (see [Deferred to 0.11](#deferred-to-011)).
+    - Step 4, the property map leaves the record, is not in this release (see [Not in this release](#not-in-this-release)).
 - [x] **12. Smooth editing, merged from `perf/smooth-editing` and matured (owner, 2026-12-01).** The branch's measurements are in [smooth editing performance](./smooth-editing-performance.md).
   - Done with the merge. The pause that holds GPU work during motion states when it ends and lifts by itself. Spare storage and cached uploads count against the memory target when memory is trimmed, and only the bytes over the target are freed. Freeing all of it reproduced in a test: 32 MiB of spare against room for 20 MiB left none, where 16 MiB now stays and the next render reuses it. Each family has a test that a render on reused storage equals one on new storage. The clipping-flag layout is stated once and compiled into the four shaders that read it, and a test checks the workgroup sizes that three nodes state against their shaders. The scheduling, browser and release documents describe the behaviour, and tests prove the motion rules by structure.
   - Not done, with the reason. The pause was not folded into the priority gate as a top tier. The gate orders tiers and never holds Viewport work, which runs without a priority context so that the GPU and scheduler treat it as interactive; the pause must hold Viewport work too, and the gate belongs to the disk cache while the pause belongs to the GPU device. A tier above Viewport would also pause CPU decoding and file reads at every checkpoint, which the pause never did. The pause stays one value on the device, with the tiers that may proceed during motion named in one table in `priority.rs`.
@@ -154,12 +154,19 @@ Order follows dependency. The probe starts early so that it shapes items 2 to 5.
 
 - **`smoke-smart` fails on Linux at scale 1 and intermittently on Windows.** `--full` includes it. Its preview check hard-codes the 1/2 scale that a high-density display gives, so a scale-1 display fails it although the app is right ([details](./coherence-cleanup.md#found-later)). Deriving the expected scale needs the shown extent through the recipe and framing, which repeats the app's own resolver, and a GUI run to confirm. The Windows failure is a different assertion ("pure zoom replaced compatible Full pixels"). Linux GUI runs use a 3840x2160 display at scale 2 meanwhile.
 
-## Deferred to 0.11
+## Not in this release
 
-Moved out of 0.10.0 by the owner on 2026-12-03, when the release stopped taking features. Nothing here is decided against.
+Moved out of 0.10.0 by the owner on 2026-12-03, when the release stopped taking features. Nothing here is decided against, and no later version is promised: the [plans index](./AGENTS.md) is the backlog. Topic plans written at the scope change:
+
+- [One reader of an original](./one-original-reader.md): the read-through reader with ordered sections, read-ahead's fate, the double read, the status bar's read and render colours, metadata naming and card wake-up.
+- [One memory ledger](./one-memory-ledger.md): one budget and trim order across the memory stores, including in-flight render memory and memory-pressure sensitivity.
+- [Monochrome patch latency](./monochrome-patch-latency.md): zoomed Merrill monochrome patches compute the whole-frame histogram first.
+- [Upstream wgpu issues](./upstream-wgpu-issues.md): two defects for the owner to file.
+
+Items from this plan:
 
 - [ ] **1. One camera description per photo.** Its [camera family](#camera-family-item-1) slices ship in 0.10.0. It owns the family, supported controls, defaults, preview scales, exposure range and the stage list. Other code reads it. Carries [one source for the camera family](./coherence-cleanup.md) and [one source of a photograph's defaults](./coherence-cleanup.md).
-- [ ] **2. A recipe organised by step.** Its first two slices ship in 0.10.0: the `RenderParameters` type and `RenderParameters::for_export`. The step-organised recipe moves to 0.11. Reshaped on 2026-11-27 and 28, see Decided: request parameters leave the recipe, absent means default, and the recipe is organised by step.
+- [ ] **2. A recipe organised by step.** Its first two slices ship in 0.10.0: the `RenderParameters` type and `RenderParameters::for_export`. The step-organised recipe is not in this release. Reshaped on 2026-11-27 and 28, see Decided: request parameters leave the recipe, absent means default, and the recipe is organised by step.
   - [x] The nine request fields are one `RenderParameters` type, still carried by the recipe as a never-saved field. Output size and TIFF color space stop being saved. TIFF renders are byte-identical; DNGs differ only in the embedded recipe text, with identical image data in all eight pairs.
   - [x] `RenderParameters::for_export` states what an export changes. The GUI's comparison helpers stay: they count output size and tone tuning as part of the edits and ignore only scale, quality, region and the estimate request, so they are not simply "everything but the parameters".
   - Not lifting `RenderParameters` out of the recipe type now (owner, 2026-11-28). The engine derives modified recipe and parameter pairs together in about forty places, so a split means either several thousand mechanical lines for an owned request or hand-kept paired clones. It adds a compile-time guarantee and nothing the next camera needs. The step-organised recipe rebuilds the type anyway, so the saved recipe separates from the engine's request then.
@@ -180,12 +187,11 @@ Moved out of 0.10.0 by the owner on 2026-12-03, when the release stopped taking 
   - One recipe build per patch. A patch builds once over the whole frame, then again on its rectangle.
   - Decoding straight into the GPU staging buffer. It needs `Source` to stop owning sensor planes and a Huffman decode into caller slices.
   - Budget costs from GPU timestamps. On the MacBook most drag work is never charged (95% on eight speckle photos), because completions are not seen promptly.
-  - Memory-pressure sensitivity, to revisit only if swapping still hurts after the staging fix.
-  - Counting in-flight render memory. A render's own storage and each upload's staging copy are not counted, and a native edit peaked 0.5–0.7 GiB above the count at a 3 GiB target.
-  - The monochrome first-render difference, under investigation.
+  - Memory-pressure sensitivity and counting in-flight render memory: [one memory ledger](./one-memory-ledger.md).
+  - The monochrome first-render difference: [monochrome patch latency](./monochrome-patch-latency.md).
   - Display colour management on Windows and Linux, pending the owner's look at the 0.10.0 builds.
   - Running the process-footprint check. It is excluded and nothing runs it. The test inventory can now mark it as macOS-only, so it could join a group with one test per process.
-  - Pieces of the exploration's order not taken up: the caps beside the working-set target (the preparation store's 64 MiB), a per-job wanted cell, preparation reuse (run-ahead keyed on what it prepares, per-value camera-graph rebuilds in colour-editor drags) and the idle drawing rule.
+  - Pieces of the exploration's order not taken up: the caps beside the working-set target (the preparation store's 64 MiB, see [one memory ledger](./one-memory-ledger.md)), a per-job wanted cell, preparation reuse (run-ahead keyed on what it prepares, per-value camera-graph rebuilds in colour-editor drags) and the idle drawing rule.
 
 ## Camera family (item 1)
 

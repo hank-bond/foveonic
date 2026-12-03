@@ -93,6 +93,10 @@ Where it did not work: short 1D separable blurs and large multi-array workgroup 
 
 Keep multi-job scheduler ticks pipelined through 1-deep `Gpu::pace_in_flight` instead of draining the whole queue whenever `admitted.len() > 1`, and settle only before a finished job delivers or retires. Pair this with `SubmissionPause` around active viewport pan, zoom, loupe, and browser scroll so interactive UI frames never contend with background compute dispatches. Tradeoff: active UI motion defers new compute submissions until the motion settles while already-submitted work finishes cleanly. [Smooth-editing measurements](../plans/smooth-editing-performance.md#scheduling-and-ui-smoothness)
 
+### Bound queued GPU time, not the number of submissions
+
+Look for a rule that limits how many submissions may wait on the GPU. One submission took anywhere from 0.025 ms to 31 ms in the drag exploration (2026-12-02), so no count keeps a heavy drag's frames on time without starving light ones, and batching one submission per tick deepened GPU-bound hitches. Viewport work now waits until its predicted queued GPU time fits 8 ms, with costs learned per kernel. On eight speckle photos on an M1 Pro, the per-photo gap between updates fell from 257 ms to about 78 ms (one host at 60 Hz, few trials, measured before a later presentation fix). The [admission rule](./specs/render-scheduling.md) states the policy. Before wgpu 30, a lock in surface acquisition throttled the GPU by accident, so removing host overhead exposed contention that only a time bound controls.
+
 ### Stop a filter at the last band that affects the result
 
 Inspect the final mix at neutral control values. With Merrill Coarse Amount at one, its broad blur cancels and both map inputs can read the Fine boundary. Derive the loop length from the effective controls and use it for dispatch accounting too. Exercise the inspector and non-neutral fallback. Algebraic cancellation can change floating-point rounding. [Merrill Detail measurements](../plans/graph-node-performance.md#skipping-the-broad-blur-at-neutral-coarse-amount)
