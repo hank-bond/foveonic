@@ -732,7 +732,7 @@ impl Gpu {
             activity: Default::default(),
             ledger,
             last: Default::default(),
-            tier: std::sync::Mutex::new(crate::priority::Priority::Viewport),
+            tier: std::sync::Arc::new(std::sync::Mutex::new(crate::priority::Priority::Viewport)),
             diagnostics: Default::default(),
             recycler: Default::default(),
             uploads: Default::default(),

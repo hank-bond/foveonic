@@ -116,6 +116,7 @@ pub struct Scheduler<J: Job> {
     admitted: Vec<Admitted<J>>,
     image_cache: ImageCache,
     widest: usize,
+    #[cfg(test)]
     abandoned: u64,
     /// Targets retried once after GPU memory ran out or their GPU work did
     /// not run. They run alone, and another such failure fails them. A
@@ -134,6 +135,7 @@ impl<J: Job> Scheduler<J> {
             admitted: Vec::new(),
             image_cache,
             widest: 0,
+            #[cfg(test)]
             abandoned: 0,
             retried: Vec::new(),
         }
@@ -180,8 +182,6 @@ impl<J: Job> Scheduler<J> {
         limit: u64,
         target_bytes: u64,
     ) -> (MemoryReservation, MemoryTrim) {
-        // Each dropped image states an upper bound of what it freed, so memory
-        // is walked again only once that bound could have met the limit.
         let walk = |scheduler: &Self| {
             let held = scheduler.with_cached_images(retained.clone());
             let total = scheduler
@@ -190,22 +190,16 @@ impl<J: Job> Scheduler<J> {
                 .total_bytes;
             (held, total)
         };
-        let (mut held, mut at_most) = walk(self);
-        let mut stale = false;
-        while at_most > limit {
-            let Some(freed) = self.image_cache.drop_oldest() else {
-                break;
-            };
-            at_most = at_most.saturating_sub(freed);
-            stale = true;
-            if at_most <= limit {
-                (held, at_most) = walk(self);
-                stale = false;
-            }
-        }
-        if stale {
-            held = self.with_cached_images(retained.clone());
-        }
+        let mut walked = walk(self);
+        super::memory::bounded_trim(
+            self,
+            &mut walked,
+            limit,
+            |(_, total)| *total,
+            walk,
+            |scheduler| scheduler.image_cache.drop_oldest(),
+        );
+        let (held, _) = walked;
         // Dropped image storage returns as spare, which the trim counts.
         let trim = self
             .engine
@@ -244,9 +238,10 @@ impl<J: Job> Scheduler<J> {
         self.widest
     }
 
-    /// Executions begun and then set aside because they did not fit, for tests
-    /// and diagnostics. Each one costs building the job's graph.
-    pub fn abandoned(&self) -> u64 {
+    /// Executions begun and then set aside because they did not fit. Each
+    /// one costs building the job's graph.
+    #[cfg(test)]
+    pub(crate) fn abandoned(&self) -> u64 {
         self.abandoned
     }
 
@@ -324,7 +319,16 @@ impl<J: Job> Scheduler<J> {
         if self.admitted.is_empty() {
             return progressed;
         }
+        // Viewport work rests from when its tick ends too, so a long step
+        // does not use the rest up. A tick that steps nothing arms nothing.
+        let viewport = tier == Priority::Viewport;
+        if viewport {
+            self.engine.priority().viewport_worked();
+        }
         self.step_all(host);
+        if viewport {
+            self.engine.priority().viewport_worked();
+        }
         true
     }
 
@@ -710,7 +714,10 @@ impl<J: Job> Scheduler<J> {
     /// Release a started execution that does not fit now. Nothing is committed,
     /// and the job retries after memory changes.
     fn abandon(&mut self, execution: RenderExecution, mut queued: Queued<J>, mut profile: Profile) {
-        self.abandoned += 1;
+        #[cfg(test)]
+        {
+            self.abandoned += 1;
+        }
         let _ = execution.finish(
             &self.engine,
             &mut self.working,

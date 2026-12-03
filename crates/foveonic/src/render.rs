@@ -637,12 +637,8 @@ impl Engine {
             &mut execution,
         );
         profile.measure("finish session cache", || {
-            if result.is_ok() {
-                session
-                    .cache
-                    .commit(settings.parameters.preview_region.is_some(), None);
-            }
-            session.cache.finish()
+            let detail = settings.parameters.preview_region.is_some();
+            driver::settle(&mut session.cache, &result, detail, None);
         });
         match result {
             Ok(artifacts) => Ok(Some(artifacts)),

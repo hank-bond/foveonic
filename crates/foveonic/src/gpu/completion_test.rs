@@ -26,7 +26,13 @@ fn completed_submission_preserves_copy_results_and_allows_later_work() {
         encoder.copy_buffer_to_buffer(&source, 0, &target, 0, target.size());
         gpu.queue.submit([encoder.finish()]);
         gpu.wait_for_submitted_work().unwrap();
-        crate::gpu::map_readback(&gpu.device, &target, &gpu.priority()).unwrap();
+        crate::gpu::map_readback(
+            &gpu.device,
+            &target,
+            &gpu.priority(),
+            crate::priority::Priority::Viewport,
+        )
+        .unwrap();
         assert_eq!(&*target.slice(..).get_mapped_range().unwrap(), expected);
         target.unmap();
     }
@@ -90,6 +96,12 @@ fn a_mapping_wait_fails_once_the_device_is_lost() {
     let gate = crate::priority::Gate::default();
     gate.lose_device();
     let (_pending, receiver) = std::sync::mpsc::channel::<()>();
-    let waited = super::wait(&gpu.device, receiver, &gate, || Ok(()));
+    let waited = super::wait(
+        &gpu.device,
+        receiver,
+        &gate,
+        crate::priority::Priority::Viewport,
+        || Ok(()),
+    );
     assert!(waited.is_err());
 }

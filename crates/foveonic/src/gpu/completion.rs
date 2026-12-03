@@ -40,6 +40,7 @@ pub(super) fn wait<T>(
     device: &wgpu::Device,
     receiver: mpsc::Receiver<T>,
     gate: &Gate,
+    tier: crate::priority::Priority,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<T> {
     let mut started = Instant::now();
@@ -52,7 +53,7 @@ pub(super) fn wait<T>(
                 serde_json::Value::Null,
             ));
         }
-        if gate.before_gpu_step() {
+        if gate.before_gpu_step(tier) {
             // Time held for a display motion does not count toward GPU backoff.
             started = Instant::now();
         }

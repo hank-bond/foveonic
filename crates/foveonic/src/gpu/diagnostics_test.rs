@@ -19,7 +19,7 @@ fn encode(gpu: &Gpu, trace: &mut GpuTrace, pipeline: &wgpu::ComputePipeline) {
         pass.set_pipeline(pipeline);
         pass.dispatch_workgroups(1, 1, 1);
     }
-    let submission = gpu.submit_buffer(
+    let submission = gpu.submit(
         encoder,
         super::super::Work::kernel(super::super::Kernel::Color, 1),
     );

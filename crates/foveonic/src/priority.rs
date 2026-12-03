@@ -108,11 +108,6 @@ impl Motion {
     }
 }
 
-/// The tier of the calling thread's work. Work without a context is Viewport work.
-pub(crate) fn tier() -> Priority {
-    context().map_or(Priority::Viewport, |context| context.priority)
-}
-
 impl Priority {
     fn index(self) -> usize {
         self as usize
@@ -406,17 +401,16 @@ impl Gate {
         self.gpu_waiting.load(Ordering::Acquire)
     }
 
-    /// Called where the calling work is about to give the GPU a step. Waits
-    /// while a motion holds the work's tier. Work that higher demand can
+    /// Called where work of `tier` is about to give the GPU a step. Waits
+    /// while a motion holds that tier. Work that higher demand can
     /// cancel returns as soon as it is interrupted, so a thread serving
     /// several tiers is free for the work that outranks the motion. Returns
     /// whether the caller waited.
-    pub fn before_gpu_step(&self) -> bool {
+    pub fn before_gpu_step(&self, tier: Priority) -> bool {
         if !self.moving.load(Ordering::Acquire) {
             return false;
         }
         let context = context();
-        let tier = tier();
         let interrupted = || context.as_ref().is_some_and(Context::interrupted);
         let held_by = {
             let mut motions = self.lock.lock().unwrap();

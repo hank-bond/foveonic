@@ -95,21 +95,30 @@ impl Engine {
             graph_id,
             "graph.execute",
         );
-        (|| {
-            let mut traversal =
-                self.start_graph(context, graph, targets, profile, execution, graph_id)?;
+        let mut own_work = self.gpu.own_work();
+        let result = (|| {
+            let mut traversal = own_work.record(&self.gpu, || {
+                self.start_graph(context, graph, targets, profile, execution, graph_id)
+            })?;
             loop {
                 let tick = self.tick();
-                let more = traversal.step(self, context, graph, profile, execution)?;
-                let finished = (!more).then(|| self.last_submission()).flatten();
+                let more = own_work.record(&self.gpu, || {
+                    traversal.step(self, context, graph, profile, execution)
+                })?;
+                let finished = (!more).then(|| own_work.last()).flatten();
                 traversal.complete_tick(tick.complete(finished)?, profile, execution.progress);
                 if !more {
                     break;
                 }
             }
-            traversal.finish(self, profile)
-        })()
-        .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
+            own_work.record(&self.gpu, || traversal.finish(self, profile))
+        })();
+        // Work that did not run fails the graph whatever else ended it, so
+        // the caller keeps nothing it wrote.
+        own_work
+            .retire()
+            .and(result)
+            .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
     }
 }
 
@@ -580,7 +589,7 @@ impl Engine {
             )
             .map(Some)
         })();
-        let error = match begun {
+        let failed = match begun {
             Ok(Some(recipe)) => {
                 return Ok(RenderExecutionStart::Ready(RenderExecution {
                     recipe: Box::new(recipe),
@@ -591,18 +600,20 @@ impl Engine {
                 }))
             }
             Ok(None) => None,
-            Err(error) => Some(error),
+            Err(error) => Some(Err::<(), _>(error)),
         };
-        if cache_started {
+        if let (true, Some(failed)) = (cache_started, &failed) {
             match working.execution_mut(&guard) {
                 WorkingPhoto::Native(session) => {
-                    profile.measure("finish session cache", || session.cache.finish());
+                    profile.measure("finish session cache", || {
+                        settle(&mut session.cache, failed, false, None);
+                    });
                 }
-                WorkingPhoto::Reduced(session) => session.cache.finish(),
+                WorkingPhoto::Reduced(session) => settle(&mut session.cache, failed, false, None),
             }
         }
         drop(guard);
-        let Some(error) = error else {
+        let Some(Err(error)) = failed else {
             return Ok(RenderExecutionStart::NeedsOriginal(
                 NeedsOriginal::EngineChanged,
             ));
@@ -713,9 +724,9 @@ impl RenderExecution {
 /// Keep a finished render's stages. A failed render keeps the stages it
 /// stored for the next render to restart from, unless its GPU work did not
 /// run: those stages hold whatever the storage held before.
-pub(super) fn settle(
+pub(super) fn settle<T>(
     cache: &mut crate::interactive::Cache,
-    result: &Result<Vec<Artifact>>,
+    result: &Result<T>,
     detail: bool,
     edit_use: Option<u64>,
 ) {

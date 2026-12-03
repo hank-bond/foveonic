@@ -534,7 +534,7 @@ impl Worker {
                 // Nothing is rendered, trimmed or freed while a photo view is
                 // moving, so this comes before any request is taken up. A
                 // stop ends the motion first.
-                worker_gate.before_gpu_step();
+                worker_gate.before_gpu_step(foveonic::priority::Priority::Viewport);
                 if std::mem::take(&mut trim_due) {
                     host.trim(&mut scheduler);
                 }
@@ -576,17 +576,7 @@ impl Worker {
                 // of the next tick decides whether it runs.
                 let tier = scheduler.best_tier();
                 let held = tier.and_then(|tier| worker_gate.gpu_held_until(tier));
-                // The rest restarts when the tick ends too, so a long step
-                // does not use it up.
-                let viewport =
-                    held.is_none() && tier == Some(foveonic::priority::Priority::Viewport);
-                if viewport {
-                    worker_gate.viewport_worked();
-                }
                 let worked = held.is_none() && scheduler.tick(&mut host);
-                if viewport {
-                    worker_gate.viewport_worked();
-                }
                 #[cfg(test)]
                 host.observations.widest.fetch_max(
                     scheduler.widest() as u64,
