@@ -528,16 +528,11 @@ mod tests {
     /// the UI thread may reconfigure the window surface. Every submission it
     /// makes must go through the gate, or a configuration that it races fails
     /// and drops other threads' work-done callbacks.
+    /// The surface needs a Core Animation layer, as in the display test.
     #[test]
     #[ignore = "requires a GPU"]
-    fn generating_a_preview_never_races_a_surface_reconfiguration() {
-        // The surface needs a Core Animation layer, as in the display test.
-        #[cfg(target_os = "macos")]
-        preview_survives_reconfiguration();
-    }
-
     #[cfg(target_os = "macos")]
-    fn preview_survives_reconfiguration() {
+    fn generating_a_preview_never_races_a_surface_reconfiguration() {
         let rs = crate::navigator::gpu_tests::state();
         let gate = std::sync::Arc::new(foveonic::priority::Gate::default());
         let source = crate::navigator::gpu_tests::texture(

@@ -348,18 +348,13 @@ fn floating_egui_keeps_white_transparency_white() {
 /// wgpu 30 drops the callbacks of a configuration that a submission races, so
 /// the reconfiguration drains and holds submissions through the priority gate.
 /// Without the gate this race dropped about 245 callbacks per run.
+///
+/// A surface without a window needs a Core Animation layer, so the test
+/// exists only on macOS. The test inventory marks its group as macOS only.
 #[test]
 #[ignore = "requires a GPU"]
-fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
-    // A surface without a window needs a Core Animation layer; elsewhere the
-    // native resize scenario covers the race. The test plan lists one set of
-    // tests for every platform, so the test exists everywhere.
-    #[cfg(target_os = "macos")]
-    callbacks_survive_reconfiguration();
-}
-
 #[cfg(target_os = "macos")]
-fn callbacks_survive_reconfiguration() {
+fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
     use std::sync::{mpsc, Arc, Mutex};
     let gate = Arc::new(foveonic::priority::Gate::default());
     let instance = wgpu::Instance::default();
