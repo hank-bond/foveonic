@@ -158,6 +158,22 @@ impl<J: Job> Scheduler<J> {
         retained: &MemoryReservation,
         limit: u64,
     ) -> (MemoryReservation, MemoryTrim) {
+        self.release_down_to(retained, limit, self.target_bytes)
+    }
+
+    /// After the GPU ran out of memory: the device is short, which the target
+    /// does not describe, so eviction-protected photos' optional checkpoints
+    /// go too.
+    fn release_for_gpu_shortage(&mut self, retained: &MemoryReservation) {
+        self.release_down_to(retained, 0, 0);
+    }
+
+    fn release_down_to(
+        &mut self,
+        retained: &MemoryReservation,
+        limit: u64,
+        target_bytes: u64,
+    ) -> (MemoryReservation, MemoryTrim) {
         let held = loop {
             let held = self.with_cached_images(retained.clone());
             let total = self
@@ -171,7 +187,7 @@ impl<J: Job> Scheduler<J> {
         // Dropped image storage returns as spare, which the trim counts.
         let trim = self
             .engine
-            .release_memory(&mut self.working, limit, self.target_bytes, &held);
+            .release_memory(&mut self.working, limit, target_bytes, &held);
         (held, trim)
     }
 
@@ -407,7 +423,7 @@ impl<J: Job> Scheduler<J> {
             }
             Err(error) if self.retries_out_of_memory(&*error, queued.job.target()) => {
                 self.queue.put_back(queued);
-                self.release_cache(&host.retained(), 0);
+                self.release_for_gpu_shortage(&host.retained());
                 return false;
             }
             Err(error) => {
@@ -604,7 +620,7 @@ impl<J: Job> Scheduler<J> {
             {
                 // The failed execution still guards its photo, so releasing
                 // cache first keeps the photo the retry needs.
-                self.release_cache(&host.retained(), 0);
+                self.release_for_gpu_shortage(&host.retained());
                 self.requeue(admitted, false);
             } else {
                 self.finish(admitted, outcome, host);

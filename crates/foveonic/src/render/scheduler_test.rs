@@ -534,6 +534,50 @@ fn finishing_input_bytes(working: &WorkingSet, photo: u64) -> u64 {
 /// drops it, and then the exposure edit reruns the stages after the noise
 /// edit's restart inputs and still matches a fresh render. Memory stays
 /// within the target either way; only the order of release changes.
+/// Render an edit of a working photo outside the queue, as the photo's
+/// earlier edits did.
+fn render(
+    scheduler: &mut Scheduler<TestJob>,
+    photo: u64,
+    settings: &Settings,
+) -> (Box<crate::image::RenderedImage>, Profile) {
+    let (engine, working) = scheduler.engine_and_working();
+    let mut profile = Profile::new(crate::profile::Mode::Wall);
+    let Some(crate::render::PhotoRender::Rendered(mut artifacts)) =
+        crate::render::driver::render_working_photo(
+            engine,
+            working,
+            PhotoKey {
+                photo,
+                resolution: Resolution::Native,
+            },
+            settings,
+            &["final"],
+            Purpose::Edit,
+            &|| false,
+            &mut profile,
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("render")
+    };
+    let crate::inspection::Content::Image(image) = artifacts.remove(0).content else {
+        panic!("image")
+    };
+    (image, profile)
+}
+
+/// Settings before and after a noise edit, so the finishing input is an
+/// optional checkpoint.
+fn noise_edits() -> (Settings, Settings) {
+    let mut initial = settings();
+    initial.reconstruction = Some(Default::default());
+    let mut noise_edited = initial.clone();
+    noise_edited.reconstruction.as_mut().unwrap().texture.fine = 0.1;
+    (initial, noise_edited)
+}
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() {
@@ -541,34 +585,7 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
         photo,
         resolution: Resolution::Native,
     };
-    let render = |scheduler: &mut Scheduler<TestJob>, photo, settings: &Settings| {
-        let (engine, working) = scheduler.engine_and_working();
-        let mut profile = Profile::new(crate::profile::Mode::Wall);
-        let Some(crate::render::PhotoRender::Rendered(mut artifacts)) =
-            crate::render::driver::render_working_photo(
-                engine,
-                working,
-                key(photo),
-                settings,
-                &["final"],
-                Purpose::Edit,
-                &|| false,
-                &mut profile,
-                None,
-            )
-            .unwrap()
-        else {
-            panic!("render")
-        };
-        let crate::inspection::Content::Image(image) = artifacts.remove(0).content else {
-            panic!("image")
-        };
-        (image, profile)
-    };
-    let mut noise_edited = settings();
-    noise_edited.reconstruction = Some(Default::default());
-    let initial = noise_edited.clone();
-    noise_edited.reconstruction.as_mut().unwrap().texture.fine = 0.1;
+    let (initial, noise_edited) = noise_edits();
     let mut exposed = noise_edited.clone();
     exposed.exposure = 0.5;
     let mut executed = Vec::new();
@@ -623,5 +640,32 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
     assert!(
         executed[0] < executed[1],
         "the kept finishing input saved no work: {executed:?}"
+    );
+}
+
+/// A job that runs out of GPU memory retries alone after every cache the
+/// running jobs do not hold is released, editing photos' optional stages
+/// included: the device is short, and the target does not describe it.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn running_out_of_gpu_memory_releases_editing_photos_optional_stages() {
+    let mut scheduler = scheduler();
+    scheduler.set_eviction_protected([1, 2].map(|photo| PhotoKey {
+        photo,
+        resolution: Resolution::Native,
+    }));
+    let (initial, noise_edited) = noise_edits();
+    render(&mut scheduler, 2, &initial);
+    render(&mut scheduler, 2, &noise_edited);
+    assert!(finishing_input_bytes(&scheduler.working, 2) > 0);
+    let mut host = RecordingHost::default();
+    fail_allocations(&mut scheduler, 1);
+    scheduler.submit(job("short", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["short"]);
+    assert_eq!(
+        finishing_input_bytes(&scheduler.working, 2),
+        0,
+        "the retry kept another editing photo's optional stage"
     );
 }
