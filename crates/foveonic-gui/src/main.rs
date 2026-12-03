@@ -162,6 +162,16 @@ impl Drop for App {
         }
     }
 }
+
+/// What the scopes should measure for the current view.
+enum WantedScopes<'a> {
+    /// Nothing: several photos are edited, or no image is shown.
+    Clear,
+    /// The view cannot be measured yet; the last plots stay.
+    Waiting,
+    /// The key for the current view and the image it measures.
+    Ready(worker::ScopeKey, &'a worker::RenderResult),
+}
 impl App {
     fn diagnostic_hardware(&self) -> serde_json::Value {
         let adapter = self.render_state.adapter.get_info();
@@ -855,13 +865,11 @@ impl App {
             .state(|motion, until| worker.motion_until(motion, until));
     }
 
-    fn update_scopes(&mut self) {
-        if self.gpu_held(Priority::Auxiliary) {
-            return;
-        }
+    /// What the scopes should measure for the current view. The harness asks
+    /// this too, since a held update leaves `scope_key` naming an earlier view.
+    fn wanted_scopes(&self) -> WantedScopes<'_> {
         if self.multi_edit.multiple() {
-            self.scope_key = None;
-            return;
+            return WantedScopes::Clear;
         }
         let visible = self
             .selected
@@ -872,15 +880,14 @@ impl App {
                 && visible.is_some_and(|visible| smart::contains(detail.detail_region(), visible))
         });
         let Some(frame) = detail.or_else(|| self.navigator_source()) else {
-            self.scope_key = None;
-            return;
+            return WantedScopes::Clear;
+        };
+        let Some(image) = frame.artifact.content.shown() else {
+            return WantedScopes::Waiting;
         };
         let region = if self.preferences.value.scope_viewport {
             if frame.request.framing_preview {
                 // Drafts only move the texture. Analyze the visible part of the saved framing.
-                let Some(image) = frame.artifact.content.shown() else {
-                    return;
-                };
                 let [l, t, r, b] = frame
                     .request
                     .settings
@@ -890,7 +897,7 @@ impl App {
                 let framing = egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b));
                 let visible = self.viewport().visible_uv().intersect(framing);
                 if !visible.is_positive() {
-                    return;
+                    return WantedScopes::Waiting;
                 }
                 let min = (visible.min - framing.min) / framing.size();
                 let max = (visible.max - framing.min) / framing.size();
@@ -914,7 +921,7 @@ impl App {
                     .viewport()
                     .visible_pixels_for(frame.texture.description().extent)
                 else {
-                    return;
+                    return WantedScopes::Waiting;
                 };
                 Some(pixels.bounds())
             }
@@ -925,12 +932,22 @@ impl App {
             request_id: frame.request.id,
             region,
         };
-        if self.scope_key == Some(key) {
+        WantedScopes::Ready(key, frame)
+    }
+
+    fn update_scopes(&mut self) {
+        if self.gpu_held(Priority::Auxiliary) {
             return;
         }
-        if frame.artifact.content.shown().is_none() {
-            return;
-        }
+        let (key, frame) = match self.wanted_scopes() {
+            WantedScopes::Clear => {
+                self.scope_key = None;
+                return;
+            }
+            WantedScopes::Waiting => return,
+            WantedScopes::Ready(key, _) if self.scope_key == Some(key) => return,
+            WantedScopes::Ready(key, frame) => (key, frame),
+        };
         // Keep the previous plots visible while the worker prepares their replacement.
         self.worker.submit_scopes(worker::ScopeRequest {
             key,

@@ -1112,8 +1112,15 @@ impl App {
                 .as_ref()
                 .filter(|_| smoke.targets == VIEWPORT_SCOPE_TARGETS && !smoke.preview_pending())
             {
+                // Readiness runs before this frame's layout, so a capture can be requested
+                // with a key for the view before a resize. While a motion holds the scopes,
+                // `scope_key` keeps that key, so compare with the key for the current view.
                 let requested_capture = smoke.scope_capture.is_some_and(|(key, pixels)| {
                     self.scope_key == Some(key)
+                        && matches!(
+                            self.wanted_scopes(),
+                            crate::WantedScopes::Ready(wanted, _) if wanted == key
+                        )
                         && self
                             .scope_snapshot
                             .as_ref()
