@@ -1,8 +1,10 @@
 """Describe comparable application workloads and summarize observed UI timing."""
 
+import argparse
 import hashlib
 import json
 import math
+from pathlib import Path
 
 
 def _positive_number(value):
@@ -320,39 +322,115 @@ def _quantiles(values, **fractions):
 SAME_CHANGE = 1e-4
 
 
-def summarize_slider_drag(drag):
-    """Summarize image delivery cadence of one recorded slider drag.
+# A gesture frame interval longer than this multiple of the drag's median
+# interval counts as long; while the UI keeps up, the median is one refresh.
+LONG_FRAME_RATIO = 1.5
 
-    The window spans the frames on which the render worker was busy, the gesture
-    and its settling tail, plus the next frame, which shows the last delivery. A
-    photo updates when its shown render task changes. Consecutive deliveries
-    showing the same change from the starting value form one round. Frame times
-    are UI updates, not screen presentation.
+
+def _same(a, b):
+    return a is not None and b is not None and abs(a - b) <= SAME_CHANGE
+
+
+def _gesture(frames):
+    """Return the indices of the press frame and the release frame, or None."""
+    controls = [frame.get('control') for frame in frames]
+    press = next((index for index, control in enumerate(controls)
+                  if control and control.get('pointer_down')), None)
+    if press is None:
+        return None
+    release = next((index for index in range(press, len(frames))
+                    if controls[index] and not controls[index].get('pointer_down')), None)
+    return None if release is None else (press, release)
+
+
+def drag_measurements(drag):
+    """Return one slider drag's raw timings in milliseconds.
+
+    Gesture frame intervals run from the press to the release, where every frame
+    carries scripted input, so idle repaint pacing outside the gesture is not
+    counted. Input-to-update latency runs from the latest frame on which a
+    photo's setting took a value to the frame that first shows a render of it.
+    The update window spans the frames on which the render worker was busy plus
+    the next frame, which shows the last delivery. A photo updates when its
+    shown render task changes.
     """
     frames, initial = drag['frames'], drag['initial']
+    if not frames:
+        raise ValueError('slider drag evidence has no frames')
+    times = [frame['time_seconds'] * 1000 for frame in frames]
+    gesture = _gesture(frames)
+    gesture_times = [] if gesture is None else times[gesture[0]:gesture[1] + 1]
     busy = [index for index, frame in enumerate(frames) if frame['worker_busy']]
-    window = frames[busy[0]:busy[-1] + 2] if busy else frames[:1]
+    first, last = (busy[0], min(busy[-1] + 1, len(frames) - 1)) if busy else (0, 0)
     updates = [[] for _ in initial]
     deliveries = []
-    shown = [rendered and rendered['task'] for rendered in window[0]['rendered']]
-    for frame in window[1:]:
-        for photo, rendered in enumerate(frame['rendered']):
+    latencies = []
+    shown = [rendered and rendered['task'] for rendered in frames[first]['rendered']]
+    for index in range(first + 1, last + 1):
+        for photo, rendered in enumerate(frames[index]['rendered']):
             if rendered is not None and rendered['task'] != shown[photo]:
-                updates[photo].append(frame['time_seconds'] * 1000)
+                updates[photo].append(times[index])
                 value = rendered['requested_value']
                 deliveries.append(None if value is None else value - initial[photo])
+                entered = next((i for i in range(index, -1, -1)
+                                if _same(frames[i]['values'][photo], value)
+                                and (i == 0 or not _same(frames[i - 1]['values'][photo], value))), None)
+                if entered is not None and entered > 0:
+                    latencies.append(times[index] - times[entered])
             shown[photo] = rendered and rendered['task']
+    release_to_final = None
+    if gesture is not None and any(updates):
+        release_to_final = max(0, max(photo[-1] for photo in updates if photo) - times[gesture[1]])
+    return {'updates': updates, 'deliveries': deliveries, 'window_ms': times[last] - times[first],
+            'gesture_frame_intervals_ms': [b - a for a, b in zip(gesture_times, gesture_times[1:])],
+            'input_to_update_ms': latencies, 'release_to_final_update_ms': release_to_final}
+
+
+def _long_frames(intervals):
+    if not intervals:
+        return 0
+    median = _median(sorted(intervals))
+    return sum(interval > LONG_FRAME_RATIO * median for interval in intervals)
+
+
+def _mean(values):
+    return sum(values) / len(values) if values else None
+
+
+def _timings(measured):
+    """Summarize the timing lists of one or more drags' measurements."""
+    intervals = [v for m in measured for v in m['gesture_frame_intervals_ms']]
+    latencies = [v for m in measured for v in m['input_to_update_ms']]
+    finals = [m['release_to_final_update_ms'] for m in measured if m['release_to_final_update_ms'] is not None]
+    gaps = [b - a for m in measured for photo in m['updates'] for a, b in zip(photo, photo[1:])]
+    return {'update_gap_ms': {'mean': _mean(gaps), **_quantiles(gaps, p50=0.5, p90=0.9, p99=0.99, max=1.0)},
+            'gesture_frame_interval_ms': _quantiles(intervals, p50=0.5, p99=0.99, max=1.0),
+            'gesture_frames': len(intervals),
+            # Per drag, so a slower drag does not move the others' typical frame.
+            'gesture_long_frames': sum(_long_frames(m['gesture_frame_intervals_ms']) for m in measured),
+            'input_to_update_ms': {'mean': _mean(latencies), **_quantiles(latencies, p50=0.5, p90=0.9, max=1.0)},
+            'release_to_final_update_ms': _quantiles(finals, p50=0.5, max=1.0)}
+
+
+def summarize_slider_drag(drag):
+    """Summarize image delivery cadence and gesture responsiveness of one slider drag.
+
+    Consecutive deliveries showing the same change from the starting value form
+    one round. Frame times are UI updates, not screen presentation.
+    """
+    measured = drag_measurements(drag)
+    initial, updates, deliveries = drag['initial'], measured['updates'], measured['deliveries']
     rounds = sum(1 for previous, change in zip([None, *deliveries], deliveries)
                  if previous is None or change is None or abs(change - previous) > SAME_CHANGE)
-    times = [frame['time_seconds'] * 1000 for frame in window]
-    gaps = [b - a for photo in updates for a, b in zip(photo, photo[1:])]
     return {'photos': len(initial), 'direction': drag['direction'],
-            'window_ms': times[-1] - times[0], 'rounds': rounds,
+            'window_ms': measured['window_ms'], 'rounds': rounds,
             'updates_per_photo': sum(map(len, updates)) / len(initial) if initial else None,
-            'update_gap_ms': {'mean': sum(gaps) / len(gaps) if gaps else None,
-                              **_quantiles(gaps, p50=0.5, p90=0.9, p99=0.99, max=1.0)},
-            'ui_frame_interval_ms': _quantiles([b - a for a, b in zip(times, times[1:])],
-                                               p50=0.5, p99=0.99, p99_9=0.999, max=1.0)}
+            **_timings([measured])}
+
+
+def pool_slider_drags(drags):
+    """Pool raw timings of several drags into one comparable summary."""
+    return {'drags': len(drags), **_timings([drag_measurements(drag) for drag in drags])}
 
 
 def summarize_ui_ticks(samples, max_ui_gap_ms=None):
@@ -469,3 +547,17 @@ def matched_workload(manifest, native_result):
     if scenario['name'] == 'warm-edit' and scenario.get('edit_kind', 'exposure') != 'exposure':
         descriptor['scenario']['edit_kind'] = scenario['edit_kind']
     return {'sha256':value_hash(descriptor),'descriptor':descriptor}
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Pool the slider-drag evidence under each run directory.')
+    parser.add_argument('runs', nargs='+', type=Path, help='directories holding evidence/slider-drag*.json')
+    for run in parser.parse_args().runs:
+        drags = [json.loads(path.read_text()) for path in sorted(run.glob('**/evidence/slider-drag*.json'))]
+        if not drags:
+            parser.error(f'{run} holds no slider-drag evidence')
+        print(json.dumps({'run': str(run), **pool_slider_drags(drags)}))
+
+
+if __name__ == '__main__':
+    main()
