@@ -597,6 +597,7 @@
         "render::scheduler::tests::newer_job_for_a_running_target_waits_behind_queued_targets",
         "render::scheduler::tests::admission_releases_working_photos_nothing_needs_to_render_together",
         "render::scheduler::tests::admission_keeps_cache_that_could_not_make_room",
+        "render::scheduler::tests::a_drag_that_takes_turns_retries_a_job_only_when_memory_changes",
         "render::scheduler::tests::speculative_peer_never_drops_cached_images",
         "render::scheduler::tests::multi_job_tick_keeps_work_in_flight_and_settles_on_retirement",
         "render::scheduler::tests::a_job_out_of_gpu_memory_retries_once_and_then_fails",

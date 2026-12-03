@@ -340,6 +340,40 @@ fn admission_keeps_cache_that_could_not_make_room() {
     while scheduler.tick(&mut host) {}
 }
 
+/// During a drag over photos that take turns, a job that does not fit beside
+/// the running one is tried again only when memory changes: after a job
+/// finishes, or when the target grows. The app restates an unchanged target
+/// after every delivered frame. Each restatement used to begin and abandon the
+/// waiting jobs again, building their graphs and draining the GPU every tick;
+/// six DP3 Merrill tiles abandoned 793 admissions in one owner capture.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_drag_that_takes_turns_retries_a_job_only_when_memory_changes() {
+    let needed = needed_by_two_edits();
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.set_target(needed / 2);
+    for _ in 0..4 {
+        // Every frame of the drag resubmits both photos' edits and restates
+        // the unchanged target.
+        scheduler.submit(job("first", 1, false));
+        scheduler.submit(job("second", 2, false));
+        for _ in 0..3 {
+            scheduler.set_target(needed / 2);
+            scheduler.tick(&mut host);
+            assert!(scheduler.admitted().count() <= 1, "the photos took turns");
+        }
+    }
+    while scheduler.tick(&mut host) {}
+    assert!(!host.rendered.is_empty());
+    assert!(
+        scheduler.abandoned() <= host.rendered.len() as u64,
+        "{} admissions abandoned for {} finished jobs",
+        scheduler.abandoned(),
+        host.rendered.len()
+    );
+}
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn newer_job_for_a_running_target_waits_behind_queued_targets() {

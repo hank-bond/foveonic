@@ -36,8 +36,10 @@ impl<J: Job> Queue<J> {
     }
 
     /// A newer job for a queued target replaces it and keeps its place in line.
-    /// Any other job joins the back, including one for a target that is running,
-    /// so targets still waiting are served before that target runs again.
+    /// A deferred target stays deferred: what it waits for is memory, which a
+    /// newer value does not change. Any other job joins the back, including one
+    /// for a target that is running, so targets still waiting are served
+    /// before that target runs again.
     pub fn submit(&mut self, job: J) {
         if let Some(queued) = self
             .entries
@@ -46,7 +48,6 @@ impl<J: Job> Queue<J> {
         {
             queued.job = job;
             queued.waiting = false;
-            queued.deferred = false;
             return;
         }
         self.next_order += 1;

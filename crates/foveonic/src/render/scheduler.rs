@@ -111,6 +111,7 @@ pub struct Scheduler<J: Job> {
     admitted: Vec<Admitted<J>>,
     image_cache: ImageCache,
     widest: usize,
+    abandoned: u64,
     /// Targets retried once after GPU memory ran out. They run alone, and
     /// another shortage fails them. A target leaves when its job ends.
     short_of_memory: Vec<J::Target>,
@@ -127,6 +128,7 @@ impl<J: Job> Scheduler<J> {
             admitted: Vec::new(),
             image_cache,
             widest: 0,
+            abandoned: 0,
             short_of_memory: Vec::new(),
         }
     }
@@ -169,9 +171,15 @@ impl<J: Job> Scheduler<J> {
         (held, trim)
     }
 
+    /// Only a larger target can let a deferred job fit; a smaller one retires
+    /// running jobs instead (`retire_overflow`). The app restates the target
+    /// after every delivered frame, so an unchanged one must not retry them.
     pub fn set_target(&mut self, target_bytes: u64) {
+        let grew = target_bytes > self.target_bytes;
         self.target_bytes = target_bytes;
-        self.memory_changed();
+        if grew {
+            self.memory_changed();
+        }
     }
 
     /// Working photos that trimming never evicts.
@@ -192,6 +200,12 @@ impl<J: Job> Scheduler<J> {
     /// The most jobs that have stepped together in one tick, for performance tests.
     pub fn widest(&self) -> usize {
         self.widest
+    }
+
+    /// Executions begun and then set aside because they did not fit, for tests
+    /// and diagnostics. Each one costs building the job's graph.
+    pub fn abandoned(&self) -> u64 {
+        self.abandoned
     }
 
     pub fn is_idle(&self) -> bool {
@@ -626,6 +640,7 @@ impl<J: Job> Scheduler<J> {
     /// Release a started execution that does not fit now. Nothing is committed,
     /// and the job retries after memory changes.
     fn abandon(&mut self, execution: RenderExecution, mut queued: Queued<J>, mut profile: Profile) {
+        self.abandoned += 1;
         let _ = execution.finish(
             &self.engine,
             &mut self.working,
