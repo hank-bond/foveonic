@@ -19,7 +19,7 @@ pub(crate) struct Moved {
 /// below it for as long.
 #[derive(Default)]
 pub(crate) struct DisplayMotion {
-    until: [Option<Instant>; Motion::DISPLAY.len()],
+    until: [Option<Instant>; Motion::ALL.len()],
 }
 
 impl DisplayMotion {
@@ -29,9 +29,9 @@ impl DisplayMotion {
             Motion::PhotoView => moved.viewport || moved.loupe,
             Motion::BrowserScroll => moved.browser_scrolled,
             Motion::WindowResize => moved.window_resized,
-            Motion::ViewportWork => unreachable!("the render thread arms it"),
+            Motion::ViewportWork => false,
         };
-        for motion in Motion::DISPLAY {
+        for motion in Motion::ALL {
             let until = &mut self.until[motion.index()];
             if arms(motion) {
                 *until = Some(now + crate::rendering::view_plan::SETTLE);
@@ -48,7 +48,10 @@ impl DisplayMotion {
 
     /// State each kind of motion, in force or rested, to whatever holds work for it.
     pub(crate) fn state(&self, mut to: impl FnMut(Motion, Option<Instant>)) {
-        for motion in Motion::DISPLAY {
+        for motion in Motion::ALL
+            .into_iter()
+            .filter(|motion| motion.armed_by_display())
+        {
             to(motion, self.until(motion));
         }
     }
@@ -77,35 +80,35 @@ mod tests {
                     browser_scrolled: true,
                     ..Default::default()
                 },
-                [false, true, false],
+                [false, true, false, false],
             ),
             (
                 Moved {
                     viewport: true,
                     ..Default::default()
                 },
-                [true, false, false],
+                [true, false, false, false],
             ),
             (
                 Moved {
                     loupe: true,
                     ..Default::default()
                 },
-                [true, false, false],
+                [true, false, false, false],
             ),
             (
                 Moved {
                     window_resized: true,
                     ..Default::default()
                 },
-                [false, false, true],
+                [false, false, true, false],
             ),
-            (Moved::default(), [false, false, false]),
+            (Moved::default(), [false, false, false, false]),
         ] {
             let mut motion = DisplayMotion::default();
             motion.observe(moved, now);
             assert_eq!(
-                Motion::DISPLAY.map(|kind| motion.until(kind).is_some()),
+                Motion::ALL.map(|kind| motion.until(kind).is_some()),
                 expected
             );
         }

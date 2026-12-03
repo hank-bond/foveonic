@@ -82,12 +82,15 @@ impl Motion {
         Self::WindowResize,
         Self::ViewportWork,
     ];
-    /// The motions the app arms from what moves on screen. The render
-    /// thread arms the rest.
-    pub const DISPLAY: [Self; 3] = [Self::PhotoView, Self::BrowserScroll, Self::WindowResize];
 
     pub fn index(self) -> usize {
         self as usize
+    }
+
+    /// Whether the app arms this motion from what moves on screen. The
+    /// render thread arms the others.
+    pub fn armed_by_display(self) -> bool {
+        self != Self::ViewportWork
     }
 
     /// The tier this motion ranks just above.
