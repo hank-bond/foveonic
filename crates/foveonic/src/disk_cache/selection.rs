@@ -49,7 +49,11 @@ impl Cache {
         }
         // Policy changes and clearing can invalidate the snapshot while its
         // local metadata is being read.
-        (self.control.lock().unwrap().identities.get(path) == Some(&identity)).then_some(selection)
+        if self.control.lock().unwrap().identities.get(path) != Some(&identity) {
+            return None;
+        }
+        super::mark_used(&location(&self.root, &identity));
+        Some(selection)
     }
 
     /// Called after a successful sidecar save. Keep selection and preview fingerprints current.
@@ -63,11 +67,15 @@ impl Cache {
     }
 }
 
+fn location(root: &Path, identity: &Identity) -> std::path::PathBuf {
+    root.join(identity.name()).with_extension("metadata")
+}
+
 pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Result<Selection> {
     if !settings.active() {
         return Err("disk cache is off".into());
     }
-    let path = root.join(identity.name()).with_extension("metadata");
+    let path = location(root, identity);
     let file = fs::File::open(&path)?;
     use std::io::Read;
     if file.metadata()?.len() > MAX_SELECTION_BYTES {
@@ -107,7 +115,6 @@ pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Res
             return Err("invalid cached thumbnail".into());
         }
     }
-    super::mark_used(&path);
     Ok(record.selection)
 }
 
@@ -279,7 +286,7 @@ fn publish_record(
     if bytes > MAX_SELECTION_BYTES || !current() {
         return Err("cached selection exceeds limit or was superseded".into());
     }
-    let destination = root.join(identity.name()).with_extension("metadata");
+    let destination = location(root, identity);
     if !lru::reserve(root, &destination, bytes, settings.max_bytes, nearby)? {
         // Callers must keep the newer in-memory recipe until it reaches disk.
         return Err("cached selection admission skipped".into());
