@@ -327,10 +327,10 @@ fn finishing_windows_shrink_after_adaptive_and_hdr_without_replanning_camera_sup
         .resolve_regions(&[(tone, Demand::Region(requested))], |_, _| false)
         .unwrap();
     // The HDR guide's existing 976-pixel support plus interpolation belongs on
-    // its Adaptive input. Adaptive's own evidence remains unchanged and Whole.
+    // its Adaptive input. Adaptive reads its own regional support around that.
     let adaptive_bounds = [816, 216, 3264, 2664];
     assert_eq!(demands[adaptive], Demand::Region(adaptive_bounds));
-    assert_eq!(demands[0], Demand::Whole);
+    assert_eq!(demands[0], Demand::Region([812, 212, 3268, 2668]));
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
     assert_eq!(
         operation(adaptive).output_storage("base-response.rgb"),
@@ -573,4 +573,31 @@ fn mapped_hdr_keeps_its_guide_whole_and_requests_only_local_rgb() {
     };
     assert_eq!(window.input, Some([98, 200, 304, 406]));
     assert_eq!(window.output, Some(requested));
+}
+
+#[test]
+fn a_consumer_without_a_window_keeps_its_producers_whole() {
+    use crate::color_space::ColorSpace;
+    let (mut graph, adaptive, _, hdr, _) = finishing_graph();
+    let alias = graph
+        .outputs
+        .iter()
+        .position(|o| o.name == "regional.finishing")
+        .unwrap();
+    let space = ColorSpace::Srgb;
+    // Sharpening reads one sample around each output but processes a whole buffer.
+    let signal = graph
+        .add(Operation::SharpSignal { space, scale: 1. }, &[alias])
+        .unwrap();
+    let requested = [1800, 1200, 2280, 1680];
+    let demands = graph
+        .resolve_regions(&[(signal, Demand::Region(requested))], |_, _| false)
+        .unwrap();
+    assert_eq!(demands[alias], Demand::Region([1799, 1199, 2281, 1681]));
+    let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
+    assert_eq!(operation(hdr).output_storage("tonal-ranges.rgb"), None);
+    assert_eq!(
+        operation(adaptive).output_storage("base-response.rgb"),
+        None
+    );
 }

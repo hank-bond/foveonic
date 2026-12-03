@@ -1,4 +1,4 @@
-//! Resolves output demands backward, then selects supported regional storage before cache planning.
+//! Resolves output demands backward through declared footprints, then selects regional storage that every consumer can take.
 
 use super::{Graph, Operation};
 use crate::source::Result;
@@ -26,6 +26,45 @@ impl Demand {
             ]),
         }
     }
+}
+
+/// How one input's samples reach an operation's output samples. Every
+/// operation declares one per output and input slot, without a default, so a
+/// patch's demand reaches each input by the operation's own support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Footprint {
+    /// Each output sample reads only the same input sample.
+    Pointwise,
+    /// Each output sample reads input samples up to `radius` away on the same
+    /// grid. The read rectangle widens outward to multiples of `alignment`,
+    /// the grid phase the computation depends on.
+    Halo { radius: u32, alignment: u32 },
+    /// The operation maps its output rectangle onto its input itself: another
+    /// grid, a resample or a fixed rectangle of the input.
+    Mapped,
+    /// An output sample can depend on any input sample, or the output is a
+    /// table rather than an image.
+    Global,
+}
+
+impl Footprint {
+    pub(crate) fn halo(radius: u32) -> Self {
+        Self::Halo {
+            radius,
+            alignment: 1,
+        }
+    }
+}
+
+/// How an operation takes an input stored as a rectangle of its domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InputStorage {
+    /// The input must cover its whole domain.
+    Whole,
+    /// The operation reads the rectangle; its output starts its own domain.
+    Window,
+    /// The output keeps the input's rectangle.
+    Inherited,
 }
 
 impl Graph {
@@ -92,6 +131,28 @@ impl Graph {
         }
     }
 
+    /// Whether each output may be stored as a rectangle of its domain. Every
+    /// consumer must read a rectangle, and a consumer that keeps the rectangle
+    /// must itself be allowed one. Demand alone does not decide this: an
+    /// operation can need only part of its input yet process a whole buffer.
+    fn compact_storage(&self, demands: &[Demand]) -> Vec<bool> {
+        let mut allowed = vec![true; self.outputs.len()];
+        for node in self.nodes.iter().rev() {
+            if node.outputs.iter().all(|&id| demands[id] == Demand::Unused) {
+                continue;
+            }
+            let kept = node.outputs.iter().all(|&id| allowed[id]);
+            for (slot, &input) in node.inputs.iter().enumerate() {
+                allowed[input] &= match node.operation.input_storage(slot) {
+                    InputStorage::Whole => false,
+                    InputStorage::Window => true,
+                    InputStorage::Inherited => kept,
+                };
+            }
+        }
+        allowed
+    }
+
     /// Demand is independent of storage: a retained broader result can satisfy it.
     /// Resolve a freshly assembled graph once, before normal cache identity and
     /// frontier planning. The resulting concrete graph is consumed by execution.
@@ -101,6 +162,7 @@ impl Graph {
         reusable: impl Fn(&Self, usize) -> bool,
     ) -> Result<Vec<Demand>> {
         let demands = self.demands(roots)?;
+        let compact = self.compact_storage(&demands);
         let mut output_storage = vec![None; self.outputs.len()];
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
@@ -121,10 +183,14 @@ impl Graph {
                 .iter()
                 .map(|&id| (self.outputs[id].name, demands[id]))
                 .collect();
-            if let Some(candidate) = self.nodes[index]
-                .operation
-                .regional_output(&output_demands)?
-            {
+            let candidate = if self.nodes[index].outputs.iter().all(|&id| compact[id]) {
+                self.nodes[index]
+                    .operation
+                    .regional_output(&output_demands)?
+            } else {
+                None
+            };
+            if let Some(candidate) = candidate {
                 let original = std::mem::replace(&mut self.nodes[index].operation, candidate);
                 let main = self.nodes[index].outputs[0];
                 self.resolve_output_views(index, &storage, &views);

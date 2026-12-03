@@ -10,6 +10,8 @@ Use a stable recipe scope when repeating an operation with the same public outpu
 
 Preserve named output identities and exact parameter keys during organizational changes. Their identities drive inspection and interactive reuse.
 
+Every operation declares a footprint for each output and input slot in `Operation::footprint`, with no default: pointwise, a halo with alignment, a mapping it computes itself, or global. Backward demand follows the footprints. Demand does not decide storage: an output is stored as a rectangle only when every consumer takes a window of its input (`Operation::input_storage`), so an operation that has no window yet keeps its producers whole.
+
 <!-- INDEX:START -->
 
 <!-- Generated from source summaries and document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->

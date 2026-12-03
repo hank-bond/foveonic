@@ -229,6 +229,42 @@ impl Prepared {
     }
 }
 
+/// The source rectangle whose samples reach `output`: each output sample
+/// reads a 4x4 block around its mapped position, clamped to the source. None
+/// means the whole source: no rectangle was asked for, or the resize reads
+/// its input unchanged.
+pub(crate) fn input_bounds(
+    params: &EncodeParams,
+    output: Option<[u32; 4]>,
+) -> Result<Option<[u32; 4]>> {
+    let (Some([x0, y0, x1, y1]), Some(prepared)) = (output, Prepared::new(params)?) else {
+        return Ok(None);
+    };
+    if x0 >= x1 || y0 >= y1 {
+        return Err("invalid photographic resize region".into());
+    }
+    let Mapping { origin, increments } = prepared.mapping;
+    let direct = origin[2] != 0;
+    let mut bounds = [u32::MAX, u32::MAX, 0, 0];
+    for (x, y) in [(x0, y0), (x1 - 1, y0), (x0, y1 - 1), (x1 - 1, y1 - 1)] {
+        for axis in 0..2 {
+            let fixed = i64::from(origin[axis])
+                + i64::from(x) * i64::from(increments[axis])
+                + i64::from(y) * i64::from(increments[axis + 2]);
+            let sample = fixed >> 16;
+            let (first, end) = if direct {
+                (sample, sample + 1)
+            } else {
+                (sample - 1, sample + TAPS as i64 - 1)
+            };
+            let size = i64::from(params.source[axis]);
+            bounds[axis] = bounds[axis].min(first.clamp(0, size - 1) as u32);
+            bounds[axis + 2] = bounds[axis + 2].max(end.clamp(1, size) as u32);
+        }
+    }
+    Ok(Some(bounds))
+}
+
 /// Reserve the allocating branch without constructing its CPU coefficient table.
 /// Natural-size bypass and direct sampling can use less than this bound.
 pub(crate) fn allocation(

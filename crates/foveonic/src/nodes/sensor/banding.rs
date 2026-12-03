@@ -60,6 +60,16 @@ impl Description {
         self.params.output = bounds;
         Ok(self)
     }
+    /// The part of `bounds` inside the layers, for a demand that a neighbourhood widened past them.
+    pub(crate) fn clamp(&self, bounds: [u32; 4]) -> [u32; 4] {
+        let [width, height] = [self.params.source[0], self.params.source[1]];
+        [
+            bounds[0].min(width),
+            bounds[1].min(height),
+            bounds[2].min(width),
+            bounds[3].min(height),
+        ]
+    }
     /// Patch evidence spans the active width. Keep a conservative vertical halo
     /// for the largest complete patch contributing to any requested row.
     pub(crate) fn required_input_bounds(&self, bounds: [u32; 4]) -> Result<[u32; 4]> {
