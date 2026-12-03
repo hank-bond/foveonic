@@ -67,6 +67,25 @@ Each legacy smoke step has a 60-second liveness deadline. A stalled step fails w
 
 The catalog explicitly leaves native file-dialog selection missing and preference-input/restart coverage partial. Other recorded gaps include native clipboard round-trips, rating filters and persistence, destination disconnects during export, and headed recorder-startup/save races. Unit or handler coverage is identified separately where it exists.
 
+## Change gate
+
+The [change gate](../scripts/change_gate.py) is the smaller set of checks to run on every change. Release checks stay as described elsewhere in this document. Run it on a macOS GPU host with a desktop session, using the shared test interpreter:
+
+```sh
+.local/test-python/bin/python scripts/change_gate.py \
+  --trace-processor path/to/trace_processor_shell --directory .local/change-gate
+```
+
+It runs these steps in order and stops at the first failure:
+
+- The three Python test suites.
+- A release build of the app and the renderer example.
+- Ordinary workspace tests and the renderer example's tests.
+- The structural GPU groups `core_synthetic-none` and `gui_correctness-standard` from the [ignored Rust test inventory](#ignored-rust-test-inventory). The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.
+- The acceptance catalog's `change_gate` jobs through `acceptance.py --change-gate`. These are the workspace and multi-photo smoke suites, the transition, lifecycle, browser, choice and background-edit journeys, and eight slider cases. The slider cases cover Classic and Quattro, mixed and scrubbed Exposure, the dark theme and both processing qualities.
+
+Each step's command, exit status, duration and log are recorded in `change-gate.json` in the output directory. With the build already current, a run on an M1 Pro took about four minutes: two minutes for the GPU groups and one for the native jobs. A native trial with foreign pointer input is unverified, so the gate fails and should be rerun.
+
 ## Ignored Rust test inventory
 
 The [capability inventory](../scripts/profiling/rust_test_inventory.json) is the single classification of ignored Rust checks, required environment variants and explicit research dependencies. The [planner](../scripts/profiling/rust_test_inventory.py) reconciles it with compiler-reported executables and their actual ignored-test listings. Unknown, missing or duplicate names fail planning. A classification is not an execution result or a waiver. Ordinary workspace tests remain required separately.

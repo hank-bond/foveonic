@@ -108,18 +108,23 @@ def merge_reports(reports, catalog, jobs, paths):
     return report
 
 
-def select(catalog, domains, jobs, full):
+def select(catalog, domains, jobs, full, change_gate=False):
     known_domains = {p['domain'] for p in catalog['paths']}
     known_jobs = {j['id'] for j in catalog['jobs']}
     if (len(known_jobs) != len(catalog['jobs'])
             or len({(p['domain'], p['path']) for p in catalog['paths']}) != len(catalog['paths'])):
         raise ValueError('catalog jobs and paths must be unique')
-    if full and (domains or jobs):
-        raise ValueError('--full cannot be combined with selectors')
-    if not full and not domains and not jobs:
-        raise ValueError('select --domain or --job, or explicitly request --full')
+    if sum([full, change_gate, bool(domains or jobs)]) != 1:
+        raise ValueError('select --domain or --job, or explicitly request --full or --change-gate')
     if set(domains) - known_domains or set(jobs) - known_jobs:
         raise ValueError('unknown domain or job selector')
+    if change_gate:
+        # A gate job may narrow its release selection, such as a few slider cases.
+        gate = catalog['change_gate']['jobs']
+        if set(gate) - known_jobs:
+            raise ValueError('the change gate names an unknown job')
+        paths = [p for p in catalog['paths'] if set(p['jobs']) & set(gate)]
+        return [{**j, **gate[j['id']]} for j in catalog['jobs'] if j['id'] in gate], paths
     paths = [p for p in catalog['paths'] if (full and p['domain'] != 'latency') or p['domain'] in domains or set(p['jobs']) & set(jobs)]
     domain_jobs = {job for path in paths if path['domain'] in domains for job in path['jobs']}
     selected = [j for j in catalog['jobs'] if (full and j['driver'] != 'latency') or j['id'] in domain_jobs or j['id'] in jobs]
@@ -225,7 +230,7 @@ def command(job, args, out):
         require('binary', 'fixtures', 'slider_cases', 'renderer')
         cmd = [sys.executable, str(HERE / 'behavioral.py'), '--binary', str(Path(args.binary).resolve()),
                '--fixtures', str(Path(args.fixtures).resolve()), '--cases', str(Path(args.slider_cases).resolve()),
-               '--directory', str(out), '--full', '--compare-images', str(args.renderer.resolve()),
+               '--directory', str(out), *job.get('selection', ['--full']), '--compare-images', str(args.renderer.resolve()),
                '--disk-cache-bytes', str(job.get('disk_cache_bytes', 0))]
         if args.foreground:
             cmd.append('--foreground')
@@ -375,6 +380,7 @@ def main():
     p.add_argument('--domain', action='append', default=[])
     p.add_argument('--job', action='append', default=[])
     p.add_argument('--full', action='store_true')
+    p.add_argument('--change-gate', action='store_true', help='run the subset declared for every change')
     p.add_argument('--list', action='store_true')
     p.add_argument('--merge', type=Path, action='append', default=[], help='merge complete disjoint acceptance reports from the same frozen execution contract')
     p.add_argument('--directory', type=Path)
@@ -407,7 +413,7 @@ def main():
         if args.record_latency_baseline and args.latency_before is not None:
             raise ValueError('choose latency baseline recording or comparison')
         catalog = json.loads(CATALOG.read_text())
-        jobs, paths = select(catalog, args.domain, args.job, args.full)
+        jobs, paths = select(catalog, args.domain, args.job, args.full, args.change_gate)
         if args.merge and args.list:
             raise ValueError('--merge cannot be combined with --list')
         if args.slider_workers < 1:
