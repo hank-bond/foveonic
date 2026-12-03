@@ -298,9 +298,12 @@ impl Books {
     }
 
     /// Learn costs from charged submissions. A poll can find several done at
-    /// once, and a submission can hold several kernels. Their combined time is
-    /// split between operations by prediction, or by size while any is
-    /// unmeasured.
+    /// once, and a submission can hold several kernels, so only their combined
+    /// time is seen. Once every operation is measured, all scale by how far
+    /// the prediction was off: kernels that are always submitted together keep
+    /// the split between them that they were first measured with. Otherwise
+    /// measured operations keep their cost and the rest of the time is shared
+    /// by size among the unmeasured ones.
     fn learn(&mut self) {
         let charges = std::mem::take(&mut self.charges);
         for batch in charges.chunk_by(|a, b| b.done.saturating_duration_since(a.done) <= SAME_POLL)
@@ -315,23 +318,31 @@ impl Books {
                 .flat_map(|charge| &charge.work.0)
                 .map(|&(operation, units)| (cost_key(operation, units), units.max(1) as f64))
                 .collect();
-            let measured = operations
+            let predicted: f64 = operations
                 .iter()
-                .all(|(key, _)| self.costs.contains_key(key));
-            let weight = |&(key, units): &(CostKey, f64)| match measured {
-                true => (self.costs[&key] * units).max(1.),
-                false => units,
+                .filter_map(|(key, units)| Some(self.costs.get(key)? * units))
+                .sum();
+            let unmeasured: f64 = operations
+                .iter()
+                .filter(|(key, _)| !self.costs.contains_key(key))
+                .map(|(_, units)| units)
+                .sum();
+            let learned: Vec<(CostKey, f64)> = if unmeasured == 0. {
+                let scale = elapsed / predicted.max(1.);
+                operations
+                    .iter()
+                    .map(|(key, _)| (*key, self.costs[key] * scale))
+                    .collect()
+            } else if elapsed > predicted {
+                let per_unit = (elapsed - predicted) / unmeasured;
+                operations
+                    .iter()
+                    .filter(|(key, _)| !self.costs.contains_key(key))
+                    .map(|(key, _)| (*key, per_unit))
+                    .collect()
+            } else {
+                Vec::new()
             };
-            let total: f64 = operations.iter().map(weight).sum();
-            let learned: Vec<(CostKey, f64)> = operations
-                .iter()
-                .map(|operation| {
-                    (
-                        operation.0,
-                        elapsed * weight(operation) / total / operation.1,
-                    )
-                })
-                .collect();
             for (key, per_unit) in learned {
                 self.costs
                     .entry(key)

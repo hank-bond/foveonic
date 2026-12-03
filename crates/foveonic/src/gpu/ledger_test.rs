@@ -391,8 +391,8 @@ fn a_tiny_kernel_is_not_charged_the_encoding_after_it() {
 }
 
 /// A poll that finds several submissions done, or a submission that holds
-/// several kernels, shares the time between its operations: by size while
-/// any is unmeasured, then by prediction, so each kernel learns its own cost.
+/// several kernels, shares the time between its operations by size while
+/// none is measured.
 #[test]
 fn operations_seen_together_share_their_time() {
     let start = Instant::now();
@@ -419,6 +419,48 @@ fn operations_seen_together_share_their_time() {
         books.estimate(&large),
         Some(nanoseconds(Duration::from_millis(3)))
     );
+}
+
+/// A kernel new to a batch of measured ones is charged the time the batch
+/// took beyond their prediction, and the measured kernels keep their costs.
+/// Kernels always seen together then scale together and keep their split.
+#[test]
+fn a_new_kernel_beside_measured_ones_takes_the_unpredicted_time() {
+    let start = Instant::now();
+    let mut books = measured("known", 2, Duration::from_millis(2))
+        .into_inner()
+        .unwrap();
+    let batch = Work(vec![
+        (Operation::Transfer("known"), 2),
+        (Operation::Transfer("new"), 4),
+    ]);
+    let charge = |books: &mut Books, elapsed: Duration| {
+        let id = books
+            .reserve(Priority::Viewport, &batch, true, start)
+            .unwrap();
+        books.submitted(id, start, 0);
+        books.last_done = None;
+        books.polled(start + elapsed - Duration::from_micros(100));
+        books.retired(id, start + elapsed, 0);
+        books.learn();
+    };
+    charge(&mut books, Duration::from_millis(5));
+    let known = Work(vec![(Operation::Transfer("known"), 2)]);
+    let new = Work(vec![(Operation::Transfer("new"), 4)]);
+    assert_eq!(
+        books.estimate(&known),
+        Some(nanoseconds(Duration::from_millis(2)))
+    );
+    assert_eq!(
+        books.estimate(&new),
+        Some(nanoseconds(Duration::from_millis(3)))
+    );
+    charge(&mut books, Duration::from_millis(10));
+    let (known, new) = (
+        books.estimate(&known).unwrap(),
+        books.estimate(&new).unwrap(),
+    );
+    assert!((new / known - 1.5).abs() < 1e-9, "{known} {new}");
 }
 
 /// A reservation that is never submitted gives its place back.
