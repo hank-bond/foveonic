@@ -436,7 +436,9 @@ impl Gpu {
                 bytes,
             }))
         };
+        // fetch_update remains available on the workspace minimum Rust version.
         #[cfg(test)]
+        #[allow(deprecated)]
         if self
             .failing_allocations
             .fetch_update(

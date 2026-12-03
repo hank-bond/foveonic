@@ -175,12 +175,24 @@ fn eviction_continues_past_an_entry_it_cannot_remove() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("cache");
     fs::create_dir(&root).unwrap();
-    // A directory with an entry's name is listed and cannot be removed as a file.
-    // It holds a file because an empty directory has length 0 on some
-    // filesystems (btrfs), and then the room never depends on it leaving.
+    // An entry that is listed but cannot be removed, and takes room, so the room
+    // depends on it leaving. On Unix a directory with an entry's name cannot be
+    // removed as a file; it holds a file because an empty directory has length 0
+    // on some filesystems (btrfs). Windows reports every directory as length 0,
+    // and refuses to delete a read-only file instead.
     let stuck = root.join("stuck.metadata");
-    fs::create_dir(&stuck).unwrap();
-    fs::write(stuck.join("content"), b"").unwrap();
+    #[cfg(not(windows))]
+    {
+        fs::create_dir(&stuck).unwrap();
+        fs::write(stuck.join("content"), b"").unwrap();
+    }
+    #[cfg(windows)]
+    {
+        fs::write(&stuck, [0u8; 64]).unwrap();
+        let mut permissions = fs::metadata(&stuck).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&stuck, permissions).unwrap();
+    }
     assert!(fs::metadata(&stuck).unwrap().len() > 0);
     let older = selection(&root, &source(folder.path(), "older.x3f"), 6, 2);
     let newer = selection(&root, &source(folder.path(), "newer.x3f"), 6, 3);
