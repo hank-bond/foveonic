@@ -534,7 +534,7 @@ impl Worker {
                 // Nothing is rendered, trimmed or freed while a photo view is
                 // moving, so this comes before any request is taken up. A
                 // stop ends the motion first.
-                worker_gate.before_gpu_step();
+                worker_gate.before_gpu_step(foveonic::priority::Priority::Viewport);
                 if std::mem::take(&mut trim_due) {
                     host.trim(&mut scheduler);
                 }

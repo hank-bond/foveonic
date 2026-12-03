@@ -100,8 +100,8 @@ mod storage;
 pub use kernels::Kernel;
 pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 
-/// The GPU work one job has submitted on a shared executor: its latest
-/// submission. A job waits for its own work only. Dropping this before
+/// The GPU work one job has submitted on a shared executor: its first and
+/// last submissions. A job waits for its own work only. Dropping this before
 /// `retire` waits too, so a job that ends early, by an error or a panic,
 /// releases no storage its submitted work still uses.
 pub(crate) struct OwnWork {
@@ -109,6 +109,8 @@ pub(crate) struct OwnWork {
     /// The first submission the unretired work can have made, and its last.
     first: Option<SubmissionId>,
     last: Option<SubmissionId>,
+    /// The tier its work was admitted at, which holds its wait too.
+    tier: crate::priority::Priority,
 }
 
 /// GPU work did not run to completion, so its results cannot be used. On
@@ -137,6 +139,7 @@ impl OwnWork {
         let result = work();
         let after = gpu.last_submission();
         if after != before {
+            self.tier = gpu.tier();
             self.last = after;
             self.first.get_or_insert(next);
         }
@@ -154,7 +157,7 @@ impl OwnWork {
         let (Some(first), Some(last)) = (self.first, self.last) else {
             return Ok(());
         };
-        let mut waiter = self.ledger.waiter();
+        let mut waiter = self.ledger.waiter(self.tier);
         self.ledger.wait_until(last, "own-work", &mut waiter)?;
         self.first = None;
         self.last = None;
@@ -494,6 +497,7 @@ impl Gpu {
             ledger: self.ledger.clone(),
             first: None,
             last: None,
+            tier: self.tier(),
         }
     }
 
@@ -504,7 +508,7 @@ impl Gpu {
 
     /// Wait until the submission and everything before it have finished.
     pub(crate) fn wait_until(&self, id: SubmissionId, reason: &'static str) -> Result<()> {
-        let mut waiter = self.ledger.waiter();
+        let mut waiter = self.ledger.waiter(self.tier());
         self.ledger.wait_until(id, reason, &mut waiter)
     }
 
@@ -513,7 +517,8 @@ impl Gpu {
         *self.tier.lock().unwrap() = tier;
     }
 
-    /// The tier this executor's submissions are admitted at.
+    /// The tier of this executor's work: its priority context's, else the
+    /// executor's own. Admission, waits and motion holds all use this one.
     fn tier(&self) -> crate::priority::Priority {
         crate::priority::context()
             .map_or_else(|| *self.tier.lock().unwrap(), |context| context.priority())
@@ -684,7 +689,9 @@ impl Gpu {
             encoder.finish()
         };
         let tier = self.tier();
-        let reservation = self.ledger.admit(tier, &work, &mut self.ledger.waiter());
+        let reservation = self
+            .ledger
+            .admit(tier, &work, &mut self.ledger.waiter(tier));
         self.activity
             .lock()
             .expect("GPU activity counter")
@@ -730,7 +737,7 @@ impl Gpu {
     }
 
     pub fn upload<T: bytemuck::Pod>(&self, label: &str, values: &[T]) -> Result<ReadGuard> {
-        self.gate.before_gpu_step();
+        self.gate.before_gpu_step(self.tier());
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.upload",
@@ -845,7 +852,7 @@ impl Gpu {
         let bytes = count
             .checked_mul(std::mem::size_of::<f32>())
             .ok_or("sensor upload size overflow")? as u64;
-        self.gate.before_gpu_step();
+        self.gate.before_gpu_step(self.tier());
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.upload",
@@ -1209,7 +1216,7 @@ impl Gpu {
         resources: &mut [(u32, ReadGuard)],
         trace: &mut GpuTrace,
     ) {
-        self.gate.before_gpu_step();
+        self.gate.before_gpu_step(self.tier());
         let _scope =
             crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.encode.field_batch");
         let first = trace.len();
@@ -1353,7 +1360,7 @@ impl Gpu {
         groups: [u32; 2],
         trace: &mut GpuTrace,
     ) {
-        self.gate.before_gpu_step();
+        self.gate.before_gpu_step(self.tier());
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.encode.dispatch",
@@ -1468,7 +1475,7 @@ impl Gpu {
         copy.record(self, || {
             self.submit(encoder, Work::transfer("readback copy", source.size()))
         });
-        map_readback(&self.device, &staging, &self.gate)?;
+        map_readback(&self.device, &staging, &self.gate, self.tier())?;
         copy.retire()?;
         let slice = staging.slice(..);
         let data = slice.get_mapped_range().expect("mapped").to_vec();
@@ -1486,6 +1493,7 @@ pub fn map_readback(
     device: &wgpu::Device,
     buffer: &wgpu::Buffer,
     gate: &crate::priority::Gate,
+    tier: crate::priority::Priority,
 ) -> Result<()> {
     let background = crate::priority::context().is_some();
     let _wait =
@@ -1508,7 +1516,7 @@ pub fn map_readback(
             });
             let _ = tx.send(result);
         });
-    completion::wait(device, rx, gate, || {
+    completion::wait(device, rx, gate, tier, || {
         if background {
             crate::priority::checkpoint_or_cancel()?;
         }
@@ -1684,7 +1692,13 @@ mod scheduling_tests {
                 entered_tx.send(()).unwrap();
                 // Viewport demand arrives while the readback is under way.
                 proceed_rx.recv().unwrap();
-                map_readback(&device, &staging, &background_gate).unwrap();
+                map_readback(
+                    &device,
+                    &staging,
+                    &background_gate,
+                    crate::priority::Priority::Speculative,
+                )
+                .unwrap();
                 let actual = staging
                     .slice(..)
                     .get_mapped_range()
@@ -1786,11 +1800,11 @@ mod scheduling_tests {
         let gate = Arc::new(crate::priority::Gate::default());
         gate.moving_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
         let worker_gate = gate.clone();
-        let thread = std::thread::spawn(move || worker_gate.before_gpu_step());
+        let thread = std::thread::spawn(move || worker_gate.before_gpu_step(Priority::Viewport));
         held(&gate, 1);
         gate.moving_until(Motion::PhotoView, None);
         assert!(thread.join().unwrap());
-        assert!(!gate.before_gpu_step());
+        assert!(!gate.before_gpu_step(Priority::Viewport));
     }
 
     /// One submission by work of each tier, each on its own executor and thread.
@@ -2039,8 +2053,6 @@ mod scheduling_tests {
             let gate = Arc::new(crate::priority::Gate::default());
             gate.moving_until(motion, Some(std::time::Instant::now() + FAR));
             for tier in TIERS {
-                // Work reaches a GPU step with the tier it runs at.
-                assert_eq!(gate.run(tier, crate::priority::tier), tier);
                 assert_eq!(
                     gate.gpu_held_until(tier).is_none(),
                     proceeds.contains(&tier),
@@ -2082,7 +2094,7 @@ mod scheduling_tests {
         let worker = gate.clone();
         let thread = std::thread::spawn(move || {
             worker.speculate(|cancelled| {
-                worker.before_gpu_step();
+                worker.before_gpu_step(Priority::Speculative);
                 cancelled()
             })
         });
@@ -2126,7 +2138,9 @@ mod scheduling_tests {
         gate.moving_until(Motion::BrowserScroll, Some(std::time::Instant::now() + FAR));
         let worker = gate.clone();
         let thread = std::thread::spawn(move || {
-            worker.run(Priority::Thumbnail, || worker.before_gpu_step())
+            worker.run(Priority::Thumbnail, || {
+                worker.before_gpu_step(Priority::Thumbnail)
+            })
         });
         held(&gate, 1);
         // No frame follows the motion, as when the window is hidden
@@ -2136,7 +2150,44 @@ mod scheduling_tests {
             Some(std::time::Instant::now() + Duration::from_millis(1)),
         );
         assert!(thread.join().unwrap());
-        assert!(!gate.before_gpu_step());
+        assert!(!gate.before_gpu_step(Priority::Thumbnail));
+    }
+
+    /// A lower-tier tick of the scheduler runs without a priority context, at
+    /// the tier the scheduler stated. Motions hold its submissions by that
+    /// tier: a browser scroll holds a Thumbnail tick, and viewport work's rest
+    /// holds a Speculative one.
+    #[test]
+    #[ignore = "requires a working GPU adapter"]
+    fn a_lower_tier_tick_without_a_context_is_held_by_its_tier() {
+        for (motion, tier) in [
+            (Motion::BrowserScroll, Priority::Thumbnail),
+            (Motion::ViewportWork, Priority::Speculative),
+        ] {
+            let gpu = Arc::new(Gpu::new().unwrap());
+            let gate = gpu.priority();
+            gpu.set_tier(tier);
+            gate.moving_until(motion, Some(std::time::Instant::now() + FAR));
+            let submitter = gpu.clone();
+            let thread = std::thread::spawn(move || {
+                submitter.submit(
+                    submitter.device.create_command_encoder(&Default::default()),
+                    Work::default(),
+                );
+            });
+            while gate.gpu_waiting() == 0 && !thread.is_finished() {
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                gate.gpu_waiting(),
+                1,
+                "{tier:?} submitted during {motion:?}"
+            );
+            assert!(gpu.last_submission().is_none());
+            gate.moving_until(motion, None);
+            thread.join().unwrap();
+            assert!(gpu.last_submission().is_some());
+        }
     }
 
     /// A lower-tier tick of the scheduler runs without a priority context,

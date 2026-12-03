@@ -482,7 +482,12 @@ fn downsample_texture(
         let _wait = trace::scope_with(trace::Category::Gpu, "preview.readback_wait", |fields| {
             fields.str("measurement", "host_wait");
         });
-        foveonic::map_readback(&rs.device, &buffer, gate)?;
+        foveonic::map_readback(
+            &rs.device,
+            &buffer,
+            gate,
+            foveonic::priority::Priority::Speculative,
+        )?;
     }
     if gate.failed_command_buffers() != failures {
         return Err("the preview's GPU work did not run to completion".into());

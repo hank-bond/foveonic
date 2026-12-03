@@ -626,10 +626,12 @@ impl Ledger {
         self.queue.on_submitted_work_done(move || retire.run());
     }
 
-    pub(super) fn waiter(&self) -> DeviceWaiter<'_> {
+    /// A waiter for work admitted at `tier`, which motions hold by that tier.
+    pub(super) fn waiter(&self, tier: Priority) -> DeviceWaiter<'_> {
         DeviceWaiter {
             device: &self.device,
             gate: &self.gate,
+            tier,
         }
     }
 }
@@ -651,6 +653,7 @@ fn device_failures(queue: &wgpu::Queue) -> Arc<AtomicU64> {
 pub(super) struct DeviceWaiter<'a> {
     device: &'a wgpu::Device,
     gate: &'a Gate,
+    tier: Priority,
 }
 
 impl Waiter for DeviceWaiter<'_> {
@@ -659,7 +662,7 @@ impl Waiter for DeviceWaiter<'_> {
     }
 
     fn hold(&mut self) -> bool {
-        self.gate.before_gpu_step()
+        self.gate.before_gpu_step(self.tier)
     }
 
     fn give_way(&mut self) {
