@@ -93,6 +93,16 @@ impl SurfaceGate {
         let _ = self.0.set(gate);
     }
 
+    /// Runs a queue operation of the app in the engine's queue order, so the
+    /// engine does not charge its GPU time to its own work. Before the engine
+    /// starts, nothing else uses the queue.
+    pub fn outside_engine<T>(&self, operation: impl FnOnce() -> T) -> T {
+        match self.0.get() {
+            Some(gate) => gate.outside_engine(operation),
+            None => operation(),
+        }
+    }
+
     fn around(&self) -> egui_wgpu::SurfaceConfigure {
         let gate = self.0.clone();
         std::sync::Arc::new(move |configure: &mut dyn FnMut()| match gate.get() {
@@ -109,22 +119,10 @@ pub fn configure(
     surface: &SurfaceGate,
 ) -> egui_wgpu::WgpuConfiguration {
     config.on_surface_configure = Some(surface.around());
-    // The engine learns GPU costs from its own submissions, so it is told
-    // of each frame the app submits on the device they share.
-    let observe = config.on_paint_stage.take();
-    let gate = surface.0.clone();
-    config.on_paint_stage = Some(std::sync::Arc::new(
-        move |timing: egui_wgpu::PaintTiming| {
-            if matches!(timing.stage, egui_wgpu::PaintStage::QueueSubmit) {
-                if let Some(gate) = gate.get() {
-                    gate.submitted_outside_engine();
-                }
-            }
-            if let Some(observe) = &observe {
-                observe(timing);
-            }
-        },
-    ));
+    let surface = surface.clone();
+    config.on_queue_operation = Some(std::sync::Arc::new(move |operation: &mut dyn FnMut()| {
+        surface.outside_engine(operation)
+    }));
     if cfg!(target_os = "macos") {
         config.preferred_framebuffer_format = Some(wgpu::TextureFormat::Rgba16Float);
         // The viewport and egui write encoded sRGB, extended beyond 0..1.

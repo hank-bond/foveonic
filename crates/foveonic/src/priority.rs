@@ -140,10 +140,12 @@ pub struct Gate {
     /// Set under `lock` while the display surface is reconfigured; queue
     /// operations wait for it to clear.
     reconfiguring: AtomicBool,
-    /// Submissions on the device that the engine's ledger does not track:
-    /// the app's frames and previews and diagnostic readbacks. Learned GPU
-    /// costs must not include their time.
-    outside_engine: AtomicU64,
+    /// The device's queue order: held while anything puts work on the queue.
+    /// It counts the operations the engine's ledger does not track (the app's
+    /// frames, uploads and previews, and diagnostic readbacks), so the ledger
+    /// knows which of its submissions have such work between them. Learned
+    /// GPU costs must not include their time.
+    queue_order: Mutex<u64>,
 }
 
 /// Holds demand for one tier through queued and active work, including supersession.
@@ -190,15 +192,24 @@ impl Gate {
         operation()
     }
 
-    /// Note a submission on this device that the engine does not track, once
-    /// it has been made.
-    pub fn submitted_outside_engine(&self) {
-        self.outside_engine.fetch_add(1, Ordering::AcqRel);
+    /// Runs a queue operation the engine does not track: a submission, or an
+    /// upload, which joins the queue ahead of the next submission, whoever
+    /// makes it. It is counted in queue order, atomically with the operation.
+    pub fn outside_engine<T>(&self, operation: impl FnOnce() -> T) -> T {
+        self.submitting(|| {
+            let mut outside = self.queue_order.lock().unwrap_or_else(|p| p.into_inner());
+            *outside += 1;
+            operation()
+        })
     }
 
-    /// How many submissions the engine does not track have been made.
-    pub(crate) fn outside_engine(&self) -> u64 {
-        self.outside_engine.load(Ordering::Acquire)
+    /// Runs an engine queue operation in queue order, given how many outside
+    /// operations came before it.
+    pub(crate) fn in_queue_order<T>(&self, operation: impl FnOnce(u64) -> T) -> T {
+        self.submitting(|| {
+            let outside = self.queue_order.lock().unwrap_or_else(|p| p.into_inner());
+            operation(*outside)
+        })
     }
 
     /// Reconfigures the display surface with no GPU submission in progress or
@@ -1239,6 +1250,47 @@ mod tests {
                 "configure ends",
                 "second submission"
             ]
+        );
+    }
+
+    /// An outside queue operation is counted atomically with itself, in the
+    /// queue order the engine's submissions share. One that starts while an
+    /// engine submission is in order runs after it, and the next engine
+    /// submission sees it counted; one that ran before is counted already.
+    #[test]
+    fn outside_queue_operations_are_counted_in_queue_order() {
+        let gate = Arc::new(Gate::default());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (entered, release) = (mpsc::channel::<()>(), mpsc::channel::<()>());
+        let engine = {
+            let (gate, events) = (gate.clone(), events.clone());
+            let (entered, release) = (entered.0, release.1);
+            std::thread::spawn(move || {
+                gate.in_queue_order(|outside| {
+                    entered.send(()).unwrap();
+                    release.recv().unwrap();
+                    events.lock().unwrap().push(("engine", outside));
+                })
+            })
+        };
+        entered.1.recv().unwrap();
+        let app = {
+            let (gate, events) = (gate.clone(), events.clone());
+            std::thread::spawn(move || {
+                gate.outside_engine(|| events.lock().unwrap().push(("app", 0)))
+            })
+        };
+        // Give a wrongly ordered operation every chance to run first.
+        for _ in 0..10_000 {
+            std::thread::yield_now();
+        }
+        release.0.send(()).unwrap();
+        engine.join().unwrap();
+        app.join().unwrap();
+        gate.in_queue_order(|outside| events.lock().unwrap().push(("engine", outside)));
+        assert_eq!(
+            *events.lock().unwrap(),
+            [("engine", 0), ("app", 0), ("engine", 1)]
         );
     }
 }

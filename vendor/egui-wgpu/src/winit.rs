@@ -535,6 +535,7 @@ impl Painter {
         struct RendererQueueGuard<'q> {
             queue: &'q wgpu::Queue,
             commands_submitted: bool,
+            queue_operation: Option<crate::QueueOperation>,
         }
 
         impl Drop for RendererQueueGuard<'_> {
@@ -542,10 +543,20 @@ impl Painter {
                 // Only submit an empty command buffer array if no commands were
                 // explicitly submitted.
                 if !self.commands_submitted {
-                    self.queue.submit([]);
+                    in_queue_order(&self.queue_operation, &mut || {
+                        self.queue.submit([]);
+                    });
                 }
             }
         }
+
+        fn in_queue_order(wrap: &Option<crate::QueueOperation>, operation: &mut dyn FnMut()) {
+            match wrap {
+                Some(wrap) => wrap(operation),
+                None => operation(),
+            }
+        }
+        let queue_operation = self.config.on_queue_operation.clone();
 
         let capture = !capture_data.is_empty();
         let mut vsync_sec = 0.0;
@@ -584,6 +595,7 @@ impl Painter {
         let mut render_queue_guard = RendererQueueGuard {
             queue: &render_state.queue,
             commands_submitted: false,
+            queue_operation: queue_operation.clone(),
         };
 
         let Some(surface_state) = self.surfaces.get_mut(&viewport_id) else {
@@ -603,7 +615,8 @@ impl Painter {
             pixels_per_point,
         };
 
-        let user_cmd_bufs = {
+        let mut user_cmd_bufs = Vec::new();
+        in_queue_order(&queue_operation, &mut || {
             let mut renderer = render_state.renderer.write();
             #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
             for (id, image_deltas) in textures_delta.set.drain() {
@@ -617,14 +630,14 @@ impl Painter {
                 }
             }
 
-            renderer.update_buffers(
+            user_cmd_bufs = renderer.update_buffers(
                 &render_state.device,
                 &render_state.queue,
                 &mut encoder,
                 clipped_primitives,
                 &screen_descriptor,
-            )
-        };
+            );
+        });
 
         if surface_state.needs_reconfigure {
             Self::configure_surface(surface_state, render_state, &self.config);
@@ -799,9 +812,10 @@ impl Painter {
             profiling::scope!("Queue::submit");
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
-            render_state
-                .queue
-                .submit(core::iter::chain(user_cmd_bufs, [encoded]));
+            let mut commands = Some(core::iter::chain(user_cmd_bufs, [encoded]));
+            in_queue_order(&queue_operation, &mut || {
+                render_state.queue.submit(commands.take().unwrap());
+            });
             let end = web_time::Instant::now();
             vsync_sec += (end - start).as_secs_f32();
             observe(crate::PaintStage::QueueSubmit, start, end);

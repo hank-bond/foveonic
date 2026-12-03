@@ -462,10 +462,19 @@ pub struct WgpuConfiguration {
     /// function once; it can hold other threads' GPU submissions until it returns,
     /// since wgpu fails a configuration that a concurrent submission races.
     pub on_surface_configure: Option<SurfaceConfigure>,
+
+    /// Optional wrapper around every operation the painter puts on the queue:
+    /// texture and buffer uploads, and submissions. It must call the given
+    /// function once. Another user of the device can keep its own queue
+    /// operations in order with these.
+    pub on_queue_operation: Option<QueueOperation>,
 }
 
 /// Wraps a surface configuration; see [`WgpuConfiguration::on_surface_configure`].
 pub type SurfaceConfigure = Arc<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
+
+/// Wraps a queue operation; see [`WgpuConfiguration::on_queue_operation`].
+pub type QueueOperation = Arc<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
 
 // Compile-time check that `WgpuConfiguration` is `Send + Sync`.
 // Deliberately not a `#[test]`: tests never run on wasm, but `cargo check` does.
@@ -494,6 +503,7 @@ impl core::fmt::Debug for WgpuConfiguration {
             on_paint_stage: _,
             on_setup_stage: _,
             on_surface_configure: _,
+            on_queue_operation: _,
         } = self;
         f.debug_struct("WgpuConfiguration")
             .field("preferred_framebuffer_format", preferred_framebuffer_format)
@@ -521,6 +531,7 @@ impl Default for WgpuConfiguration {
             on_paint_stage: None,
             on_setup_stage: None,
             on_surface_configure: None,
+            on_queue_operation: None,
 
             // No display handle available at this point — callers should replace this with
             // `WgpuSetup::from_display_handle(...)` before creating the instance if one is available.

@@ -361,9 +361,6 @@ pub(super) trait Waiter {
 /// shared by its executors.
 pub(crate) struct Ledger {
     books: Mutex<Books>,
-    /// Held from a submit through registering its callback, so callbacks
-    /// follow the queue's order and each covers only its own submission.
-    order: Mutex<()>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     gate: Arc<Gate>,
@@ -535,7 +532,6 @@ impl Ledger {
         });
         Self {
             books: Default::default(),
-            order: Mutex::new(()),
             device_failures: device_failures(&queue),
             device,
             queue,
@@ -594,9 +590,9 @@ impl Ledger {
         command: wgpu::CommandBuffer,
     ) -> SubmissionId {
         let id = reservation.id;
-        self.gate.submitting(|| {
-            let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
-            let outside = self.gate.outside_engine();
+        // In queue order from the submit through registering its callback,
+        // so callbacks follow the queue and each covers only its own work.
+        self.gate.in_queue_order(|outside| {
             self.queue.submit(Some(command));
             // Submitted: from now on its callback settles the place.
             std::mem::forget(reservation);
@@ -608,11 +604,8 @@ impl Ledger {
 
     /// Engine work the ledger does not track, such as diagnostic readbacks.
     pub(super) fn submit_untracked(&self, command: wgpu::CommandBuffer) {
-        self.gate.submitting(|| {
-            let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
-            self.queue.submit(Some(command));
-            self.gate.submitted_outside_engine();
-        });
+        self.gate
+            .outside_engine(|| self.queue.submit(Some(command)));
     }
 
     /// A submission that finishes once everything on the queue now has,
@@ -623,9 +616,7 @@ impl Ledger {
             .reserve(Priority::Viewport, &Work::default(), true, Instant::now())
             .expect("a reservation made regardless");
         // Registering can flush pending writes as a submission.
-        self.gate.submitting(|| {
-            let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
-            let outside = self.gate.outside_engine();
+        self.gate.in_queue_order(|outside| {
             self.books().submitted(id, Instant::now(), outside);
             self.register(id);
         });

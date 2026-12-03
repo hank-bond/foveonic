@@ -327,8 +327,7 @@ pub(crate) fn prepare_preview(
         );
     }
     let commands = render_preview(rs, source, target, input, params);
-    gate.submitting(|| rs.queue.submit(Some(commands)));
-    gate.submitted_outside_engine();
+    gate.outside_engine(|| rs.queue.submit(Some(commands)));
 }
 
 /// Browser textures already hold normalized linear sRGB, including out-of-gamut components.
@@ -346,9 +345,21 @@ pub(crate) fn rotate_linear_preview(
         [source.width(), source.height()],
         framing.extent(),
     );
-    // Browser rotation runs on the UI thread, which configures the surface itself.
-    rs.queue
-        .submit(Some(render_preview(rs, source, target, None, params)));
+    let commands = render_preview(rs, source, target, None, params);
+    outside_engine(rs, || rs.queue.submit(Some(commands)));
+}
+
+/// Runs a UI-thread queue operation in the engine's queue order, through the
+/// gate kept with the display device's shared resources.
+pub(crate) fn outside_engine<T>(rs: &egui_wgpu::RenderState, operation: impl FnOnce() -> T) -> T {
+    let gate = rs
+        .renderer
+        .read()
+        .callback_resources
+        .get::<crate::display::SurfaceGate>()
+        .cloned()
+        .unwrap_or_default();
+    gate.outside_engine(operation)
 }
 
 fn render_preview(

@@ -486,8 +486,7 @@ fn downsample_texture(
         },
         target.size(),
     );
-    gate.submitting(|| rs.queue.submit(Some(encoder.finish())));
-    gate.submitted_outside_engine();
+    gate.outside_engine(|| rs.queue.submit(Some(encoder.finish())));
     {
         let _wait = trace::scope_with(trace::Category::Gpu, "preview.readback_wait", |fields| {
             fields.str("measurement", "host_wait");

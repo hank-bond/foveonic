@@ -209,12 +209,18 @@ fn unmeasured_work_never_waits_after_submission() {
         let id = admit(
             &books,
             Priority::Viewport,
-            &work("patch", 1 << round % 20),
+            &work("patch", 1 << (round % 20)),
             &mut waiter,
         );
         assert!(lock(&books).admission_waits <= waits + 1);
         assert_eq!(lock(&books).unfinished(), 1, "round {round}");
-        submit_after(&gpu, &books, id, Duration::from_millis(3), u64::from(round) + 1);
+        submit_after(
+            &gpu,
+            &books,
+            id,
+            Duration::from_millis(3),
+            u64::from(round) + 1,
+        );
     }
     assert_eq!(lock(&books).waits, 0);
     lock(&books).learn();

@@ -311,6 +311,10 @@ impl App {
             error.to_string()
         })?;
         surface_gate.attach(engine.priority());
+        rs.renderer
+            .write()
+            .callback_resources
+            .insert(surface_gate.clone());
         let engine = if let Some(directory) = std::env::var_os("FOVEONIC_CALIBRATION_RESOURCES") {
             engine
                 .with_calibration_resources(directory)
