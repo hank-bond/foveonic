@@ -116,7 +116,11 @@ def load_catalog(path=None):
         if repeated:
             raise ValueError('catalog repeats a key: ' + ', '.join(repeated))
         return dict(pairs)
-    return json.loads((path or CATALOG).read_text(), object_pairs_hook=unique)
+    catalog = json.loads((path or CATALOG).read_text(), object_pairs_hook=unique)
+    for job in catalog['jobs']:
+        if 'clean_start' in job and (not isinstance(job['clean_start'], str) or not job['clean_start'].strip()):
+            raise ValueError(job['id'] + ': clean_start must give the reason the job needs a new launch')
+    return catalog
 
 
 def select(catalog, domains, jobs, full, change_gate=False):
@@ -249,8 +253,8 @@ def command(job, args, out):
             cmd.append('--prune-verified-images')
         if getattr(args, 'batch_image_verification', False):
             cmd.append('--batch-image-verification')
-        if getattr(args, 'reuse_slider_sessions', False):
-            cmd.append('--reuse-session')
+        if 'clean_start' in job:
+            cmd.append('--clean-start')
         if getattr(args, 'slider_workers', 1) != 1:
             cmd += ['--workers', str(args.slider_workers)]
         if getattr(args, 'slider_memory_budget_mb', None) is not None:
@@ -408,7 +412,6 @@ def main():
     p.add_argument('--foreground', action='store_true')
     p.add_argument('--prune-verified-images',action='store_true',help='prune independently verified successful slider raw samples while retaining JSON proofs')
     p.add_argument('--batch-image-verification',action='store_true',help='verify each checked case in a finite independent fresh-graph batch')
-    p.add_argument('--reuse-slider-sessions', action='store_true', help='opt-in session reuse for the slider correctness matrix; other jobs keep their process boundaries')
     p.add_argument('--slider-workers', type=int, default=1, help='maximum concurrent isolated slider correctness groups')
     p.add_argument('--slider-memory-budget-mb', type=int, help='guarded-child admission budget for concurrent slider groups')
     p.add_argument('--timeout', type=int, default=600)
@@ -426,10 +429,10 @@ def main():
         if args.slider_workers < 1:
             raise ValueError('slider workers must be positive')
         if args.slider_workers > 1 or args.slider_memory_budget_mb is not None:
-            if (args.slider_workers <= 1 or not args.reuse_slider_sessions or args.foreground
+            if (args.slider_workers <= 1 or args.foreground
                     or args.slider_memory_budget_mb is None or args.slider_memory_budget_mb <= 0
-                    or not any(job['driver'] == 'behavioral' for job in jobs)):
-                raise ValueError('concurrent sliders require a slider job, background reused sessions and a positive memory budget')
+                    or not any(job['driver'] == 'behavioral' and 'clean_start' not in job for job in jobs)):
+                raise ValueError('concurrent sliders require a slider job reusing sessions, background windows and a positive memory budget')
         if args.list:
             print(json.dumps({'jobs':jobs, 'paths':paths}, indent=2))
             return

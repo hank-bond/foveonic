@@ -330,22 +330,91 @@ class SliderSessionTests(unittest.TestCase):
             report = json.loads((root/'session/session-result.json').read_text())
             self.assertFalse(report['passed']); self.assertEqual(report['status'], 'failed')
 
-    def test_opt_in_keeps_rows_and_stops_after_failed_group(self):
-        for failed in (False, True):
-            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary); self.requests(root)
-                fixture = {'name': 'pair', 'family': 'merrill', 'sources': [str(root/'a.x3f'), str(root/'b.x3f')]}
-                cases = [{'name': name, 'pointer': '/exposure', 'section': 'Tone', 'pattern': pattern,
-                          'recipes': [{'exposure': v, 'exposure_auto': False} for v in (0.25, -0.25)]}
-                         for name, pattern in [('first', 'forward'), ('second', 'scrub')]]
-                with self.driver(image_failure=failed) as (_, _, popen, _), redirect_stdout(io.StringIO()):
-                    report = behavioral.run(root/'app', [fixture], cases, root/'matrix', compare_images=root/'renderer', reuse_session=True)
-                self.assertEqual(report['passed'], not failed); self.assertFalse(report['timing_valid'])
-                self.assertEqual(popen.call_count, 1 if failed else 4)
-                if not failed:
-                    self.assertEqual([(r['case'], r['theme'], r['processing_quality']) for r in report['results']],
-                                     [(c['name'], t, c['processing_quality']) for _, c, t in behavioral.select([fixture], cases)[2]])
-                self.assertEqual(len(report['results']), 2 if failed else 8)
+    def matrix(self, root):
+        self.requests(root)
+        fixture = {'name': 'pair', 'family': 'merrill', 'sources': [str(root/'a.x3f'), str(root/'b.x3f')]}
+        cases = [{'name': name, 'pointer': '/exposure', 'section': 'Tone', 'pattern': pattern,
+                  'recipes': [{'exposure': v, 'exposure_auto': False} for v in (0.25, -0.25)]}
+                 for name, pattern in [('first', 'forward'), ('second', 'scrub')]]
+        return fixture, cases
+
+    def clean_start(self, passed):
+        """Stand in for a case launched alone, recording each launch."""
+        launches = []
+        def launch(command, _log):
+            out = Path(command[command.index('--directory')+1]); launches.append(out.name)
+            evidence = out/'trial-00/evidence'; evidence.mkdir(parents=True)
+            (evidence/'scenario-result.json').write_text(json.dumps({'passed': passed, 'failure': None if passed else 'alone too'}))
+            return 0 if passed else 1
+        return launches, patch('behavioral.run_scenario', side_effect=launch)
+
+    def test_sessions_are_reused_by_default_and_keep_rows_in_declared_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); fixture, cases = self.matrix(root)
+            launches, alone = self.clean_start(True)
+            with self.driver() as (_, _, popen, _), alone, redirect_stdout(io.StringIO()):
+                report = behavioral.run(root/'app', [fixture], cases, root/'matrix', compare_images=root/'renderer')
+            self.assertTrue(report['passed']); self.assertFalse(report['timing_valid'])
+            self.assertEqual(popen.call_count, 4); self.assertEqual(launches, [])
+            self.assertNotIn('clean_start_reruns', report)
+            self.assertEqual([(r['case'], r['theme'], r['processing_quality']) for r in report['results']],
+                             [(c['name'], t, c['processing_quality']) for _, c, t in behavioral.select([fixture], cases)[2]])
+
+    def test_reuse_needs_off_mode_and_fresh_renders_unless_each_case_starts_clean(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); fixture, cases = self.matrix(root)
+            with self.assertRaisesRegex(ValueError, 'use --clean-start'):
+                behavioral.run(root/'app', [fixture], cases, root/'matrix')
+            self.assertFalse((root/'matrix').exists())
+
+    def test_failed_group_reruns_its_failed_cases_alone_and_still_fails(self):
+        # Image checks fail after the session exits, so both cases ran and both are rerun.
+        # A native failure stops the session, so the unreached second case is not rerun.
+        for options, alone_passes, reran, finding in (
+                ({'image_failure': True}, True, ['first', 'second'], 'carry-over'),
+                ({'stop_after': 0}, False, ['first'], 'case')):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary); fixture, cases = self.matrix(root)
+                launches, alone = self.clean_start(alone_passes)
+                with self.driver(**options) as (_, _, popen, _), alone, redirect_stdout(io.StringIO()):
+                    report = behavioral.run(root/'app', [fixture], cases, root/'matrix', compare_images=root/'renderer')
+                self.assertFalse(report['passed']); self.assertEqual(popen.call_count, 1)
+                self.assertEqual(len(report['results']), 2)
+                self.assertEqual(launches, [f'pair--{name}--dark--quality' for name in reran])
+                reruns = report['clean_start_reruns']
+                self.assertEqual([(row['case'], row['finding'], row['clean_start']['passed']) for row in reruns],
+                                 [(name, finding, alone_passes) for name in reran])
+                self.assertTrue(all(Path(row['clean_start']['directory']).parent == (root/'matrix'/'clean-start-reruns').resolve()
+                                    and row['reused_session']['failure'] for row in reruns))
+                saved = json.loads((root/'matrix'/'behavioral-report.json').read_text())
+                self.assertEqual(saved['clean_start_reruns'], reruns)
+
+
+    def test_concurrent_run_reruns_only_failed_groups_after_the_cohort_closes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); fixture, cases = self.matrix(root)
+            launches, alone = self.clean_start(True)
+            def run_parallel(_binary, _renderer, groups, _guards, directory, _workers, _budget, report, *_rest, **_options):
+                statuses = []
+                for index, group in enumerate(groups):
+                    worker = directory/'groups'/str(index); worker.mkdir(parents=True)
+                    rows = [{'fixture': f['name'], 'case': c['name'], 'theme': t, 'processing_quality': c['processing_quality'],
+                             'directory': str(worker/c['name']), 'passed': index != 0, 'failure': None if index else 'image'}
+                            for f, c, t in group]
+                    for row in rows:  # Both cases reached their native terminals.
+                        evidence = Path(row['directory'])/'trial-00/evidence'; evidence.mkdir(parents=True)
+                        (evidence/'scenario-result.json').write_text('{"passed": true}')
+                    (worker/'behavioral-report.json').write_text(json.dumps({'results': rows}))
+                    statuses.append({'outcome': 'failed' if index == 0 else 'aborted', 'report': str(worker/'behavioral-report.json')})
+                report.update(worker_groups=statuses, passed=False)
+                return report
+            with patch('correctness_workers.validate_options', return_value=[2048, 2048, 2048, 2048]), \
+                    patch('correctness_workers.run_parallel', side_effect=run_parallel), alone, redirect_stdout(io.StringIO()):
+                report = behavioral.run(root/'app', [fixture], cases, root/'matrix', compare_images=root/'renderer',
+                                        workers=2, memory_budget_mb=4096, max_memory_mb=2048)
+            self.assertFalse(report['passed'])
+            self.assertEqual(launches, ['pair--first--dark--quality', 'pair--second--dark--quality'])
+            self.assertEqual([row['finding'] for row in report['clean_start_reruns']], ['carry-over', 'carry-over'])
 
 
 class SessionProgressTests(unittest.TestCase):
