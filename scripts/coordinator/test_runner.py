@@ -394,6 +394,21 @@ class HostRunTests(unittest.TestCase):
         self.assertFalse((self.work / 'b-ran').exists())
         self.assertEqual(report['status'], 'error')
 
+    def test_a_job_keeps_its_outcome_when_closing_its_session_loses_contact(self):
+        pool = self.pool(self.shards(1), 'mac', 'other')
+        real_kill = self.rex.kill
+
+        def kill(*sessions):
+            if 'coord-run1-split.0' in sessions:
+                self.rex.refused = 1
+                raise RexError('agent refused operation')
+            real_kill(*sessions)
+        self.rex.kill = kill
+        report = self.jobs_run([], pool)
+        self.assertEqual((report['jobs'][0]['outcome'], report['status']), ('passed', 'error'))
+        # The finished shard is not run again.
+        self.assertIsNone(pool.take('other', {'split'}))
+
     def test_a_step_that_runs_too_long_fails_its_job_only(self):
         self.rex.timeout_on = lambda argv: 'broken' in argv
         report = self.jobs_run([job(step(name), name=name) for name in ('first', 'broken', 'last')])

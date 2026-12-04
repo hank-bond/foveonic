@@ -325,44 +325,48 @@ class HostRun:
 
     def job(self, job, blocked=None):
         """Run a job in its own Rex session, then copy back its evidence. A `blocked` reason fails it
-        unrun. Lost contact leaves the job not run and ends the host's work; any other failure fails
-        this job only, keeping its finished steps.
+        unrun. Lost contact before its steps end leaves the job not run; any lost contact ends the
+        host's work. Any other failure fails this job only, keeping its finished steps.
         """
-        result = {'id': job.id, 'shard_of': job.shard_of, 'outcome': 'failed', 'reason': blocked, 'steps': [],
+        result = {'id': job.id, 'shard_of': job.shard_of, 'outcome': None, 'reason': blocked, 'steps': [],
                   'evidence': [], 'seconds': None}
         self.report['jobs'].append(result)
         started = time.monotonic()
         try:
-            if not blocked:
-                if self.run_job(job, result):
-                    result['outcome'] = 'passed'
-                else:
-                    result['reason'] = f"step {result['steps'][-1]['name']} failed"
+            if blocked:
+                result['outcome'] = 'failed'
+            else:
+                session = self.session(job.id)
+                try:
+                    self.run_job(session, job, result)
+                finally:
+                    # A failure here comes after the outcome, which stays.
+                    self.close(session)
         except RexError as error:
-            result.update(outcome='not-run', reason=describe(error))
+            if result['outcome'] is None:
+                result.update(outcome='not-run', reason=describe(error))
             raise
         except Exception as error:
-            result['reason'] = describe(error)
+            if result['outcome'] is None:
+                result.update(outcome='failed', reason=describe(error))
         finally:
             result['seconds'] = round(time.monotonic() - started, 1)
 
-    def run_job(self, job, result):
-        steps = job.steps(self.host)
-        session = self.session(job.id)
-        try:
-            passed = self.steps(session, job.id, steps, result['steps'])
-            # Rex copies only while the server holds a session, so copy before closing this one.
-            for relative in job.evidence:
-                local = self.directory / job.id / Path(relative).name
-                try:
-                    self.rex.copy_from(in_work_folder(RUN, relative), local)
-                    result['evidence'].append(str(local))
-                except RexError as error:
-                    # A job that failed early may have written no evidence.
-                    self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
-            return passed
-        finally:
-            self.close(session)
+    def run_job(self, session, job, result):
+        """Run the job's steps, set its outcome, then copy back its evidence."""
+        if self.steps(session, job.id, job.steps(self.host), result['steps']):
+            result['outcome'] = 'passed'
+        else:
+            result.update(outcome='failed', reason=f"step {result['steps'][-1]['name']} failed")
+        # Rex copies only while the server holds a session, so copy before closing this one.
+        for relative in job.evidence:
+            local = self.directory / job.id / Path(relative).name
+            try:
+                self.rex.copy_from(in_work_folder(RUN, relative), local)
+                result['evidence'].append(str(local))
+            except RexError as error:
+                # A job that failed early may have written no evidence.
+                self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
 
     def restore(self):
         """Put the host back: kill every coordinator session on it, run its teardown commands, delete the
