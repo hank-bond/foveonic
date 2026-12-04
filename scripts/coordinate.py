@@ -1,6 +1,5 @@
-"""Run selected test jobs for one revision on registered hosts through Rex and merge their results.
-
-`coordinate.py cleanup --hosts REGISTRY --host NAME` instead puts back what an interrupted run left on one host.
+"""Run selected test jobs for one revision on registered hosts through Rex and merge their results,
+or put back what an interrupted run left on a host.
 """
 
 import argparse
@@ -18,8 +17,8 @@ import time
 from coordinator.hosts import load_registry
 from coordinator.jobs import CHANGE_GATE, load_jobs, plan
 from coordinator.report import merge
-from coordinator.rex import Rex, RexError
-from coordinator.runner import LOCK_OWNER, HostRun
+from coordinator.rex import Rex
+from coordinator.runner import HostRun
 from coordinator.shards import ShardPool
 from coordinator.shipping import Repository, Shipment
 
@@ -45,116 +44,66 @@ def report_left_behind(result, registry):
         print(f"{name} was left behind: {', '.join(what)}.\n  Clean up with: {left['cleanup']}", file=sys.stderr)
 
 
-def clean_up(arguments):
-    parser = argparse.ArgumentParser(prog='coordinate.py cleanup', description=(
-        "Put back what an interrupted run left on a host: kill its coordinator Rex sessions, run its teardown "
-        "commands, then release the host lock if a coordinator run holds it. Use it only when no run is using the host."))
-    parser.add_argument('--hosts', type=Path, required=True, help='host registry JSON')
-    parser.add_argument('--host', required=True, help='the host to clean up')
-    args = parser.parse_args(arguments)
-    try:
-        registry = load_registry(args.hosts)
-        host = registry.host(args.host)
-    except (OSError, ValueError) as error:
-        parser.exit(1, f'{error}\n')
+def clean_up(args, registry):
+    host = registry.host(args.host)
     run_id = 'cleanup-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
     directory = (ROOT / '.local/coordinator' / f'{run_id}-{host.name}').resolve()
     run = HostRun(host, Rex(registry.rex_cli, host.rex_address), directory, run_id)
-    try:
-        report = run.clean_up()
-    except RexError as error:
-        parser.exit(1, f'{error}\nNothing more was done. Sessions still open: {sorted(run.open.values()) or "none"}\n')
+    restored = run.restore()
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / 'cleanup.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f"killed sessions: {', '.join(report['killed']) or 'none'}")
-    teardown_passed = all(step['returncode'] == 0 for step in report['teardown'])
-    if report['lock'] is None:
-        lock_released = True
-        print('no host lock')
-    elif report['unlock'] is None:
-        lock_released = False
-        print(f'left the host lock {host.lock}, held by: {report["lock"]}')
-    else:
-        lock_released = report['unlock']['returncode'] == 0
-        print(f"{'released' if lock_released else 'could not release'} the host lock {host.lock}, "
-              f"held by {json.dumps(report['lock'])}")
-    done = teardown_passed and lock_released and not run.open
+    (directory / 'cleanup.json').write_text(json.dumps({'host': host.name, **restored}, indent=2) + '\n')
+    print(f"killed sessions: {', '.join(restored['killed']) or 'none'}")
+    done = (restored['error'] is None and all(step['returncode'] == 0 for step in restored['teardown'])
+            and restored['unlock'] is not None and restored['unlock']['returncode'] == 0 and not run.open)
+    if restored['error']:
+        print(restored['error'])
     print(f"{'cleaned up' if done else 'NOT fully cleaned up'}: {directory / 'cleanup.json'}")
     return 0 if done else 1
 
 
-def main():
-    if sys.argv[1:2] == ['cleanup']:
-        return clean_up(sys.argv[2:])
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--hosts', type=Path, required=True, help='host registry JSON (kept outside the repository)')
-    tested = parser.add_mutually_exclusive_group()
-    tested.add_argument('--revision', default='HEAD', help='commit to test (default HEAD)')
-    tested.add_argument('--working-tree', action='store_true',
-                        help='test a snapshot commit of the tracked working tree, including uncommitted changes')
-    parser.add_argument('--job', action='append', default=[], dest='jobs', metavar='JOB[@HOST]',
-                        help=f'job to run on every eligible host, or on HOST only; {CHANGE_GATE} selects '
-                             "the change gate's jobs (--list shows the revision's jobs)")
-    parser.add_argument('--list', action='store_true', help="print the revision's jobs and exit")
-    parser.add_argument('--directory', type=Path, help='new output directory (default .local/coordinator/RUN)')
-    parser.add_argument('--plan-only', action='store_true', help='print the assignments without running anything')
-    args = parser.parse_args()
-    # Progress lines should reach a log file as each step ends.
-    sys.stdout.reconfigure(line_buffering=True)
-    try:
-        registry = load_registry(args.hosts)
-        repository = Repository(ROOT)
-        if args.working_tree:
-            head = repository.commit('HEAD')
-            revision = repository.working_tree()
-            snapshot = {'head': head, 'uncommitted_changes': revision != head}
-        else:
-            revision, snapshot = repository.commit(args.revision), None
-        # The tested revision's own catalogs define its jobs.
-        jobs = load_jobs(lambda path: repository.git('show', f'{revision}:{path}').stdout)
-        if args.list:
-            for job in jobs.values():
-                print(f"{job.id}: {', '.join(sorted(job.platforms))}; needs {', '.join(sorted(job.needs)) or 'nothing'}"
-                      f"{'; change gate' if job.change_gate else ''}"
-                      f"{f'; shardable into {len(job.shards)}' if job.shards else ''}")
-            return 0
-        if not args.jobs:
-            raise ValueError('select at least one --job')
-        planned = plan(registry, args.jobs, jobs)
-        if not planned.hosts:
-            raise ValueError('no selected job can run on the selected hosts')
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        parser.exit(1, f'{error}\n')
+def run(args, registry):
+    repository = Repository(ROOT)
+    if args.working_tree:
+        head = repository.commit('HEAD')
+        revision = repository.working_tree()
+        snapshot = {'head': head, 'uncommitted_changes': revision != head}
+    else:
+        revision, snapshot = repository.commit(args.revision), None
+    # The tested revision's own catalogs define its jobs.
+    jobs = load_jobs(lambda path: repository.git('show', f'{revision}:{path}').stdout)
+    if args.list:
+        for job in jobs.values():
+            print(f"{job.id}: {', '.join(sorted(job.platforms))}; needs {', '.join(sorted(job.needs)) or 'nothing'}"
+                  f"{'; change gate' if job.change_gate else ''}"
+                  f"{f'; shardable into {len(job.shards)}' if job.shards else ''}")
+        return 0
+    if not args.jobs:
+        raise ValueError('select at least one --job')
+    planned = plan(registry, args.jobs, jobs)
+    if not planned.hosts:
+        raise ValueError('no selected job can run on the selected hosts')
     if args.plan_only:
-        print(json.dumps([{'host': a.host.name, 'job': a.job.id} for a in planned.assignments]
-                         + [{'hosts': list(hosts), 'job': job.id, 'shards': [shard.id for shard in job.shards]}
-                            for job, hosts in planned.sharded], indent=2))
+        print(json.dumps([{'job': p.job.id, 'hosts': [host.name for host in p.hosts],
+                           'shards': [shard.id for shard in p.job.shards] if p.split else []}
+                          for p in planned.placements], indent=2))
         return 0
     run_id = datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + revision[:8]
     directory = (args.directory or ROOT / '.local/coordinator' / run_id).resolve()
     directory.mkdir(parents=True, exist_ok=False)
-    owner = {'owner': LOCK_OWNER, 'run': run_id, 'coordinator': socket.gethostname(), 'pid': os.getpid(),
-             'revision': revision, 'started': datetime.datetime.now().astimezone().isoformat(timespec='seconds')}
-    hosts = planned.hosts
-    pool = ShardPool(planned.sharded)
+    owner = {'run': run_id, 'coordinator': socket.gethostname(), 'pid': os.getpid(), 'revision': revision,
+             'started': datetime.datetime.now().astimezone().isoformat(timespec='seconds')}
+    pool = ShardPool(planned.split())
     started = time.monotonic()
 
     def run_host(host):
-        run = HostRun(host, Rex(registry.rex_cli, host.rex_address), directory / host.name, run_id)
-        report = run.run([a.job for a in planned.assignments if a.host == host], shipment, owner, pool)
-        try:
-            (directory / host.name).mkdir(parents=True, exist_ok=True)
-            (directory / host.name / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-        except OSError as error:
-            # The merged result still carries the report.
-            print(f'[{host.name}] could not write its report: {error}', file=sys.stderr)
-        return report
+        return HostRun(host, Rex(registry.rex_cli, host.rex_address), directory / host.name, run_id).run(
+            planned.whole_jobs(host), shipment, owner, pool)
 
     with Shipment(repository, revision, f'refs/coordinator/{run_id}') as shipment, \
-            ThreadPoolExecutor(max_workers=len(hosts)) as executor:
-        reports = list(executor.map(run_host, hosts))
+            ThreadPoolExecutor(max_workers=len(planned.hosts)) as executor:
+        reports = list(executor.map(run_host, planned.hosts))
     # A snapshot commit is reachable from no branch. Its first parent is the HEAD it was made on.
-    result = {**merge(revision, planned, reports), 'run': run_id, 'working_tree_snapshot': snapshot,
+    result = {**merge(revision, planned, reports, pool.results()), 'run': run_id, 'working_tree_snapshot': snapshot,
               'seconds': round(time.monotonic() - started, 1)}
     report_left_behind(result, args.hosts)
     (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
@@ -167,6 +116,36 @@ def main():
     print(f"{'passed' if result['passed'] else 'FAILED'}: {directory / 'result.json'}")
     # A host left behind needs attention even when every job passed.
     return 0 if result['passed'] and not result['left_behind'] else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    running = commands.add_parser('run', help='run jobs for a revision')
+    tested = running.add_mutually_exclusive_group()
+    tested.add_argument('--revision', default='HEAD', help='commit to test (default HEAD)')
+    tested.add_argument('--working-tree', action='store_true',
+                        help='test a snapshot commit of the tracked working tree, including uncommitted changes')
+    running.add_argument('--job', action='append', default=[], dest='jobs', metavar='JOB[@HOST]',
+                         help=f'job to run on every eligible host, or on HOST only; {CHANGE_GATE} selects '
+                              "the change gate's jobs (--list shows the revision's jobs)")
+    running.add_argument('--list', action='store_true', help="print the revision's jobs and exit")
+    running.add_argument('--directory', type=Path, help='new output directory (default .local/coordinator/RUN)')
+    running.add_argument('--plan-only', action='store_true', help='print the placements without running anything')
+    cleaning = commands.add_parser('cleanup', help=(
+        'put back what an interrupted run left on a host: kill its coordinator Rex sessions, run its teardown '
+        'commands and release its lock. Use it only when no run is using the host.'))
+    cleaning.add_argument('--host', required=True, help='the host to clean up')
+    for command in (running, cleaning):
+        command.add_argument('--hosts', type=Path, required=True, help='host registry JSON (kept outside the repository)')
+    args = parser.parse_args()
+    # Progress lines should reach a log file as each step ends.
+    sys.stdout.reconfigure(line_buffering=True)
+    try:
+        registry = load_registry(args.hosts)
+        return (run if args.command == 'run' else clean_up)(args, registry)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f'{error}\n')
 
 
 if __name__ == '__main__':

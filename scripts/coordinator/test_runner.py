@@ -1,43 +1,46 @@
-"""Run the host runner against a local stand-in for Rex that executes POSIX scripts in a temporary home."""
+"""Run the host runner against a local stand-in for Rex that runs each command in a temporary home."""
 
 from concurrent.futures import ThreadPoolExecutor
 import dataclasses
-import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from coordinator.hosts import parse_registry
-from coordinator.jobs import STAGES, Assignment, Job, Plan, Stage, Step
-from coordinator.report import job_outcome, merge
-from coordinator.runner import (FINISH_ATTEMPTS, FINISH_RETRY_SECONDS, HOST_TOOL_SOURCE, LOCK_OWNER, STEP_TIMED_OUT,
-                                HostRun)
+from coordinator.jobs import STAGES, Job, Placement, Plan, Stage, Step
+from coordinator.layout import CHECKOUT, LOCK, LOCK_OWNER, TOOLS, WORK_FOLDER, in_work_folder
+from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
-from coordinator.shells import LOCK_HELD, SHELLS
+from coordinator.runner import RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS, STEP_TIMED_OUT, HostRun, bootstrap
 from coordinator.shards import ShardPool
-from coordinator.test_jobs import REGISTRY, host as host_row
+from coordinator.test_jobs import host as host_row, registry
+
+LOCK_PATH = in_work_folder(LOCK)
+
+
+def marked(argv, mark):
+    return mark in argv
 
 
 class LocalRex:
-    """Runs each terminal's argv as a local process with HOME set to a temporary folder.
+    """Runs each terminal's argv as a local process with HOME set to a temporary folder, from its cwd or home.
 
-    `fail_capture` names a block whose capture raises `capture_error`. `lose_contact_at` names
-    the block whose run loses contact, as when the SSH agent stops signing: that call and the
-    next `refusals` calls of any kind raise RexError, then Rex answers again.
+    Each fault is a predicate on a command's argv. `lose_contact_on` makes that command's run lose
+    contact, as when the SSH agent stops signing: that call and the next `refusals` calls of any
+    kind raise RexError, then Rex answers again. `timeout_on` makes a command run past its limit,
+    and `fail_capture_on` makes reading its output back raise `capture_error`.
     """
 
-    def __init__(self, home, fail_capture=None):
-        self.home, self.outputs, self.labels, self.killed, self.copied = home, {}, [], [], []
-        self.fail_capture, self.capture_error = fail_capture, RexError('connection lost')
-        self.lose_contact_at, self.refusals, self.refused = None, float('inf'), 0
-        # A block whose command runs past its time limit.
-        self.timeout_at = None
-        # Sessions the server holds, by ID. Their IDs are their labels.
-        self.open = {}
+    def __init__(self, home):
+        self.home, self.labels, self.killed, self.copied = home, [], [], []
+        self.lose_contact_on = self.timeout_on = self.fail_capture_on = lambda argv: False
+        self.capture_error, self.refusals, self.refused = RexError('connection lost'), float('inf'), 0
+        # Blocks by ID: (argv, exit status, output). Sessions the server holds, by ID; their IDs are their labels.
+        self.blocks, self.open = {}, {}
 
     def reach(self):
         if self.refused:
@@ -57,29 +60,42 @@ class LocalRex:
         self.open[label] = label
         return label
 
-    def run(self, session, argv, timeout):
+    def run(self, session, argv, cwd=None, environment=None):
         self.reach()
-        if f'block-{len(self.outputs)}' == self.lose_contact_at:
-            self.lose_contact_at, self.refused = None, 1
+        if self.lose_contact_on(argv):
+            self.lose_contact_on, self.refused = lambda argv: False, 1
             raise RexError('agent refused operation')
-        if f'block-{len(self.outputs)}' == self.timeout_at:
-            self.outputs[self.timeout_at] = ''
+        block = f'block-{len(self.blocks)}'
+        if self.timeout_on(argv):
+            self.blocks[block] = (argv, None, '')
+            return block
+        result = subprocess.run(argv, cwd=cwd or self.home,
+                                env={**os.environ, 'HOME': str(self.home), **(environment or {})},
+                                capture_output=True, text=True)
+        self.blocks[block] = (argv, result.returncode, result.stdout + result.stderr)
+        return block
+
+    def wait(self, session, block, limit):
+        self.reach()
+        argv, code, _ = self.blocks[block]
+        if code is None:
             raise StepTimeout('ran over')
-        result = subprocess.run(argv, cwd=self.home, env={**os.environ, 'HOME': str(self.home)},
-                                capture_output=True, text=True, timeout=timeout)
-        block = f'block-{len(self.outputs)}'
-        self.outputs[block] = result.stdout + result.stderr
-        return result.returncode, block
+        return code
 
     def capture(self, session, block):
         self.reach()
-        if block == self.fail_capture:
+        argv, _, output = self.blocks[block]
+        if self.fail_capture_on(argv):
             raise self.capture_error
-        return self.outputs[block]
+        return output
 
     def copy_to(self, local, remote):
         self.reach()
-        self.copied.append((local, remote))
+        target = self.home / remote
+        if not target.parent.is_dir():
+            raise RexError(f'no folder for {remote}')
+        shutil.copy(local, target)
+        self.copied.append(remote)
 
     def copy_from(self, remote, local):
         self.reach()
@@ -117,383 +133,356 @@ def job(*steps, name='local', stages=()):
     return Job(name, frozenset({'macos'}), frozenset(), lambda host: list(steps), stages=stages)
 
 
-@unittest.skipIf(sys.platform == 'win32', 'runs POSIX shell scripts')
+def step(name, *argv):
+    return Step(name, argv or ('true', name))
+
+
+@unittest.skipIf(sys.platform == 'win32', 'runs POSIX commands')
 class HostRunTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.home = Path(temporary.name)
+        self.home = Path(temporary.name).resolve()
+        self.work = self.home / WORK_FOLDER
         self.rex = LocalRex(self.home)
-        self.host = REGISTRY.host('mac')
+        self.host = registry(host_row('mac', 'macos')).host('mac')
         self.shipment = FakeShipment()
-        self.run_ = HostRun(self.host, self.rex, self.home / 'results', 'run1', log=lambda line: None)
+        self.slept = []
+        self.run_ = self.host_run(self.host)
+
+    def host_run(self, host, rex=None, home=None):
+        home = home or self.home
+        return HostRun(host, rex or self.rex, home / 'results', 'run1', log=lambda line: None, sleep=self.slept.append)
+
+    def run_host(self, jobs=(), pool=None, run=None):
+        return (run or self.run_).run(list(jobs), self.shipment, {'run': 'run1'}, pool or ShardPool([]))
+
+    def jobs_run(self, jobs, pool=None, run=None):
+        """Run jobs on a taken host, skipping the Git update the fake bundle cannot satisfy."""
+        run = run or self.run_
+        run.update_checkout = lambda session, shipment: True
+        return self.run_host(jobs, pool, run)
 
     def test_steps_run_in_the_checkout_with_their_environment_and_stop_at_the_first_failure(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
+        self.run_.home = str(self.home)
+        (self.work / CHECKOUT).mkdir(parents=True)
         steps = [Step('where', ('sh', '-c', 'pwd; echo "$CARGO_TARGET_DIR $EXTRA"'), {'EXTRA': 'x y'}),
-                 Step('fails', ('sh', '-c', 'exit 4')), Step('never', ('true',))]
-        report = self.run_.job(job(*steps))
+                 Step('fails', ('sh', '-c', 'exit 4')), step('never')]
+        self.run_.job(job(*steps))
+        report = self.run_.report['jobs'][0]
         self.assertEqual([step['returncode'] for step in report['steps']], [0, 4])
-        self.assertEqual(report['planned_steps'], 3)
+        self.assertEqual((report['outcome'], report['reason']), ('failed', 'step fails failed'))
         lines = Path(report['steps'][0]['log']).read_text().splitlines()
-        self.assertEqual(Path(lines[0]).resolve(), (self.home / 'work/checkout').resolve())
+        self.assertEqual(Path(lines[0]), self.work / CHECKOUT)
         self.assertEqual(lines[1], '../target x y')
         self.assertEqual(self.rex.killed, ['coord-run1-local'])
 
+    def test_the_bootstrap_makes_the_folders_takes_the_lock_once_and_prints_home(self):
+        argv = bootstrap('macos', lock=True)
+        first = subprocess.run(argv, cwd=self.home, capture_output=True, text=True)
+        self.assertEqual((first.returncode, Path(first.stdout.strip())), (0, self.home))
+        self.assertTrue((self.work / TOOLS).is_dir() and (self.work / CHECKOUT).is_dir() and (self.work / LOCK).is_dir())
+        self.assertNotEqual(subprocess.run(argv, cwd=self.home, capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(bootstrap('macos', lock=False), cwd=self.home, capture_output=True).returncode, 0)
+        self.assertIn(f'New-Item -ItemType Directory {LOCK_PATH} -ErrorAction Stop', bootstrap('windows', lock=True)[-1])
+
     def test_a_held_lock_leaves_the_host_busy_and_untouched(self):
-        lock = self.home / self.host.lock
+        lock = self.work / LOCK
         lock.mkdir(parents=True)
-        (lock / 'owner.json').write_text('{"owner": "someone else"}\n')
-        report = self.run_.run([job(Step('never', ('true',)))], self.shipment, {'owner': 'me'})
+        (lock / LOCK_OWNER).write_text('{"run": "someone else"}\n')
+        report = self.run_host([job(step('never'))])
         self.assertEqual(report['status'], 'busy')
         self.assertIn('someone else', report['reason'])
-        self.assertEqual(report['jobs'], [])
-        self.assertEqual(self.rex.copied, [])
+        self.assertEqual((report['jobs'], report['restore'], self.rex.copied), ([], None, []))
         self.assertTrue(lock.is_dir())
         self.assertEqual(self.rex.killed, ['coord-run1-prepare'])
 
-    def test_a_failed_preparation_still_releases_the_lock(self):
-        # The fake bundle cannot be fetched, so preparation fails after init and the copy.
-        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
+    def test_a_lock_that_cannot_be_created_is_an_error_not_busy(self):
+        # The work folder exists but refuses new folders.
+        self.work.mkdir()
+        self.work.chmod(0o555)
+        self.addCleanup(self.work.chmod, 0o755)
+        report = self.run_host([job()])
+        self.assertEqual(report['status'], 'error')
+        self.assertEqual([(step['name'], step['returncode']) for step in report['prepare']], [('bootstrap', 1)])
+        self.assertIsNone(report['left_behind'])
+
+    def test_a_failed_preparation_still_puts_the_host_back(self):
+        # The fake bundle cannot be fetched, so preparation fails after the copies.
+        report = self.run_host([job()])
         self.assertEqual(report['status'], 'error')
         self.assertIn('fetch', report['reason'])
-        self.assertEqual([remote for local, remote in self.rex.copied],
-                         ['work/revision.bundle', 'work/coordinator-host.py'])
-        self.assertEqual(self.rex.copied[1][0], HOST_TOOL_SOURCE)
-        # A new checkout has no HEAD, so the whole history ships, and the local bundle is removed.
+        self.assertEqual(self.rex.copied[0], in_work_folder(LOCK, LOCK_OWNER))
+        self.assertEqual(self.rex.copied[1:3], [in_work_folder(TOOLS, 'host_tool.py'), in_work_folder(TOOLS, 'layout.py')])
+        self.assertIn(in_work_folder('revision.bundle'), self.rex.copied)
+        self.assertEqual([step['name'] for step in report['prepare']], ['bootstrap', 'tools', 'init', 'fetch'])
+        # A new checkout has no HEAD yet, so the whole history ships, and the local bundle is removed.
         self.assertEqual(self.shipment.bases, [None])
         self.assertEqual(report['shipped']['kind'], 'full')
         self.assertFalse((self.home / 'results' / 'revision.bundle').exists())
-        self.assertEqual(report['unlock']['returncode'], 0)
-        self.assertFalse((self.home / self.host.lock).exists())
+        self.assertEqual(report['restore']['unlock']['returncode'], 0)
+        self.assertFalse((self.work / LOCK).exists())
+        self.assertIsNone(report['left_behind'])
 
-    def test_a_host_that_has_the_revision_gets_no_bundle_and_no_fetch(self):
+    def test_a_host_at_the_revision_gets_no_bundle_and_no_fetch(self):
         self.shipment.kind = 'present'
-        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
-        self.assertEqual([remote for local, remote in self.rex.copied], ['work/coordinator-host.py'])
-        names = [step['name'] for step in report['prepare']]
-        self.assertNotIn('fetch', names)
-        self.assertEqual(names[:5], ['lock', 'init', 'head', 'autocrlf', 'checkout'])
+        report = self.run_host([job()])
+        self.assertNotIn(in_work_folder('revision.bundle'), self.rex.copied)
+        self.assertEqual([step['name'] for step in report['prepare']][:4], ['bootstrap', 'tools', 'init', 'checkout'])
 
-    def test_a_failure_during_the_stages_keeps_the_finished_ones_and_still_cleans_up(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        # Blocks: 0 lock, 1 the inputs stage, 2 the stage whose capture fails.
-        self.rex.fail_capture, self.rex.capture_error = 'block-2', OSError('disk full')
-        stages = {'inputs': Stage((), lambda host: [Step('inputs', ('true',))]),
-                  'later': Stage(('inputs',), lambda host: [Step('later', ('true',))])}
+    def test_the_checkout_head_is_the_base_of_the_next_bundle(self):
+        self.run_.home = str(self.home)
+        checkout = self.work / CHECKOUT
+        checkout.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q'], cwd=checkout, check=True)
+        self.assertIsNone(self.run_.checkout_head())
+        (checkout / '.git/HEAD').write_text('a' * 40 + '\n')
+        self.assertEqual(self.run_.checkout_head(), 'a' * 40)
+
+    def test_setup_runs_in_the_checkout_first_and_teardown_runs_after_a_failed_preparation(self):
+        host = dataclasses.replace(self.host, setup=(('sh', '-c', 'pwd > ../setup-ran'),),
+                                   teardown=(('sh', '-c', 'echo torn > ../torn; exit 2'), ('touch', '../second')))
+        report = self.run_host([job()], run=self.host_run(host))
+        self.assertEqual([step['name'] for step in report['prepare']][:3], ['bootstrap', 'setup-0', 'tools'])
+        self.assertEqual(Path((self.work / 'setup-ran').read_text().strip()), self.work / CHECKOUT)
+        self.assertEqual([step['returncode'] for step in report['restore']['teardown']], [2, 0])
+        self.assertTrue((self.work / 'second').exists())
+        # Preparation failed first, so that stays the reason; the lock is still released.
+        self.assertIn('fetch', report['reason'])
+        self.assertFalse((self.work / LOCK).exists())
+
+    def test_the_command_prefix_comes_before_every_step_but_never_a_hook_or_the_restore(self):
+        # A prefix that fails every command it wraps must not stop the hooks or the restore.
+        host = dataclasses.replace(self.host, command_prefix=('false',), setup=(('touch', '../set-up'),),
+                                   teardown=(('touch', '../torn'),))
+        report = self.run_host([job()], run=self.host_run(host))
+        self.assertEqual([(step['name'], step['returncode']) for step in report['prepare']],
+                         [('bootstrap', 0), ('setup-0', 0), ('tools', 1)])
+        self.assertEqual([step['returncode'] for step in report['restore']['teardown']], [0])
+        self.assertTrue((self.work / 'set-up').exists() and (self.work / 'torn').exists())
+        self.assertFalse((self.work / LOCK).exists())
+        self.assertIsNone(report['left_behind'])
+        prefixed = self.host_run(dataclasses.replace(self.host, command_prefix=('env', 'PREFIXED=yes')))
+        prefixed.home = str(self.home)
+        prefixed.job(job(Step('show', ('sh', '-c', 'echo $PREFIXED'))))
+        self.assertEqual(Path(prefixed.report['jobs'][0]['steps'][0]['log']).read_text().strip(), 'yes')
+
+    def test_jobs_run_while_the_lock_is_held_and_it_is_released_afterwards(self):
+        report = self.jobs_run([job(Step('locked', ('test', '-d', f'../{LOCK}')))])
+        self.assertEqual((report['status'], report['jobs'][0]['outcome']), ('ran', 'passed'))
+        self.assertFalse((self.work / LOCK).exists())
+        self.assertEqual(self.rex.killed, ['coord-run1-prepare', 'coord-run1-local', 'coord-run1-restore'])
+
+    def test_a_failure_during_the_stages_keeps_the_finished_ones_and_still_puts_the_host_back(self):
+        self.rex.fail_capture_on = lambda argv: 'later' in argv
+        self.rex.capture_error = OSError('disk full')
+        stages = {'inputs': Stage((), lambda host: [step('inputs')]),
+                  'later': Stage(('inputs',), lambda host: [step('later')])}
         with mock.patch.dict(STAGES, stages):
-            report = self.jobs_run([job(Step('never', ('true',)), stages=('later',))])
+            report = self.jobs_run([job(step('never'), stages=('later',))])
         self.assertEqual((report['status'], report['reason']), ('error', 'OSError: disk full'))
         self.assertEqual([(stage['name'], stage['passed']) for stage in report['stages']],
                          [('inputs', True), ('later', False)])
-        self.assertTrue((self.home / 'results/prepare/cleanup.log').exists())
-        self.assertFalse((self.home / self.host.lock).exists())
-
-    def test_the_lock_script_records_its_owner_and_refuses_a_second_taker(self):
-        shell = SHELLS['macos']
-        held = self.run_.step('s', 'prepare', 'lock', shell.lock(self.host.lock, json.dumps({'owner': 'me'})))
-        self.assertEqual(held['returncode'], 0)
-        again = self.run_.step('s', 'prepare', 'lock2', shell.lock(self.host.lock, '{}'))
-        self.assertEqual(again['returncode'], LOCK_HELD)
-        self.assertEqual(json.loads((self.home / self.host.lock / 'owner.json').read_text()), {'owner': 'me'})
-
-    def test_a_lock_that_cannot_be_created_is_an_error_not_busy(self):
-        # The lock's parent exists but refuses new folders.
-        (self.home / 'work').mkdir()
-        (self.home / 'work').chmod(0o555)
-        self.addCleanup((self.home / 'work').chmod, 0o755)
-        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
-        self.assertEqual(report['status'], 'error')
-        self.assertEqual([(step['name'], step['returncode']) for step in report['prepare']], [('lock', 1)])
-
-    def jobs_run(self, jobs):
-        """Run jobs on a prepared host, skipping the Git preparation the fake bundle cannot satisfy."""
-        self.run_.prepare = lambda session, shipment, report: [{'name': 'prepared', 'returncode': 0}]
-        return self.run_.run(jobs, self.shipment, {'owner': 'me'})
-
-    def test_jobs_run_while_the_lock_is_held_and_it_is_released_afterwards(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        report = self.jobs_run([job(Step('locked', ('test', '-d', '../host.lock')))])
-        self.assertEqual(report['status'], 'ran')
-        self.assertEqual(report['jobs'][0]['steps'][0]['returncode'], 0)
-        self.assertFalse((self.home / self.host.lock).exists())
-        self.assertEqual(self.rex.killed, ['coord-run1-prepare', 'coord-run1-local', 'coord-run1-unlock'])
+        self.assertEqual(report['restore']['drop_fixtures']['returncode'], 0)
+        self.assertFalse((self.work / LOCK).exists())
 
     def lose_contact(self, refusals=float('inf')):
-        """Lose contact at block 2, the second job's step after the lock and the first job's step."""
-        (self.home / 'work/checkout').mkdir(parents=True)
-        self.rex.lose_contact_at, self.rex.refusals = 'block-2', refusals
-        self.run_.host = dataclasses.replace(self.host, teardown=(('touch', 'torn'),))
-        self.slept = []
-        self.run_.sleep = self.slept.append
-        first, broken, last = (job(Step('ok', ('true',)), name=name) for name in ('first', 'broken', 'last'))
-        return self.jobs_run([first, broken, last])
+        """Lose contact at the second of three jobs, on a host with a teardown command."""
+        self.rex.lose_contact_on, self.rex.refusals = (lambda argv: 'broken' in argv), refusals
+        run = self.host_run(dataclasses.replace(self.host, teardown=(('touch', '../torn'),)))
+        return self.jobs_run([job(step(name), name=name) for name in ('first', 'broken', 'last')], run=run)
 
-    def test_after_losing_contact_a_host_runs_nothing_more_and_reports_what_it_left(self):
+    def test_after_losing_contact_a_host_starts_nothing_more_and_reports_what_it_left(self):
         report = self.lose_contact()
-        self.assertEqual([(job['id'], job_outcome(job)) for job in report['jobs']],
-                         [('first', 'passed'), ('broken', 'not-run'), ('last', 'not-run')])
-        self.assertIn('agent refused', report['jobs'][2]['not_run'])
-        self.assertEqual((report['status'], report['reason']), ('error', report['jobs'][1]['not_run']))
-        # No session for the last job; the unlock session was tried with a pause between attempts.
+        self.assertEqual([(job['id'], job['outcome']) for job in report['jobs']],
+                         [('first', 'passed'), ('broken', 'not-run')])
+        self.assertIn('agent refused', report['jobs'][1]['reason'])
+        self.assertEqual((report['status'], report['reason']), ('error', report['jobs'][1]['reason']))
         self.assertEqual(self.rex.labels, ['coord-run1-prepare', 'coord-run1-first', 'coord-run1-broken'])
-        self.assertEqual(self.slept, [FINISH_RETRY_SECONDS] * (FINISH_ATTEMPTS - 1))
-        self.assertEqual(report['left_behind'], {'lock': self.host.lock, 'teardown': [['touch', 'torn']],
+        self.assertEqual(self.slept, [RESTORE_RETRY_SECONDS] * (RESTORE_ATTEMPTS - 1))
+        self.assertEqual(report['left_behind'], {'lock': LOCK_PATH, 'teardown': [['touch', '../torn']],
                                                  'sessions': ['coord-run1-broken']})
-        self.assertTrue((self.home / self.host.lock).is_dir())
+        self.assertTrue((self.work / LOCK).is_dir())
 
-    def test_teardown_and_unlock_are_retried_until_contact_returns(self):
-        # Refused: the broken job's close, then the first unlock attempt's close and new session.
-        report = self.lose_contact(refusals=3)
-        self.assertEqual(self.slept, [FINISH_RETRY_SECONDS])
-        self.assertTrue((self.home / 'torn').exists())
-        self.assertFalse((self.home / self.host.lock).exists())
+    def test_putting_the_host_back_is_retried_until_contact_returns(self):
+        # Refused: the broken job's close, then the first restore attempt's session list.
+        report = self.lose_contact(refusals=2)
+        self.assertEqual(self.slept, [RESTORE_RETRY_SECONDS])
+        self.assertTrue((self.work / 'torn').exists())
+        self.assertFalse((self.work / LOCK).exists())
         self.assertEqual(self.rex.open, {})
         self.assertIsNone(report['left_behind'])
         self.assertEqual(report['status'], 'error')
 
     def test_a_lock_step_that_loses_contact_leaves_the_lock_reported(self):
-        self.rex.lose_contact_at = 'block-0'
-        self.run_.sleep = lambda seconds: None
-        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
-        self.assertEqual(report['status'], 'error')
-        self.assertEqual(report['left_behind'], {'lock': self.host.lock, 'sessions': ['coord-run1-prepare']})
+        self.rex.lose_contact_on = lambda argv: argv == bootstrap('macos', lock=True)
+        report = self.run_host([job()])
+        self.assertEqual((report['status'], report['restore']), ('error', None))
+        self.assertEqual(report['left_behind'], {'lock': LOCK_PATH, 'sessions': ['coord-run1-prepare']})
 
-    def test_a_lock_taken_before_contact_was_lost_is_still_released(self):
-        # The lock step ran, but its output could not be read back.
-        self.rex.fail_capture = 'block-0'
-        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
+    def test_a_lock_taken_before_its_output_was_lost_is_still_released(self):
+        self.rex.fail_capture_on = lambda argv: argv == bootstrap('macos', lock=True)
+        report = self.run_host([job()])
         self.assertEqual((report['status'], report['reason']), ('error', 'connection lost'))
-        self.assertEqual(report['unlock']['returncode'], 0)
-        self.assertFalse((self.home / self.host.lock).exists())
+        self.assertEqual(report['restore']['unlock']['returncode'], 0)
+        self.assertFalse((self.work / LOCK).exists())
         self.assertIsNone(report['left_behind'])
 
-    def test_a_host_left_behind_after_passing_jobs_is_an_error(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        # Blocks: 0 lock, 1 the job, 2 the teardown hook, where contact is lost for good.
-        self.rex.lose_contact_at = 'block-2'
-        self.run_.host = dataclasses.replace(self.host, teardown=(('touch', 'torn'),))
-        self.run_.sleep = lambda seconds: None
-        report = self.jobs_run([job(Step('ok', ('true',)))])
-        self.assertEqual(job_outcome(report['jobs'][0]), 'passed')
-        self.assertEqual((report['status'], report['reason']), ('error', 'agent refused operation'))
-        self.assertEqual(report['left_behind'], {'lock': self.host.lock, 'teardown': [['touch', 'torn']],
-                                                 'sessions': ['coord-run1-unlock']})
+    def test_a_host_not_put_back_after_passing_jobs_is_an_error(self):
+        self.rex.lose_contact_on = lambda argv: argv == ['touch', '../torn']
+        run = self.host_run(dataclasses.replace(self.host, teardown=(('touch', '../torn'),)))
+        report = self.jobs_run([job(step('ok'))], run=run)
+        self.assertEqual(report['jobs'][0]['outcome'], 'passed')
+        self.assertEqual((report['status'], report['reason']), ('error', 'the host was not put back; see left_behind'))
+        self.assertEqual(report['left_behind'], {'lock': LOCK_PATH, 'teardown': [['touch', '../torn']],
+                                                 'sessions': ['coord-run1-restore']})
 
-    def test_a_session_rex_no_longer_knows_does_not_stop_teardown_and_unlock(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        self.run_.host = dataclasses.replace(self.host, teardown=(('touch', 'torn'),))
-        self.run_.sleep = lambda seconds: None
+    def test_a_session_rex_no_longer_holds_does_not_stop_the_restore(self):
         self.run_.open['ghost'] = 'coord-run1-ghost'
-        report = self.jobs_run([job(Step('ok', ('true',)))])
-        self.assertTrue((self.home / 'torn').exists())
-        self.assertFalse((self.home / self.host.lock).exists())
-        self.assertEqual(report['left_behind'], {'sessions': ['coord-run1-ghost']})
+        report = self.jobs_run([job(step('ok'))])
+        self.assertFalse((self.work / LOCK).exists())
+        self.assertIsNone(report['left_behind'])
 
     def test_a_teardown_command_that_runs_too_long_does_not_stop_the_next_or_the_unlock(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        # Blocks: 0 lock, 1 the job, 2 the first teardown command.
-        self.rex.timeout_at = 'block-2'
-        self.run_.host = dataclasses.replace(self.host, teardown=(('true',), ('touch', 'torn')))
-        report = self.jobs_run([job(Step('ok', ('true',)))])
-        self.assertEqual([step['returncode'] for step in report['teardown']], [STEP_TIMED_OUT, 0])
-        self.assertTrue((self.home / 'torn').exists())
-        self.assertFalse((self.home / self.host.lock).exists())
-        self.assertEqual(report['left_behind'], {'teardown': [['true'], ['touch', 'torn']]})
+        self.rex.timeout_on = lambda argv: argv == ['true', 'slow']
+        run = self.host_run(dataclasses.replace(self.host, teardown=(('true', 'slow'), ('touch', '../torn'))))
+        report = self.jobs_run([job(step('ok'))], run=run)
+        self.assertEqual([step['returncode'] for step in report['restore']['teardown']], [STEP_TIMED_OUT, 0])
+        self.assertTrue((self.work / 'torn').exists())
+        self.assertFalse((self.work / LOCK).exists())
+        self.assertEqual(report['left_behind'], {'teardown': [['true', 'slow'], ['touch', '../torn']]})
+
+    def test_a_failed_teardown_after_passing_jobs_is_an_error(self):
+        run = self.host_run(dataclasses.replace(self.host, teardown=(('false',),)))
+        report = self.jobs_run([job(step('ok'))], run=run)
+        self.assertEqual(report['status'], 'error')
+        self.assertEqual(report['left_behind'], {'teardown': [['false']]})
 
     def test_a_stage_that_runs_too_long_fails_its_jobs_and_the_host_goes_on(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        self.rex.timeout_at = 'block-1'
-        stages = {'built': Stage((), lambda host: [Step('build', ('true',))])}
+        self.rex.timeout_on = lambda argv: 'build' in argv
+        stages = {'built': Stage((), lambda host: [step('build')])}
         with mock.patch.dict(STAGES, stages):
-            report = self.jobs_run([job(Step('never', ('true',)), name='needs', stages=('built',)),
-                                    job(Step('ok', ('true',)), name='plain')])
+            report = self.jobs_run([job(step('never'), name='needs', stages=('built',)), job(step('ok'), name='plain')])
         self.assertEqual(report['status'], 'ran')
-        self.assertEqual([job_outcome(job) for job in report['jobs']], ['failed', 'passed'])
+        self.assertEqual([(job['outcome'], job['reason']) for job in report['jobs']],
+                         [('failed', 'stage built did not pass'), ('passed', None)])
 
-    def test_a_job_stops_at_a_step_whose_output_was_lost(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        self.rex.fail_capture = 'block-1'
-        self.run_.sleep = lambda seconds: None
-        report = self.jobs_run([job(Step('a', ('true',)), Step('b', ('touch', '../b-ran')))])
-        self.assertEqual(job_outcome(report['jobs'][0]), 'not-run')
-        self.assertFalse((self.home / 'work/b-ran').exists())
+    def test_a_job_whose_output_was_lost_is_not_run_and_stops_the_host(self):
+        self.rex.fail_capture_on = lambda argv: 'a' in argv
+        report = self.jobs_run([job(step('a'), Step('b', ('touch', '../b-ran')))])
+        self.assertEqual(report['jobs'][0]['outcome'], 'not-run')
+        self.assertFalse((self.work / 'b-ran').exists())
+        self.assertEqual(report['status'], 'error')
 
     def test_a_step_that_runs_too_long_fails_its_job_only(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        self.rex.timeout_at = 'block-2'
-        first, broken, last = (job(Step('ok', ('true',)), name=name) for name in ('first', 'broken', 'last'))
-        report = self.jobs_run([first, broken, last])
-        self.assertEqual([job_outcome(job) for job in report['jobs']], ['passed', 'failed', 'passed'])
+        self.rex.timeout_on = lambda argv: 'broken' in argv
+        report = self.jobs_run([job(step(name), name=name) for name in ('first', 'broken', 'last')])
+        self.assertEqual([job['outcome'] for job in report['jobs']], ['passed', 'failed', 'passed'])
         self.assertEqual(report['status'], 'ran')
 
-    def test_any_other_failure_in_a_job_fails_that_job_only_and_the_result_still_merges(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        self.rex.fail_capture, self.rex.capture_error = 'block-2', OSError('disk full')
-        first, broken, last = (job(Step('ok', ('true',)), name=name) for name in ('first', 'broken', 'last'))
-        report = self.jobs_run([first, broken, last])
+    def test_any_other_failure_in_a_job_fails_that_job_only(self):
+        self.rex.fail_capture_on, self.rex.capture_error = (lambda argv: 'broken' in argv), OSError('disk full')
+        report = self.jobs_run([job(step(name), name=name) for name in ('first', 'broken', 'last')])
         self.assertEqual(report['status'], 'ran')
-        self.assertEqual(report['jobs'][1]['error'], 'OSError: disk full')
-        self.assertEqual([len(job['steps']) for job in report['jobs']], [1, 0, 1])
-        self.assertFalse((self.home / self.host.lock).exists())
+        self.assertEqual([(job['outcome'], job['reason']) for job in report['jobs']],
+                         [('passed', None), ('failed', 'OSError: disk full'), ('passed', None)])
+        self.assertFalse((self.work / LOCK).exists())
 
-    def test_a_failure_outside_jobs_is_reported_and_the_lock_released(self):
-        def prepare(*arguments):
+    def test_a_failure_outside_jobs_is_reported_and_the_host_put_back(self):
+        def update_checkout(session, shipment):
             raise OSError('no space for the bundle')
-        self.run_.prepare = prepare
-        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
+        self.run_.update_checkout = update_checkout
+        report = self.run_host([job()])
         self.assertEqual((report['status'], report['reason']), ('error', 'OSError: no space for the bundle'))
-        self.assertFalse((self.home / self.host.lock).exists())
+        self.assertFalse((self.work / LOCK).exists())
 
     def test_a_failed_stage_fails_the_jobs_that_need_it_and_the_others_still_run(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
         stages = {'built': Stage((), lambda host: [Step('build', ('sh', '-c', 'echo built > ../built'))]),
                   'broken': Stage(('built',), lambda host: [Step('break', ('false',))])}
         jobs = [job(Step('uses', ('test', '-f', '../built')), name='needs-built', stages=('built',)),
-                job(Step('never', ('true',)), name='needs-broken', stages=('broken',)),
-                job(Step('ok', ('true',)), name='plain')]
+                job(step('never'), name='needs-broken', stages=('broken',)), job(step('ok'), name='plain')]
         with mock.patch.dict(STAGES, stages):
             report = self.jobs_run(jobs)
         self.assertEqual([(stage['name'], stage['passed']) for stage in report['stages']],
                          [('built', True), ('broken', False)])
-        self.assertEqual([len(job['steps']) for job in report['jobs']], [1, 0, 1])
-        self.assertEqual(report['jobs'][0]['steps'][0]['returncode'], 0)
-        self.assertEqual(report['jobs'][1]['error'], 'stage broken did not pass')
+        self.assertEqual([(job['outcome'], len(job['steps'])) for job in report['jobs']],
+                         [('passed', 1), ('failed', 0), ('passed', 1)])
+        self.assertEqual(report['jobs'][1]['reason'], 'stage broken did not pass')
 
     def test_job_evidence_is_copied_back_when_it_exists(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
         evidence = Job('evidence', frozenset({'macos'}), frozenset(), evidence=('out/a.json', 'out/missing.json'),
                        steps=lambda host: [Step('write', ('sh', '-c', 'mkdir -p ../run/out; echo {} > ../run/out/a.json'))])
         result = self.jobs_run([evidence])['jobs'][0]
         self.assertEqual([Path(path).name for path in result['evidence']], ['a.json'])
         self.assertEqual(Path(result['evidence'][0]).read_text(), '{}\n')
 
-    def test_setup_runs_from_home_first_and_teardown_runs_even_after_a_failed_preparation(self):
-        host = dataclasses.replace(self.host, setup=(('sh', '-c', 'pwd > setup-ran'),),
-                                   teardown=(('sh', '-c', 'echo torn > teardown-ran; exit 2'), ('touch', 'second')))
-        run = HostRun(host, self.rex, self.home / 'results', 'run1', log=lambda line: None)
-        # The fake bundle cannot be fetched, so preparation fails.
-        report = run.run([job()], self.shipment, {'owner': 'me'})
-        self.assertEqual([step['name'] for step in report['prepare']][:3], ['lock', 'setup-0', 'init'])
-        self.assertEqual(Path((self.home / 'setup-ran').read_text().strip()).resolve(), self.home.resolve())
-        self.assertEqual([step['returncode'] for step in report['teardown']], [2, 0])
-        self.assertTrue((self.home / 'second').exists())
-        # Preparation failed first, so that stays the reason; the lock is still released.
-        self.assertIn('fetch', report['reason'])
-        self.assertFalse((self.home / self.host.lock).exists())
-
-    def test_a_failed_teardown_after_passing_jobs_is_an_error(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        self.run_.host = dataclasses.replace(self.host, teardown=(('false',),))
-        report = self.jobs_run([job(Step('ok', ('true',)))])
-        self.assertEqual(report['status'], 'error')
-        self.assertEqual(report['left_behind'], {'teardown': [['false']]})
-
-    def test_the_command_prefix_comes_before_every_step(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        self.run_.host = dataclasses.replace(self.host, command_prefix=('env', 'PREFIXED=yes'))
-        report = self.run_.job(job(Step('show', ('sh', '-c', 'echo $PREFIXED'))))
-        self.assertEqual(Path(report['steps'][0]['log']).read_text().strip(), 'yes')
-
-    def test_hooks_run_without_the_command_prefix(self):
-        # A prefix that fails every command it wraps must not stop the hooks that put the host back.
-        host = dataclasses.replace(self.host, command_prefix=('false',), setup=(('touch', 'set-up'),),
-                                   teardown=(('touch', 'torn'),))
-        report = HostRun(host, self.rex, self.home / 'results', 'run1', log=lambda line: None).run(
-            [job()], self.shipment, {'owner': 'me'})
-        self.assertEqual([step['name'] for step in report['prepare']][:3], ['lock', 'setup-0', 'init'])
-        self.assertEqual([step['returncode'] for step in report['prepare']][:2], [0, 0])
-        self.assertEqual([step['returncode'] for step in report['teardown']], [0])
-        self.assertTrue((self.home / 'set-up').exists() and (self.home / 'torn').exists())
-        self.assertIsNone(report['left_behind'])
-
-    def held(self, owner):
-        lock = self.home / self.host.lock
-        lock.mkdir(parents=True)
-        (lock / 'owner.json').write_text(json.dumps(owner) + '\n')
-        return lock
-
-    def test_cleanup_kills_coordinator_sessions_runs_teardown_and_releases_a_coordinator_lock(self):
-        lock = self.held({'owner': LOCK_OWNER, 'run': 'old'})
+    def test_cleanup_kills_coordinator_sessions_runs_teardown_and_releases_any_lock(self):
+        (self.work / LOCK).mkdir(parents=True)
+        (self.work / LOCK / LOCK_OWNER).write_text('{"run": "old"}')
+        fixtures = self.work / 'run/inputs/rust-fixtures'
+        fixtures.mkdir(parents=True)
         self.rex.open = {'coord-old-a': 'coord-old-a', 'coord-old-b': 'coord-old-b', 'mine': 'mine'}
-        self.run_.host = dataclasses.replace(self.host, command_prefix=('false',),
-                                             teardown=(('sh', '-c', 'exit 3'), ('touch', 'torn')))
-        report = self.run_.clean_up()
-        self.assertEqual(report['killed'], ['coord-old-a', 'coord-old-b'])
+        run = self.host_run(dataclasses.replace(self.host, command_prefix=('false',),
+                                                teardown=(('sh', '-c', 'exit 3'), ('touch', '../torn'))))
+        restored = run.restore()
+        self.assertEqual(restored['killed'], ['coord-old-a', 'coord-old-b'])
         self.assertEqual(list(self.rex.open), ['mine'])
-        self.assertEqual([step['returncode'] for step in report['teardown']], [3, 0])
-        self.assertTrue((self.home / 'torn').exists())
-        self.assertEqual(report['lock'], {'owner': LOCK_OWNER, 'run': 'old'})
-        self.assertEqual(report['unlock']['returncode'], 0)
-        self.assertFalse(lock.exists())
-
-    def test_cleanup_leaves_a_lock_another_tool_holds_and_reports_a_missing_one(self):
-        lock = self.held({'owner': 'remote.sh'})
-        report = self.run_.clean_up()
-        self.assertEqual((report['lock'], report['unlock']), ({'owner': 'remote.sh'}, None))
-        self.assertTrue(lock.is_dir())
-        (lock / 'owner.json').unlink()
-        lock.rmdir()
-        report = self.run_.clean_up()
-        self.assertEqual((report['lock'], report['unlock']), (None, None))
+        self.assertEqual([step['returncode'] for step in restored['teardown']], [3, 0])
+        self.assertTrue((self.work / 'torn').exists())
+        self.assertEqual((restored['unlock']['returncode'], restored['error']), (0, None))
+        self.assertFalse((self.work / LOCK).exists() or fixtures.exists())
+        # Nothing left to put back is fine too.
+        self.assertEqual(run.restore()['unlock']['returncode'], 0)
 
     def shards(self, count):
         shards = tuple(Job(f'split.{index}', frozenset({'macos'}), frozenset(), shard_of='split',
-                           steps=lambda host, index=index: [Step('s', ('sh', '-c', f'exit {index}'))])
+                           steps=lambda host, index=index: [Step('s', ('sh', '-c', f'exit {index}', f'shard-{index}'))])
                        for index in range(count))
         return Job('split', frozenset({'macos'}), frozenset(), lambda host: [], shards=shards)
 
+    def pool(self, job, *names):
+        return ShardPool([Placement(job, tuple(registry(*(host_row(name, 'macos') for name in names)).hosts), True)])
+
     def test_a_host_that_loses_contact_gives_its_shard_back_and_takes_no_more(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        pool = ShardPool([(self.shards(2), ('mac', 'other'))])
-        # Blocks: 0 lock, 1 the host's own job, 2 the first shard.
-        self.rex.lose_contact_at = 'block-2'
-        self.run_.sleep = lambda seconds: None
-        self.run_.prepare = lambda session, shipment, report: [{'name': 'prepared', 'returncode': 0}]
-        report = self.run_.run([job(Step('own', ('true',)))], self.shipment, {'owner': 'me'}, pool)
-        self.assertEqual([(job['id'], job_outcome(job)) for job in report['jobs']],
+        pool = self.pool(self.shards(2), 'mac', 'other')
+        self.rex.lose_contact_on = lambda argv: 'shard-0' in argv
+        report = self.jobs_run([job(step('own'))], pool)
+        self.assertEqual([(job['id'], job['outcome']) for job in report['jobs']],
                          [('local', 'passed'), ('split.0', 'not-run')])
         # The other host gets both, the given-back shard first, as untried work.
         self.assertEqual([pool.take('other', {'split'}).id for _ in range(2)], ['split.0', 'split.1'])
 
-    def test_a_lost_host_leaves_its_own_jobs_not_run_and_its_shards_to_the_other_host(self):
-        registry = parse_registry({'schema_version': 1, 'rex_cli': 'rex', 'hosts': [
-            {**host_row('a', 'macos'), 'work_folder': 'work'}, {**host_row('b', 'macos'), 'work_folder': 'work'}]})
-        own = job(Step('own', ('true',)), name='own')
-        split = dataclasses.replace(self.shards(4), shards=tuple(
-            dataclasses.replace(shard, steps=lambda host: [Step('s', ('true',))]) for shard in self.shards(4).shards))
-        planned = Plan(assignments=tuple(Assignment(host, own) for host in registry.hosts),
-                       sharded=((split, ('a', 'b')),), hosts=registry.hosts)
-        pool, runs = ShardPool(planned.sharded), []
-        for host in registry.hosts:
-            home = self.home / host.name
-            (home / 'work/checkout').mkdir(parents=True)
-            run = HostRun(host, LocalRex(home), home / 'results', 'run1', log=lambda line: None)
-            run.prepare = lambda session, shipment, report: [{'name': 'prepared', 'returncode': 0}]
-            run.sleep = lambda seconds: None
-            runs.append(run)
-        # Host a loses contact for good at its first step after the lock: its own job.
-        runs[0].rex.lose_contact_at = 'block-1'
-        with ThreadPoolExecutor(2) as executor:
-            reports = list(executor.map(lambda run: run.run([own], self.shipment, {'owner': 'me'}, pool), runs))
-        result = merge('abc', planned, reports)
-        self.assertEqual([(job['host'], job['outcome']) for job in result['jobs']],
-                         [('a', 'not-run'), ('b', 'passed'), (None, 'passed')])
-        self.assertIn('agent refused', result['jobs'][0]['reason'])
-        self.assertEqual({attempt['host'] for shard in result['jobs'][2]['shards'] for attempt in shard['attempts']},
-                         {'b'})
-        self.assertEqual(result['left_behind'], {'a': {'lock': 'work/host.lock', 'sessions': ['coord-run1-own']}})
-
     def test_after_its_own_jobs_a_host_runs_shards_until_none_is_left(self):
-        (self.home / 'work/checkout').mkdir(parents=True)
-        pool = ShardPool([(self.shards(2), ('mac', 'other'))])
-        self.run_.prepare = lambda session, shipment, report: [{'name': 'prepared', 'returncode': 0}]
-        report = self.run_.run([job(Step('own', ('true',)))], self.shipment, {'owner': 'me'}, pool)
+        pool = self.pool(self.shards(2), 'mac', 'other')
+        report = self.jobs_run([job(step('own'))], pool)
         self.assertEqual([(job['id'], job['shard_of']) for job in report['jobs']],
                          [('local', None), ('split.0', 'split'), ('split.1', 'split')])
         # The failed shard waits for the other host, never this one.
         self.assertIsNone(pool.take('mac', {'split'}))
         self.assertEqual(pool.take('other', {'split'}).id, 'split.1')
+
+    def test_a_lost_host_leaves_its_own_jobs_not_run_and_its_shards_to_the_other_host(self):
+        hosts = registry(host_row('a', 'macos'), host_row('b', 'macos'))
+        own = job(step('own'), name='own')
+        split = dataclasses.replace(self.shards(4), shards=tuple(
+            dataclasses.replace(shard, steps=lambda host: [step('s')]) for shard in self.shards(4).shards))
+        planned = Plan((Placement(own, hosts.hosts, False), Placement(split, hosts.hosts, True)))
+        pool, runs = ShardPool(planned.split()), []
+        for host in hosts.hosts:
+            home = self.home / host.name
+            home.mkdir()
+            runs.append(self.host_run(host, LocalRex(home), home))
+        # Host a loses contact for good at its own job.
+        runs[0].rex.lose_contact_on = lambda argv: 'own' in argv
+        with ThreadPoolExecutor(2) as executor:
+            reports = list(executor.map(lambda run: self.jobs_run([own], pool, run), runs))
+        result = merge('abc', planned, reports, pool.results())
+        self.assertEqual([(job['host'], job['outcome']) for job in result['jobs']],
+                         [('a', 'not-run'), ('b', 'passed'), (None, 'passed')])
+        self.assertIn('agent refused', result['jobs'][0]['reason'])
+        self.assertEqual({attempt['host'] for shard in result['jobs'][2]['shards'] for attempt in shard['attempts']},
+                         {'b'})
+        self.assertEqual(result['left_behind'], {'a': {'lock': LOCK_PATH, 'sessions': ['coord-run1-own']}})
 
 
 if __name__ == '__main__':

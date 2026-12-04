@@ -1,60 +1,56 @@
-"""Run one host's assigned jobs at a revision: take its lock, ship and check out the revision, prepare shared stages, then test."""
+"""Run one host's work at a revision: take it, ship the revision, prepare stages, test, then put it back."""
 import json
 from pathlib import Path
-import re
+import shlex
 import time
 
-from coordinator.jobs import HOST_RUN, HOST_TOOL, STAGES, Step, host_tool, stage_order
-from coordinator.report import job_outcome
+from coordinator.jobs import STAGES, Step, bootstrap_python, host_tool, stage_order
+from coordinator.layout import (BUNDLE, CHECKOUT, HOST_TOOL, LOCK, LOCK_OWNER, RUN, TARGET, TOOLS, WORK_FOLDER,
+                                from_checkout, in_work_folder)
+
+# The plan's full-size copies of the originals, deleted when a host is put back. The plan keeps their hashes.
+FIXTURES = in_work_folder(RUN, 'inputs', 'rust-fixtures')
 from coordinator.rex import RexError, StepTimeout
-from coordinator.shells import LOCK_HELD, NO_LOCK, SHELLS
 
 # A step that runs longer is stopped with its session. Full workspace builds take minutes.
 STEP_SECONDS = 3 * 60 * 60
 # The exit status recorded for a step stopped at that limit, as coreutils timeout reports it.
 STEP_TIMED_OUT = 124
-# After Rex fails, teardown and unlock get this many tries this far apart, so a short outage
-# does not leave the host locked. Then the report lists what was left behind.
-FINISH_ATTEMPTS = 3
-FINISH_RETRY_SECONDS = 30
-# Every session the coordinator opens is labelled with this, so cleanup can find them.
+# When Rex fails while putting a host back, the whole sequence gets this many tries this far apart,
+# so a short outage does not leave the host locked. Then the report lists what was left behind.
+RESTORE_ATTEMPTS = 3
+RESTORE_RETRY_SECONDS = 30
+# Every session the coordinator opens is labelled with this, so putting a host back finds them all.
 SESSION_PREFIX = 'coord-'
-# The `owner` a coordinator run records in the lock's owner.json. Cleanup releases only such locks.
-LOCK_OWNER = 'coordinate.py'
-BUNDLE = 'revision.bundle'
-HOST_TOOL_SOURCE = Path(__file__).with_name('host_tool.py')
+# The coordinator's own files, copied into every host's tools folder beside the registry's files.
+TOOL_FILES = ((HOST_TOOL, Path(__file__).with_name('host_tool.py')), ('layout.py', Path(__file__).with_name('layout.py')))
+# The host lock: not taken, held by this run, or possibly taken by a lock step that lost contact.
+FREE, HELD, UNKNOWN = 'free', 'held', 'unknown'
 
 
-def checkout(host):
-    return host.work_folder + '/checkout'
-
-
-def checkout_environment():
-    # Relative to the checkout, where every build and test step runs, so the target
-    # lives beside the checkout in the host's work folder.
-    return {'CARGO_TARGET_DIR': '../target'}
-
-
-def from_checkout(host, relative):
-    """A path relative to the checkout, as a path relative to the host's home."""
-    return host.work_folder + '/' + relative.removeprefix('../')
-
-
-def prepare_steps(host, revision, ref, fetch):
-    """Fetch the shipped bundle, if one was needed, into the host's own checkout and prepare its test tools.
-
-    Windows Git defaults to CRLF checkouts, which differ from the repository's files.
+def bootstrap(platform, lock):
+    """The first command on a host. Nothing is shipped yet, so it uses only the host's own shell: make
+    the tools and checkout folders, take the lock if asked, and print the home folder, where every
+    terminal starts. Creating the lock folder fails when it exists, so only one run takes it.
     """
-    bootstrap = 'python' if host.platform == 'windows' else 'python3'
-    return [
-        Step('autocrlf', ('git', 'config', 'core.autocrlf', 'false')),
-        *([Step('fetch', ('git', 'fetch', '--quiet', '../' + BUNDLE, ref))] if fetch else []),
-        Step('checkout', (bootstrap, HOST_TOOL, 'checkout', revision)),
-        # Ignored folders, such as .local with the test interpreter, stay.
-        Step('clean', ('git', 'clean', '--quiet', '-d', '--force')),
-        Step('test-tools', (bootstrap, 'scripts/setup_tests.py', '--install')),
-        Step('run-folder', host_tool(host, 'reset', HOST_RUN)),
-    ]
+    folders, lock_folder = [in_work_folder(TOOLS), in_work_folder(CHECKOUT)], in_work_folder(LOCK)
+    if platform == 'windows':
+        return ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                f"New-Item -ItemType Directory -Force {', '.join(folders)} | Out-Null; "
+                + (f'New-Item -ItemType Directory {lock_folder} -ErrorAction Stop | Out-Null; ' if lock else '')
+                + '(Get-Location).Path']
+    return ['sh', '-c', ' && '.join([shlex.join(['mkdir', '-p', *folders]),
+                                     *([shlex.join(['mkdir', lock_folder])] if lock else []), 'pwd'])]
+
+
+def remove(platform, path):
+    """Delete a folder relative to home, if it exists, with the host's own shell, so putting a host back
+    needs neither its wrapper nor Python.
+    """
+    if platform == 'windows':
+        return ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                f'Remove-Item -Recurse -Force -ErrorAction SilentlyContinue {path}; exit 0']
+    return ['rm', '-rf', path]
 
 
 def describe(error):
@@ -65,65 +61,22 @@ def describe(error):
 class HostRun:
     """Runs steps on one host and records each one's exit status, duration and captured output.
 
-    The first RexError is taken as lost contact with the host: the host gets no more work, and
-    the job it was running and every later one are reported not run, with that error as the reason.
+    A RexError is lost contact with the host. It ends the host's work: the job it interrupts is not
+    run, the host's later jobs are never started, and the host is put back if the lock was taken.
     """
 
-    def __init__(self, host, rex, directory, run_id, log=print):
-        self.host, self.rex, self.directory, self.run_id, self.log = host, rex, Path(directory), run_id, log
-        self.shell = SHELLS[host.platform]
-        self.sleep = time.sleep
-        self.lost = None
+    def __init__(self, host, rex, directory, run_id, log=print, sleep=time.sleep):
+        self.host, self.rex, self.directory, self.run_id, self.log, self.sleep = (
+            host, rex, Path(directory), run_id, log, sleep)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.lock = FREE
+        # The host's home folder, which the bootstrap step reports.
+        self.home = None
         # Sessions opened and not yet killed: ID to label.
         self.open = {}
-
-    def step(self, session, folder, name, argv):
-        """Run argv and keep its output. A step past STEP_SECONDS fails with STEP_TIMED_OUT and
-        is stopped when its session is killed.
-        """
-        started = time.monotonic()
-        log = self.directory / folder / f'{name}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            code, block = self.rex.run(session, argv, STEP_SECONDS)
-        except StepTimeout as error:
-            code, output = STEP_TIMED_OUT, f'{error}\n'
-        else:
-            try:
-                output = self.rex.capture(session, block)
-            except RexError as error:
-                # The command ran and its exit status is known; keep it, so a lock it took is released.
-                self.lose(error)
-                output = f'(output not captured: {error})\n'
-        seconds = round(time.monotonic() - started, 1)
-        log.write_text(output)
-        self.log(f"[{self.host.name}] {folder}/{name}: {'passed' if code == 0 else f'FAILED ({code})'} in {seconds} s")
-        return {'name': name, 'returncode': code, 'seconds': seconds, 'log': str(log)}
-
-    def command(self, cwd, environment, argv):
-        """A command in the host's environment and command prefix, run in cwd relative to home."""
-        return self.shell.command(self.host.environment, cwd, environment, [*self.host.command_prefix, *argv])
-
-    def hook(self, session, name, argv):
-        """A setup or teardown command, run from home in the plain login shell, without the host's
-        environment or command prefix. Hooks are host plumbing, so a broken development environment
-        cannot stop teardown from putting the host back.
-        """
-        return self.step(session, 'prepare', name, self.shell.command('', '.', {}, list(argv)))
-
-    def steps(self, session, folder, steps, cwd=None, results=None):
-        """Run steps in order in cwd (default the checkout), stopping at the first failure.
-
-        Results go into `results` as each step ends, so a caller keeps them if Rex fails later.
-        """
-        results = [] if results is None else results
-        for step in steps:
-            argv = self.command(cwd or checkout(self.host), {**checkout_environment(), **step.environment},
-                                list(step.argv))
-            results.append({**self.step(session, folder, step.name, argv), 'argv': list(step.argv)})
-            if results[-1]['returncode'] or self.lost:
-                break
-        return results
+        self.report = {'host': host.name, 'platform': host.platform, 'gpu': host.gpu, 'status': 'ran',
+                       'reason': None, 'shipped': None, 'prepare': [], 'stages': [], 'jobs': [], 'restore': None,
+                       'left_behind': None, 'seconds': None}
 
     def session(self, label):
         label = f'{SESSION_PREFIX}{self.run_id}-{label}'
@@ -132,202 +85,199 @@ class HostRun:
         return session
 
     def close(self, session):
-        """Kill a session, which also stops anything still running in it. A failure is only logged,
-        and the session stays in `open` for teardown or the report.
+        """Kill a session, which also stops anything still running in it."""
+        self.rex.kill(session)
+        del self.open[session]
+
+    def step(self, session, folder, name, argv, cwd=None, environment=None, exited=None):
+        """Run argv and keep its output. A step past STEP_SECONDS fails with STEP_TIMED_OUT and
+        is stopped when its session is killed. `exited` hears the exit status before the output
+        is read back, which can still lose contact.
         """
-        try:
-            self.rex.kill(session)
-            del self.open[session]
-        except RexError as error:
-            self.lose(error)
-
-    def lose(self, error):
-        """Record lost contact with the host. The first loss is the reason the host stopped."""
-        self.log(f'[{self.host.name}] {error}')
-        self.lost = self.lost or describe(error)
-
-    def run(self, jobs, shipment, owner, pool=None):
-        """Run the host's own jobs, then take shards from `pool`, if given, until none is left for this host."""
-        report = {'host': self.host.name, 'platform': self.host.platform, 'gpu': self.host.gpu,
-                  'status': 'ran', 'reason': None, 'shipped': None, 'prepare': [], 'stages': [], 'jobs': [],
-                  'teardown': [], 'fixture_cleanup': None, 'unlock': None, 'left_behind': None}
         started = time.monotonic()
-        # Whether the lock step started, and its result once it ended.
-        attempted, lock = False, None
+        block = self.rex.run(session, argv, cwd, environment)
+        try:
+            code, note = self.rex.wait(session, block, STEP_SECONDS), ''
+        except StepTimeout as error:
+            code, note = STEP_TIMED_OUT, f'{error}\n'
+        if exited:
+            exited(code)
+        output = self.rex.capture(session, block) + note
+        seconds = round(time.monotonic() - started, 1)
+        log = self.directory / folder / f'{name}.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(output)
+        self.log(f"[{self.host.name}] {folder}/{name}: {'passed' if code == 0 else f'FAILED ({code})'} in {seconds} s")
+        return {'name': name, 'returncode': code, 'seconds': seconds, 'log': str(log)}
+
+    @property
+    def checkout(self):
+        return f'{self.home}/{WORK_FOLDER}/{CHECKOUT}'
+
+    def command(self, session, folder, step):
+        """Run a step in the checkout through the host's command prefix."""
+        environment = {'CARGO_TARGET_DIR': from_checkout(TARGET), **step.environment}
+        return {**self.step(session, folder, step.name, [*self.host.command_prefix, *step.argv], self.checkout,
+                            environment), 'argv': list(step.argv)}
+
+    def hook(self, session, folder, name, argv):
+        """A setup or teardown command, run in the checkout without the command prefix, so a broken
+        development environment cannot stop teardown from putting the host back.
+        """
+        return self.step(session, folder, name, list(argv), self.checkout)
+
+    def steps(self, session, folder, steps, results):
+        """Run steps in order, stopping at the first that fails, and say whether all passed. Each
+        result goes into `results` as its step ends, so finished steps stay when Rex fails later.
+        """
+        for step in steps:
+            results.append(self.command(session, folder, step))
+            if results[-1]['returncode']:
+                return False
+        return True
+
+    def find_home(self, session, folder, lock=False):
+        """Run the bootstrap step and keep the home folder it prints. When it takes the lock, the lock
+        is held from the moment the step exits successfully, even if its output is then lost.
+        """
+        def exited(code):
+            if lock:
+                self.lock = HELD if code == 0 else UNKNOWN if code == STEP_TIMED_OUT else FREE
+        result = self.step(session, folder, 'bootstrap', bootstrap(self.host.platform, lock), exited=exited)
+        if result['returncode'] == 0:
+            self.home = Path(result['log']).read_text().strip().splitlines()[-1]
+        return result
+
+    def tool(self, *arguments):
+        """The host tool run by the host's own Python, which works before the checkout's test interpreter exists."""
+        return host_tool(self.host, *arguments, python=bootstrap_python)
+
+    def ship_tools(self):
+        for name, source in (*TOOL_FILES, *self.host.files):
+            self.rex.copy_to(source, in_work_folder(TOOLS, name))
+
+    def lock_holder(self):
+        """The held lock's owner, or None when it cannot be read."""
+        local = self.directory / 'lock-owner.json'
+        try:
+            self.rex.copy_from(in_work_folder(LOCK, LOCK_OWNER), local)
+        except RexError:
+            return None
+        return local.read_text().strip()
+
+    def run(self, jobs, shipment, owner, pool):
+        """Run the host's whole jobs, then take shards from `pool` until none is left for this host,
+        and put the host back whenever the lock was taken.
+        """
+        started = time.monotonic()
         try:
             session = self.session('prepare')
             try:
-                attempted = True
-                lock = self.step(session, 'prepare', 'lock', self.shell.lock(self.host.lock, json.dumps(owner)))
-                report['prepare'].append(lock)
-                if lock['returncode']:
-                    report.update(status='busy' if lock['returncode'] == LOCK_HELD else 'error',
-                                  reason=Path(lock['log']).read_text().strip())
-                    return report
-                self.prepare(session, shipment, report)
+                prepared = self.prepare(session, shipment, owner)
             finally:
                 self.close(session)
-            if self.lost:
-                return report
-            if report['prepare'][-1]['returncode']:
-                report.update(status='error', reason=f"preparation step {report['prepare'][-1]['name']} failed")
-                return report
-            shardable = pool.jobs_for(self.host.name) if pool else []
-            self.stages([*jobs, *shardable], report['stages'])
-            passed = {stage['name'] for stage in report['stages'] if stage['passed']}
-
-            def missing(job):
-                return [name for name in stage_order([job]) if name not in passed]
-            for job in jobs:
-                report['jobs'].append(self.job(job, f'stage {missing(job)[0]} did not pass' if missing(job) else None))
-            runnable = {job.id for job in shardable if not missing(job)}
-            while pool and not self.lost and (shard := pool.take(self.host.name, runnable)) is not None:
-                result = None
-                try:
-                    result = self.job(shard)
-                    report['jobs'].append(result)
-                finally:
-                    # Hosts waiting for this shard must hear how it ended, whatever happened.
-                    pool.done(shard, self.host.name, job_outcome(result))
+            if prepared:
+                self.test(jobs, pool)
         except Exception as error:
-            # A Rex failure or anything else, such as a local log write, stops this host only.
-            if isinstance(error, RexError):
-                self.lose(error)
-            report.update(status='error', reason=describe(error))
+            # Lost contact or anything else, such as a local log write, stops this host only.
+            self.log(f'[{self.host.name}] {describe(error)}')
+            self.report.update(status='error', reason=describe(error))
         finally:
-            locked = lock is not None and lock['returncode'] == 0
-            if locked:
-                self.finish(any(stage['name'] == 'inputs' for stage in report['stages']), report)
-            # A lock step that lost contact or ran too long may have taken the lock.
-            report['left_behind'] = self.left_behind(
-                report, locked, attempted and (lock is None or lock['returncode'] == STEP_TIMED_OUT))
-            # Lost contact explains whatever else went wrong after it.
-            if self.lost and report['status'] != 'busy':
-                report.update(status='error', reason=self.lost)
-            elif report['status'] == 'ran' and report['left_behind']:
-                report.update(status='error', reason='the host was not put back; see left_behind')
-            report['seconds'] = round(time.monotonic() - started, 1)
-        return report
+            if self.lock == HELD:
+                self.report['restore'] = self.restore()
+            self.report['left_behind'] = self.left_behind()
+            if self.report['status'] == 'ran' and self.report['left_behind']:
+                self.report.update(status='error', reason='the host was not put back; see left_behind')
+            self.report['seconds'] = round(time.monotonic() - started, 1)
+        return self.report
 
-    def finish(self, cleanup, report):
-        """Kill the sessions still open, run the host's teardown commands, delete the run's fixture
-        copies when inputs were prepared, then release the lock from a fresh session. Each teardown
-        command runs even if an earlier one failed. When Rex fails, the whole sequence is tried
-        again, up to FINISH_ATTEMPTS times, because it is safe to repeat.
-        """
-        for attempt in range(1, FINISH_ATTEMPTS + 1):
-            report['teardown'] = []
-            try:
-                # One at a time, so a session Rex no longer knows cannot stop the others or teardown.
-                for stale in list(self.open):
-                    self.close(stale)
-                session = self.session('unlock')
-                try:
-                    self.teardown(session, report['teardown'])
-                    if cleanup:
-                        report['fixture_cleanup'] = self.steps(
-                            session, 'prepare', [Step('cleanup', host_tool(self.host, 'cleanup', HOST_RUN))])[0]
-                    report['unlock'] = self.step(session, 'prepare', 'unlock', self.shell.unlock(self.host.lock))
-                    return
-                finally:
-                    self.close(session)
-            except RexError as error:
-                report['unlock'] = {'name': 'unlock', 'returncode': None, 'error': describe(error)}
-                self.lose(error)
-                self.log(f'[{self.host.name}] teardown and unlock failed, attempt {attempt} of {FINISH_ATTEMPTS}')
-                if attempt < FINISH_ATTEMPTS:
-                    self.sleep(FINISH_RETRY_SECONDS)
-            except Exception as error:
-                # Not Rex, such as a local log write, so another attempt would fail the same way.
-                report['unlock'] = {'name': 'unlock', 'returncode': None, 'error': describe(error)}
-                return
+    def stop(self, status, reason):
+        self.report.update(status=status, reason=reason)
+        return False
 
-    def teardown(self, session, results):
-        """Run every teardown command into `results`, each even if an earlier one failed."""
-        for index, argv in enumerate(self.host.teardown):
-            results.append(self.hook(session, f'teardown-{index}', argv))
+    def prepare(self, session, shipment, owner):
+        """Take the host, then bring its checkout to the revision. Say whether the host is ready to test."""
+        return self.take_host(session, owner) and self.update_checkout(session, shipment)
 
-    def left_behind(self, report, locked, lock_unknown):
-        """What the run may have left on the host, or None when it put everything back.
-        `locked`: the run took the lock, so `finish` ran. `lock_unknown`: the lock step lost contact.
-        """
-        left = {}
-        if lock_unknown or locked and report['unlock']['returncode'] != 0:
-            left['lock'] = self.host.lock
-        hooks = self.host.teardown
-        if locked and hooks and not (len(report['teardown']) == len(hooks)
-                                     and all(step['returncode'] == 0 for step in report['teardown'])):
-            left['teardown'] = [list(argv) for argv in hooks]
-        if self.open:
-            left['sessions'] = sorted(self.open.values())
-        return left or None
-
-    def clean_up(self):
-        """Put back what an interrupted run left on the host: kill every coordinator session, run the
-        teardown commands, then release the lock if a coordinator run holds it. Another tool's lock stays.
-        """
-        report = {'host': self.host.name, 'killed': [], 'teardown': [], 'lock': None, 'unlock': None}
-        stale = {session: label for session, label in self.rex.sessions() if label.startswith(SESSION_PREFIX)}
-        if stale:
-            self.rex.kill(*stale)
-            report['killed'] = sorted(stale.values())
-        session = self.session('cleanup')
-        try:
-            self.teardown(session, report['teardown'])
-            owner = self.step(session, 'cleanup', 'lock-owner', self.shell.owner(self.host.lock))
-            if owner['returncode'] == NO_LOCK:
-                return report
-            text = Path(owner['log']).read_text().strip()
-            try:
-                report['lock'] = json.loads(text)
-            except ValueError:
-                report['lock'] = text
-            if isinstance(report['lock'], dict) and report['lock'].get('owner') == LOCK_OWNER:
-                report['unlock'] = self.step(session, 'cleanup', 'unlock', self.shell.unlock(self.host.lock))
-            return report
-        finally:
-            self.close(session)
-
-    def prepare(self, session, shipment, report):
-        """Update the checkout from a bundle of the commits it lacks, then prepare its tools.
-
-        The checkout keeps its history between runs, and its HEAD is the last tested commit,
-        so the bundle holds only the commits after that one. Steps go into the report as they end.
-        """
-        results = report['prepare']
-        # Setup runs first, so a host that cannot run tests fails before anything is shipped.
-        # git init, run from home, creates the work folder and is harmless on an existing checkout.
+    def take_host(self, session, owner):
+        """Take the lock, ship the tools, run setup and check the host's tools."""
+        results = self.report['prepare']
+        self.lock = UNKNOWN
+        results.append(self.find_home(session, 'prepare', lock=True))
+        if self.lock == UNKNOWN:
+            return self.stop('error', 'the lock step ran too long, so the lock may be held')
+        if self.lock == FREE:
+            holder = self.lock_holder()
+            if holder is None:
+                return self.stop('error', Path(results[-1]['log']).read_text().strip())
+            return self.stop('busy', f'the host lock is held: {holder}')
+        owner_file = self.directory / LOCK_OWNER
+        owner_file.write_text(json.dumps(owner) + '\n')
+        self.rex.copy_to(owner_file, in_work_folder(LOCK, LOCK_OWNER))
+        self.ship_tools()
+        # Setup runs before the revision is shipped, so a host that cannot run tests fails early.
         for index, argv in enumerate(self.host.setup):
-            results.append(self.hook(session, f'setup-{index}', argv))
-            if results[-1]['returncode'] or self.lost:
-                return
-        self.steps(session, 'prepare', [Step('init', ('git', 'init', '--quiet', checkout(self.host)))], '.', results)
-        if results[-1]['returncode'] or self.lost:
-            return
-        # A new checkout has no HEAD yet, so this step may fail without failing preparation.
-        head = self.step(session, 'prepare', 'head', self.command(
-            checkout(self.host), {}, ['git', 'rev-parse', '--verify', '--quiet', 'HEAD']))
-        results.append(head)
-        if self.lost:
-            return
-        found = re.findall(r'^[0-9a-f]{40}$', Path(head['log']).read_text(), re.MULTILINE)
+            results.append(self.hook(session, 'prepare', f'setup-{index}', argv))
+            if results[-1]['returncode']:
+                return self.stop('error', f'setup command {index} failed')
+        if not self.steps(session, 'prepare', [Step('tools', self.tool('check-tools'))], results):
+            return self.stop('error', 'the host lacks a build or test tool; see the tools step')
+        return True
+
+    def update_checkout(self, session, shipment):
+        """Update the checkout from a bundle of the commits it lacks, then prepare its test tools.
+
+        The checkout keeps its history between runs, and its HEAD is the last tested commit, so the
+        bundle holds only the commits after that one.
+        """
+        results = self.report['prepare']
+        if not self.steps(session, 'prepare', [Step('init', self.tool('init'))], results):
+            return self.stop('error', 'preparation step init failed')
         bundle = self.directory / BUNDLE
-        bundle.parent.mkdir(parents=True, exist_ok=True)
         try:
-            report['shipped'] = shipment.bundle(found[-1] if head['returncode'] == 0 and found else None, bundle)
-            if report['shipped']['kind'] != 'present':
-                self.rex.copy_to(bundle, f'{self.host.work_folder}/{BUNDLE}')
+            self.report['shipped'] = shipment.bundle(self.checkout_head(), bundle)
+            if self.report['shipped']['kind'] != 'present':
+                self.rex.copy_to(bundle, in_work_folder(BUNDLE))
         finally:
             bundle.unlink(missing_ok=True)
-        self.rex.copy_to(HOST_TOOL_SOURCE, from_checkout(self.host, HOST_TOOL))
-        self.steps(session, 'prepare', prepare_steps(
-            self.host, shipment.revision, shipment.ref, report['shipped']['kind'] != 'present'), results=results)
+        fetch = self.report['shipped']['kind'] != 'present'
+        steps = [*([Step('fetch', ('git', 'fetch', '--quiet', from_checkout(BUNDLE), shipment.ref))] if fetch else []),
+                 Step('checkout', self.tool('checkout', shipment.revision)),
+                 # Ignored folders, such as .local with the test interpreter, stay.
+                 Step('clean', ('git', 'clean', '--quiet', '-d', '--force')),
+                 Step('test-tools', (bootstrap_python(self.host.platform), 'scripts/setup_tests.py', '--install')),
+                 Step('reset', host_tool(self.host, 'reset'))]
+        if not self.steps(session, 'prepare', steps, results):
+            return self.stop('error', f"preparation step {results[-1]['name']} failed")
+        return True
 
-    def stages(self, jobs, results):
-        """Run the stages the jobs need, in one session, stopping at the first that fails.
+    def checkout_head(self):
+        """The commit the checkout last checked out, or None for a new checkout, whose HEAD names a branch."""
+        local = self.directory / 'HEAD'
+        self.rex.copy_from(in_work_folder(CHECKOUT, '.git', 'HEAD'), local)
+        head = local.read_text().strip()
+        local.unlink()
+        return None if head.startswith('ref:') else head
 
-        Each stage goes into `results` as it starts, so a caller keeps it if Rex fails later.
-        """
+    def test(self, jobs, pool):
+        shardable = pool.jobs_for(self.host.name)
+        self.stages([*jobs, *shardable])
+        passed = {stage['name'] for stage in self.report['stages'] if stage['passed']}
+
+        def missing(job):
+            return [name for name in stage_order([job]) if name not in passed]
+        for job in jobs:
+            self.job(job, f'stage {missing(job)[0]} did not pass' if missing(job) else None)
+        runnable = {job.id for job in shardable if not missing(job)}
+        while (shard := pool.take(self.host.name, runnable)) is not None:
+            try:
+                self.job(shard)
+            finally:
+                # Hosts waiting for this shard must hear how it ended, whatever happened.
+                pool.done(shard, self.host.name, self.report['jobs'][-1])
+
+    def stages(self, jobs):
+        """Run the stages the jobs need, in one session, stopping at the first that fails."""
         names = stage_order(jobs)
         if not names:
             return
@@ -336,50 +286,112 @@ class HostRun:
             for name in names:
                 started = time.monotonic()
                 stage = {'name': name, 'steps': [], 'passed': False, 'seconds': None}
-                results.append(stage)
-                self.steps(session, 'stages', STAGES[name].steps(self.host), results=stage['steps'])
-                stage.update(passed=stage['steps'][-1]['returncode'] == 0,
-                             seconds=round(time.monotonic() - started, 1))
-                if not stage['passed'] or self.lost:
+                self.report['stages'].append(stage)
+                stage['passed'] = self.steps(session, 'stages', STAGES[name].steps(self.host), stage['steps'])
+                stage['seconds'] = round(time.monotonic() - started, 1)
+                if not stage['passed']:
                     break
         finally:
             self.close(session)
 
     def job(self, job, blocked=None):
-        """Run a job in its own Rex session, then copy back its evidence. A `blocked` reason fails it unrun.
-
-        Any failure fails this job only, keeping its finished steps.
+        """Run a job in its own Rex session, then copy back its evidence. A `blocked` reason fails it
+        unrun. Lost contact leaves the job not run and ends the host's work; any other failure fails
+        this job only, keeping its finished steps.
         """
-        result = {'id': job.id, 'shard_of': job.shard_of, 'planned_steps': None, 'steps': [], 'error': blocked,
-                  'not_run': self.lost, 'evidence': [], 'started': time.time()}
+        result = {'id': job.id, 'shard_of': job.shard_of, 'outcome': 'failed', 'reason': blocked, 'steps': [],
+                  'evidence': [], 'seconds': None}
+        self.report['jobs'].append(result)
         started = time.monotonic()
         try:
-            steps = job.steps(self.host)
-            result['planned_steps'] = len(steps)
-            if not (blocked or self.lost):
-                self.run_job(job, steps, result)
-                # A step whose output was lost ended the job early, so its outcome is unknown.
-                result['not_run'] = self.lost
+            if not blocked:
+                if self.run_job(job, result):
+                    result['outcome'] = 'passed'
+                else:
+                    result['reason'] = f"step {result['steps'][-1]['name']} failed"
         except RexError as error:
-            # Lost contact leaves this job's outcome unknown, so it did not run rather than failed.
-            self.lose(error)
-            result['not_run'] = self.lost
+            result.update(outcome='not-run', reason=describe(error))
+            raise
         except Exception as error:
-            result['error'] = describe(error)
-        result['seconds'] = round(time.monotonic() - started, 1)
-        return result
+            result['reason'] = describe(error)
+        finally:
+            result['seconds'] = round(time.monotonic() - started, 1)
 
-    def run_job(self, job, steps, result):
+    def run_job(self, job, result):
+        steps = job.steps(self.host)
         session = self.session(job.id)
         try:
-            self.steps(session, job.id, steps, results=result['steps'])
+            passed = self.steps(session, job.id, steps, result['steps'])
             # Rex copies only while the server holds a session, so copy before closing this one.
             for relative in job.evidence:
                 local = self.directory / job.id / Path(relative).name
                 try:
-                    self.rex.copy_from(from_checkout(self.host, f'{HOST_RUN}/{relative}'), local)
+                    self.rex.copy_from(in_work_folder(RUN, relative), local)
                     result['evidence'].append(str(local))
                 except RexError as error:
+                    # A job that failed early may have written no evidence.
                     self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
+            return passed
         finally:
             self.close(session)
+
+    def restore(self):
+        """Put the host back: kill every coordinator session on it, run its teardown commands, delete the
+        run's fixture copies, then release the lock. A run and the cleanup command share this.
+
+        Each teardown command runs even if an earlier one failed. When Rex fails, the whole sequence
+        is tried again, up to RESTORE_ATTEMPTS times, because it is safe to repeat.
+        """
+        for attempt in range(1, RESTORE_ATTEMPTS + 1):
+            restored = {'killed': [], 'teardown': [], 'drop_fixtures': None, 'unlock': None, 'error': None}
+            try:
+                listed = dict(self.rex.sessions())
+                stale = {session: label for session, label in listed.items() if label.startswith(SESSION_PREFIX)}
+                if stale:
+                    self.rex.kill(*stale)
+                restored['killed'] = sorted(stale.values())
+                # Whatever the server no longer holds is closed, including sessions it lost on its own.
+                self.open = {session: label for session, label in self.open.items()
+                             if session in listed and session not in stale}
+                session = self.session('restore')
+                try:
+                    if self.home is None:
+                        found = self.find_home(session, 'restore')
+                        if found['returncode']:
+                            restored['error'] = 'the bootstrap step failed'
+                            return restored
+                    self.ship_tools()
+                    for index, argv in enumerate(self.host.teardown):
+                        restored['teardown'].append(self.hook(session, 'restore', f'teardown-{index}', argv))
+                    platform = self.host.platform
+                    restored['drop_fixtures'] = self.step(session, 'restore', 'drop-fixtures', remove(platform, FIXTURES))
+                    restored['unlock'] = self.step(session, 'restore', 'unlock', remove(platform, in_work_folder(LOCK)))
+                    if restored['unlock']['returncode'] == 0:
+                        self.lock = FREE
+                    return restored
+                finally:
+                    self.close(session)
+            except RexError as error:
+                restored['error'] = describe(error)
+                self.log(f'[{self.host.name}] putting the host back failed, attempt {attempt} of {RESTORE_ATTEMPTS}: '
+                         f'{error}')
+                if attempt < RESTORE_ATTEMPTS:
+                    self.sleep(RESTORE_RETRY_SECONDS)
+            except Exception as error:
+                # Not Rex, such as a local log write, so another attempt would fail the same way.
+                restored['error'] = describe(error)
+                return restored
+        return restored
+
+    def left_behind(self):
+        """What the run may have left on the host, or None when it put everything back."""
+        left = {}
+        if self.lock != FREE:
+            left['lock'] = in_work_folder(LOCK)
+        restored, hooks = self.report['restore'], self.host.teardown
+        if restored and hooks and not (len(restored['teardown']) == len(hooks)
+                                       and all(step['returncode'] == 0 for step in restored['teardown'])):
+            left['teardown'] = [list(argv) for argv in hooks]
+        if self.open:
+            left['sessions'] = sorted(self.open.values())
+        return left or None

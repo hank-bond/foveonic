@@ -1,0 +1,33 @@
+"""Where the coordinator keeps things on a test host, read by both the coordinator and the host tool.
+
+The coordinator copies this file beside the host tool every run.
+"""
+
+# One folder under the host's home holds everything; deleting it removes the coordinator from the host.
+WORK_FOLDER = 'foveonic-coordinator'
+
+# Inside the work folder. Every step runs in the checkout, so a step names the others as `../NAME`.
+CHECKOUT = 'checkout'
+# Cargo's build output, kept between runs so an unchanged revision is not rebuilt.
+TARGET = 'target'
+# One run's shared inputs and evidence, emptied when a run prepares.
+RUN = 'run'
+# The host tool, this file, and the host's command wrapper and hook files, copied every run.
+TOOLS = 'tools'
+# Example originals the inputs stage downloads and verifies, kept between runs.
+PHOTOGRAPHS = 'photographs'
+# Held while a run uses the host. Taking it is creating the folder, which fails when it exists.
+LOCK = 'host.lock'
+LOCK_OWNER = 'owner.json'
+BUNDLE = 'revision.bundle'
+HOST_TOOL = 'host_tool.py'
+
+
+def in_work_folder(*parts):
+    """A path relative to the host's home."""
+    return '/'.join((WORK_FOLDER, *parts))
+
+
+def from_checkout(*parts):
+    """A path relative to the checkout, where steps run."""
+    return '/'.join(('..', *parts))

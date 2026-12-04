@@ -1,108 +1,125 @@
-"""Check the host tool's checkout leaves the Git index alone at the same clean revision, its plan group runner and stripes, and acceptance arguments."""
+"""Check the host tool in a work folder laid out as on a host: its tool check, Git setup, idempotent
+checkout, plan groups and stripes, and acceptance arguments.
+"""
 
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from coordinator import host_tool
+from coordinator import layout
 from coordinator.test_shipping import commit, git
 
-TOOL = Path(__file__).with_name('host_tool.py')
-
-
-def tool(cwd, *arguments, environment=None):
-    return subprocess.run([sys.executable, str(TOOL), *arguments], cwd=cwd, capture_output=True, text=True,
-                          env=environment)
+HERE = Path(__file__).parent
+PROFILING = HERE.parent / 'profiling'
+# A stand-in for the tested revision's acceptance runner that prints the arguments it was given.
+PRINT_ARGUMENTS = 'import json, sys; print(json.dumps(sys.argv[1:]))\n'
 
 
 class HostToolTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.folder = Path(temporary.name)
+        self.work = Path(temporary.name).resolve()
+        tools = self.work / layout.TOOLS
+        tools.mkdir()
+        for name in (layout.HOST_TOOL, 'layout.py'):
+            shutil.copy(HERE / name, tools / name)
+        self.checkout = self.work / layout.CHECKOUT
+        self.checkout.mkdir()
+        self.run_folder = self.work / layout.RUN
+        self.run_folder.mkdir()
+
+    def tool(self, *arguments, environment=None):
+        return subprocess.run([sys.executable, str(self.work / layout.TOOLS / layout.HOST_TOOL), *arguments],
+                              cwd=self.checkout, capture_output=True, text=True, env=environment)
+
+    def test_the_tool_check_names_every_missing_tool(self):
+        result = self.tool('check-tools', environment={**os.environ, 'PATH': str(self.work)})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('missing: git', result.stdout.splitlines())
+        self.assertIn('missing: cargo', result.stdout.splitlines())
+
+    def test_init_makes_a_repository_that_keeps_the_repository_line_endings(self):
+        self.assertEqual(self.tool('init').returncode, 0)
+        self.assertEqual(git(self.checkout, 'config', 'core.autocrlf'), 'false')
+        # Running it again on the existing checkout is harmless.
+        self.assertEqual(self.tool('init').returncode, 0)
 
     def test_checkout_at_the_same_clean_revision_does_not_rewrite_the_index(self):
         # The core crate's build script watches the index, so a rewrite recompiles the workspace crates.
-        git(self.folder, 'init', '-q')
-        revision = commit(self.folder, 'a', 'one\n')
-        index = self.folder / '.git/index'
+        git(self.checkout, 'init', '-q')
+        revision = commit(self.checkout, 'a', 'one\n')
+        index = self.checkout / '.git/index'
         before = index.stat().st_mtime_ns
-        result = tool(self.folder, 'checkout', revision)
+        result = self.tool('checkout', revision)
         self.assertEqual((result.returncode, result.stdout.strip()), (0, f'already at {revision}'))
         self.assertEqual(index.stat().st_mtime_ns, before)
-        (self.folder / 'a').write_text('edited\n')
-        self.assertEqual(tool(self.folder, 'checkout', revision).returncode, 0)
-        self.assertEqual((self.folder / 'a').read_text(), 'one\n')
+        (self.checkout / 'a').write_text('edited\n')
+        self.assertEqual(self.tool('checkout', revision).returncode, 0)
+        self.assertEqual((self.checkout / 'a').read_text(), 'one\n')
+
+    def write_plan(self, *commands):
+        (self.run_folder / 'plan.json').write_text(json.dumps({'commands': list(commands)}))
 
     def test_a_group_runs_each_command_with_its_environment_and_stops_at_a_failure(self):
-        run = self.folder / 'run'
-        run.mkdir()
         script = 'import os, sys; print(os.environ.get("A"), os.environ.get("DROP")); sys.exit(int(sys.argv[1]))'
+
         def command(group, partition, code):
             return {'group': group, 'partition': partition, 'argv': [sys.executable, '-c', script, str(code)],
-                    'unset_environment': ['DROP'], 'environment': {'A': 'set'}, 'library_path': [str(self.folder)]}
-        (run / 'plan.json').write_text(json.dumps({'commands': [command('g', 0, 0), command('g', 1, 3),
-                                                                command('g', 2, 0), command('other', 0, 0)]}))
-        result = tool(self.folder, 'group', str(run), 'g', environment={**os.environ, 'DROP': 'x'})
+                    'unset_environment': ['DROP'], 'environment': {'A': 'set'}, 'library_path': [str(self.work)]}
+        self.write_plan(command('g', 0, 0), command('g', 1, 3), command('g', 2, 0), command('other', 0, 0))
+        result = self.tool('group', 'g', environment={**os.environ, 'DROP': 'x'})
         self.assertEqual(result.returncode, 3)
         self.assertEqual(result.stdout.split('\n'), ['g partition 0', 'set None', 'g partition 1', 'set None', ''])
-        self.assertEqual(tool(self.folder, 'group', str(run), 'missing').returncode, 1)
+        self.assertEqual(self.tool('group', 'missing').returncode, 1)
 
-    @unittest.skipIf(sys.platform == 'win32', 'uses echo as the prefix')
-    def test_acceptance_runs_the_built_app_with_the_prepared_inputs_after_its_prefix(self):
-        inputs = self.folder / 'run/inputs'
-        inputs.mkdir(parents=True)
+    @unittest.skipIf(sys.platform == 'win32', 'runs a script as the test binary')
+    def test_a_stripe_uses_the_tested_revision_planner(self):
+        planner = self.checkout / 'scripts/profiling'
+        planner.mkdir(parents=True)
+        for name in ('rust_test_inventory.py', 'file_hash.py'):
+            shutil.copy(PROFILING / name, planner / name)
+        binary = self.work / 'test-binary'
+        binary.write_text(f'#!{sys.executable}\n{PRINT_ARGUMENTS}')
+        binary.chmod(0o755)
+        self.write_plan({'group': 'g', 'partition': 0, 'resource': 'gpu', 'tests': ['a', 'b', 'c'],
+                         'argv': [str(binary), 'a', 'b', 'c', '--ignored'], 'unset_environment': [],
+                         'environment': {}, 'library_path': []})
+        result = self.tool('group', 'g', '--stripe', '1/2')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0], 'g stripe 1/2: 1 tests')
+        self.assertEqual(json.loads(lines[-1]), ['b', '--ignored', '--exact', '--test-threads=1'])
+
+    def test_acceptance_runs_the_built_app_with_the_prepared_inputs(self):
+        runner = self.checkout / 'scripts/profiling/acceptance.py'
+        runner.parent.mkdir(parents=True)
+        runner.write_text(PRINT_ARGUMENTS)
+        inputs = self.run_folder / 'inputs'
+        inputs.mkdir()
         (inputs / 'scenario-cases.json').write_text(json.dumps([{'source': 'a.x3f'}, {'source': 'b.x3f'}]))
-        result = tool(self.folder, 'acceptance', 'run', 'slider-matrix', 'slider-gate', '--change-gate',
-                      '--trace-processor', 'tools/tp', '--prefix=echo', '--prefix=-n',
-                      environment={**os.environ, 'CARGO_TARGET_DIR': 'out'})
-        self.assertEqual(result.returncode, 0)
-        argv = result.stdout.split(' ')
-        release = (self.folder / 'out/release').resolve()
-        self.assertEqual(argv[:6], [sys.executable, 'scripts/profiling/acceptance.py', '--job', 'slider-matrix',
-                                    '--change-gate', '--binary'])
-        self.assertEqual(argv[6], str(release / 'foveonic-gui'))
-        self.assertEqual(argv[7:11], ['--source', 'a.x3f', '--source', 'b.x3f'])
-        self.assertIn(str(release / 'examples/profile_pipeline'), argv)
-        self.assertEqual(argv[argv.index('--directory') + 1], str((self.folder / 'run/acceptance/slider-gate').resolve()))
+        result = self.tool('acceptance', 'slider-matrix', 'slider-matrix.two.light', '--slider-fixture', 'two',
+                           '--slider-theme', 'light', '--trace-processor', 'tools/tp',
+                           environment={**os.environ, 'CARGO_TARGET_DIR': 'out'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = json.loads(result.stdout)
+        release = self.checkout / 'out/release'
+        self.assertEqual(argv[:6], ['--job', 'slider-matrix', '--slider-fixture', 'two', '--slider-theme', 'light'])
+        self.assertEqual(argv[argv.index('--binary') + 1], str(release / f'foveonic-gui{layout_suffix()}'))
+        self.assertEqual(argv[8:12], ['--source', 'a.x3f', '--source', 'b.x3f'])
+        self.assertEqual(argv[argv.index('--fixtures') + 1], str(inputs / 'fixtures.json'))
+        self.assertEqual(argv[argv.index('--directory') + 1], str(self.run_folder / 'acceptance/slider-matrix.two.light'))
         self.assertEqual(argv[-2:], ['--trace-processor', str(Path.home() / 'tools/tp')])
+        self.assertNotEqual(self.tool('acceptance', 'slider-matrix', 'x', '--slider-fixture', 'two').returncode, 0)
 
 
-    def test_a_stripe_runs_every_nth_test_of_the_group_across_its_commands(self):
-        commands = [{'group': 'g', 'tests': tests, 'argv': ['test-binary', *tests, '--ignored', '--exact']}
-                    for tests in (['a', 'b', 'c'], ['d'], ['e', 'f'])]
-        stripes = [host_tool.stripe(commands, index, 2) for index in range(2)]
-        self.assertEqual([[c['tests'] for c in stripe] for stripe in stripes], [[['a', 'c'], ['e']], [['b'], ['d'], ['f']]])
-        self.assertEqual(stripes[0][0]['argv'], ['test-binary', 'a', 'c', '--ignored', '--exact'])
-        # Together the stripes cover every test exactly once.
-        self.assertEqual(sorted(t for stripe in stripes for c in stripe for t in c['tests']), list('abcdef'))
-        # A stripe can leave a command with no test, which is dropped.
-        self.assertEqual([c['tests'] for c in host_tool.stripe(commands, 3, 4)], [['d']])
-        with self.assertRaisesRegex(ValueError, 'do not start with its tests'):
-            host_tool.stripe([{**commands[0], 'tests': ['z']}], 0, 1)
-
-    @unittest.skipIf(sys.platform == 'win32', 'uses echo as the prefix')
-    def test_a_slider_shard_narrows_the_fixtures_and_cases_to_one_fixture_and_theme(self):
-        inputs = self.folder / 'run/inputs'
-        inputs.mkdir(parents=True)
-        (inputs / 'scenario-cases.json').write_text(json.dumps([{'source': 'a.x3f'}]))
-        (inputs / 'fixtures.json').write_text(json.dumps([{'name': 'one'}, {'name': 'two'}]))
-        cases = self.folder / 'scripts/profiling/slider_cases.json'
-        cases.parent.mkdir(parents=True)
-        cases.write_text(json.dumps([{'name': 'both'}, {'name': 'dark-only', 'themes': ['dark']}]))
-        result = tool(self.folder, 'acceptance', 'run', 'slider-matrix', 'slider-matrix.two.light',
-                      '--slider-fixture', 'two', '--slider-theme', 'light', '--prefix=echo')
-        self.assertEqual(result.returncode, 0)
-        argv = result.stdout.split()
-        fixtures = Path(argv[argv.index('--fixtures') + 1])
-        self.assertEqual(json.loads(fixtures.read_text()), [{'name': 'two'}])
-        slider = Path(argv[argv.index('--slider-cases') + 1])
-        self.assertEqual(json.loads(slider.read_text()), [{'name': 'both', 'themes': ['light']}])
-        self.assertEqual(fixtures.parent, (self.folder / 'run/shards/slider-matrix.two.light').resolve())
+def layout_suffix():
+    return '.exe' if sys.platform == 'win32' else ''
 
 
 if __name__ == '__main__':

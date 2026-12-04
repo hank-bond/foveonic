@@ -1,13 +1,16 @@
-"""Check how Rex answers become exit statuses, session lists and errors, with a stand-in for the Rex command."""
+"""Check how Rex answers become blocks, exit statuses, session lists and errors, with a stand-in for the Rex command."""
 
 import subprocess
+import time
 import unittest
 
 from coordinator.rex import Rex, RexError, StepTimeout
 
 
 def answering(*answers):
-    """A runner that gives each call the next answer: (exit status, stdout) or an exception to raise."""
+    """A runner that gives each call the next answer: (exit status, stdout), (exit status, stdout,
+    seconds to take) or an exception to raise.
+    """
     calls, remaining = [], list(answers)
 
     def run(argv, timeout, **options):
@@ -15,31 +18,43 @@ def answering(*answers):
         answer = remaining.pop(0)
         if isinstance(answer, BaseException):
             raise answer
+        if len(answer) == 3:
+            time.sleep(answer[2])
         return subprocess.CompletedProcess(argv, answer[0], answer[1], 'refused')
     return run, calls
 
 
 class RexTests(unittest.TestCase):
-    def test_a_step_reports_its_own_exit_status(self):
-        runner, calls = answering((0, '{"block_ids": ["b1"]}'), (0, '{"exit_code": 3}'))
-        self.assertEqual(Rex('rex', 'ssh://h', runner).run('s', ['false'], 60), (3, 'b1'))
-        self.assertEqual([call[0] for call in calls], ['run', 'wait'])
+    def test_a_command_starts_directly_in_its_folder_with_its_environment(self):
+        runner, calls = answering((0, '{"block_ids": ["b1"]}'))
+        block = Rex('rex', 'ssh://h', runner).run('s', ['cargo', 'test'], '/home/x/checkout', {'A': '1 2'})
+        self.assertEqual(block, 'b1')
+        self.assertEqual(calls, [['run', '-s', 's', '--keep-open', '--focus=false', '--shell=none', '--json',
+                                  '--cwd', '/home/x/checkout', '--env', 'A=1 2', '--', 'cargo', 'test']])
 
-    def test_a_step_past_its_limit_is_a_timeout_but_a_silent_request_is_lost_contact(self):
-        runner, _ = answering(subprocess.TimeoutExpired('rex', 60))
+    def test_a_wait_returns_the_command_exit_status(self):
+        runner, calls = answering((3, '{"exit_code": 3, "error": "exit status 3"}'))
+        self.assertEqual(Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60), 3)
+        self.assertEqual(calls, [['wait', '-s', 's', 'b1', '--json', '--for', '60s']])
+
+    def test_a_wait_past_its_limit_is_a_timeout_but_an_early_end_without_a_status_is_lost_contact(self):
+        runner, _ = answering((1, '', 0.05))
         with self.assertRaises(StepTimeout):
-            Rex('rex', 'ssh://h', runner).run('s', ['sleep', '99'], 60)
+            Rex('rex', 'ssh://h', runner).wait('s', 'b1', 0.01)
+        runner, _ = answering((1, ''))
+        with self.assertRaises(RexError):
+            Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60)
+
+    def test_a_silent_request_a_refused_call_or_an_answer_without_json_is_lost_contact(self):
         runner, _ = answering(subprocess.TimeoutExpired('rex', 60))
         with self.assertRaises(RexError):
             Rex('rex', 'ssh://h', runner).new_session('label')
-
-    def test_a_refused_call_or_a_run_without_a_terminal_is_lost_contact(self):
         runner, _ = answering((255, ''))
         with self.assertRaisesRegex(RexError, 'refused'):
             Rex('rex', 'ssh://h', runner).kill('a', 'b')
-        runner, _ = answering((255, 'no json'))
-        with self.assertRaisesRegex(RexError, 'started no terminal'):
-            Rex('rex', 'ssh://h', runner).run('s', ['true'], 60)
+        runner, _ = answering((0, 'no json'))
+        with self.assertRaisesRegex(RexError, 'no JSON'):
+            Rex('rex', 'ssh://h', runner).run('s', ['true'])
 
     def test_sessions_lists_ids_and_labels(self):
         runner, calls = answering((0, '{"sessions": [{"session_id": "session:1", "label": "coord-x"},'
