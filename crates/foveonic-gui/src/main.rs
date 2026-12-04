@@ -88,7 +88,6 @@ struct Opening {
 struct App {
     context: egui::Context,
     diagnostics: diagnostics::Controller,
-    noise_calibration: noise_calibration::State,
     comparison_selection: Option<viewport_selection::Request>,
     edit_selection: viewport_selection::Selection,
     multi_edit: multi_edit_runtime::Runtime,
@@ -103,7 +102,6 @@ struct App {
     editor_ui: editor::State,
     before: editor::Before,
     actions: Vec<actions::Edit>,
-    import: import_review::Review,
     settings_open: bool,
     processing_open: bool,
     opening: Option<Opening>,
@@ -132,6 +130,12 @@ struct App {
     window_size: Option<egui::Vec2>,
     navigator: navigator::Navigator,
     previews: previews::Previews,
+    // Exports, import scans and calibration training pause behind
+    // higher-priority work, so their owners wait for their threads after the
+    // worker, navigator and previews release their priority demand. Training
+    // holds Export demand that an import scan waits behind, so it ends first.
+    noise_calibration: noise_calibration::State,
+    import: import_review::Review,
     busy: bool,
     memory_key: Vec<u64>,
     memory_reply_epoch: u64,

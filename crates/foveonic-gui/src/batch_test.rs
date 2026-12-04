@@ -544,6 +544,23 @@ fn progress_summary_tracks_status_without_history() {
     );
 }
 
+/// The thread's engine can hold the last handles to shared pipelines.
+/// Released after `main` returns, they drop while the driver unloads.
+#[test]
+#[ignore = "requires a GPU"]
+fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
+    let cache = Arc::new(Cache::new());
+    let worker = Worker::new(
+        Engine::new().unwrap(),
+        cache.clone(),
+        egui::Context::default(),
+        None,
+    );
+    drop(worker);
+    // The thread's engine and cache leave together when it ends.
+    assert_eq!(Arc::strong_count(&cache), 1);
+}
+
 /// An export renders on its own thread and leaves spare storage on the
 /// device the render thread shares. When it ends it asks that thread, which
 /// is idle and owns trimming, to trim. A failure is a hang.
