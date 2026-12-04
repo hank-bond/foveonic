@@ -36,6 +36,7 @@ class AcceptanceTests(unittest.TestCase):
         class Args:
             binary = fixtures = slider_cases = renderer = Path(__file__)
             foreground = False
+            slider_stripe = None
         with tempfile.TemporaryDirectory() as tmp:
             cmd, _, _ = acceptance.command(slider, Args(), Path(tmp)/'out')
         self.assertNotIn('--full', cmd)
@@ -227,6 +228,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_behavioral_cache_defaults_to_disabled(self):
         class Args:
             foreground = False
+            slider_stripe = None
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); args=Args()
             args.binary=args.fixtures=args.slider_cases=args.renderer=root/'input'
@@ -243,19 +245,19 @@ class AcceptanceTests(unittest.TestCase):
             separate,_,_=acceptance.command(initial,args,root/'initial')
             self.assertNotIn('--reuse-session', separate)
 
-    def test_a_slider_fixture_and_theme_replace_the_declared_selection(self):
+    def test_a_slider_stripe_runs_one_stripe_of_the_declared_selection(self):
         class Args:
             foreground = False
+            slider_stripe = '2/10'
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); args=Args()
             args.binary=args.fixtures=args.slider_cases=args.renderer=root/'input'
             args.binary.touch()
-            job={**next(j for j in self.catalog['jobs'] if j['id']=='slider-matrix'), 'selection': ['--full']}
-            args.slider_fixture, args.slider_theme = 'merrill-high', 'light'
+            declared = ['--fixture', 'merrill-high', '--case', 'exposure-scrub']
+            job={**next(j for j in self.catalog['jobs'] if j['id']=='slider-matrix'), 'selection': declared}
             cmd,_,_=acceptance.command(job,args,root/'out')
-            self.assertNotIn('--full', cmd)
             at=cmd.index('--fixture')
-            self.assertEqual(cmd[at:at+4], ['--fixture', 'merrill-high', '--theme', 'light'])
+            self.assertEqual(cmd[at:at+6], [*declared, '--stripe', '2/10'])
 
     def test_smoke_records_its_isolated_launch_and_explicit_cache_budget(self):
         class Args:

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from behavioral import report_coverage, run, run_scenario, select, validate
+from behavioral import combine_coverage, report_coverage, run, run_scenario, select, stripe, validate
 
 
 class BehavioralTests(unittest.TestCase):
@@ -48,6 +48,43 @@ class BehavioralTests(unittest.TestCase):
             self.assertEqual([row['pointer'] for row in coverage['observed_untested']],['/tone/contrast'])
             self.assertEqual(coverage['missing_families'],['classic','quattro','tiger'])
             self.assertFalse(coverage['complete_for_observed_controls'])
+
+    def test_stripes_split_the_selection_by_fixture_and_theme_and_cover_it_once(self):
+        fixtures=[{'name':'m','family':'merrill'}, {'name':'c','family':'classic'}]
+        cases=[{'name':'exposure','pointer':'/exposure'}, {'name':'speckle','pointer':'/speckle','families':['merrill']}]
+        jobs=select(fixtures,cases)[2]
+        stripes=[stripe(jobs,index,4) for index in range(4)]
+        pairs=[sorted({(f['name'],theme) for f,_,theme in part}) for part in stripes]
+        self.assertEqual(pairs,[[('m','dark')],[('m','light')],[('c','dark')],[('c','light')]])
+        self.assertEqual(sum(len(part) for part in stripes), len(jobs))
+        # With fewer stripes, a stripe takes every countth pair.
+        self.assertEqual(sorted({(f['name'],theme) for f,_,theme in stripe(jobs,0,3)}), [('c','light'),('m','dark')])
+        # Every run of a pair stays in its stripe, so its session group is whole.
+        self.assertEqual(len(stripes[0]), sum(1 for f,_,theme in jobs if (f['name'],theme)==('m','dark')))
+        self.assertEqual(stripe(jobs,5,6), [])
+
+    def test_the_coverage_of_stripes_combines_into_the_coverage_of_the_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            fixtures=[{'name':name,'family':family} for name,family in
+                      (('m','merrill'),('c','classic'),('q','quattro'),('t','tiger'))]
+            results=[]
+            for fixture in fixtures:
+                for quality in ('quality','speed'):
+                    directory=root/fixture['name']/quality; evidence=directory/'trial-00/evidence'; evidence.mkdir(parents=True)
+                    (evidence/'slider-drag.json').write_text(json.dumps({'inventory':[
+                        {'pointer':'/exposure','label':'Exposure','enabled':True,'visible':True}]}))
+                    results.append({'fixture':fixture['name'],'family':fixture['family'],'theme':'dark','pointer':'/exposure',
+                                    'processing_quality':quality,'passed':True,'directory':str(directory)})
+            whole=report_coverage(fixtures,results)
+            self.assertTrue(whole['complete_for_observed_controls'])
+            parts=[report_coverage(fixtures,[row for row in results if row['fixture']==name]) for name in 'mcqt']
+            self.assertFalse(any(part['complete_for_observed_controls'] for part in parts))
+            combined=json.loads(json.dumps(combine_coverage(json.loads(json.dumps(parts)))))
+            self.assertEqual({key:value for key,value in combined.items() if key!='facts'},
+                             {key:value for key,value in json.loads(json.dumps(whole)).items() if key!='facts'})
+            with self.assertRaisesRegex(ValueError,'same fixtures'):
+                combine_coverage([parts[0], report_coverage(fixtures[:1],results[:1])])
 
     def test_matrix_runs_declared_themes_and_preserves_per_case_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
