@@ -24,6 +24,8 @@ RESTORE_RETRY_SECONDS = 30
 SESSION_PREFIX = 'coord-'
 # The coordinator's own files, copied into every host's tools folder beside the registry's files.
 TOOL_FILES = ((HOST_TOOL, Path(__file__).with_name('host_tool.py')), ('layout.py', Path(__file__).with_name('layout.py')))
+# macOS Finder's folder settings, the one file in the example originals' folder not to copy.
+FINDER_METADATA = '.DS_Store'
 # The host lock: not taken, held by this run, or possibly taken by a lock step that lost contact.
 FREE, HELD, UNKNOWN = 'free', 'held', 'unknown'
 
@@ -261,8 +263,9 @@ class HostRun:
         listing = self.directory / PHOTOGRAPH_LIST
         self.rex.copy_from(in_work_folder(RUN, PHOTOGRAPH_LIST), listing)
         present = json.loads(listing.read_text())
+        # The hidden release and sample inventories go too: offline verification reads them.
         missing = [path for path in sorted(self.photographs.iterdir())
-                   if path.is_file() and not path.name.startswith('.') and present.get(path.name) != path.stat().st_size]
+                   if path.is_file() and path.name != FINDER_METADATA and present.get(path.name) != path.stat().st_size]
         for path in missing:
             self.rex.copy_to(path, in_work_folder(PHOTOGRAPHS, path.name))
         self.report['shipped']['photographs'] = [path.name for path in missing]

@@ -234,7 +234,8 @@ class HostRunTests(unittest.TestCase):
     def test_only_the_example_originals_the_host_lacks_are_copied(self):
         local = self.home / 'local-photographs'
         local.mkdir()
-        for name, text in (('kept.x3f', 'same'), ('changed.x3f', 'new size'), ('new.x3f', 'x'), ('.DS_Store', '')):
+        for name, text in (('kept.x3f', 'same'), ('changed.x3f', 'new size'), ('new.x3f', 'x'), ('.DS_Store', ''),
+                           ('.release-assets.json', '{}')):
             (local / name).write_text(text)
         (local / 'damaged').mkdir()
         run = HostRun(self.host, self.rex, self.home / 'results', 'run1', local, log=lambda line: None)
@@ -245,8 +246,9 @@ class HostRunTests(unittest.TestCase):
         listing.write_text(json.dumps({'kept.x3f': 4, 'changed.x3f': 3}))
         run.report['shipped'] = {}
         run.ship_photographs()
-        self.assertEqual(run.report['shipped']['photographs'], ['changed.x3f', 'new.x3f'])
-        self.assertEqual(sorted(path.name for path in cache.iterdir()), ['changed.x3f', 'new.x3f'])
+        shipped = ['.release-assets.json', 'changed.x3f', 'new.x3f']
+        self.assertEqual(run.report['shipped']['photographs'], shipped)
+        self.assertEqual(sorted(path.name for path in cache.iterdir()), shipped)
 
     def test_the_checkout_head_is_the_base_of_the_next_bundle(self):
         self.run_.home = str(self.home)
