@@ -103,19 +103,18 @@ class HostToolTests(unittest.TestCase):
         inputs = self.run_folder / 'inputs'
         inputs.mkdir()
         (inputs / 'scenario-cases.json').write_text(json.dumps([{'source': 'a.x3f'}, {'source': 'b.x3f'}]))
-        result = self.tool('acceptance', 'slider-matrix', 'slider-matrix.two.light', '--slider-fixture', 'two',
-                           '--slider-theme', 'light', '--trace-processor', 'tools/tp',
+        result = self.tool('acceptance', 'slider-matrix', 'slider-matrix.2-of-10', '--slider-stripe', '1/10',
+                           '--trace-processor', 'tools/tp',
                            environment={**os.environ, 'CARGO_TARGET_DIR': 'out'})
         self.assertEqual(result.returncode, 0, result.stderr)
         argv = json.loads(result.stdout)
         release = self.checkout / 'out/release'
-        self.assertEqual(argv[:6], ['--job', 'slider-matrix', '--slider-fixture', 'two', '--slider-theme', 'light'])
+        self.assertEqual(argv[:4], ['--job', 'slider-matrix', '--slider-stripe', '1/10'])
         self.assertEqual(argv[argv.index('--binary') + 1], str(release / f'foveonic-gui{layout_suffix()}'))
-        self.assertEqual(argv[8:12], ['--source', 'a.x3f', '--source', 'b.x3f'])
+        self.assertEqual(argv[6:10], ['--source', 'a.x3f', '--source', 'b.x3f'])
         self.assertEqual(argv[argv.index('--fixtures') + 1], str(inputs / 'fixtures.json'))
-        self.assertEqual(argv[argv.index('--directory') + 1], str(self.run_folder / 'acceptance/slider-matrix.two.light'))
+        self.assertEqual(argv[argv.index('--directory') + 1], str(self.run_folder / 'acceptance/slider-matrix.2-of-10'))
         self.assertEqual(argv[-2:], ['--trace-processor', str(Path.home() / 'tools/tp')])
-        self.assertNotEqual(self.tool('acceptance', 'slider-matrix', 'x', '--slider-fixture', 'two').returncode, 0)
 
 
 def layout_suffix():

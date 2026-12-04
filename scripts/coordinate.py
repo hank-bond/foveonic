@@ -12,6 +12,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 from coordinator.hosts import load_registry
@@ -44,6 +45,28 @@ def report_left_behind(result, registry):
         if 'sessions' in left:
             what.append(f"Rex sessions still open: {', '.join(left['sessions'])}")
         print(f"{name} was left behind: {', '.join(what)}.\n  Clean up with: {left['cleanup']}", file=sys.stderr)
+
+
+def combine_coverage(repository, revision, result):
+    """Give each split acceptance job whose stripes all passed one coverage from their reports, as
+    the tested revision's acceptance.py combines them, so it reads as a whole run would.
+    """
+    evidence = {}
+    for report in result['hosts'].values():
+        for job in report['jobs']:
+            if job['shard_of'] and job['outcome'] == 'passed':
+                evidence.setdefault(job['shard_of'], []).extend(job['evidence'])
+    for job in result['jobs']:
+        if job['host'] is not None or job['outcome'] != 'passed' or not evidence.get(job['job']):
+            continue
+        with tempfile.TemporaryDirectory() as scripts:
+            repository.extract(revision, 'scripts/profiling', scripts)
+            combined = subprocess.run([sys.executable, f'{scripts}/scripts/profiling/acceptance.py', '--combine-coverage',
+                                       *evidence[job['job']]], capture_output=True, text=True)
+        if combined.returncode:
+            job['coverage_error'] = combined.stderr.strip()
+        else:
+            job.update(json.loads(combined.stdout))
 
 
 def clean_up(args, registry):
@@ -114,6 +137,7 @@ def run(args, registry):
             reports = [future.result() for future in futures]
     result = {**merge(revision, planned, reports, pool.results()), 'run': run_id, 'working_tree_snapshot': snapshot,
               'seconds': round(time.monotonic() - started, 1)}
+    combine_coverage(repository, revision, result)
     report_left_behind(result, args.hosts)
     (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     for job in result['jobs']:

@@ -131,7 +131,7 @@ def acceptance(args):
     sources = [argument for case in json.loads(cases.read_text()) for argument in ('--source', case['source'])]
     argv = [sys.executable, 'scripts/profiling/acceptance.py', '--job', args.job,
             *(['--change-gate'] if args.change_gate else []),
-            *(['--slider-fixture', args.slider_fixture, '--slider-theme', args.slider_theme] if args.slider_fixture else []),
+            *(['--slider-stripe', args.slider_stripe] if args.slider_stripe else []),
             '--binary', str(release / f'foveonic-gui{EXECUTABLE_SUFFIX}'), *sources,
             '--cases', str(cases), '--choice-cases', str(prepared / 'choice-cases.json'),
             '--fixtures', str(prepared / 'fixtures.json'), '--slider-cases', 'scripts/profiling/slider_cases.json',
@@ -156,12 +156,9 @@ def main():
     command.add_argument('job', help='the acceptance catalog job')
     command.add_argument('name', help='the output folder under acceptance/ in the run folder')
     command.add_argument('--change-gate', action='store_true', help="use the change gate's selection")
-    command.add_argument('--slider-fixture', help='narrow the slider matrix to this fixture')
-    command.add_argument('--slider-theme', choices=('dark', 'light'), help='and to this theme')
+    command.add_argument('--slider-stripe', metavar='INDEX/COUNT', help="one stripe of the slider matrix's selection")
     command.add_argument('--trace-processor', help='relative to home')
     args = parser.parse_args()
-    if args.command == 'acceptance' and (args.slider_fixture is None) != (args.slider_theme is None):
-        parser.error('--slider-fixture and --slider-theme go together')
     return handlers[args.command](args)
 
 

@@ -6,8 +6,8 @@ import unittest
 
 from change_gate import PYTHON_SUITES
 from coordinator.hosts import parse_registry
-from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GROUP_STRIPES, RUST_INVENTORY, TEST_INPUTS, Job,
-                              acceptance_jobs, load_jobs, plan, slider_shards, stage_order)
+from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GROUP_STRIPES, RUST_INVENTORY, SLIDER_STRIPES, Job,
+                              acceptance_jobs, load_jobs, plan, stage_order)
 from coordinator.layout import HOST_TOOL, TOOLS, from_checkout
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -148,27 +148,21 @@ class CatalogJobTests(unittest.TestCase):
                          ['app-build', 'inputs', 'test-build', 'plan'])
         self.assertEqual(stage_order([JOBS['rust-x3f']]), [])
 
-    def test_shards_cover_the_slider_matrix_by_fixture_and_theme_and_the_groups_by_stripe(self):
+    def test_shards_are_stripes_of_the_slider_matrix_and_the_groups(self):
         mac = REGISTRY.host('mac')
         slider = JOBS['slider-matrix']
-        self.assertEqual(slider.shards[0].id, 'slider-matrix.classic-high.dark')
-        self.assertEqual(len(slider.shards), 2 * len(json.loads((ROOT / TEST_INPUTS).read_text())['fixtures']))
+        self.assertEqual([s.id for s in slider.shards][-1], f'slider-matrix.{SLIDER_STRIPES}-of-{SLIDER_STRIPES}')
         shard = slider.shards[1]
         self.assertEqual((shard.shard_of, shard.needs, shard.stages, shard.evidence),
                          ('slider-matrix', slider.needs, slider.stages,
-                          ('acceptance/slider-matrix.classic-high.light/acceptance.json',)))
+                          (f'acceptance/slider-matrix.2-of-{SLIDER_STRIPES}/acceptance.json',)))
         self.assertEqual(shard.steps(mac)[0].argv[2:], ('acceptance', 'slider-matrix', shard.id,
-                                                        '--slider-fixture', 'classic-high', '--slider-theme', 'light'))
+                                                        '--slider-stripe', f'1/{SLIDER_STRIPES}'))
         group = JOBS['core_public_original-standard']
         self.assertEqual([s.id for s in group.shards][-1], f'core_public_original-standard.{GROUP_STRIPES}-of-{GROUP_STRIPES}')
         self.assertEqual(group.shards[0].steps(mac)[0].argv[2:],
                          ('group', 'core_public_original-standard', '--stripe', f'0/{GROUP_STRIPES}'))
         self.assertEqual((JOBS['slider-matrix-change-gate'].shards, JOBS['gui_correctness-standard'].shards), ((), ()))
-
-    def test_a_slider_shard_exists_only_where_some_case_applies(self):
-        fixtures = [{'name': 'c', 'family': 'classic'}, {'name': 'm', 'family': 'merrill'}]
-        cases = [{'name': 'x', 'families': ['merrill'], 'themes': ['dark']}]
-        self.assertEqual(slider_shards(fixtures, cases), [('m', 'dark')])
 
     def test_python_steps_use_the_platform_test_interpreter(self):
         steps = JOBS['python-suites'].steps(REGISTRY.host('mac'))

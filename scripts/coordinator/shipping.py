@@ -1,6 +1,8 @@
 """Ship a tested commit to hosts as Git bundles, incremental from the commit each host already has."""
+import io
 from pathlib import Path
 import subprocess
+import tarfile
 
 
 class Repository:
@@ -25,6 +27,13 @@ class Repository:
         stash list. Untracked files are not included.
         """
         return self.git('stash', 'create').stdout.strip() or self.commit('HEAD')
+
+    def extract(self, revision, path, directory):
+        """Write the files under `path` at `revision` into `directory`, keeping their paths."""
+        archive = subprocess.run(['git', 'archive', '--format=tar', revision, path], cwd=self.root,
+                                 capture_output=True, check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+            files.extractall(directory, filter='data')
 
     def has_commit(self, revision):
         return self.git('cat-file', '-e', revision + '^{commit}', check=False).returncode == 0

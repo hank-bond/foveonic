@@ -8,15 +8,13 @@ from coordinator.layout import HOST_TOOL, TOOLS, from_checkout
 
 ACCEPTANCE_CATALOG = 'scripts/profiling/acceptance_cases.json'
 RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
-TEST_INPUTS = 'scripts/profiling/test_inputs.json'
-SLIDER_CASES = 'scripts/profiling/slider_cases.json'
-SLIDER_THEMES = ('dark', 'light')
 # Jobs whose result does not depend on the host's platform. Selected for several hosts, they
-# split into shards that any of those hosts may run: the slider matrix by fixture and theme,
-# and these test groups by stripes of their tests.
+# split into stripes that any of those hosts may run: the slider matrix by (fixture, theme)
+# pairs of its selection, as behavioral.py stripes it, and these test groups by their tests, as
+# the test planner stripes them. More stripes than hosts, so a host that finishes early takes more.
 SHARDED_ACCEPTANCE = frozenset({'slider-matrix'})
+SLIDER_STRIPES = 10
 SHARDED_GROUPS = frozenset({'core_public_original-standard', 'core_synthetic-none'})
-# More stripes than hosts, so a host that finishes early takes more of the group.
 GROUP_STRIPES = 6
 ALL_PLATFORMS = frozenset({'macos', 'windows', 'linux'})
 UNIX = frozenset({'macos', 'linux'})
@@ -151,17 +149,10 @@ def group_jobs(inventory):
     return jobs
 
 
-def slider_shards(fixtures, cases):
-    """(fixture, theme) pairs that select at least one slider run, in catalog order."""
-    return [(fixture['name'], theme) for fixture in fixtures for theme in SLIDER_THEMES
-            if any(fixture['family'] in case.get('families', [fixture['family']])
-                   and theme in case.get('themes', SLIDER_THEMES) for case in cases)]
-
-
-def acceptance_jobs(catalog, slider=()):
+def acceptance_jobs(catalog):
     """One job per acceptance catalog job. A job the change gate narrows, such as the slider
-    matrix, also gets a `-change-gate` job with the gate's selection. The slider matrix has one
-    shard per (fixture, theme) pair of `slider`.
+    matrix, also gets a `-change-gate` job with the gate's selection. The slider matrix has
+    SLIDER_STRIPES shards, each one stripe of its declared selection.
     """
     gate = catalog['change_gate']['jobs']
     jobs = []
@@ -177,9 +168,9 @@ def acceptance_jobs(catalog, slider=()):
     for entry in catalog['jobs']:
         if entry['driver'] not in DRIVER_PLATFORMS:
             raise ValueError(f"acceptance job {entry['id']}: unknown driver {entry['driver']}")
-        shards = tuple(acceptance_job(entry, f"{entry['id']}.{fixture}.{theme}", '--slider-fixture', fixture,
-                                      '--slider-theme', theme, shard_of=entry['id'])
-                       for fixture, theme in slider) if entry['id'] in SHARDED_ACCEPTANCE else ()
+        shards = tuple(acceptance_job(entry, f"{entry['id']}.{index + 1}-of-{SLIDER_STRIPES}", '--slider-stripe',
+                                      f'{index}/{SLIDER_STRIPES}', shard_of=entry['id'])
+                       for index in range(SLIDER_STRIPES)) if entry['id'] in SHARDED_ACCEPTANCE else ()
         # When the gate narrows a job, only the narrowed variant belongs to the gate.
         jobs.append(acceptance_job(entry, entry['id'], change_gate=entry['id'] in gate and not gate[entry['id']],
                                    shards=shards))
@@ -191,9 +182,8 @@ def acceptance_jobs(catalog, slider=()):
 def load_jobs(read):
     """Every job of a revision, by ID. `read(path)` returns a repository file's text at that revision."""
     jobs = {}
-    slider = slider_shards(json.loads(read(TEST_INPUTS))['fixtures'], json.loads(read(SLIDER_CASES)))
     for job in [*fixed_jobs(), *group_jobs(json.loads(read(RUST_INVENTORY))),
-                *acceptance_jobs(json.loads(read(ACCEPTANCE_CATALOG)), slider)]:
+                *acceptance_jobs(json.loads(read(ACCEPTANCE_CATALOG)))]:
         if job.id == CHANGE_GATE:
             raise ValueError(f'{CHANGE_GATE} is reserved for the change-gate selector')
         if job.id in jobs:
