@@ -82,6 +82,22 @@ class AcceptanceTests(unittest.TestCase):
         for path in self.catalog['paths']:
             self.assertTrue(set(path['jobs']) <= set(ids))
 
+    def test_only_jobs_depending_on_launch_or_exit_need_a_clean_start(self):
+        marked = {job['id'] for job in self.catalog['jobs'] if 'clean_start' in job}
+        self.assertEqual(marked, {job['id'] for job in self.catalog['jobs'] if job['driver'] == 'latency'}
+                         | {'scenario-initial', 'scenario-warm-disk', 'capture-save-exit', 'shutdown-pending'})
+        self.assertTrue(all(job['id'] in marked for job in self.catalog['jobs']
+                            if job.get('save_on_exit') or job.get('exit_with_pending')))
+
+    def test_clean_start_must_give_its_reason(self):
+        for value in (True, '', ' '):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                catalog = copy.deepcopy(self.catalog)
+                catalog['jobs'][0]['clean_start'] = value
+                path = Path(tmp)/'catalog.json'; path.write_text(json.dumps(catalog))
+                with self.assertRaisesRegex(ValueError, 'clean_start must give the reason'):
+                    acceptance.load_catalog(path)
+
     def test_progress_report_is_incomplete_until_all_selected_jobs_finish(self):
         paths = [{'domain':'x','path':'a','jobs':['one'],'checks':['expected state']}]
         results = [{'id':'one','outcome':'passed'}]
@@ -227,14 +243,9 @@ class AcceptanceTests(unittest.TestCase):
             job=next(j for j in self.catalog['jobs'] if j['id']=='slider-matrix')
             cmd,_,_=acceptance.command(job,args,root/'out')
             self.assertEqual(cmd[cmd.index('--disk-cache-bytes')+1],'0')
-            self.assertNotIn('--reuse-session', cmd)
-            args.reuse_slider_sessions = True
-            grouped,_,_=acceptance.command(job,args,root/'grouped')
-            self.assertIn('--reuse-session', grouped)
-            args.cases = args.trace_processor = root/'input'
-            initial=next(j for j in self.catalog['jobs'] if j['id']=='scenario-initial')
-            separate,_,_=acceptance.command(initial,args,root/'initial')
-            self.assertNotIn('--reuse-session', separate)
+            self.assertNotIn('--clean-start', cmd)
+            separate,_,_=acceptance.command({**job, 'clean_start':'needs a new launch'},args,root/'separate')
+            self.assertIn('--clean-start', separate)
 
     def test_smoke_records_its_isolated_launch_and_explicit_cache_budget(self):
         class Args:

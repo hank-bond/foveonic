@@ -250,7 +250,8 @@
       "domain": "startup",
       "driver": "scenario",
       "scenario": "initial",
-      "evidence": "Native scenario result and settlement checks; inspect its detailed report for individual assertions."
+      "evidence": "Native scenario result and settlement checks; inspect its detailed report for individual assertions.",
+      "clean_start": "Checks the first images a new launch delivers, from cold caches and first pipeline compilation."
     },
     {
       "id": "scenario-warm-disk",
@@ -259,7 +260,8 @@
       "scenario": "warm-disk",
       "evidence": "Native scenario result and settlement checks; inspect its detailed report for individual assertions.",
       "disk_cache_bytes": 1073741824,
-      "mode": "wall"
+      "mode": "wall",
+      "clean_start": "Creates its disk cache in this launch, then reads it back."
     },
     {
       "id": "scenario-warm-edit",
@@ -379,7 +381,8 @@
       "mode": "wall",
       "save_on_exit": true,
       "count": 1,
-      "evidence": "Closes the actual app with an active capture, checks the application_exit action, saved trace integrity and settled initial image."
+      "evidence": "Closes the actual app with an active capture, checks the application_exit action, saved trace integrity and settled initial image.",
+      "clean_start": "Checks the capture the app saves as it closes."
     },
     {
       "id": "latency-initial-1",
@@ -387,7 +390,8 @@
       "driver": "latency",
       "scenario": "initial",
       "count": 1,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     },
     {
       "id": "latency-warm-disk-8",
@@ -396,7 +400,8 @@
       "scenario": "warm-disk",
       "count": 8,
       "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-      "disk_cache_bytes": 1073741824
+      "disk_cache_bytes": 1073741824,
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     },
     {
       "id": "latency-warm-edit-8",
@@ -404,7 +409,8 @@
       "driver": "latency",
       "scenario": "warm-edit",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     },
     {
       "id": "latency-cached-switch-8",
@@ -412,7 +418,8 @@
       "driver": "latency",
       "scenario": "cached-switch",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     },
     {
       "id": "latency-rapid-supersession-8",
@@ -420,7 +427,8 @@
       "driver": "latency",
       "scenario": "rapid-supersession",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     },
     {
       "id": "latency-memory-pressure-8",
@@ -428,7 +436,8 @@
       "driver": "latency",
       "scenario": "memory-pressure",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     },
     {
       "id": "scenario-collection-journey",
@@ -448,7 +457,8 @@
       "folder_mode": "browse",
       "save_on_exit": true,
       "exit_with_pending": true,
-      "evidence": "Submits the latest eight-photo edit, observes the prior frame at submission, immediately requests close, and checks latest Browse sidecars and saved capture integrity after process exit."
+      "evidence": "Submits the latest eight-photo edit, observes the prior frame at submission, immediately requests close, and checks latest Browse sidecars and saved capture integrity after process exit.",
+      "clean_start": "Checks the sidecars the app saves as it closes with an edit pending."
     },
     {
       "id": "latency-browse-warm-edit-8",
@@ -457,7 +467,8 @@
       "scenario": "warm-edit",
       "count": 8,
       "folder_mode": "browse",
-      "evidence": "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared to a matching explicit baseline."
+      "evidence": "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared to a matching explicit baseline.",
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     },
     {
       "id": "scenario-choice-journey",
@@ -474,7 +485,8 @@
       "scenario": "warm-edit",
       "quality": "quality",
       "count": 1,
-      "evidence": "Repeated natural single-photo Quality editing timings, compared only with the same quality and workload."
+      "evidence": "Repeated natural single-photo Quality editing timings, compared only with the same quality and workload.",
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     },
     {
       "id": "latency-warm-edit-speed-1",
@@ -483,7 +495,8 @@
       "scenario": "warm-edit",
       "quality": "speed",
       "count": 1,
-      "evidence": "Repeated natural single-photo Speed editing timings, compared only with the same quality and workload."
+      "evidence": "Repeated natural single-photo Speed editing timings, compared only with the same quality and workload.",
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     },
     {
       "id": "latency-initial-8",
@@ -491,7 +504,8 @@
       "driver": "latency",
       "scenario": "initial",
       "count": 8,
-      "evidence": "Repeated natural group selection with disk caching disabled, after application setup; compares the same eight sources and workload."
+      "evidence": "Repeated natural group selection with disk caching disabled, after application setup; compares the same eight sources and workload.",
+      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
     }
   ],
   "paths": [
