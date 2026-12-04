@@ -189,7 +189,7 @@ class HostRunTests(unittest.TestCase):
     def jobs_run(self, jobs, pool=None, run=None):
         """Run jobs on a taken host, skipping the Git update the fake bundle cannot satisfy."""
         run = run or self.run_
-        run.update_checkout = lambda session, shipment: True
+        run.update_checkout = lambda session, shipment, photographs: True
         return self.run_host(jobs, pool, run)
 
     def test_steps_run_in_the_checkout_with_their_environment_and_stop_at_the_first_failure(self):
@@ -537,7 +537,7 @@ class HostRunTests(unittest.TestCase):
         self.assertFalse((self.work / LOCK).exists())
 
     def test_a_failure_outside_jobs_is_reported_and_the_host_put_back(self):
-        def update_checkout(session, shipment):
+        def update_checkout(session, shipment, photographs):
             raise OSError('no space for the bundle')
         self.run_.update_checkout = update_checkout
         report = self.run_host([job()])
@@ -622,6 +622,33 @@ class HostRunTests(unittest.TestCase):
 
     def pool(self, job, *names):
         return ShardPool([Placement(job, tuple(registry(*(host_row(name, 'macos') for name in names)).hosts), True)])
+
+    def test_example_originals_go_only_to_a_host_whose_own_or_shared_jobs_need_the_inputs_stage(self):
+        asked = []
+
+        def prepare(session, shipment, owner, photographs):
+            asked.append(photographs)
+            return False
+        split = self.shards(1)
+        needing = dataclasses.replace(split, stages=('inputs',))
+        for jobs, pool in (([job()], ShardPool([])), ([job(stages=('inputs',))], ShardPool([])),
+                           ([job()], self.pool(split, 'mac')), ([job()], self.pool(needing, 'mac'))):
+            run = self.host_run(self.host)
+            run.prepare = prepare
+            run.run(jobs, self.shipment, {'run': 'run1'}, pool)
+        self.assertEqual(asked, [False, True, False, True])
+
+    def test_without_example_originals_the_checkout_neither_lists_nor_copies_them(self):
+        names = []
+
+        def steps(session, folder, steps, results):
+            names.extend(step.name for step in steps)
+            return True
+        self.shipment.kind = 'present'
+        self.run_.steps, self.run_.checkout_head = steps, lambda: None
+        self.run_.ship_photographs = lambda: self.fail('copied the example originals')
+        self.assertTrue(self.run_.update_checkout('session', self.shipment, photographs=False))
+        self.assertNotIn('photographs', names)
 
     def test_a_host_that_loses_contact_gives_its_shard_back_and_takes_no_more(self):
         pool = self.pool(self.shards(2), 'mac', 'other')

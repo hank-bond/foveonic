@@ -216,9 +216,11 @@ class HostRun:
         """
         started = time.monotonic()
         try:
+            # Only the inputs stage reads the example originals.
+            photographs = 'inputs' in stage_order([*jobs, *pool.jobs_for(self.host.name)])
             session = self.session(PREPARE)
             try:
-                prepared = self.prepare(session, shipment, owner)
+                prepared = self.prepare(session, shipment, owner, photographs)
             finally:
                 self.close(session)
             if prepared:
@@ -240,9 +242,11 @@ class HostRun:
         self.report.update(status=status, reason=reason)
         return False
 
-    def prepare(self, session, shipment, owner):
-        """Take the host, then bring its checkout to the revision. Say whether the host is ready to test."""
-        return self.take_host(session, owner) and self.update_checkout(session, shipment)
+    def prepare(self, session, shipment, owner, photographs):
+        """Take the host, then bring its checkout to the revision, with the example originals when
+        `photographs`. Say whether the host is ready to test.
+        """
+        return self.take_host(session, owner) and self.update_checkout(session, shipment, photographs)
 
     def take_host(self, session, owner):
         """Take the lock, ship the tools, run setup and check the host's tools."""
@@ -269,8 +273,9 @@ class HostRun:
             return self.stop('error', 'the host lacks a build or test tool; see the tools step')
         return True
 
-    def update_checkout(self, session, shipment):
-        """Update the checkout from a bundle of the commits it lacks, then prepare its test tools.
+    def update_checkout(self, session, shipment, photographs):
+        """Update the checkout from a bundle of the commits it lacks, then prepare its test tools and,
+        when `photographs`, the example originals.
 
         The checkout keeps its history between runs, and its HEAD is the last tested commit, so the
         bundle holds only the commits after that one.
@@ -292,10 +297,11 @@ class HostRun:
                  Step('clean', ('git', 'clean', '--quiet', '-d', '--force')),
                  Step('test-tools', (bootstrap_python(self.host.platform), 'scripts/setup_tests.py', '--install')),
                  Step('reset', self.tool('reset')),
-                 Step('photographs', self.tool('photographs'))]
+                 *([Step('photographs', self.tool('photographs'))] if photographs else [])]
         if not self.steps(session, PREPARE, steps, results):
             return self.stop('error', f"preparation step {results[-1]['name']} failed")
-        self.ship_photographs()
+        if photographs:
+            self.ship_photographs()
         return True
 
     def ship_photographs(self):
