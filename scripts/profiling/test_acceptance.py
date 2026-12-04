@@ -243,6 +243,20 @@ class AcceptanceTests(unittest.TestCase):
             separate,_,_=acceptance.command(initial,args,root/'initial')
             self.assertNotIn('--reuse-session', separate)
 
+    def test_a_slider_fixture_and_theme_replace_the_declared_selection(self):
+        class Args:
+            foreground = False
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); args=Args()
+            args.binary=args.fixtures=args.slider_cases=args.renderer=root/'input'
+            args.binary.touch()
+            job={**next(j for j in self.catalog['jobs'] if j['id']=='slider-matrix'), 'selection': ['--full']}
+            args.slider_fixture, args.slider_theme = 'merrill-high', 'light'
+            cmd,_,_=acceptance.command(job,args,root/'out')
+            self.assertNotIn('--full', cmd)
+            at=cmd.index('--fixture')
+            self.assertEqual(cmd[at:at+4], ['--fixture', 'merrill-high', '--theme', 'light'])
+
     def test_smoke_records_its_isolated_launch_and_explicit_cache_budget(self):
         class Args:
             foreground = False

@@ -10,7 +10,7 @@ import unittest
 
 from file_hash import digest
 from rust_test_inventory import (MANIFEST, command_plan, compiler_artifacts, discover,
-                                 ignored_names, input_hashes, library_path, reconcile,
+                                 ignored_names, input_hashes, library_path, reconcile, stripe,
                                  validate_inventory, verify_inputs)
 
 
@@ -274,6 +274,17 @@ class InventoryTests(unittest.TestCase):
                      'render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged',
                      'gpu::scheduling_tests::a_readback_whose_copy_failed_fails']:
             self.assertEqual(groups[name]['platforms'], ['macos'])
+
+    def test_stripes_split_a_group_every_nth_test_across_its_commands(self):
+        commands = [{'group': 'g', 'resource': 'gpu', 'tests': tests, 'argv': ['test-binary', *tests, '--ignored']}
+                    for tests in (['a', 'b', 'c'], ['d'], ['e', 'f'])]
+        stripes = [stripe(commands, index, 2) for index in range(2)]
+        self.assertEqual([[c['tests'] for c in part] for part in stripes], [[['a', 'c'], ['e']], [['b'], ['d'], ['f']]])
+        self.assertEqual(stripes[0][0]['argv'], ['test-binary', 'a', 'c', '--ignored', '--exact', '--test-threads=1'])
+        # Together the stripes cover every test exactly once.
+        self.assertEqual(sorted(t for part in stripes for c in part for t in c['tests']), list('abcdef'))
+        # A stripe can leave a command with no test, which is dropped.
+        self.assertEqual([c['tests'] for c in stripe(commands, 3, 4)], [['d']])
 
 if __name__ == '__main__':
     unittest.main()

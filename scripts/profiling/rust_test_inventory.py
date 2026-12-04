@@ -238,6 +238,29 @@ def library_path(executable):
     return [str(path.parent)]
 
 
+def libtest_arguments(executable, names, resource):
+    """A serial libtest command running exactly the named ignored tests."""
+    arguments = [executable, *names, '--ignored', '--exact', '--test-threads=1']
+    if resource in ('exiftool', 'gpu_exiftool'):
+        arguments.append('--nocapture')
+    return arguments
+
+
+def stripe(commands, index, count):
+    """A group's plan commands narrowed to every `count`th test from the `index`th, in plan order,
+    so hosts can split the group. Commands left with no test are dropped.
+    """
+    narrowed, position = [], 0
+    for command in commands:
+        tests = command['tests']
+        kept = [test for offset, test in enumerate(tests) if (position + offset) % count == index]
+        position += len(tests)
+        if kept:
+            narrowed.append({**command, 'tests': kept,
+                             'argv': libtest_arguments(command['argv'][0], kept, command['resource'])})
+    return narrowed
+
+
 def command_plan(document, discovered, fixtures, environ=None, platform=HOST_PLATFORM):
     """Print ordinary serial libtest groups; this module never executes these commands."""
     matched = reconcile(document, discovered, platform)
@@ -257,14 +280,11 @@ def command_plan(document, discovered, fixtures, environ=None, platform=HOST_PLA
                 environment[name] = binding['value']
         selections = [[name] for name in group['tests']] if group['one_test_per_process'] else [group['tests']]
         for index, names in enumerate(selections):
-            arguments = [artifact['executable'], *names, '--ignored', '--exact', '--test-threads=1']
-            if group['resource'] in ('exiftool', 'gpu_exiftool'):
-                arguments.append('--nocapture')
             commands.append({'group': group['id'], 'partition': index, 'resource': group['resource'],
                              'change_gate': group.get('change_gate', False),
                              'serial_per_adapter': True, 'suite': group['suite'],
                              'binary_sha256': artifact['binary_sha256'], 'tests': names,
-                             'argv': arguments,
+                             'argv': libtest_arguments(artifact['executable'], names, group['resource']),
                              'unset_environment': unset, 'environment': environment,
                              'library_path': library_path(artifact['executable']),
                              'environment_order': 'unset first, then apply environment, then prepend library_path to PATH; preserve other host settings'})

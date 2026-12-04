@@ -147,6 +147,13 @@ def select(catalog, domains, jobs, full, change_gate=False):
     return selected, paths
 
 
+def slider_selection(job, args):
+    """The slider runs a behavioral job selects: one fixture and theme when asked, otherwise its declared selection."""
+    if getattr(args, 'slider_fixture', None):
+        return ['--fixture', args.slider_fixture, '--theme', args.slider_theme]
+    return job.get('selection', ['--full'])
+
+
 def command(job, args, out):
     driver = job['driver']
     def require(*names):
@@ -246,7 +253,7 @@ def command(job, args, out):
         require('binary', 'fixtures', 'slider_cases', 'renderer')
         cmd = [sys.executable, str(HERE / 'behavioral.py'), '--binary', str(Path(args.binary).resolve()),
                '--fixtures', str(Path(args.fixtures).resolve()), '--cases', str(Path(args.slider_cases).resolve()),
-               '--directory', str(out), *job.get('selection', ['--full']), '--compare-images', str(args.renderer.resolve()),
+               '--directory', str(out), *slider_selection(job, args), '--compare-images', str(args.renderer.resolve()),
                '--disk-cache-bytes', str(job.get('disk_cache_bytes', 0))]
         if args.foreground:
             cmd.append('--foreground')
@@ -415,6 +422,8 @@ def main():
     p.add_argument('--batch-image-verification',action='store_true',help='verify each checked case in a finite independent fresh-graph batch')
     p.add_argument('--reuse-slider-sessions', action='store_true', help='opt-in session reuse for the slider correctness matrix; other jobs keep their process boundaries')
     p.add_argument('--slider-workers', type=int, default=1, help='maximum concurrent isolated slider correctness groups')
+    p.add_argument('--slider-fixture', help='run the slider matrix for this fixture only; needs --slider-theme')
+    p.add_argument('--slider-theme', choices=['dark', 'light'], help='run the slider matrix in this theme only')
     p.add_argument('--slider-memory-budget-mb', type=int, help='guarded-child admission budget for concurrent slider groups')
     p.add_argument('--timeout', type=int, default=600)
     p.add_argument('--max-memory-mb', type=int, help='guard each owned app or renderer physical footprint on macOS')
@@ -428,6 +437,9 @@ def main():
         jobs, paths = select(catalog, args.domain, args.job, args.full, args.change_gate)
         if args.merge and args.list:
             raise ValueError('--merge cannot be combined with --list')
+        if (args.slider_fixture is None) != (args.slider_theme is None) or (
+                args.slider_fixture and args.change_gate):
+            raise ValueError('--slider-fixture and --slider-theme go together, outside the change gate')
         if args.slider_workers < 1:
             raise ValueError('slider workers must be positive')
         if args.slider_workers > 1 or args.slider_memory_budget_mb is not None:
