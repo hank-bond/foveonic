@@ -26,6 +26,8 @@ RECONNECT_FIRST_PAUSE = 5
 RECONNECT_LONGEST_PAUSE = 60
 # Preparation steps report no program status, so the run shows one record for each stage and job.
 PREPARE = 'prepare'
+# The stage that reads the example originals.
+INPUTS_STAGE = 'inputs'
 # Every session the coordinator opens is labelled with this, so putting a host back finds them all.
 SESSION_PREFIX = 'coord-'
 # The coordinator's own files, copied into every host's tools folder beside the registry's files.
@@ -47,11 +49,14 @@ def bootstrap(platform, lock):
     if platform == 'windows':
         return ['powershell', '-NoProfile', '-NonInteractive', '-Command',
                 f"New-Item -ItemType Directory -Force {', '.join(folders)} | Out-Null"
-                + (f'; if (Test-Path {lock_folder}) {{ exit {LOCK_HELD_ELSEWHERE} }}'
-                   f'; New-Item -ItemType Directory {lock_folder} -ErrorAction Stop | Out-Null' if lock else '')]
-    taking = [f'{{ [ ! -e {shlex.quote(lock_folder)} ] || exit {LOCK_HELD_ELSEWHERE}; }}',
-              shlex.join(['mkdir', lock_folder])]
-    return ['sh', '-c', ' && '.join([shlex.join(['mkdir', '-p', *folders]), *(taking if lock else [])])]
+                + (f'; New-Item -ItemType Directory {lock_folder} -ErrorAction SilentlyContinue | Out-Null'
+                   f'; if (-not $?) {{ if (Test-Path {lock_folder}) {{ exit {LOCK_HELD_ELSEWHERE} }}; exit 1 }}'
+                   if lock else '')]
+    # Creating the folder decides who takes the lock; only after a failed create does the existing
+    # folder tell a held lock from one that could not be made.
+    taking = (f"{{ {shlex.join(['mkdir', lock_folder])} || {{ [ -d {shlex.quote(lock_folder)} ] "
+              f"&& exit {LOCK_HELD_ELSEWHERE}; exit 1; }}; }}")
+    return ['sh', '-c', ' && '.join([shlex.join(['mkdir', '-p', *folders]), *([taking] if lock else [])])]
 
 
 def remove(platform, path):
@@ -219,15 +224,17 @@ class HostRun:
         """
         started = time.monotonic()
         try:
+            shardable = pool.jobs_for(self.host.name)
+            stages = stage_order([*jobs, *shardable])
             # Only the inputs stage reads the example originals.
-            photographs = 'inputs' in stage_order([*jobs, *pool.jobs_for(self.host.name)])
+            photographs = INPUTS_STAGE in stages
             session = self.session(PREPARE)
             try:
                 prepared = self.prepare(session, shipment, owner, photographs)
             finally:
                 self.close(session)
             if prepared:
-                self.test(jobs, pool)
+                self.test(jobs, shardable, stages, pool)
         except Exception as error:
             # A stop, lost contact or anything else, such as a local log write, stops this host only.
             self.log(f'[{self.host.name}] {describe(error)}')
@@ -329,9 +336,11 @@ class HostRun:
         local.unlink()
         return None if head.startswith('ref:') else head
 
-    def test(self, jobs, pool):
-        shardable = pool.jobs_for(self.host.name)
-        self.stages([*jobs, *shardable])
+    def test(self, jobs, shardable, stages, pool):
+        """Run the `stages` that the host's jobs and the `shardable` jobs it may share need, then its
+        jobs, then the shards it takes from `pool`.
+        """
+        self.stages(stages)
         stages = {stage['name']: stage for stage in self.report['stages']}
 
         def blocked(job):
@@ -348,13 +357,13 @@ class HostRun:
                 # Hosts waiting for this shard must hear how it ended, whatever happened.
                 pool.done(shard, self.host.name, self.report['jobs'][-1])
 
-    def stages(self, jobs):
-        """Run the stages the jobs need, each in its own session, so closing it stops a step that ran
+    def stages(self, names):
+        """Run the named stages in order, each in its own session, so closing it stops a step that ran
         past its limit before the next stage starts. A stage whose required stage failed does not
         run, and records that failed stage as `blocked_by`; the others still run.
         """
         failed = {}
-        for name in stage_order(jobs):
+        for name in names:
             stage = {'name': name, 'steps': [], 'passed': False, 'blocked_by': None, 'seconds': None}
             self.report['stages'].append(stage)
             stage['blocked_by'] = next((failed[required] for required in STAGES[name].requires

@@ -213,7 +213,8 @@ class HostRunTests(unittest.TestCase):
         self.assertTrue((self.work / TOOLS).is_dir() and (self.work / CHECKOUT).is_dir() and (self.work / LOCK).is_dir())
         self.assertEqual(subprocess.run(argv, cwd=self.home, capture_output=True).returncode, LOCK_HELD_ELSEWHERE)
         self.assertEqual(subprocess.run(bootstrap('macos', lock=False), cwd=self.home, capture_output=True).returncode, 0)
-        self.assertIn(f'New-Item -ItemType Directory {LOCK_PATH} -ErrorAction Stop', bootstrap('windows', lock=True)[-1])
+        self.assertIn(f'New-Item -ItemType Directory {LOCK_PATH} -ErrorAction SilentlyContinue',
+                      bootstrap('windows', lock=True)[-1])
 
     def test_a_held_lock_leaves_the_host_busy_and_untouched(self):
         lock = self.work / LOCK
@@ -390,7 +391,8 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(report['jobs'][0]['outcome'], 'passed')
         self.assertEqual((report['status'], report['reason']), ('error', 'the host was not put back; see left_behind'))
         self.assertEqual(report['left_behind'], {'lock': LOCK_PATH, 'teardown': [['touch', '../torn']],
-                                                 'fixtures': FIXTURES_PATH, 'sessions': ['coord-run1-restore', 'coord-run1-restore-teardown-0']})
+                                                 'fixtures': FIXTURES_PATH,
+                                                 'sessions': ['coord-run1-restore', 'coord-run1-restore-teardown-0']})
 
     def test_a_session_rex_no_longer_holds_does_not_stop_the_restore(self):
         self.run_.open['ghost'] = 'coord-run1-ghost'
@@ -514,6 +516,8 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(report['jobs'][0]['outcome'], 'not-run')
         # The window opens at the first failure, a minute in, and the last request may take its minute.
         self.assertLessEqual(self.now, 60 + RECONNECT_SECONDS + 60)
+        # And the retries went on until the window closed.
+        self.assertGreaterEqual(self.now, 60 + RECONNECT_SECONDS)
 
     def test_steps_are_labelled_by_folder_and_name_and_told_the_run_and_task(self):
         report = self.jobs_run([job(Step('show', ('sh', '-c', 'echo "$COORDINATOR_RUN $COORDINATOR_TASK"')),
