@@ -57,6 +57,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[multi-edit](./multi-edit.md)** Implement independent viewport editing selection, Pointer-only selection routing and shared mixed-value controls before finalizing memory policy.
 - **[one-memory-ledger](./one-memory-ledger.md)** Hold derived products in memory stores that share one ledger, so one budget and one trim order replace the fixed splits and per-cache trim rules.
 - **[one-original-reader](./one-original-reader.md)** Take everything from an original through one read-through reader that reads each part once, in display order, and hands the same bytes to the disk cache.
+- **[one-shutdown-owner](./one-shutdown-owner.md)** Give the app one owner of shutdown: one signal every long-lived thread listens to, one way to start such a thread, and one place that stops and waits for them before GPU state drops.
 - **[perceptual-editing](./perceptual-editing.md)** Evaluate shared colorfulness and an Exposure, spatial HDR and anchored Brightness workflow.
 - **[performance-diagnostics](./performance-diagnostics.md)** Integrate the owner-approved Perfetto recorder and application scenarios, then validate causal coverage, capture completeness and overhead before renderer experiments.
 - **[photographic-help](./photographic-help.md)** Replace technical hover copy with photographic explanations, then review a small set of obvious A/B examples before expanding coverage.

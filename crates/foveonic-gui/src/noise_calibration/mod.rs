@@ -61,6 +61,9 @@ enum Job {
     Train {
         receiver: mpsc::Receiver<Event>,
         cancel: Arc<AtomicBool>,
+        /// Training renders on the GPU. Dropping the job waits for it, or the
+        /// process can exit and unload the graphics driver while it runs.
+        thread: Option<std::thread::JoinHandle<()>>,
     },
 }
 impl Job {
@@ -73,8 +76,11 @@ impl Job {
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        if let Self::Train { cancel, .. } = self {
+        if let Self::Train { cancel, thread, .. } = self {
             cancel.store(true, Ordering::Release);
+            if let Some(thread) = thread.take() {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -280,11 +286,7 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancellation = cancel.clone();
         let (tx, rx) = mpsc::channel();
-        self.job = Some(Job::Train {
-            receiver: rx,
-            cancel,
-        });
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             let destination = directory.join(PROFILE_FILE);
             let mut training_fields = captures::destination_fields(&destination);
             training_fields["captures"] = serde_json::json!(captures.len());
@@ -340,6 +342,11 @@ impl State {
             }
             let _ = tx.send(Event::Trained(result));
             ctx.request_repaint();
+        });
+        self.job = Some(Job::Train {
+            receiver: rx,
+            cancel,
+            thread: Some(thread),
         });
     }
     pub fn poll(&mut self, slot: &mut Slot) {
@@ -415,5 +422,31 @@ impl State {
                 foveonic::support::OperationContext::default(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Training renders on the GPU, so the app must not finish closing while
+    /// its thread runs.
+    #[test]
+    fn dropping_a_training_job_cancels_and_joins_its_thread() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let held = Arc::new(());
+        let (cancelled, released) = (cancel.clone(), held.clone());
+        let thread = std::thread::spawn(move || {
+            while !cancelled.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            drop(released);
+        });
+        drop(Job::Train {
+            receiver: mpsc::channel().1,
+            cancel,
+            thread: Some(thread),
+        });
+        assert_eq!(Arc::strong_count(&held), 1);
     }
 }

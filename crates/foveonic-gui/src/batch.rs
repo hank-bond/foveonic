@@ -129,6 +129,7 @@ pub struct Worker {
     recorded: Arc<Mutex<Option<Recorded>>>,
     scans: Arc<Mutex<Option<Scanned>>>,
     directory: Arc<Mutex<Option<(PathBuf, bool)>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Worker {
     /// An export leaves spare storage on the device the render thread
@@ -160,6 +161,12 @@ impl Worker {
         let builder = std::thread::Builder::new().name("batch".into());
         let spawned = builder.spawn(move || {
             let mut unavailable_directory = None;
+            // A newer scan replaces this one; closing the app ends it, so it is
+            // checked before waiting for a turn as well as after.
+            let abandoned = || {
+                let state = slot.0.lock().unwrap();
+                state.stop || state.scan.is_some()
+            };
             loop {
                 let (scan, batch, directory) = {
                     let mut state = slot.0.lock().unwrap();
@@ -253,8 +260,10 @@ impl Worker {
                 if let Some(scan) = scan {
                     let result = cache.background(|| {
                         read_settings(&scan, &cache, || {
-                            cache.background(|| ());
-                            slot.0.lock().unwrap().scan.is_some()
+                            abandoned() || {
+                                cache.background(|| ());
+                                abandoned()
+                            }
                         })
                     });
                     // A stale scan can be discarded. Batch completion never waits for UI receipt.
@@ -273,8 +282,10 @@ impl Worker {
                             };
                             if let Some(scan) = scan {
                                 let result = read_settings(&scan, &cache, || {
-                                    cache.priority().run(Priority::Export, || ());
-                                    slot.0.lock().unwrap().scan.is_some()
+                                    abandoned() || {
+                                        cache.priority().run(Priority::Export, || ());
+                                        abandoned()
+                                    }
                                 });
                                 if result.is_some() {
                                     *scanned.lock().unwrap() = result;
@@ -294,7 +305,7 @@ impl Worker {
                 context.request_repaint();
             }
         });
-        spawned
+        let thread = spawned
             .inspect_err(|error| {
                 support::report_error(
                     "batch.spawn",
@@ -314,6 +325,7 @@ impl Worker {
             recorded,
             scans,
             directory,
+            thread: Some(thread),
         }
     }
     pub fn scan(&self, scan: Scan) {
@@ -365,14 +377,22 @@ impl Worker {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        let mut state = self.pending.0.lock().unwrap();
-        state.stop = true;
-        state.scan = None;
-        state.batch = None;
-        state.directory = None;
-        self.pending.1.notify_one();
+        {
+            let mut state = self.pending.0.lock().unwrap();
+            state.stop = true;
+            state.scan = None;
+            state.batch = None;
+            state.directory = None;
+            self.pending.1.notify_one();
+        }
         self.lookups.0.lock().unwrap().stop = true;
         self.lookups.1.notify_one();
+        // The thread's engine can hold the last handles to shared pipelines,
+        // so it can drop GPU objects after `main` returns and the driver
+        // unloads. Wait for it; an export stops before its next photo.
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

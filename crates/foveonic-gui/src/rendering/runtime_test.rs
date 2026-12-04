@@ -234,7 +234,9 @@ fn full_ui_queue_does_not_prevent_new_intent_or_shutdown() {
     });
     let slot = rig.slot.clone();
     drop(rig);
-    wait(|| slot.0.lock().unwrap().stop);
+    // Dropping waited for the coordinator, which released what it held.
+    assert!(slot.0.lock().unwrap().stop);
+    assert_eq!(Arc::strong_count(&slot), 1);
 }
 
 #[test]

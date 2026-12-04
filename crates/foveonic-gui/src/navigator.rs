@@ -122,6 +122,7 @@ pub struct Navigator {
     displayed: Option<(Tile, egui::TextureId)>,
     staging: crate::display_image::Staging,
     resource_revision: u64,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 impl Navigator {
     pub fn new(rs: egui_wgpu::RenderState, context: egui::Context, cache: Arc<Cache>) -> Self {
@@ -248,7 +249,7 @@ impl Navigator {
             }
             context.request_repaint();
         });
-        spawned.expect("start navigator thread");
+        let worker = spawned.expect("start navigator thread");
         Self {
             cache,
             rs,
@@ -259,6 +260,7 @@ impl Navigator {
             displayed: None,
             staging,
             resource_revision: 0,
+            worker: Some(worker),
         }
     }
     pub fn clear(&mut self) {
@@ -463,6 +465,17 @@ impl Drop for Navigator {
         self.clear();
         self.pending.0.lock().unwrap().stop = true;
         self.pending.1.notify_one();
+        // The worker's handle to the display renderer can be its last, so it
+        // can drop GPU objects after `main` returns and the driver unloads.
+        // Wait for it. Dropping the receiver releases a worker blocked on
+        // sending, and `clear` cancels one waiting for its turn.
+        drop(std::mem::replace(
+            &mut self.replies,
+            mpsc::sync_channel(0).1,
+        ));
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 fn tile_extent(extent: [u32; 2]) -> [u32; 2] {

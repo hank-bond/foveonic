@@ -49,6 +49,10 @@ pub(super) struct Handle {
     ui_queue: Receiver<Update>,
     /// The last published planned photos and images in use, to skip unchanged publication.
     planned: RefCell<(Photos, Vec<Planned>)>,
+    /// The coordinator can hold a rendered image. Dropping waits for it to
+    /// release it, or the process can exit and unload the graphics driver
+    /// while the thread still drops GPU objects.
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Handle {
@@ -64,7 +68,7 @@ impl Handle {
         let (output, updates) = crossbeam_channel::bounded(super::REPLY_SLOTS);
         let status = Arc::new(Mutex::new(Arc::new(Status::default())));
         let published = status.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("render-coordinator".into())
             .spawn(move || {
                 let mut runtime = Runtime {
@@ -92,6 +96,7 @@ impl Handle {
                 observed: Default::default(),
                 ui_queue: updates.clone(),
                 planned: Default::default(),
+                thread: Some(thread),
             },
             updates,
         )
@@ -219,6 +224,9 @@ mod tests;
 impl Drop for Handle {
     fn drop(&mut self) {
         self.send(Command::Stop, false);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

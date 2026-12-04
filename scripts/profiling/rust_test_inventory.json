@@ -970,6 +970,7 @@
       "change_gate": true,
       "tests": [
         "batch::tests::copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error",
+        "batch::tests::dropping_the_worker_waits_for_its_thread_to_release_the_engine",
         "batch::tests::frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source",
         "display::tests::floating_egui_keeps_white_transparency_white",
         "display::tests::photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback",
@@ -984,6 +985,7 @@
         "navigator::draw_tests::rotation_presentation_preserves_quarter_turn_pixel_locations",
         "navigator::draw_tests::signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral",
         "navigator::gpu_tests::cached_current_sources_restore_after_newer_views_and_photo_switches",
+        "navigator::gpu_tests::dropping_the_navigator_waits_for_its_thread_to_release_the_renderer",
         "navigator::gpu_tests::gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channels",
         "previews::tests::cached_preview_keeps_wide_colors_while_srgb_viewing_is_selected",
         "previews::tests::display_readback_preserves_color_and_removes_row_padding",
