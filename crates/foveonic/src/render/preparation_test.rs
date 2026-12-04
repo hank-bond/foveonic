@@ -137,7 +137,7 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
 }
 
 #[test]
-fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
+fn repair_history_evicts_old_sources_and_releases_expired_ones() {
     let mut cache = Cache::default();
     let sources: Vec<_> = (0..=PREPARED_SOURCES).map(|_| metadata()).collect();
     let stage = ordered_blue_repair::Stage::Directional;
@@ -152,49 +152,16 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
     }
     assert_eq!(cache.prepared.len(), PREPARED_SOURCES);
     assert!(oldest.unwrap().upgrade().is_none());
-    let current = sources.last().unwrap();
-    cache.prepared.last_mut().unwrap().bytes = PREPARED_BYTES + 1;
-    let second = cache
-        .prepared(
-            current,
-            Key::pod(&(ordered_blue_repair::Stage::General as u32)),
-            Keep::ForPhoto,
-            || Ok(blue(ordered_blue_repair::Stage::General)),
-        )
-        .unwrap();
-    assert_eq!(
-        cache.prepared.len(),
-        2,
-        "large current stages must not evict one another"
-    );
-    cache
+    let newest = cache
         .prepared::<ordered_blue_repair::Prepared>(
-            current,
+            sources.last().unwrap(),
             Key::pod(&(stage as u32)),
             Keep::ForPhoto,
-            || panic!("large current stage was rebuilt"),
+            || panic!("a recent source's repair was rebuilt"),
         )
         .unwrap();
-    // An over-budget photograph still turns over its own responses and keeps
-    // its constants.
-    for step in 1..=3 {
-        let controls = tone::Controls {
-            contrast: f64::from(step) * 0.1,
-            ..Default::default()
-        };
-        merrill_tone(&mut cache, current, &mode(), controls, false).unwrap();
-    }
-    assert_eq!(cache.prepared.len(), 2 + RECENT_PER_PHOTO);
-    assert_eq!(
-        cache
-            .prepared
-            .iter()
-            .filter(|entry| entry.keep == Keep::ForPhoto)
-            .count(),
-        2
-    );
-    let weak = Arc::downgrade(&second);
-    drop(second);
+    let weak = Arc::downgrade(&newest);
+    drop(newest);
     drop(sources);
     let other = metadata();
     cache
@@ -208,6 +175,35 @@ fn repair_history_evicts_old_sources_and_retains_a_large_current_bundle() {
         "expired metadata preparations must release their payloads"
     );
     assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn photos_dragged_together_build_their_constants_once() {
+    // Six photographs edited together take turns on every value. Their
+    // constants together (96 MiB) are small beside a normal working-set target.
+    const PHOTOS: usize = 6;
+    const { assert!(PHOTOS <= PREPARED_SOURCES) };
+    const CONSTANT_BYTES: usize = 16 * 1024 * 1024;
+    const VALUES: u32 = 10;
+    let photos: Vec<_> = (0..PHOTOS).map(|_| metadata()).collect();
+    let mut cache = Cache::default();
+    let mut builds = 0;
+    for value in 0..VALUES {
+        let controls = tone::Controls {
+            contrast: f64::from(value) * 0.01,
+            ..Default::default()
+        };
+        for photo in &photos {
+            let _: Arc<Shared<u32>> = cache
+                .prepared(photo, Key::default(), Keep::ForPhoto, || {
+                    builds += 1;
+                    Ok(vec![0; CONSTANT_BYTES / 4].into())
+                })
+                .unwrap();
+            merrill_tone(&mut cache, photo, &mode(), controls, false).unwrap();
+        }
+    }
+    assert_eq!(builds, PHOTOS, "later values rebuilt photo constants");
 }
 
 fn metadata() -> Arc<Metadata> {
@@ -841,11 +837,7 @@ fn clipping_cache_shares_consumers_and_separates_native_and_working_grids() {
     assert!(native.shares_storage(&native_again));
     // Releasing the native flags leaves the working grid's.
     cache.release::<Shared<u32>>(&metadata, Some(&highlight::clipping_key(None)));
-    let stored = cache
-        .prepared
-        .iter()
-        .map(|entry| entry.bytes)
-        .collect::<Vec<_>>();
-    assert_eq!(stored.len(), 1);
-    assert!(stored[0] >= reduced.len() * 4 && stored[0] < reduced.len() * 4 + 1024);
+    assert_eq!(cache.prepared.len(), 1);
+    let stored = cache.bytes();
+    assert!(stored >= reduced.len() * 4 && stored < reduced.len() * 4 + 1024);
 }

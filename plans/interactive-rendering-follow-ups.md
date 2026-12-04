@@ -17,7 +17,7 @@ Leftovers from the [interactive rendering foundation](./archived/interactive-ren
 - [ ] The monochrome first-render difference: [monochrome patch latency](./monochrome-patch-latency.md).
 - [ ] Display colour management on Windows and Linux, pending the owner's look at the Windows and Linux builds.
 - [ ] Running the process-footprint check. It is excluded and nothing runs it. The test inventory can now mark it as macOS-only, so it could join a group with one test per process.
-- [ ] Pieces of the exploration's order not taken up: the caps beside the working-set target (the preparation store's 64 MiB, see [one memory ledger](./one-memory-ledger.md)), a per-job wanted cell, preparation reuse (run-ahead keyed on what it prepares, per-value camera-graph rebuilds in colour-editor drags) and the idle drawing rule.
+- [ ] Pieces of the exploration's order not taken up: the caps beside the working-set target (the preparation store's photograph count, the source preparation's entry count and the upload count, see [one memory ledger](./one-memory-ledger.md)), a per-job wanted cell, preparation reuse (run-ahead keyed on what it prepares, per-value camera-graph rebuilds in colour-editor drags) and the idle drawing rule.
 
 
 ## Smooth editing

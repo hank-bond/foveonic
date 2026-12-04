@@ -22,5 +22,5 @@ The memory setting is one number, but today several caches divide it by fixed ru
 
 - [ ] A cost scale that compares thumbnails with GPU stages fairly.
 - [ ] Memory-pressure sensitivity. Deferred by the owner on 2026-12-03, to revisit only if swapping still hurts now that uploads no longer zero mapped buffers under the device lock ([optimization log](../docs/optimization-log.md#never-map-an-upload-buffer-while-the-display-presents)).
-- [ ] Caps that remain beside the working-set target, such as the preparation store's 64 MiB. In the drag exploration, fixed caps made photos evict each other's constant tables. The ledger should make them unnecessary.
+- [ ] Caps that remain beside the working-set target: the preparation store's eight photographs, the source preparation's 32 entries and the twelve cached uploads. The store's 64 MiB byte cap made six Quattro photographs evict each other's constant tables on every slider value (MacBook q6 drag: mean update gap 260 → 22 ms, and 72 → 18 ordered blue repair builds in a traced drag), so it was removed. The ledger should make the others unnecessary.
 - [ ] The `memory.target_bytes` trace counter reports each trim's limit, not the target. Rename it with this work.

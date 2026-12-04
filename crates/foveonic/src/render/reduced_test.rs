@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// What one fixture photograph's preparation stays within: the 8 MiB repair
+/// target plus the 64 MiB the store once allowed, which these fixtures always met.
+const FIXTURE_PREPARATION_BYTES: usize = 72 * 1024 * 1024;
+
 fn rendered(outcome: PhotoRender) -> crate::image::RenderedImage {
     let PhotoRender::Rendered(mut artifacts) = outcome else {
         panic!("expected source-free image");
@@ -222,13 +226,9 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                 weak.upgrade().is_none(),
                 "source retained {name} at{divisor}"
             );
-            // These fixtures fit the fixed-preparation allowance and repair
-            // target. An oversized single catalogue may exceed the repair
-            // target under its separately accounted current-bundle policy.
-            assert!(
-                engine.cached_preparation_bytes()
-                    < 8 * 1024 * 1024 + super::super::preparation::PREPARED_BYTES
-            );
+            // Earlier cases' preparations expire with their metadata, so only
+            // this photograph's remain.
+            assert!(engine.cached_preparation_bytes() < FIXTURE_PREPARATION_BYTES);
             for edit in 0..5 {
                 if edit == 1 {
                     settings.exposure += 0.35;
