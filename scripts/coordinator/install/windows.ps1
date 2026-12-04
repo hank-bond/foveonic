@@ -64,6 +64,16 @@ $python = $pythons | Where-Object {
 if ($python) { Ok "Python at $($python.FullName)" } else {
     Change 'install Python 3.12 for this user' { InstallForUser 'Python.Python.3.12' }
 }
+# The coordinator starts `python` from the command wrapper's PATH, which extends this one. The
+# Microsoft Store's python.exe is a stub that opens the Store instead of running anything.
+$onPath = (Get-Command python -ErrorAction SilentlyContinue).Source
+if ($onPath -like '*\Microsoft\WindowsApps\*') {
+    Owner "put a real Python before the Microsoft Store stub $onPath on PATH, in the host's command wrapper or the user PATH, or turn off its App execution alias in Settings"
+} elseif ($onPath) {
+    Ok "python on PATH is $onPath"
+} else {
+    Owner 'put Python on PATH, in the host''s command wrapper or the user PATH'
+}
 $exiftool = @("$env:LOCALAPPDATA\Programs\ExifTool\exiftool.exe", "$env:ProgramFiles\ExifTool\exiftool.exe")
 if (Found 'exiftool' $exiftool) { Ok 'ExifTool' } else {
     Change 'install ExifTool for this user' { InstallForUser 'OliverBetz.ExifTool' }

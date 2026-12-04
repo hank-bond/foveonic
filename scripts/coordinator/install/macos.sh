@@ -58,9 +58,9 @@ else
   change "brew install python" "$BREW" install python
 fi
 
-rustup="$HOME/.cargo/bin/rustup"
+rustup=$(command -v rustup || echo "$HOME/.cargo/bin/rustup")
 if [ -x "$rustup" ]; then
-  ok "rustup"
+  ok "rustup at $rustup"
 else
   install_rustup() { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path; }
   change "install rustup" install_rustup
