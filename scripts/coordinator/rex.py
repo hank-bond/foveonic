@@ -72,5 +72,9 @@ class Rex:
         """Copy a local file or folder to a path relative to the host's home. Its parent must exist."""
         self._checked('cp', '-r', str(local), ':' + remote)
 
+    def copy_from(self, remote, local):
+        """Copy a file from a path relative to the host's home to a local path."""
+        self._checked('cp', ':' + remote, str(local))
+
     def kill(self, session):
         self._checked('kill', session)

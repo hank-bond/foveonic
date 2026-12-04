@@ -125,7 +125,8 @@ def select(catalog, domains, jobs, full, change_gate=False):
     if (len(known_jobs) != len(catalog['jobs'])
             or len({(p['domain'], p['path']) for p in catalog['paths']}) != len(catalog['paths'])):
         raise ValueError('catalog jobs and paths must be unique')
-    if sum([full, change_gate, bool(domains or jobs)]) != 1:
+    # --job may narrow --change-gate to some of its jobs.
+    if sum([full, change_gate, bool(domains or jobs) and not change_gate]) != 1 or change_gate and domains:
         raise ValueError('select --domain or --job, or explicitly request --full or --change-gate')
     if set(domains) - known_domains or set(jobs) - known_jobs:
         raise ValueError('unknown domain or job selector')
@@ -134,8 +135,11 @@ def select(catalog, domains, jobs, full, change_gate=False):
         gate = catalog['change_gate']['jobs']
         if set(gate) - known_jobs:
             raise ValueError('the change gate names an unknown job')
-        paths = [p for p in catalog['paths'] if set(p['jobs']) & set(gate)]
-        return [{**j, **gate[j['id']]} for j in catalog['jobs'] if j['id'] in gate], paths
+        if set(jobs) - set(gate):
+            raise ValueError('--job with --change-gate must name change-gate jobs')
+        chosen = set(jobs) or set(gate)
+        paths = [p for p in catalog['paths'] if set(p['jobs']) & chosen]
+        return [{**j, **gate[j['id']]} for j in catalog['jobs'] if j['id'] in chosen], paths
     paths = [p for p in catalog['paths'] if (full and p['domain'] != 'latency') or p['domain'] in domains or set(p['jobs']) & set(jobs)]
     domain_jobs = {job for path in paths if path['domain'] in domains for job in path['jobs']}
     selected = [j for j in catalog['jobs'] if (full and j['driver'] != 'latency') or j['id'] in domain_jobs or j['id'] in jobs]
@@ -387,7 +391,7 @@ def main():
     p.add_argument('--domain', action='append', default=[])
     p.add_argument('--job', action='append', default=[])
     p.add_argument('--full', action='store_true')
-    p.add_argument('--change-gate', action='store_true', help='run the subset declared for every change')
+    p.add_argument('--change-gate', action='store_true', help='run the subset declared for every change, or its --job jobs')
     p.add_argument('--list', action='store_true')
     p.add_argument('--merge', type=Path, action='append', default=[], help='merge complete disjoint acceptance reports from the same frozen execution contract')
     p.add_argument('--directory', type=Path)

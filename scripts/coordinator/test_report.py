@@ -4,7 +4,7 @@ import unittest
 
 from coordinator.jobs import plan
 from coordinator.report import merge
-from coordinator.test_jobs import REGISTRY
+from coordinator.test_jobs import JOBS, REGISTRY
 
 
 def step(returncode=0):
@@ -16,7 +16,7 @@ def report(host, jobs, status='ran'):
             'prepare': [], 'jobs': jobs, 'seconds': 5.0}
 
 
-ASSIGNMENTS = plan(REGISTRY, ['python-suites@mac', 'rust-x3f@mac', 'rust-workspace@win'])
+ASSIGNMENTS = plan(REGISTRY, ['python-suites@mac', 'rust-x3f@mac', 'rust-workspace@win'], JOBS)
 
 
 class MergeTests(unittest.TestCase):

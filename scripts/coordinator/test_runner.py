@@ -8,8 +8,10 @@ import sys
 import tempfile
 import unittest
 
-from coordinator.jobs import Job, Step
-from coordinator.runner import HostRun
+from unittest import mock
+
+from coordinator.jobs import STAGES, Job, Stage, Step
+from coordinator.runner import HOST_TOOL_SOURCE, HostRun
 from coordinator.rex import RexError
 from coordinator.shells import LOCK_HELD, SHELLS
 from coordinator.test_jobs import REGISTRY
@@ -18,12 +20,12 @@ from coordinator.test_jobs import REGISTRY
 class LocalRex:
     """Runs each terminal's argv as a local process with HOME set to a temporary folder.
 
-    `fail_capture` names a block whose capture raises, as when Rex loses its connection.
+    `fail_capture` names a block whose capture raises `capture_error`, as when Rex loses its connection.
     """
 
     def __init__(self, home, fail_capture=None):
         self.home, self.outputs, self.sessions, self.killed, self.copied = home, {}, [], [], []
-        self.fail_capture = fail_capture
+        self.fail_capture, self.capture_error = fail_capture, RexError('connection lost')
 
     def new_session(self, label):
         self.sessions.append(label)
@@ -38,18 +40,37 @@ class LocalRex:
 
     def capture(self, session, block):
         if block == self.fail_capture:
-            raise RexError('connection lost')
+            raise self.capture_error
         return self.outputs[block]
 
     def copy_to(self, local, remote):
         self.copied.append((local, remote))
 
+    def copy_from(self, remote, local):
+        source = self.home / remote
+        if not source.is_file():
+            raise RexError(f'no file {remote}')
+        Path(local).write_bytes(source.read_bytes())
+
     def kill(self, session):
         self.killed.append(session)
 
 
-def job(*steps):
-    return Job('local', frozenset({'macos'}), frozenset(), 'host', lambda platform: list(steps))
+class FakeShipment:
+    """Writes a file that is not a bundle, so a fetch from it fails."""
+    revision, ref = 'abc', 'refs/x'
+
+    def __init__(self):
+        self.bases = []
+
+    def bundle(self, base, path):
+        self.bases.append(base)
+        Path(path).write_text('not a bundle')
+        return {'kind': 'full', 'base': base, 'bytes': 12}
+
+
+def job(*steps, name='local', stages=()):
+    return Job(name, frozenset({'macos'}), frozenset(), lambda host: list(steps), stages=stages)
 
 
 @unittest.skipIf(sys.platform == 'win32', 'runs POSIX shell scripts')
@@ -60,6 +81,7 @@ class HostRunTests(unittest.TestCase):
         self.home = Path(temporary.name)
         self.rex = LocalRex(self.home)
         self.host = REGISTRY.host('mac')
+        self.shipment = FakeShipment()
         self.run_ = HostRun(self.host, self.rex, self.home / 'results', 'run1', log=lambda line: None)
 
     def test_steps_run_in_the_checkout_with_their_environment_and_stop_at_the_first_failure(self):
@@ -78,7 +100,7 @@ class HostRunTests(unittest.TestCase):
         lock = self.home / self.host.lock
         lock.mkdir(parents=True)
         (lock / 'owner.json').write_text('{"owner": "someone else"}\n')
-        report = self.run_.run([job(Step('never', ('true',)))], 'abc', 'refs/x', 'bundle', {'owner': 'me'})
+        report = self.run_.run([job(Step('never', ('true',)))], self.shipment, {'owner': 'me'})
         self.assertEqual(report['status'], 'busy')
         self.assertIn('someone else', report['reason'])
         self.assertEqual(report['jobs'], [])
@@ -88,10 +110,16 @@ class HostRunTests(unittest.TestCase):
 
     def test_a_failed_preparation_still_releases_the_lock(self):
         # The fake bundle cannot be fetched, so preparation fails after init and the copy.
-        report = self.run_.run([job()], 'abc', 'refs/x', 'bundle', {'owner': 'me'})
+        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
         self.assertEqual(report['status'], 'error')
         self.assertIn('fetch', report['reason'])
-        self.assertEqual(self.rex.copied, [('bundle', 'work/revision.bundle')])
+        self.assertEqual([remote for local, remote in self.rex.copied],
+                         ['work/revision.bundle', 'work/coordinator-host.py'])
+        self.assertEqual(self.rex.copied[1][0], HOST_TOOL_SOURCE)
+        # A new checkout has no HEAD, so the whole history ships, and the local bundle is removed.
+        self.assertEqual(self.shipment.bases, [None])
+        self.assertEqual(report['shipped']['kind'], 'full')
+        self.assertFalse((self.home / 'results' / 'revision.bundle').exists())
         self.assertEqual(report['unlock']['returncode'], 0)
         self.assertFalse((self.home / self.host.lock).exists())
 
@@ -105,13 +133,13 @@ class HostRunTests(unittest.TestCase):
 
     def test_a_lock_that_cannot_be_created_is_an_error_not_busy(self):
         (self.home / 'work').write_text('a file where the lock folder belongs')
-        report = self.run_.run([job()], 'abc', 'refs/x', 'bundle', {'owner': 'me'})
+        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
         self.assertEqual(report['status'], 'error')
 
     def jobs_run(self, jobs):
         """Run jobs on a prepared host, skipping the Git preparation the fake bundle cannot satisfy."""
-        self.run_.prepare = lambda session, revision, ref, bundle: [{'name': 'prepared', 'returncode': 0}]
-        return self.run_.run(jobs, 'abc', 'refs/x', 'bundle', {'owner': 'me'})
+        self.run_.prepare = lambda session, shipment, report: [{'name': 'prepared', 'returncode': 0}]
+        return self.run_.run(jobs, self.shipment, {'owner': 'me'})
 
     def test_jobs_run_while_the_lock_is_held_and_it_is_released_afterwards(self):
         (self.home / 'work/checkout').mkdir(parents=True)
@@ -125,14 +153,55 @@ class HostRunTests(unittest.TestCase):
         (self.home / 'work/checkout').mkdir(parents=True)
         # Blocks: 0 lock, 1 first job's step, 2 the step whose capture fails, 3 last job, 4 unlock.
         self.rex.fail_capture = 'block-2'
-        first, broken, last = (Job(name, frozenset({'macos'}), frozenset(), 'host',
-                                   lambda platform: [Step('ok', ('true',))]) for name in ('first', 'broken', 'last'))
+        first, broken, last = (job(Step('ok', ('true',)), name=name) for name in ('first', 'broken', 'last'))
         report = self.jobs_run([first, broken, last])
         self.assertEqual([job['id'] for job in report['jobs']], ['first', 'broken', 'last'])
         self.assertEqual([len(job['steps']) for job in report['jobs']], [1, 0, 1])
         self.assertIn('connection lost', report['jobs'][1]['error'])
         self.assertFalse((self.home / self.host.lock).exists())
         self.assertIn('coord-run1-broken', self.rex.killed)
+
+    def test_any_other_failure_in_a_job_fails_that_job_only_and_the_result_still_merges(self):
+        (self.home / 'work/checkout').mkdir(parents=True)
+        self.rex.fail_capture, self.rex.capture_error = 'block-2', OSError('disk full')
+        first, broken, last = (job(Step('ok', ('true',)), name=name) for name in ('first', 'broken', 'last'))
+        report = self.jobs_run([first, broken, last])
+        self.assertEqual(report['status'], 'ran')
+        self.assertEqual(report['jobs'][1]['error'], 'OSError: disk full')
+        self.assertEqual([len(job['steps']) for job in report['jobs']], [1, 0, 1])
+        self.assertFalse((self.home / self.host.lock).exists())
+
+    def test_a_failure_outside_jobs_is_reported_and_the_lock_released(self):
+        def prepare(*arguments):
+            raise OSError('no space for the bundle')
+        self.run_.prepare = prepare
+        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
+        self.assertEqual((report['status'], report['reason']), ('error', 'OSError: no space for the bundle'))
+        self.assertFalse((self.home / self.host.lock).exists())
+
+    def test_a_failed_stage_fails_the_jobs_that_need_it_and_the_others_still_run(self):
+        (self.home / 'work/checkout').mkdir(parents=True)
+        stages = {'built': Stage((), lambda host: [Step('build', ('sh', '-c', 'echo built > ../built'))]),
+                  'broken': Stage(('built',), lambda host: [Step('break', ('false',))])}
+        jobs = [job(Step('uses', ('test', '-f', '../built')), name='needs-built', stages=('built',)),
+                job(Step('never', ('true',)), name='needs-broken', stages=('broken',)),
+                job(Step('ok', ('true',)), name='plain')]
+        with mock.patch.dict(STAGES, stages):
+            report = self.jobs_run(jobs)
+        self.assertEqual([(stage['name'], stage['passed']) for stage in report['stages']],
+                         [('built', True), ('broken', False)])
+        self.assertEqual([len(job['steps']) for job in report['jobs']], [1, 0, 1])
+        self.assertEqual(report['jobs'][0]['steps'][0]['returncode'], 0)
+        self.assertEqual(report['jobs'][1]['error'], 'stage broken did not pass')
+
+    def test_job_evidence_is_copied_back_when_it_exists(self):
+        (self.home / 'work/checkout').mkdir(parents=True)
+        evidence = Job('evidence', frozenset({'macos'}), frozenset(), evidence=('out/a.json', 'out/missing.json'),
+                       steps=lambda host: [Step('write', ('sh', '-c', 'mkdir -p ../run/out; echo {} > ../run/out/a.json'))])
+        result = self.jobs_run([evidence])['jobs'][0]
+        self.assertEqual([Path(path).name for path in result['evidence']], ['a.json'])
+        self.assertEqual(Path(result['evidence'][0]).read_text(), '{}\n')
+
 
 if __name__ == '__main__':
     unittest.main()

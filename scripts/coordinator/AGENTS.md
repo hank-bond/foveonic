@@ -13,11 +13,13 @@ Follow the [coordinator usage](../../docs/testing-coverage.md#test-coordinator).
 ### Source files
 
 - **[__init__.py](./__init__.py)** Coordinate test jobs on registered hosts through Rex and merge their results.
+- **[host_tool.py](./host_tool.py)** Run coordinator steps on a test host: update the checkout, prepare shared test inputs, run plan groups and acceptance jobs.
 - **[hosts.py](./hosts.py)** Load and validate the local host registry that names the coordinator's test hosts.
-- **[jobs.py](./jobs.py)** Declare coordinator jobs and plan which registered hosts run each selected job.
+- **[jobs.py](./jobs.py)** Build coordinator jobs from the tested revision's test catalogs and plan which registered hosts run each one.
 - **[report.py](./report.py)** Merge per-host coordinator reports into one result for a revision.
 - **[rex.py](./rex.py)** Run commands and copy files on one host through the Rex command-line tool.
-- **[runner.py](./runner.py)** Run one host's assigned jobs at a revision: take its lock, ship and check out the revision, build and test.
+- **[runner.py](./runner.py)** Run one host's assigned jobs at a revision: take its lock, ship and check out the revision, prepare shared stages, then test.
 - **[shells.py](./shells.py)** Render coordinator steps as scripts for a host's shell: POSIX sh or Windows PowerShell.
+- **[shipping.py](./shipping.py)** Ship a tested commit to hosts as Git bundles, incremental from the commit each host already has.
 
 <!-- INDEX:END -->

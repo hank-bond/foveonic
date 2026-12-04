@@ -21,6 +21,11 @@ class Host:
     environment: str
     lock: str
     setup: tuple
+    # Cached example originals and an optional Perfetto Trace Processor, relative to home.
+    example_photographs: str
+    trace_processor: str
+    # Arguments placed before every native GUI command, such as one that keeps the display awake.
+    gui_prefix: tuple
 
 
 @dataclass(frozen=True)
@@ -53,7 +58,7 @@ def parse_registry(document):
         raise ValueError('host registry lists no hosts')
     hosts = []
     keys = {'name', 'rex_address', 'rex_cli', 'platform', 'gpu', 'capabilities', 'work_folder',
-            'environment', 'lock', 'setup'}
+            'environment', 'lock', 'setup', 'example_photographs', 'trace_processor', 'gui_prefix'}
     for row in rows:
         if not isinstance(row, dict) or set(row) != keys:
             raise ValueError(f"host {row.get('name') if isinstance(row, dict) else row!r}: "
@@ -71,11 +76,16 @@ def parse_registry(document):
         if (not isinstance(setup, list) or not all(
                 isinstance(argv, list) and argv and all(isinstance(arg, str) for arg in argv) for argv in setup)):
             raise ValueError(f'host {name!r}: setup must list commands, each a nonempty list of strings')
+        prefix = row['gui_prefix']
+        if not isinstance(prefix, list) or not all(isinstance(arg, str) and arg for arg in prefix):
+            raise ValueError(f'host {name!r}: gui_prefix must be a list of nonempty strings')
         hosts.append(Host(name=name, rex_address=_text(row, 'rex_address'), rex_cli=_text(row, 'rex_cli'),
                           platform=row['platform'], gpu=_text(row, 'gpu'),
                           capabilities=frozenset(key for key, value in capabilities.items() if value),
                           work_folder=_text(row, 'work_folder'), environment=_text(row, 'environment', empty=True),
-                          lock=_text(row, 'lock'), setup=tuple(tuple(argv) for argv in setup)))
+                          lock=_text(row, 'lock'), setup=tuple(tuple(argv) for argv in setup),
+                          example_photographs=_text(row, 'example_photographs'),
+                          trace_processor=_text(row, 'trace_processor', empty=True), gui_prefix=tuple(prefix)))
     if not isinstance(document['rex_cli'], str) or not document['rex_cli'].strip():
         raise ValueError('host registry: rex_cli must be a nonempty string')
     return Registry(rex_cli=document['rex_cli'], hosts=tuple(hosts))

@@ -40,11 +40,18 @@ class AcceptanceTests(unittest.TestCase):
             cmd, _, _ = acceptance.command(slider, Args(), Path(tmp)/'out')
         self.assertNotIn('--full', cmd)
         self.assertIn('exposure-scrub', cmd)
-        for selectors in ((['startup'], []), ([], ['smoke-workspace'])):
+        for selectors in ((['startup'], []), (['startup'], ['smoke-workspace']), ([], ['smoke-browser'])):
             with self.assertRaises(ValueError):
                 acceptance.select(self.catalog, *selectors, False, True)
         with self.assertRaises(ValueError):
             acceptance.select(self.catalog, [], [], True, True)
+
+    def test_jobs_narrow_the_change_gate_and_keep_its_selection(self):
+        jobs, paths = acceptance.select(self.catalog, [], ['slider-matrix'], False, True)
+        self.assertEqual([job['id'] for job in jobs], ['slider-matrix'])
+        self.assertEqual(jobs[0]['selection'], self.catalog['change_gate']['jobs']['slider-matrix']['selection'])
+        self.assertTrue(paths)
+        self.assertTrue(all('slider-matrix' in path['jobs'] for path in paths))
 
     def test_a_repeated_change_gate_job_key_is_rejected(self):
         text = acceptance.CATALOG.read_text().replace('"smoke-multi": {},', '"smoke-multi": {},\n      "smoke-multi": {},', 1)
