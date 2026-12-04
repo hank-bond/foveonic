@@ -18,7 +18,7 @@ from coordinator.layout import (CHECKOUT, FIXTURES, INPUTS, LOCK, LOCK_OWNER, RU
 from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
 from coordinator.runner import (RECONNECT_FIRST_PAUSE, RECONNECT_SECONDS, RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS,
-                                PREPARE, STEP_TIMED_OUT, HostRun, bootstrap)
+                                LOCK_HELD_ELSEWHERE, PREPARE, STEP_TIMED_OUT, HostRun, bootstrap)
 from coordinator.shards import ShardPool
 from coordinator.test_jobs import host as host_row, registry
 
@@ -34,7 +34,7 @@ class LocalRex:
     """Runs each terminal's argv as a local process with HOME set to a temporary folder, from its cwd or home.
 
     Each fault is a predicate on a command's argv. `lose_contact_on` makes that command's run lose
-    contact, as when the SSH agent stops signing: that call and the next `refusals` calls of any
+    contact, as when the network drops: that call and the next `refusals` calls of any
     kind raise RexError, then Rex answers again. `timeout_on` makes a command run past its limit,
     and `fail_capture_on` makes reading its output back raise `capture_error`.
     """
@@ -211,7 +211,7 @@ class HostRunTests(unittest.TestCase):
         argv = bootstrap('macos', lock=True)
         self.assertEqual(subprocess.run(argv, cwd=self.home, capture_output=True).returncode, 0)
         self.assertTrue((self.work / TOOLS).is_dir() and (self.work / CHECKOUT).is_dir() and (self.work / LOCK).is_dir())
-        self.assertNotEqual(subprocess.run(argv, cwd=self.home, capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(argv, cwd=self.home, capture_output=True).returncode, LOCK_HELD_ELSEWHERE)
         self.assertEqual(subprocess.run(bootstrap('macos', lock=False), cwd=self.home, capture_output=True).returncode, 0)
         self.assertIn(f'New-Item -ItemType Directory {LOCK_PATH} -ErrorAction Stop', bootstrap('windows', lock=True)[-1])
 
@@ -225,6 +225,13 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual((report['jobs'], report['restore'], self.rex.copied), ([], None, []))
         self.assertTrue(lock.is_dir())
         self.assertEqual(self.rex.killed, ['coord-run1-prepare'])
+
+    def test_a_lock_whose_owner_is_not_recorded_yet_still_leaves_the_host_busy(self):
+        (self.work / LOCK).mkdir(parents=True)
+        report = self.run_host([job(step('never'))])
+        self.assertEqual((report['status'], report['reason']),
+                         ('busy', 'the host lock is held: its owner is not recorded yet'))
+        self.assertTrue((self.work / LOCK).is_dir())
 
     def test_a_lock_that_cannot_be_created_is_an_error_not_busy(self):
         # The work folder exists but refuses new folders.

@@ -94,6 +94,15 @@ def clean_up(args, registry):
     return 1 if left else 0
 
 
+def write_result(args, repository, revision, planned, reports, pool, run_id, snapshot, started, directory):
+    result = {**merge(revision, planned, reports, pool.results()), 'run': run_id, 'working_tree_snapshot': snapshot,
+              'seconds': round(time.monotonic() - started, 1)}
+    combine_coverage(repository, revision, result)
+    report_left_behind(result, args.hosts)
+    (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    return result
+
+
 def run(args, registry):
     repository = Repository(ROOT)
     if args.working_tree:
@@ -133,20 +142,25 @@ def run(args, registry):
         return HostRun(host, Rex(registry.rex_cli, host.rex_address), directory / host.name, run_id,
                        registry.example_photographs, pool.stopping).run(planned.whole_jobs(host), shipment, owner, pool)
 
-    with Shipment(repository, revision, f'refs/coordinator/{run_id}') as shipment, \
-            ThreadPoolExecutor(max_workers=len(planned.hosts)) as executor:
-        futures = [executor.submit(run_host, host) for host in planned.hosts]
-        try:
-            reports = [future.result() for future in futures]
-        except KeyboardInterrupt:
-            print('stopping: each host finishes its current step and is put back', file=sys.stderr)
-            pool.stop()
-            reports = [future.result() for future in futures]
-    result = {**merge(revision, planned, reports, pool.results()), 'run': run_id, 'working_tree_snapshot': snapshot,
-              'seconds': round(time.monotonic() - started, 1)}
-    combine_coverage(repository, revision, result)
-    report_left_behind(result, args.hosts)
-    (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    futures = []
+    try:
+        with Shipment(repository, revision, f'refs/coordinator/{run_id}') as shipment, \
+                ThreadPoolExecutor(max_workers=len(planned.hosts)) as executor:
+            futures = [executor.submit(run_host, host) for host in planned.hosts]
+            try:
+                for future in futures:
+                    future.result()
+            except KeyboardInterrupt:
+                print('stopping: each host finishes its current step and is put back', file=sys.stderr)
+                pool.stop()
+                for future in futures:
+                    future.result()
+    finally:
+        # Leaving the executor waits for every host to be put back, even after a second Ctrl-C, so
+        # the result is written whenever the hosts ran.
+        if futures:
+            result = write_result(args, repository, revision, planned, [future.result() for future in futures],
+                                  pool, run_id, snapshot, started, directory)
     for job in result['jobs']:
         where = job['host'] or 'sharded'
         suspects = f" (failed only on {', '.join(job['suspect_hosts'])})" if job.get('suspect_hosts') else ''

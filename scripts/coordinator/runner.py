@@ -34,20 +34,24 @@ TOOL_FILES = ((HOST_TOOL, Path(__file__).with_name('host_tool.py')), ('layout.py
 FINDER_METADATA = '.DS_Store'
 # The host lock: not taken, held by this run, or possibly taken by a lock step that lost contact.
 FREE, HELD, UNKNOWN = 'free', 'held', 'unknown'
+# The bootstrap's exit status when another run holds the lock, which may not have recorded its owner yet.
+LOCK_HELD_ELSEWHERE = 3
 
 
 def bootstrap(platform, lock):
     """The first command on a host. Nothing is shipped yet, so it uses only the host's own shell: make
     the tools and checkout folders, and take the lock if asked. Creating the lock folder fails when it
-    exists, so only one run takes it.
+    exists, so only one run takes it. A lock that is already there exits with LOCK_HELD_ELSEWHERE.
     """
     folders, lock_folder = [in_work_folder(TOOLS), in_work_folder(CHECKOUT)], in_work_folder(LOCK)
     if platform == 'windows':
         return ['powershell', '-NoProfile', '-NonInteractive', '-Command',
                 f"New-Item -ItemType Directory -Force {', '.join(folders)} | Out-Null"
-                + (f'; New-Item -ItemType Directory {lock_folder} -ErrorAction Stop | Out-Null' if lock else '')]
-    return ['sh', '-c', ' && '.join([shlex.join(['mkdir', '-p', *folders]),
-                                     *([shlex.join(['mkdir', lock_folder])] if lock else [])])]
+                + (f'; if (Test-Path {lock_folder}) {{ exit {LOCK_HELD_ELSEWHERE} }}'
+                   f'; New-Item -ItemType Directory {lock_folder} -ErrorAction Stop | Out-Null' if lock else '')]
+    taking = [f'{{ [ ! -e {shlex.quote(lock_folder)} ] || exit {LOCK_HELD_ELSEWHERE}; }}',
+              shlex.join(['mkdir', lock_folder])]
+    return ['sh', '-c', ' && '.join([shlex.join(['mkdir', '-p', *folders]), *(taking if lock else [])])]
 
 
 def remove(platform, path):
@@ -255,9 +259,9 @@ class HostRun:
         if self.lock == UNKNOWN:
             return self.stop('error', 'the lock step ran too long, so the lock may be held')
         if self.lock == FREE:
-            holder = self.lock_holder()
-            if holder is None:
+            if results[-1]['returncode'] != LOCK_HELD_ELSEWHERE:
                 return self.stop('error', Path(results[-1]['log']).read_text().strip())
+            holder = self.lock_holder() or 'its owner is not recorded yet'
             return self.stop('busy', f'the host lock is held: {holder}')
         owner_file = self.directory / LOCK_OWNER
         owner_file.write_text(json.dumps(owner) + '\n')
