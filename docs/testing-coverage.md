@@ -69,7 +69,7 @@ The catalog explicitly leaves native file-dialog selection missing and preferenc
 
 ## Test coordinator
 
-The [coordinator](../scripts/coordinate.py) runs selected jobs for one revision on registered test hosts and merges their results into one JSON file. It runs on the machine that coordinates and reaches every host through a [Rex](https://www.superlogical.com/rex/docs) server. The Rex server and the host's build and test tools are the only things a host needs beforehand: the coordinator copies everything else it uses, and keeps all of it in the `foveonic-coordinator` folder in the host's home directory, with the checkout, the Cargo target, the downloaded example originals and the lock. Deleting that folder removes the coordinator from a host.
+The [coordinator](../scripts/coordinate.py) runs selected jobs for one revision on registered test hosts and merges their results into one JSON file. It runs on the machine that coordinates and reaches every host through a [Rex](https://www.superlogical.com/rex/docs) server. The Rex server and the host's build and test tools are the only things a host needs beforehand: the coordinator copies everything else it uses, and keeps all of it in the `foveonic-coordinator` folder in the host's home directory, with the checkout, the Cargo target, the example originals and the lock. Deleting that folder removes the coordinator from a host.
 
 ```sh
 python3 scripts/coordinate.py run --hosts path/to/hosts.json --revision HEAD \
@@ -98,7 +98,7 @@ A shardable job's result does not depend on the host's platform, so when it is p
 
 ### Host registry
 
-The host registry is a JSON file that stays outside the repository, because it names private machines. It holds `schema_version` 2, `rex_cli` (the Rex command on the coordinating machine) and a `hosts` list. Each host sets every one of these fields:
+The host registry is a JSON file that stays outside the repository, because it names private machines. It holds `schema_version` 2, `rex_cli` (the Rex command on the coordinating machine), `example_photographs` (the coordinating machine's verified example originals, relative to the registry) and a `hosts` list. Each host sets every one of these fields:
 
 - `name`: the name used in `JOB@HOST` and in results.
 - `rex_address`: the Rex server address, such as `ssh://user@host`.
@@ -128,7 +128,7 @@ The coordinator resolves the revision. On every host with work at once, it:
 2. Copies the [host tool](../scripts/coordinator/host_tool.py), its layout and the host's `files` into `tools`, so every run works with the coordinator that started it, whatever revision it tests. Then it runs the host's `setup` commands and checks, through the wrapper, that Git, Cargo, Rust, Python 3.10 or newer and, on Windows, clang-cl and CMake are there, naming any that are missing. The coordinator installs none of them.
 3. Creates the checkout with `git init` if needed, with LF line endings, and reads its current commit. It sends a Git bundle with `rex cp` holding only the commits after that one, the full history when the host has nothing the coordinating repository knows, or nothing when the host already has the revision. The host fetches the bundle and checks out the revision, skipping the checkout when the clean checkout is already at the revision: rewriting the Git index would make the core crate's build script rerun and recompile the workspace crates. Ignored folders, such as the shared test interpreter, stay between runs.
 4. Runs `scripts/setup_tests.py --install`, and empties the host's run folder.
-5. Runs the shared stages its jobs and the shardable jobs it may share need, once, stopping at the first failure: the workspace test build with its compiler messages, the shared test inputs with the inventory's fixture copies, the Rust test plan, and the app and renderer build. The inputs stage downloads and verifies any example originals the host lacks into the work folder's `photographs`, which stays between runs. A job whose stage did not pass fails without running.
+5. Runs the shared stages its jobs and the shardable jobs it may share need, once, stopping at the first failure: the workspace test build with its compiler messages, the shared test inputs with the inventory's fixture copies, the Rust test plan, and the app and renderer build. Before the stages, the coordinator copies the example originals the host lacks into the work folder's `photographs`, which stays between runs, and the inputs stage verifies them. Downloading them needs GitHub credentials, which hosts do not hold. A job whose stage did not pass fails without running.
 6. Runs each of its own jobs, then the shards it takes, in its own Rex session, one Rex terminal per step, stopping the job at its first failed step, and copies back its evidence, such as an acceptance job's `acceptance.json`. Other evidence stays in the host's run folder until the next run. If anything other than Rex fails during a job, that job fails and the next job still runs.
 7. Puts the host back: kills every Rex session whose label starts with `coord-`, runs the host's `teardown` commands, deletes the fixture copies and releases the lock. The deletions use the host's own shell, not the wrapper.
 
