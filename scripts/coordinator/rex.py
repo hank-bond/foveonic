@@ -26,8 +26,10 @@ class Rex:
 
     def _call(self, *arguments, timeout=REQUEST_SECONDS):
         try:
+            # In its own process group, so Ctrl-C in the terminal reaches only the coordinator, which
+            # stops between steps, and not a step's wait, which would look like lost contact.
             return self.runner([self.cli, '-S', self.address, *arguments], capture_output=True, text=True,
-                               timeout=timeout, check=False)
+                               timeout=timeout, check=False, start_new_session=True)
         except subprocess.TimeoutExpired as error:
             raise RexError(f'{self.address}: rex {arguments[0]} gave no answer in {timeout:.0f} s') from error
 

@@ -92,6 +92,22 @@ class ShardPoolTests(unittest.TestCase):
         self.assertEqual(taken, [None])
 
 
+class StopTests(unittest.TestCase):
+    def test_a_stop_releases_a_waiting_host_and_hands_out_nothing_more(self):
+        shards = pool((sharded('job', 1), ('a', 'b')))
+        # a waits for the shard running on b, which may fail and come back.
+        shards.take('b', {'job'})
+        taken = []
+        waiter = threading.Thread(target=lambda: taken.append(shards.take('a', {'job'})))
+        waiter.start()
+        waiter.join(0.1)
+        self.assertTrue(waiter.is_alive())
+        shards.stop()
+        waiter.join(5)
+        self.assertEqual(taken, [None])
+        self.assertIsNone(shards.take('b', {'job'}))
+
+
 class ShardResultTests(unittest.TestCase):
     def run_all(self, shards, outcomes):
         """Hosts take shards in turn, ending each with the next outcome given for that host."""

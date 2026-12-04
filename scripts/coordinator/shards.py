@@ -22,6 +22,8 @@ class ShardPool:
 
     def __init__(self, placements):
         self._changed = threading.Condition()
+        # Set when the run is stopped. Hosts read it between steps and take no more shards.
+        self.stopping = threading.Event()
         self._placements = placements
         self._hosts = {p.job.id: frozenset(host.name for host in p.hosts) for p in placements}
         self._pending = [shard for p in placements for shard in p.job.shards]
@@ -44,7 +46,7 @@ class ShardPool:
         come back, so the host waits for it.
         """
         with self._changed:
-            while True:
+            while not self.stopping.is_set():
                 for shard in self._pending:
                     if self._may_take(shard, host, runnable):
                         self._pending.remove(shard)
@@ -53,6 +55,13 @@ class ShardPool:
                 if not any(self._may_take(shard, host, runnable) for shard in self._running):
                     return None
                 self._changed.wait()
+            return None
+
+    def stop(self):
+        """Stop the run: hosts take no more shards, and stop at their next step."""
+        with self._changed:
+            self.stopping.set()
+            self._changed.notify_all()
 
     def done(self, shard, host, result):
         """Record how a shard ended on host. A shard whose host lost contact (`not-run`) goes back

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shlex
+import threading
 import time
 
 from coordinator.jobs import STAGES, Step, bootstrap_python, host_tool, stage_order
@@ -52,9 +53,13 @@ def remove(platform, path):
     return ['rm', '-rf', path]
 
 
+class Stopped(Exception):
+    """The coordinator was stopped. The host starts nothing more and is put back."""
+
+
 def describe(error):
-    """Rex errors explain themselves. Any other exception also names its type."""
-    return str(error) if isinstance(error, RexError) else f'{type(error).__name__}: {error}'
+    """Rex errors and stops explain themselves. Any other exception also names its type."""
+    return str(error) if isinstance(error, (RexError, Stopped)) else f'{type(error).__name__}: {error}'
 
 
 class HostRun:
@@ -64,10 +69,13 @@ class HostRun:
     run, the host's later jobs are never started, and the host is put back if the lock was taken.
     """
 
-    def __init__(self, host, rex, directory, run_id, photographs=None, log=print, sleep=time.sleep):
-        """`photographs`: the coordinating machine's example originals, which a run copies to the host."""
+    def __init__(self, host, rex, directory, run_id, photographs=None, stopping=None, log=print, sleep=time.sleep):
+        """`photographs`: the coordinating machine's example originals, which a run copies to the host.
+        `stopping`: the run's stop flag, read before every step.
+        """
         self.host, self.rex, self.directory, self.run_id, self.photographs, self.log, self.sleep = (
             host, rex, Path(directory), run_id, photographs, log, sleep)
+        self.stopping = stopping or threading.Event()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lock = FREE
         # The host's home folder, which the bootstrap step reports.
@@ -133,6 +141,8 @@ class HostRun:
         result goes into `results` as its step ends, so finished steps stay when Rex fails later.
         """
         for step in steps:
+            if self.stopping.is_set():
+                raise Stopped('the coordinator was stopped')
             results.append(self.command(session, folder, step))
             if results[-1]['returncode']:
                 return False
@@ -181,9 +191,9 @@ class HostRun:
             if prepared:
                 self.test(jobs, pool)
         except Exception as error:
-            # Lost contact or anything else, such as a local log write, stops this host only.
+            # A stop, lost contact or anything else, such as a local log write, stops this host only.
             self.log(f'[{self.host.name}] {describe(error)}')
-            self.report.update(status='error', reason=describe(error))
+            self.report.update(status='stopped' if isinstance(error, Stopped) else 'error', reason=describe(error))
         finally:
             if self.lock == HELD:
                 self.report['restore'] = self.restore()
@@ -341,7 +351,7 @@ class HostRun:
                 finally:
                     # A failure here comes after the outcome, which stays.
                     self.close(session)
-        except RexError as error:
+        except (RexError, Stopped) as error:
             if result['outcome'] is None:
                 result.update(outcome='not-run', reason=describe(error))
             raise

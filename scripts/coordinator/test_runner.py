@@ -418,6 +418,27 @@ class HostRunTests(unittest.TestCase):
         self.assertIn('signal', Path(report['jobs'][0]['steps'][0]['log']).read_text())
         self.assertEqual(report['status'], 'ran')
 
+    def test_a_stopped_run_starts_no_more_steps_and_puts_the_host_back(self):
+        pool = self.pool(self.shards(2), 'mac', 'other')
+        run = self.host_run(self.host)
+        run.stopping = pool.stopping
+        stopping = Step('stop', ('true', 'stop'))
+        real_command = run.command
+
+        def command(session, folder, step):
+            if step is stopping:
+                pool.stop()
+            return real_command(session, folder, step)
+        run.command = command
+        report = self.jobs_run([job(stopping, Step('never', ('touch', '../never'))), job(step('later'), name='later')],
+                               pool, run)
+        self.assertEqual((report['status'], report['reason']), ('stopped', 'the coordinator was stopped'))
+        self.assertEqual([(job['id'], job['outcome']) for job in report['jobs']], [('local', 'not-run')])
+        self.assertFalse((self.work / 'never').exists())
+        self.assertFalse((self.work / LOCK).exists())
+        self.assertIsNone(report['left_behind'])
+        self.assertIsNone(pool.take('other', {'split'}))
+
     def test_a_step_that_runs_too_long_fails_its_job_only(self):
         self.rex.timeout_on = lambda argv: 'broken' in argv
         report = self.jobs_run([job(step(name), name=name) for name in ('first', 'broken', 'last')])

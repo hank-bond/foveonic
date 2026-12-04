@@ -101,11 +101,17 @@ def run(args, registry):
 
     def run_host(host):
         return HostRun(host, Rex(registry.rex_cli, host.rex_address), directory / host.name, run_id,
-                       registry.example_photographs).run(planned.whole_jobs(host), shipment, owner, pool)
+                       registry.example_photographs, pool.stopping).run(planned.whole_jobs(host), shipment, owner, pool)
 
     with Shipment(repository, revision, f'refs/coordinator/{run_id}') as shipment, \
             ThreadPoolExecutor(max_workers=len(planned.hosts)) as executor:
-        reports = list(executor.map(run_host, planned.hosts))
+        futures = [executor.submit(run_host, host) for host in planned.hosts]
+        try:
+            reports = [future.result() for future in futures]
+        except KeyboardInterrupt:
+            print('stopping: each host finishes its current step and is put back', file=sys.stderr)
+            pool.stop()
+            reports = [future.result() for future in futures]
     result = {**merge(revision, planned, reports, pool.results()), 'run': run_id, 'working_tree_snapshot': snapshot,
               'seconds': round(time.monotonic() - started, 1)}
     report_left_behind(result, args.hosts)
