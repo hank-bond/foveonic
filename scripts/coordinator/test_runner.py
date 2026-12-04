@@ -41,6 +41,8 @@ class LocalRex:
     def __init__(self, home):
         self.home, self.labels, self.block_labels, self.killed, self.copied = home, [], [], [], []
         self.environments = {}
+        # Blocks started and sessions killed, in order: ('run', session, label) and ('kill', session).
+        self.events = []
         # Waits for the commands `waits_fail_on` picks that lose contact before the next one answers,
         # as when a link drops for a while.
         self.failed_waits, self.waits_fail_on = 0, lambda argv: True
@@ -71,6 +73,7 @@ class LocalRex:
         self.reach()
         self.block_labels.append(label)
         self.environments[label] = environment or {}
+        self.events.append(('run', session, label))
         if self.lose_contact_on(argv):
             self.lose_contact_on, self.refused = lambda argv: False, 1
             raise RexError('agent refused operation')
@@ -131,6 +134,7 @@ class LocalRex:
         for session in sessions:
             del self.open[session]
             self.killed.append(session)
+            self.events.append(('kill', session))
 
 
 class FakeShipment:
@@ -372,7 +376,7 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(report['jobs'][0]['outcome'], 'passed')
         self.assertEqual((report['status'], report['reason']), ('error', 'the host was not put back; see left_behind'))
         self.assertEqual(report['left_behind'], {'lock': LOCK_PATH, 'teardown': [['touch', '../torn']],
-                                                 'fixtures': FIXTURES_PATH, 'sessions': ['coord-run1-restore']})
+                                                 'fixtures': FIXTURES_PATH, 'sessions': ['coord-run1-restore', 'coord-run1-restore-teardown-0']})
 
     def test_a_session_rex_no_longer_holds_does_not_stop_the_restore(self):
         self.run_.open['ghost'] = 'coord-run1-ghost'
@@ -388,6 +392,10 @@ class HostRunTests(unittest.TestCase):
         self.assertTrue((self.work / 'torn').exists())
         self.assertFalse((self.work / LOCK).exists())
         self.assertEqual(report['left_behind'], {'teardown': [['true', 'slow'], ['touch', '../torn']]})
+        # The slow command's session is closed, which stops it, before the next command starts.
+        events = self.rex.events
+        self.assertLess(events.index(('kill', 'coord-run1-restore-teardown-0')),
+                        events.index(('run', 'coord-run1-restore-teardown-1', 'restore/teardown-1')))
 
     def test_a_failed_teardown_after_passing_jobs_is_an_error(self):
         run = self.host_run(dataclasses.replace(self.host, teardown=(('false',),)))
@@ -403,6 +411,16 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(report['status'], 'ran')
         self.assertEqual([(job['outcome'], job['reason']) for job in report['jobs']],
                          [('failed', 'stage built failed'), ('passed', None)])
+
+    def test_a_stage_step_past_its_limit_is_stopped_before_the_next_stage(self):
+        # A hung test build would otherwise keep the Cargo target locked for the app build.
+        self.rex.timeout_on = lambda argv: 'build' in argv
+        stages = {'built': Stage((), lambda host: [step('build')]), 'app': Stage((), lambda host: [step('app')])}
+        with mock.patch.dict(STAGES, stages):
+            self.jobs_run([job(step('a'), name='a', stages=('built', 'app'))])
+        events = self.rex.events
+        self.assertLess(events.index(('kill', 'coord-run1-stages-built')),
+                        events.index(('run', 'coord-run1-stages-app', 'stages/app')))
 
     def test_a_job_whose_output_was_lost_is_not_run_and_stops_the_host(self):
         self.rex.fail_capture_on = lambda argv: 'a' in argv

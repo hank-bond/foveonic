@@ -334,30 +334,28 @@ class HostRun:
                 pool.done(shard, self.host.name, self.report['jobs'][-1])
 
     def stages(self, jobs):
-        """Run the stages the jobs need, in one session. A stage whose required stage failed does not
+        """Run the stages the jobs need, each in its own session, so closing it stops a step that ran
+        past its limit before the next stage starts. A stage whose required stage failed does not
         run, and records that failed stage as `blocked_by`; the others still run.
         """
-        names = stage_order(jobs)
-        if not names:
-            return
-        session = self.session('stages')
-        try:
-            failed = {}
-            for name in names:
-                stage = {'name': name, 'steps': [], 'passed': False, 'blocked_by': None, 'seconds': None}
-                self.report['stages'].append(stage)
-                stage['blocked_by'] = next((failed[required] for required in STAGES[name].requires
-                                            if required in failed), None)
-                if stage['blocked_by']:
-                    failed[name] = stage['blocked_by']
-                    continue
-                started = time.monotonic()
+        failed = {}
+        for name in stage_order(jobs):
+            stage = {'name': name, 'steps': [], 'passed': False, 'blocked_by': None, 'seconds': None}
+            self.report['stages'].append(stage)
+            stage['blocked_by'] = next((failed[required] for required in STAGES[name].requires
+                                        if required in failed), None)
+            if stage['blocked_by']:
+                failed[name] = stage['blocked_by']
+                continue
+            started = time.monotonic()
+            session = self.session(f'stages-{name}')
+            try:
                 stage['passed'] = self.steps(session, 'stages', STAGES[name].steps(self.host), stage['steps'])
-                stage['seconds'] = round(time.monotonic() - started, 1)
-                if not stage['passed']:
-                    failed[name] = name
-        finally:
-            self.close(session)
+            finally:
+                self.close(session)
+            stage['seconds'] = round(time.monotonic() - started, 1)
+            if not stage['passed']:
+                failed[name] = name
 
     def job(self, job, blocked=None):
         """Run a job in its own Rex session, then copy back its evidence. A `blocked` reason fails it
@@ -436,8 +434,14 @@ class HostRun:
                             restored['error'] = 'the bootstrap step failed'
                             return restored
                     self.ship_tools()
+                    # Each teardown command has its own session, so one that ran past its limit is
+                    # stopped before the next starts.
                     for index, argv in enumerate(self.host.teardown):
-                        restored['teardown'].append(self.hook(session, 'restore', f'teardown-{index}', argv))
+                        own = self.session(f'restore-teardown-{index}')
+                        try:
+                            restored['teardown'].append(self.hook(own, 'restore', f'teardown-{index}', argv))
+                        finally:
+                            self.close(own)
                     platform = self.host.platform
                     restored['drop_fixtures'] = self.step(session, 'restore', 'drop-fixtures',
                                                          remove(platform, in_work_folder(RUN, INPUTS, FIXTURES)))
