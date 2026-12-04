@@ -19,6 +19,7 @@ Follow the [coordinator usage](../../docs/testing-coverage.md#test-coordinator).
 - **[report.py](./report.py)** Merge per-host coordinator reports into one result for a revision.
 - **[rex.py](./rex.py)** Run commands and copy files on one host through the Rex command-line tool.
 - **[runner.py](./runner.py)** Run one host's assigned jobs at a revision: take its lock, ship and check out the revision, prepare shared stages, then test.
+- **[shards.py](./shards.py)** Hand the shards of shardable jobs to hosts as they become free, retrying a failed shard once on another host.
 - **[shells.py](./shells.py)** Render coordinator steps as scripts for a host's shell: POSIX sh or Windows PowerShell.
 - **[shipping.py](./shipping.py)** Ship a tested commit to hosts as Git bundles, incremental from the commit each host already has.
 

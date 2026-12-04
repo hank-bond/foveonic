@@ -1,5 +1,6 @@
 """Run the host runner against a local stand-in for Rex that executes POSIX scripts in a temporary home."""
 
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from coordinator.jobs import STAGES, Job, Stage, Step
 from coordinator.runner import HOST_TOOL_SOURCE, HostRun
 from coordinator.rex import RexError
 from coordinator.shells import LOCK_HELD, SHELLS
+from coordinator.shards import ShardPool
 from coordinator.test_jobs import REGISTRY
 
 
@@ -225,6 +227,47 @@ class HostRunTests(unittest.TestCase):
         result = self.jobs_run([evidence])['jobs'][0]
         self.assertEqual([Path(path).name for path in result['evidence']], ['a.json'])
         self.assertEqual(Path(result['evidence'][0]).read_text(), '{}\n')
+
+    def test_setup_runs_from_home_first_and_teardown_runs_even_after_a_failed_preparation(self):
+        host = dataclasses.replace(self.host, setup=(('sh', '-c', 'pwd > setup-ran'),),
+                                   teardown=(('sh', '-c', 'echo torn > teardown-ran; exit 2'), ('touch', 'second')))
+        run = HostRun(host, self.rex, self.home / 'results', 'run1', log=lambda line: None)
+        # The fake bundle cannot be fetched, so preparation fails.
+        report = run.run([job()], self.shipment, {'owner': 'me'})
+        self.assertEqual([step['name'] for step in report['prepare']][:3], ['lock', 'setup-0', 'init'])
+        self.assertEqual(Path((self.home / 'setup-ran').read_text().strip()).resolve(), self.home.resolve())
+        self.assertEqual([step['returncode'] for step in report['teardown']], [2, 0])
+        self.assertTrue((self.home / 'second').exists())
+        # Preparation failed first, so that stays the reason; the lock is still released.
+        self.assertIn('fetch', report['reason'])
+        self.assertFalse((self.home / self.host.lock).exists())
+
+    def test_a_failed_teardown_after_passing_jobs_is_an_error(self):
+        (self.home / 'work/checkout').mkdir(parents=True)
+        self.run_.host = dataclasses.replace(self.host, teardown=(('false',),))
+        report = self.jobs_run([job(Step('ok', ('true',)))])
+        self.assertEqual((report['status'], report['reason']), ('error', 'a teardown command failed'))
+
+    def test_the_command_prefix_comes_before_every_step(self):
+        (self.home / 'work/checkout').mkdir(parents=True)
+        self.run_.host = dataclasses.replace(self.host, command_prefix=('env', 'PREFIXED=yes'))
+        report = self.run_.job(job(Step('show', ('sh', '-c', 'echo $PREFIXED'))))
+        self.assertEqual(Path(report['steps'][0]['log']).read_text().strip(), 'yes')
+
+    def test_after_its_own_jobs_a_host_runs_shards_until_none_is_left(self):
+        (self.home / 'work/checkout').mkdir(parents=True)
+        shards = tuple(Job(f'split.{index}', frozenset({'macos'}), frozenset(), shard_of='split',
+                           steps=lambda host, index=index: [Step('s', ('sh', '-c', f'exit {index}'))])
+                       for index in range(2))
+        split = Job('split', frozenset({'macos'}), frozenset(), lambda host: [], shards=shards)
+        pool = ShardPool([(split, ('mac', 'other'))])
+        self.run_.prepare = lambda session, shipment, report: [{'name': 'prepared', 'returncode': 0}]
+        report = self.run_.run([job(Step('own', ('true',)))], self.shipment, {'owner': 'me'}, pool)
+        self.assertEqual([(job['id'], job['shard_of']) for job in report['jobs']],
+                         [('local', None), ('split.0', 'split'), ('split.1', 'split')])
+        # The failed shard waits for the other host, never this one.
+        self.assertIsNone(pool.take('mac', {'split'}))
+        self.assertEqual(pool.take('other', {'split'}).id, 'split.1')
 
 
 if __name__ == '__main__':

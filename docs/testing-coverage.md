@@ -87,6 +87,15 @@ Jobs come from the tested revision's own catalogs, so `--list` prints that revis
 
 Test groups and change-gate marks come from the catalogs. The catalog's `clean_start` reason, where the revision declares one, is kept with the job for a later session-reuse step.
 
+### Sharded jobs
+
+A shardable job's result does not depend on the host's platform, so when it is placed on several hosts it is split into shards that any of those hosts may run. Selected for one host, with `JOB@HOST` or because only one host is eligible, it runs whole there. The shardable jobs are:
+
+- `slider-matrix`: one shard per fixture and theme that selects at least one slider run, `slider-matrix.FIXTURE.THEME`. A shard runs the full matrix over declarations narrowed to that fixture and theme.
+- `core_public_original-standard` and `core_synthetic-none`: six shards each, `GROUP.N-of-6`, each running every sixth test of the group in plan order. More shards than hosts lets a host that finishes early take more of the group.
+
+`--list` marks them. Each host runs its own jobs first, then takes the next shard it has not tried, of a job whose stages passed there, until none is left. A failed shard runs once more on another eligible host. While a shard it has not tried runs elsewhere, a free host waits, because that shard may fail and come back to it. In the result, a sharded job is one entry with no host and every attempt of each shard: `passed` when every shard passed, `failed` when a shard failed on two hosts or on the only host that could run it, `not-run` when a shard never ran, and `suspect` when a shard failed on one host and passed on another. A suspect job names the hosts its failures came from in `suspect_hosts`. Its `seconds` add up the host time of every attempt, so they are not wall time. It does not pass the run: the failure may belong to that host's platform or hardware rather than to chance.
+
 ### Host registry
 
 The host registry is a JSON file that stays outside the repository, because it names private machines. It holds `schema_version` 1, `rex_cli` (the Rex command on the coordinating machine) and a `hosts` list. Each host sets every one of these fields:
@@ -99,11 +108,13 @@ The host registry is a JSON file that stays outside the repository, because it n
 - `capabilities`: `gpu`, `display`, `interactive_desktop` and `trusted_timing`, each `true` or `false`, as seen by programs the Rex server starts. On Windows these depend on where the server runs: one started at sign-in runs in the desktop session, with the GPU and a display, but one started over SSH runs in session 0, with neither.
 - `work_folder`: the coordinator's folder, relative to the host's home directory.
 - `environment`: a snippet in the host's shell that every step runs first, such as sourcing a script that puts the build tools on `PATH`. It may be empty.
+- `command_prefix`: arguments placed before every step's command, such as a script that runs its arguments inside a Nix development shell, or an empty list. The host lock steps run without it.
 - `lock`: the host lock folder, relative to the home directory.
-- `setup`: commands, each a list of arguments, run in the checkout after it is updated. A Windows host can use one to fail preparation when its Rex server runs in session 0.
+- `setup`: commands, each a list of arguments, run from the home directory before anything is shipped. A Windows host can use one to fail preparation when its Rex server runs in session 0. A Linux host can use one to set its display layout for GUI jobs.
+- `teardown`: commands run from the home directory before the lock is released, every time the coordinator took the lock, even when preparation or a job failed. Each runs even if an earlier one failed, but none runs if Rex cannot open the session that releases the lock. Use them to put back what `setup` changed.
 - `example_photographs`: the cached example originals, relative to the home directory, for the shared test inputs.
 - `trace_processor`: a Perfetto Trace Processor relative to the home directory, for acceptance jobs that record captures, or empty.
-- `gui_prefix`: arguments placed before every acceptance command, such as `caffeinate -u -d` to keep a Mac display awake, or an empty list.
+- `gui_prefix`: arguments placed before every acceptance command, such as `caffeinate -u -d` to keep a Mac display awake or `kde-inhibit --power --screenSaver` on a Plasma desktop, or an empty list.
 
 Unknown or missing fields fail before anything runs.
 
@@ -116,17 +127,17 @@ A Windows Rex server serves one user on the named pipe `\\.\pipe\rex-<SID>`. An 
 The coordinator resolves the revision. On every assigned host at once, it:
 
 1. Takes the host lock by creating the lock folder, and records its owner in `owner.json` inside it. If the folder already exists, the host is reported busy and nothing runs there. Other tools that take the same folder are kept out while the coordinator holds it.
-2. Creates the checkout with `git init` if needed and reads its current commit. It sends a Git bundle with `rex cp` holding only the commits after that one, the full history when the host has nothing the coordinating repository knows, or nothing when the host already has the revision. The host fetches the bundle and checks out the revision with LF line endings, skipping the checkout when the clean checkout is already at the revision: rewriting the Git index would make the core crate's build script rerun and recompile the workspace crates. Ignored folders, such as the shared test interpreter and the Cargo target beside the checkout, stay between runs.
-3. Runs the host's `setup` commands and `scripts/setup_tests.py --install`, and empties the host's run folder beside the checkout.
-4. Runs the shared stages its jobs need, once, stopping at the first failure: the workspace test build with its compiler messages, the shared test inputs with the inventory's fixture copies, the Rust test plan, and the app and renderer build. A job whose stage did not pass fails without running.
-5. Runs each job in its own Rex session, one Rex terminal per step, stopping the job at its first failed step, and copies back its evidence, such as an acceptance job's `acceptance.json`. Other evidence stays in the host's run folder until the next run. If Rex or anything else fails during a job, that job fails with the error and the next job still runs.
-6. Closes the sessions, deletes the fixture copies, then releases the lock from a new session. If the lock step loses contact with Rex, the report says the lock may still be held.
+2. Runs the host's `setup` commands, then creates the checkout with `git init` if needed and reads its current commit. It sends a Git bundle with `rex cp` holding only the commits after that one, the full history when the host has nothing the coordinating repository knows, or nothing when the host already has the revision. The host fetches the bundle and checks out the revision with LF line endings, skipping the checkout when the clean checkout is already at the revision: rewriting the Git index would make the core crate's build script rerun and recompile the workspace crates. Ignored folders, such as the shared test interpreter and the Cargo target beside the checkout, stay between runs.
+3. Runs `scripts/setup_tests.py --install`, and empties the host's run folder beside the checkout.
+4. Runs the shared stages its jobs and the shardable jobs it may share need, once, stopping at the first failure: the workspace test build with its compiler messages, the shared test inputs with the inventory's fixture copies, the Rust test plan, and the app and renderer build. A job whose stage did not pass fails without running.
+5. Runs each of its own jobs, then the shards it takes, in its own Rex session, one Rex terminal per step, stopping the job at its first failed step, and copies back its evidence, such as an acceptance job's `acceptance.json`. Other evidence stays in the host's run folder until the next run. If Rex or anything else fails during a job, that job fails with the error and the next job still runs.
+6. Closes the sessions, runs the host's `teardown` commands, deletes the fixture copies, then releases the lock from a new session. If the lock step loses contact with Rex, the report says the lock may still be held.
 
 Steps that run on the host beyond plain commands go through a [host tool](../scripts/coordinator/host_tool.py) that the coordinator copies beside the checkout for each run, so they work with any tested revision.
 
-Each step's output is captured from its terminal into a log in the output directory, `.local/coordinator/RUN` by default. Each host's `report.json` lists what was shipped, its preparation, stage and job steps with exit status, duration and log. `result.json` gives each job's outcome on each host: `passed`, `failed`, or `not-run` when its host was busy, unreachable or failed preparation before the job started, and marks a working-tree snapshot with the commit it was made on. The run passes only when every assigned job passed. A terminal keeps about 64 MiB of output, so a step that prints more loses its oldest lines.
+Each step's output is captured from its terminal into a log in the output directory, `.local/coordinator/RUN` by default. Each host's `report.json` lists what was shipped, its preparation, stage and job steps with exit status, duration and log. `result.json` gives each job's outcome on each host: `passed`, `failed`, or `not-run` when its host was busy, unreachable or failed preparation before the job started, and one entry for each sharded job, as described in [sharded jobs](#sharded-jobs). It also gives the run's wall time in `seconds` and marks a working-tree snapshot with the commit it was made on. The run passes only when every job passed. A terminal keeps about 64 MiB of output, so a step that prints more loses its oldest lines.
 
-Jobs run whole on each host. Splitting a job across hosts and reusing an application between jobs are not yet supported.
+Reusing an application between jobs is not yet supported.
 
 ## Change gate
 

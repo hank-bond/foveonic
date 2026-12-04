@@ -7,6 +7,16 @@ from change_gate import PYTHON_SUITES, TEST_STACK
 
 ACCEPTANCE_CATALOG = 'scripts/profiling/acceptance_cases.json'
 RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
+TEST_INPUTS = 'scripts/profiling/test_inputs.json'
+SLIDER_CASES = 'scripts/profiling/slider_cases.json'
+SLIDER_THEMES = ('dark', 'light')
+# Jobs whose result does not depend on the host's platform. Selected for several hosts, they
+# split into shards that any of those hosts may run: the slider matrix by fixture and theme,
+# and these test groups by stripes of their tests.
+SHARDED_ACCEPTANCE = frozenset({'slider-matrix'})
+SHARDED_GROUPS = frozenset({'core_public_original-standard', 'core_synthetic-none'})
+# More stripes than hosts, so a host that finishes early takes more of the group.
+GROUP_STRIPES = 6
 ALL_PLATFORMS = frozenset({'macos', 'windows', 'linux'})
 UNIX = frozenset({'macos', 'linux'})
 # Scenario, slider and latency runners still need Unix process groups, so Windows runs only smoke jobs.
@@ -48,11 +58,17 @@ class Job:
     # Files under the host run folder copied back after the job.
     evidence: tuple = ()
     change_gate: bool = False
-    # 'host' runs the job whole on each selected host. Splitting a job across hosts ('shardable') comes later.
-    placement: str = 'host'
+    # Jobs that together cover this one when it is split across hosts, and for a shard, the job it belongs to.
+    shards: tuple = ()
+    shard_of: str = None
     # The catalog's reason the job needs its own app launch, where the tested revision declares one.
     # Reusing a launched app between jobs comes later.
     clean_start: str = None
+
+    @property
+    def placement(self):
+        """'shardable' when the job may be split across hosts, otherwise 'host': whole on each selected host."""
+        return 'shardable' if self.shards else 'host'
 
 
 def test_python(platform):
@@ -120,45 +136,69 @@ def fixed_jobs():
 
 
 def group_jobs(inventory):
-    """One job per ignored-test group of the Rust inventory, run from the host's test plan."""
-    return [Job(group['id'], frozenset(group.get('platforms', ALL_PLATFORMS)), RESOURCE_NEEDS[group['resource']],
-                lambda host, name=group['id']: [Step(name, host_tool(host, 'group', HOST_RUN, name), _stack())],
-                stages=('plan',), change_gate=group.get('change_gate', False))
-            for group in inventory['groups']]
+    """One job per ignored-test group of the Rust inventory, run from the host's test plan.
+    A sharded group's shards each run one stripe of its tests.
+    """
+    def group_job(group, job_id, *stripe, **fields):
+        def steps(host):
+            return [Step(job_id, host_tool(host, 'group', HOST_RUN, group['id'], *stripe), _stack())]
+        return Job(job_id, frozenset(group.get('platforms', ALL_PLATFORMS)), RESOURCE_NEEDS[group['resource']], steps,
+                   stages=('plan',), **fields)
+    jobs = []
+    for group in inventory['groups']:
+        name = group['id']
+        shards = tuple(group_job(group, f'{name}.{index + 1}-of-{GROUP_STRIPES}', '--stripe',
+                                 f'{index}/{GROUP_STRIPES}', shard_of=name)
+                       for index in range(GROUP_STRIPES)) if name in SHARDED_GROUPS else ()
+        jobs.append(group_job(group, name, change_gate=group.get('change_gate', False), shards=shards))
+    return jobs
 
 
-def acceptance_jobs(catalog):
+def slider_shards(fixtures, cases):
+    """(fixture, theme) pairs that select at least one slider run, in catalog order."""
+    return [(fixture['name'], theme) for fixture in fixtures for theme in SLIDER_THEMES
+            if any(fixture['family'] in case.get('families', [fixture['family']])
+                   and theme in case.get('themes', SLIDER_THEMES) for case in cases)]
+
+
+def acceptance_jobs(catalog, slider=()):
     """One job per acceptance catalog job. A job the change gate narrows, such as the slider
-    matrix, also gets a `-change-gate` job with the gate's selection.
+    matrix, also gets a `-change-gate` job with the gate's selection. The slider matrix has one
+    shard per (fixture, theme) pair of `slider`.
     """
     gate = catalog['change_gate']['jobs']
     jobs = []
+
+    def acceptance_job(entry, job_id, *selection, **fields):
+        def steps(host):
+            options = [*selection, *(['--trace-processor', host.trace_processor] if host.trace_processor else [])]
+            prefix = [f'--prefix={argument}' for argument in host.gui_prefix]
+            return [Step(job_id, host_tool(host, 'acceptance', HOST_RUN, entry['id'], job_id, *options, *prefix))]
+        needs = NATIVE_NEEDS | ({'trusted_timing'} if entry['driver'] == 'latency' else frozenset())
+        return Job(job_id, DRIVER_PLATFORMS[entry['driver']], needs, steps, stages=('app-build', 'inputs'),
+                   evidence=(f'acceptance/{job_id}/acceptance.json',), **fields)
+
     for entry in catalog['jobs']:
         if entry['driver'] not in DRIVER_PLATFORMS:
             raise ValueError(f"acceptance job {entry['id']}: unknown driver {entry['driver']}")
-        needs = NATIVE_NEEDS | ({'trusted_timing'} if entry['driver'] == 'latency' else frozenset())
-        variants = [(entry['id'], False)]
+        shards = tuple(acceptance_job(entry, f"{entry['id']}.{fixture}.{theme}", '--slider-fixture', fixture,
+                                      '--slider-theme', theme, shard_of=entry['id'])
+                       for fixture, theme in slider) if entry['id'] in SHARDED_ACCEPTANCE else ()
+        # When the gate narrows a job, only the narrowed variant belongs to the gate.
+        jobs.append(acceptance_job(entry, entry['id'], change_gate=entry['id'] in gate and not gate[entry['id']],
+                                   clean_start=entry.get('clean_start'), shards=shards))
         if gate.get(entry['id']):
-            variants.append((entry['id'] + '-change-gate', True))
-        for job_id, narrowed in variants:
-            def steps(host, job_id=job_id, catalog_id=entry['id'], narrowed=narrowed):
-                options = [*(['--change-gate'] if narrowed else []),
-                           *(['--trace-processor', host.trace_processor] if host.trace_processor else [])]
-                prefix = [f'--prefix={argument}' for argument in host.gui_prefix]
-                return [Step(job_id, host_tool(host, 'acceptance', HOST_RUN, catalog_id, job_id, *options, *prefix))]
-            jobs.append(Job(job_id, DRIVER_PLATFORMS[entry['driver']], needs, steps, stages=('app-build', 'inputs'),
-                            evidence=(f'acceptance/{job_id}/acceptance.json',),
-                            # When the gate narrows a job, only the narrowed variant belongs to the gate.
-                            change_gate=entry['id'] in gate and (narrowed or not gate[entry['id']]),
-                            clean_start=entry.get('clean_start')))
+            jobs.append(acceptance_job(entry, entry['id'] + '-change-gate', '--change-gate', change_gate=True,
+                                       clean_start=entry.get('clean_start')))
     return jobs
 
 
 def load_jobs(read):
     """Every job of a revision, by ID. `read(path)` returns a repository file's text at that revision."""
     jobs = {}
+    slider = slider_shards(json.loads(read(TEST_INPUTS))['fixtures'], json.loads(read(SLIDER_CASES)))
     for job in [*fixed_jobs(), *group_jobs(json.loads(read(RUST_INVENTORY))),
-                *acceptance_jobs(json.loads(read(ACCEPTANCE_CATALOG)))]:
+                *acceptance_jobs(json.loads(read(ACCEPTANCE_CATALOG)), slider)]:
         if job.id == CHANGE_GATE:
             raise ValueError(f'{CHANGE_GATE} is reserved for the change-gate selector')
         if job.id in jobs:
@@ -173,15 +213,26 @@ class Assignment:
     job: Job
 
 
+@dataclass(frozen=True)
+class Plan:
+    # Jobs run whole on a host, in registry order.
+    assignments: tuple
+    # (job, host names) for shardable jobs split across those hosts.
+    sharded: tuple
+    # Every host with work, in registry order.
+    hosts: tuple
+
+
 def eligible(job, host):
     return host.platform in job.platforms and job.needs <= host.capabilities
 
 
 def plan(registry, selectors, jobs):
-    """Assign each selected job to hosts, in registry order.
+    """Assign each selected job to hosts.
 
     A selector is `JOB` (every eligible host) or `JOB@HOST` (that host only). `change-gate`
-    selects every change-gate job; with `@HOST` it keeps those the host can run.
+    selects every change-gate job; with `@HOST` it keeps those the host can run. A shardable
+    job placed on several hosts is split across them; on one host it runs whole.
     """
     chosen = []
     for selector in selectors:
@@ -194,8 +245,6 @@ def plan(registry, selectors, jobs):
         else:
             raise ValueError(f'unknown job: {name}')
         for job in selected:
-            if job.placement != 'host':
-                raise ValueError(f'{job.id}: only host placement is supported')
             placed = [host for host in hosts if eligible(job, host)]
             # The gate on one host keeps the jobs that host can run; anything else must be placeable.
             if not placed and not (name == CHANGE_GATE and host_name):
@@ -204,5 +253,14 @@ def plan(registry, selectors, jobs):
             chosen += [(host.name, job.id) for host in placed]
     if len(set(chosen)) != len(chosen):
         raise ValueError('a job is selected twice for one host')
-    return [Assignment(host, jobs[job_id]) for host in registry.hosts
-            for host_name, job_id in chosen if host_name == host.name]
+    placements = {}
+    for host_name, job_id in chosen:
+        placements.setdefault(job_id, []).append(host_name)
+    split = {job_id: names for job_id, names in placements.items()
+             if jobs[job_id].placement == 'shardable' and len(names) > 1}
+    used = {host_name for host_name, _ in chosen}
+    return Plan(assignments=tuple(Assignment(host, jobs[job_id]) for host in registry.hosts
+                                  for host_name, job_id in chosen if host_name == host.name and job_id not in split),
+                sharded=tuple((jobs[job_id], tuple(host.name for host in registry.hosts if host.name in names))
+                              for job_id, names in split.items()),
+                hosts=tuple(host for host in registry.hosts if host.name in used))

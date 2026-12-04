@@ -19,8 +19,13 @@ class Host:
     capabilities: frozenset
     work_folder: str
     environment: str
+    # Arguments placed before every command a step runs, such as a wrapper that enters a development shell.
+    command_prefix: tuple
     lock: str
+    # Commands run from the home directory: setup while preparing, teardown before the lock is
+    # released whenever it was taken, so a host setting that setup changes is always put back.
     setup: tuple
+    teardown: tuple
     # Cached example originals and an optional Perfetto Trace Processor, relative to home.
     example_photographs: str
     trace_processor: str
@@ -57,8 +62,8 @@ def parse_registry(document):
     if not isinstance(rows, list) or not rows:
         raise ValueError('host registry lists no hosts')
     hosts = []
-    keys = {'name', 'rex_address', 'rex_cli', 'platform', 'gpu', 'capabilities', 'work_folder',
-            'environment', 'lock', 'setup', 'example_photographs', 'trace_processor', 'gui_prefix'}
+    keys = {'name', 'rex_address', 'rex_cli', 'platform', 'gpu', 'capabilities', 'work_folder', 'environment',
+            'command_prefix', 'lock', 'setup', 'teardown', 'example_photographs', 'trace_processor', 'gui_prefix'}
     for row in rows:
         if not isinstance(row, dict) or set(row) != keys:
             raise ValueError(f"host {row.get('name') if isinstance(row, dict) else row!r}: "
@@ -72,20 +77,23 @@ def parse_registry(document):
         if (not isinstance(capabilities, dict) or set(capabilities) != set(CAPABILITIES)
                 or not all(isinstance(value, bool) for value in capabilities.values())):
             raise ValueError(f'host {name!r}: capabilities must set each of {", ".join(CAPABILITIES)} to true or false')
-        setup = row['setup']
-        if (not isinstance(setup, list) or not all(
-                isinstance(argv, list) and argv and all(isinstance(arg, str) for arg in argv) for argv in setup)):
-            raise ValueError(f'host {name!r}: setup must list commands, each a nonempty list of strings')
-        prefix = row['gui_prefix']
-        if not isinstance(prefix, list) or not all(isinstance(arg, str) and arg for arg in prefix):
-            raise ValueError(f'host {name!r}: gui_prefix must be a list of nonempty strings')
+        for key in ('setup', 'teardown'):
+            commands = row[key]
+            if (not isinstance(commands, list) or not all(
+                    isinstance(argv, list) and argv and all(isinstance(arg, str) for arg in argv) for argv in commands)):
+                raise ValueError(f'host {name!r}: {key} must list commands, each a nonempty list of strings')
+        for key in ('command_prefix', 'gui_prefix'):
+            if not isinstance(row[key], list) or not all(isinstance(arg, str) and arg for arg in row[key]):
+                raise ValueError(f'host {name!r}: {key} must be a list of nonempty strings')
         hosts.append(Host(name=name, rex_address=_text(row, 'rex_address'), rex_cli=_text(row, 'rex_cli'),
                           platform=row['platform'], gpu=_text(row, 'gpu'),
                           capabilities=frozenset(key for key, value in capabilities.items() if value),
                           work_folder=_text(row, 'work_folder'), environment=_text(row, 'environment', empty=True),
-                          lock=_text(row, 'lock'), setup=tuple(tuple(argv) for argv in setup),
+                          command_prefix=tuple(row['command_prefix']), lock=_text(row, 'lock'),
+                          setup=tuple(tuple(argv) for argv in row['setup']),
+                          teardown=tuple(tuple(argv) for argv in row['teardown']),
                           example_photographs=_text(row, 'example_photographs'),
-                          trace_processor=_text(row, 'trace_processor', empty=True), gui_prefix=tuple(prefix)))
+                          trace_processor=_text(row, 'trace_processor', empty=True), gui_prefix=tuple(row['gui_prefix'])))
     if not isinstance(document['rex_cli'], str) or not document['rex_cli'].strip():
         raise ValueError('host registry: rex_cli must be a nonempty string')
     return Registry(rex_cli=document['rex_cli'], hosts=tuple(hosts))

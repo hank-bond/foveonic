@@ -5,6 +5,7 @@ import re
 import time
 
 from coordinator.jobs import HOST_RUN, HOST_TOOL, STAGES, Step, host_tool, stage_order
+from coordinator.report import job_outcome
 from coordinator.rex import RexError
 from coordinator.shells import LOCK_HELD, SHELLS
 
@@ -41,7 +42,6 @@ def prepare_steps(host, revision, ref, fetch):
         Step('checkout', (bootstrap, HOST_TOOL, 'checkout', revision)),
         # Ignored folders, such as .local with the test interpreter, stay.
         Step('clean', ('git', 'clean', '--quiet', '-d', '--force')),
-        *(Step(f'setup-{index}', argv) for index, argv in enumerate(host.setup)),
         Step('test-tools', (bootstrap, 'scripts/setup_tests.py', '--install')),
         Step('run-folder', host_tool(host, 'reset', HOST_RUN)),
     ]
@@ -69,6 +69,10 @@ class HostRun:
         self.log(f"[{self.host.name}] {folder}/{name}: {'passed' if code == 0 else f'FAILED ({code})'} in {seconds} s")
         return {'name': name, 'returncode': code, 'seconds': seconds, 'log': str(log)}
 
+    def command(self, cwd, environment, argv):
+        """A command in the host's environment and command prefix, run in cwd relative to home."""
+        return self.shell.command(self.host.environment, cwd, environment, [*self.host.command_prefix, *argv])
+
     def steps(self, session, folder, steps, cwd=None, results=None):
         """Run steps in order in cwd (default the checkout), stopping at the first failure.
 
@@ -76,8 +80,8 @@ class HostRun:
         """
         results = [] if results is None else results
         for step in steps:
-            argv = self.shell.command(self.host.environment, cwd or checkout(self.host),
-                                      {**checkout_environment(), **step.environment}, list(step.argv))
+            argv = self.command(cwd or checkout(self.host), {**checkout_environment(), **step.environment},
+                                list(step.argv))
             results.append({**self.step(session, folder, step.name, argv), 'argv': list(step.argv)})
             if results[-1]['returncode']:
                 break
@@ -93,10 +97,11 @@ class HostRun:
         except RexError as error:
             self.log(f'[{self.host.name}] {error}')
 
-    def run(self, jobs, shipment, owner):
+    def run(self, jobs, shipment, owner, pool=None):
+        """Run the host's own jobs, then take shards from `pool`, if given, until none is left for this host."""
         report = {'host': self.host.name, 'platform': self.host.platform, 'gpu': self.host.gpu,
                   'status': 'ran', 'reason': None, 'shipped': None, 'prepare': [], 'stages': [], 'jobs': [],
-                  'unlock': None}
+                  'teardown': [], 'unlock': None}
         started = time.monotonic()
         # Whether the lock step started, and whether it took the lock.
         attempted = locked = False
@@ -117,11 +122,23 @@ class HostRun:
             if report['prepare'][-1]['returncode']:
                 report.update(status='error', reason=f"preparation step {report['prepare'][-1]['name']} failed")
                 return report
-            self.stages(jobs, report['stages'])
+            shardable = pool.jobs_for(self.host.name) if pool else []
+            self.stages([*jobs, *shardable], report['stages'])
             passed = {stage['name'] for stage in report['stages'] if stage['passed']}
+
+            def missing(job):
+                return [name for name in stage_order([job]) if name not in passed]
             for job in jobs:
-                missing = [name for name in stage_order([job]) if name not in passed]
-                report['jobs'].append(self.job(job, f'stage {missing[0]} did not pass' if missing else None))
+                report['jobs'].append(self.job(job, f'stage {missing(job)[0]} did not pass' if missing(job) else None))
+            runnable = {job.id for job in shardable if not missing(job)}
+            while pool and (shard := pool.take(self.host.name, runnable)) is not None:
+                result = None
+                try:
+                    result = self.job(shard)
+                    report['jobs'].append(result)
+                finally:
+                    # Hosts waiting for this shard must hear how it ended, whatever happened.
+                    pool.done(shard, self.host.name, result is not None and job_outcome(result) == 'passed')
         except Exception as error:
             # A Rex failure or anything else, such as a local log write, stops this host only.
             # When the lock step itself lost contact, it may have taken the lock.
@@ -129,21 +146,27 @@ class HostRun:
             report.update(status='error', reason=f'{describe(error)}{unknown}')
         finally:
             if locked:
-                report['unlock'] = self.finish(any(stage['name'] == 'inputs' for stage in report['stages']))
+                report['unlock'] = self.finish(any(stage['name'] == 'inputs' for stage in report['stages']),
+                                               report['teardown'])
+                if report['status'] == 'ran' and any(step['returncode'] for step in report['teardown']):
+                    report.update(status='error', reason='a teardown command failed')
                 if report['unlock']['returncode'] and report['status'] == 'ran':
                     report.update(status='error', reason=f'could not release the host lock {self.host.lock}')
             report['seconds'] = round(time.monotonic() - started, 1)
         return report
 
-    def finish(self, cleanup):
-        """Delete the run's fixture copies when inputs were prepared, then release the lock, from a
-        fresh session after the sessions that ran under it are closed.
+    def finish(self, cleanup, teardown):
+        """Run the host's teardown commands into `teardown`, delete the run's fixture copies when
+        inputs were prepared, then release the lock, from a fresh session after the sessions that
+        ran under it are closed. Each teardown command runs even if an earlier one failed.
         """
         try:
             session = self.session('unlock')
         except RexError as error:
             return {'name': 'unlock', 'returncode': None, 'error': str(error)}
         try:
+            for index, argv in enumerate(self.host.teardown):
+                self.steps(session, 'prepare', [Step(f'teardown-{index}', argv)], '.', teardown)
             if cleanup:
                 self.steps(session, 'prepare', [Step('cleanup', host_tool(self.host, 'cleanup', HOST_RUN))])
             return self.step(session, 'prepare', 'unlock', self.shell.unlock(self.host.lock))
@@ -159,13 +182,15 @@ class HostRun:
         so the bundle holds only the commits after that one. Steps go into the report as they end.
         """
         results = report['prepare']
+        # Setup runs first, so a host that cannot run tests fails before anything is shipped.
         # git init, run from home, creates the work folder and is harmless on an existing checkout.
-        self.steps(session, 'prepare', [Step('init', ('git', 'init', '--quiet', checkout(self.host)))], '.', results)
+        self.steps(session, 'prepare', [*(Step(f'setup-{index}', argv) for index, argv in enumerate(self.host.setup)),
+                                        Step('init', ('git', 'init', '--quiet', checkout(self.host)))], '.', results)
         if results[-1]['returncode']:
             return
         # A new checkout has no HEAD yet, so this step may fail without failing preparation.
-        head = self.step(session, 'prepare', 'head', self.shell.command(
-            self.host.environment, checkout(self.host), {}, ['git', 'rev-parse', '--verify', '--quiet', 'HEAD']))
+        head = self.step(session, 'prepare', 'head', self.command(
+            checkout(self.host), {}, ['git', 'rev-parse', '--verify', '--quiet', 'HEAD']))
         results.append(head)
         found = re.findall(r'^[0-9a-f]{40}$', Path(head['log']).read_text(), re.MULTILINE)
         bundle = self.directory / BUNDLE
@@ -207,7 +232,8 @@ class HostRun:
 
         Any failure fails this job only, keeping its finished steps.
         """
-        result = {'id': job.id, 'planned_steps': None, 'steps': [], 'error': blocked, 'evidence': []}
+        result = {'id': job.id, 'shard_of': job.shard_of, 'planned_steps': None, 'steps': [], 'error': blocked,
+                  'evidence': [], 'started': time.time()}
         started = time.monotonic()
         try:
             steps = job.steps(self.host)

@@ -6,8 +6,8 @@ import unittest
 
 from change_gate import PYTHON_SUITES
 from coordinator.hosts import parse_registry
-from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, RUST_INVENTORY, Job, acceptance_jobs, load_jobs, plan,
-                              stage_order)
+from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GROUP_STRIPES, RUST_INVENTORY, TEST_INPUTS, Job,
+                              acceptance_jobs, load_jobs, plan, slider_shards, stage_order)
 
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = load_jobs(lambda path: (ROOT / path).read_text())
@@ -17,7 +17,8 @@ def host(name, platform, **capabilities):
     return {'name': name, 'rex_address': f'ssh://user@{name}', 'rex_cli': 'rex', 'platform': platform,
             'gpu': 'test GPU', 'capabilities': {'gpu': False, 'display': False, 'interactive_desktop': False,
                                                 'trusted_timing': False, **capabilities},
-            'work_folder': 'work', 'environment': '', 'lock': 'work/host.lock', 'setup': [],
+            'work_folder': 'work', 'environment': '', 'command_prefix': [], 'lock': 'work/host.lock', 'setup': [],
+            'teardown': [],
             'example_photographs': 'photos', 'trace_processor': '', 'gui_prefix': []}
 
 
@@ -28,8 +29,8 @@ DESKTOPS = parse_registry({'schema_version': 1, 'rex_cli': 'rex', 'hosts': [
     host('mac', 'macos', **DESKTOP), host('win', 'windows', **DESKTOP)]})
 
 
-def pairs(assignments):
-    return [(a.host.name, a.job.id) for a in assignments]
+def pairs(planned):
+    return [(a.host.name, a.job.id) for a in planned.assignments]
 
 
 class PlanTests(unittest.TestCase):
@@ -62,22 +63,36 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no registered host'):
             plan(REGISTRY, ['gpu-only'], jobs)
 
-    def test_only_whole_host_placement_is_planned(self):
-        jobs = {'shards': Job('shards', frozenset({'macos'}), frozenset(), lambda host: [], placement='shardable')}
-        with self.assertRaisesRegex(ValueError, 'only host placement'):
-            plan(REGISTRY, ['shards'], jobs)
+    def test_a_shardable_job_on_several_hosts_is_split_across_them_and_on_one_host_runs_whole(self):
+        planned = plan(REGISTRY, ['core_synthetic-none', 'rust-x3f@win'], JOBS)
+        self.assertEqual(pairs(planned), [('win', 'rust-x3f')])
+        self.assertEqual([(job.id, hosts) for job, hosts in planned.sharded], [('core_synthetic-none', ('mac', 'linux'))])
+        self.assertEqual([host.name for host in planned.hosts], ['mac', 'win', 'linux'])
+        alone = plan(REGISTRY, ['core_synthetic-none@linux'], JOBS)
+        self.assertEqual((pairs(alone), alone.sharded), ([('linux', 'core_synthetic-none')], ()))
+        with self.assertRaisesRegex(ValueError, 'selected twice'):
+            plan(REGISTRY, ['core_synthetic-none', 'core_synthetic-none@mac'], JOBS)
 
     def test_the_change_gate_places_each_of_its_jobs_on_every_host_that_can_run_it(self):
-        assigned = pairs(plan(DESKTOPS, [CHANGE_GATE], JOBS))
+        planned = plan(DESKTOPS, [CHANGE_GATE], JOBS)
+        assigned = pairs(planned)
+        # Both hosts can run the shardable gate group, so it is split between them.
+        self.assertEqual([(job.id, hosts) for job, hosts in planned.sharded], [('core_synthetic-none', ('mac', 'win'))])
         windows = {job for name, job in assigned if name == 'win'}
-        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'core_synthetic-none',
-                                   'gui_correctness-standard', 'smoke-workspace', 'smoke-multi'})
+        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'gui_correctness-standard',
+                                   'smoke-workspace', 'smoke-multi'})
         mac = {job for name, job in assigned if name == 'mac'}
-        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate})
+        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'core_synthetic-none'})
         self.assertIn('slider-matrix-change-gate', mac)
         self.assertNotIn('slider-matrix', mac)
         self.assertEqual(pairs(plan(DESKTOPS, [CHANGE_GATE + '@win'], JOBS)), [('win', job) for job in
-                         [a for n, a in assigned if n == 'win']])
+                         [a for n, a in assigned if n == 'win'][:2] + ['core_synthetic-none'] +
+                         [a for n, a in assigned if n == 'win'][2:]])
+
+    def test_the_change_gate_on_a_host_that_can_run_none_of_it_places_nothing(self):
+        bare = parse_registry({'schema_version': 1, 'rex_cli': 'rex', 'hosts': [host('win', 'windows')]})
+        planned = plan(bare, [CHANGE_GATE + '@win'], {'smoke': JOBS['smoke-workspace']})
+        self.assertEqual((planned.assignments, planned.sharded, planned.hosts), ((), (), ()))
 
     def test_a_change_gate_job_no_host_can_run_fails_the_plan(self):
         with self.assertRaisesRegex(ValueError, 'no registered host can run smoke-workspace'):
@@ -130,6 +145,30 @@ class CatalogJobTests(unittest.TestCase):
                          ['app-build', 'inputs', 'test-build', 'plan'])
         self.assertEqual(stage_order([JOBS['rust-x3f']]), [])
 
+    def test_shards_cover_the_slider_matrix_by_fixture_and_theme_and_the_groups_by_stripe(self):
+        mac = REGISTRY.host('mac')
+        slider = JOBS['slider-matrix']
+        self.assertEqual(slider.placement, 'shardable')
+        self.assertEqual(slider.shards[0].id, 'slider-matrix.classic-high.dark')
+        self.assertEqual(len(slider.shards), 2 * len(json.loads((ROOT / TEST_INPUTS).read_text())['fixtures']))
+        shard = slider.shards[1]
+        self.assertEqual((shard.shard_of, shard.needs, shard.stages, shard.evidence),
+                         ('slider-matrix', slider.needs, slider.stages,
+                          ('acceptance/slider-matrix.classic-high.light/acceptance.json',)))
+        self.assertEqual(shard.steps(mac)[0].argv[2:], ('acceptance', '../run', 'slider-matrix', shard.id,
+                                                        '--slider-fixture', 'classic-high', '--slider-theme', 'light'))
+        group = JOBS['core_public_original-standard']
+        self.assertEqual([s.id for s in group.shards][-1], f'core_public_original-standard.{GROUP_STRIPES}-of-{GROUP_STRIPES}')
+        self.assertEqual(group.shards[0].steps(mac)[0].argv[2:],
+                         ('group', '../run', 'core_public_original-standard', '--stripe', f'0/{GROUP_STRIPES}'))
+        self.assertEqual(JOBS['slider-matrix-change-gate'].placement, 'host')
+        self.assertEqual(JOBS['gui_correctness-standard'].placement, 'host')
+
+    def test_a_slider_shard_exists_only_where_some_case_applies(self):
+        fixtures = [{'name': 'c', 'family': 'classic'}, {'name': 'm', 'family': 'merrill'}]
+        cases = [{'name': 'x', 'families': ['merrill'], 'themes': ['dark']}]
+        self.assertEqual(slider_shards(fixtures, cases), [('m', 'dark')])
+
     def test_python_steps_use_the_platform_test_interpreter(self):
         steps = JOBS['python-suites'].steps(REGISTRY.host('mac'))
         self.assertEqual(steps[0].argv[0], '.local/test-python/bin/python')
@@ -142,7 +181,8 @@ class RegistryTests(unittest.TestCase):
         for change, message in (({'platfrom': 'macos'}, 'needs exactly'), ({'platform': 'beos'}, 'platform'),
                                 ({'capabilities': {'gpu': True}}, 'capabilities'),
                                 ({'setup': [[]]}, 'setup'), ({'work_folder': ' '}, 'work_folder'),
-                                ({'gui_prefix': ['']}, 'gui_prefix'), ({'example_photographs': ''}, 'photographs')):
+                                ({'gui_prefix': ['']}, 'gui_prefix'), ({'example_photographs': ''}, 'photographs'),
+                                ({'teardown': ['x']}, 'teardown'), ({'command_prefix': 'run'}, 'command_prefix')):
             broken = {**row, **change}
             if 'platfrom' in change:
                 del broken['platform']
