@@ -200,6 +200,9 @@ def main():
         return (run if args.command == 'run' else clean_up)(args, registry)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
+    except KeyboardInterrupt:
+        # A second Ctrl-C: the hosts were still put back, and the result written once they were.
+        parser.exit(130, 'stopped\n')
 
 
 if __name__ == '__main__':
