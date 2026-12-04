@@ -82,6 +82,7 @@ def acceptance(args):
     """Run one acceptance job against the built app with the prepared inputs."""
     release = Path(os.environ.get('CARGO_TARGET_DIR', 'target')).resolve() / 'release'
     prepared = args.run / 'inputs'
+    directory = args.run / 'acceptance' / args.name
     cases = prepared / 'scenario-cases.json'
     sources = [argument for case in json.loads(cases.read_text()) for argument in ('--source', case['source'])]
     argv = [*args.prefix, sys.executable, 'scripts/profiling/acceptance.py', '--job', args.job,
@@ -91,10 +92,16 @@ def acceptance(args):
             '--fixtures', str(prepared / 'fixtures.json'), '--slider-cases', 'scripts/profiling/slider_cases.json',
             '--renderer', str(release / f'examples/profile_pipeline{EXECUTABLE_SUFFIX}'),
             '--reuse-slider-sessions', '--batch-image-verification', '--prune-verified-images',
-            '--directory', str(args.run / 'acceptance' / args.name)]
+            '--directory', str(directory)]
     if args.trace_processor:
         argv += ['--trace-processor', str(Path.home() / args.trace_processor)]
-    return subprocess.run(argv).returncode
+    code = subprocess.run(argv).returncode
+    # Acceptance prints nothing about its jobs, so the captured log would not say why one failed.
+    report = directory / 'acceptance.json'
+    if report.exists():
+        for job in json.loads(report.read_text())['jobs']:
+            print(job['id'], job['outcome'], job.get('reason', ''))
+    return code
 
 
 def cleanup(args):
