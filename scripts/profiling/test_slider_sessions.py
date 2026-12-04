@@ -389,8 +389,24 @@ class SliderSessionTests(unittest.TestCase):
                 saved = json.loads((root/'matrix'/'behavioral-report.json').read_text())
                 self.assertEqual(saved['clean_start_reruns'], reruns)
 
+    def test_cohort_rows_mark_cases_left_unverified_after_a_failure(self):
+        policy = MagicMock()
+        policy.reference.return_value = {'run_id': 'owned-cohort', 'group_id': 'pair'}
+        policy.check_quiet.return_value = {}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); fixture, cases = self.matrix(root)
+            cases = [{**case, 'themes': ['dark'], 'processing_qualities': ['quality']} for case in cases]
+            def guarded(process, timeout, limit, samples, on_poll):
+                return process.wait(timeout=timeout)
+            with self.driver(image_failure=True), patch('scenarios.wait_guarded', side_effect=guarded), \
+                    redirect_stdout(io.StringIO()):
+                report = behavioral.run(root/'app', [fixture], cases, root/'matrix', compare_images=root/'renderer',
+                                        max_memory_mb=2048, cohort=policy)
+            self.assertEqual([row.get('outcome') for row in report['results']], [None, 'unrun'])
+            self.assertEqual(report['results'][1]['failure'], 'previous correctness verification failed')
+            self.assertNotIn('clean_start_reruns', report)  # The coordinator reruns after the cohort closes.
 
-    def test_concurrent_run_reruns_only_failed_groups_after_the_cohort_closes(self):
+    def test_concurrent_run_reruns_failed_cases_that_were_checked_after_the_cohort_closes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); fixture, cases = self.matrix(root)
             launches, alone = self.clean_start(True)
@@ -399,13 +415,19 @@ class SliderSessionTests(unittest.TestCase):
                 for index, group in enumerate(groups):
                     worker = directory/'groups'/str(index); worker.mkdir(parents=True)
                     rows = [{'fixture': f['name'], 'case': c['name'], 'theme': t, 'processing_quality': c['processing_quality'],
-                             'directory': str(worker/c['name']), 'passed': index != 0, 'failure': None if index else 'image'}
+                             'directory': str(worker/c['name']), 'passed': index > 1, 'failure': None if index > 1 else 'image'}
                             for f, c, t in group]
-                    for row in rows:  # Both cases reached their native terminals.
+                    for row in rows:  # Every case reached its native terminal.
                         evidence = Path(row['directory'])/'trial-00/evidence'; evidence.mkdir(parents=True)
                         (evidence/'scenario-result.json').write_text('{"passed": true}')
+                    if index == 0:  # Verification stopped after the first failure.
+                        rows[1].update(outcome='unrun', failure='previous correctness verification failed')
+                    if index == 1:  # A sampled verifier guard stop is capacity, not behavior.
+                        for row in rows:
+                            (Path(row['directory'])/'trial-00/evidence/test-result.json').write_text(json.dumps(
+                                {'assertions': [{'outcome': 'failed', 'failure_kind': 'memory_guard'}]}))
                     (worker/'behavioral-report.json').write_text(json.dumps({'results': rows}))
-                    statuses.append({'outcome': 'failed' if index == 0 else 'aborted', 'report': str(worker/'behavioral-report.json')})
+                    statuses.append({'outcome': 'failed' if index < 2 else 'aborted', 'report': str(worker/'behavioral-report.json')})
                 report.update(worker_groups=statuses, passed=False)
                 return report
             with patch('correctness_workers.validate_options', return_value=[2048, 2048, 2048, 2048]), \
@@ -413,8 +435,8 @@ class SliderSessionTests(unittest.TestCase):
                 report = behavioral.run(root/'app', [fixture], cases, root/'matrix', compare_images=root/'renderer',
                                         workers=2, memory_budget_mb=4096, max_memory_mb=2048)
             self.assertFalse(report['passed'])
-            self.assertEqual(launches, ['pair--first--dark--quality', 'pair--second--dark--quality'])
-            self.assertEqual([row['finding'] for row in report['clean_start_reruns']], ['carry-over', 'carry-over'])
+            self.assertEqual(launches, ['pair--first--dark--quality'])
+            self.assertEqual([row['finding'] for row in report['clean_start_reruns']], ['carry-over'])
 
 
 class SessionProgressTests(unittest.TestCase):

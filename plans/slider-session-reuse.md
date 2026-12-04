@@ -1,5 +1,5 @@
 ---
-summary: "Pilot native slider session reuse while retaining declared case isolation and independent photographic comparisons."
+summary: "Native correctness tests reuse app sessions unless a job needs a clean start, retaining declared case isolation and independent photographic comparisons."
 ---
 
 # Slider session reuse
@@ -22,3 +22,17 @@ The updated pilot passed seven standalone and seven reused cases for Merrill HIG
 The first standalone command took 39.4 seconds and the reused command took 23.3 seconds. These are descriptive whole-command durations, including staging and independent fresh renders, from one ordered pair. Cache and run-order effects were uncontrolled. They do not establish application latency or a general speedup. Select opt-in reuse for the broader release correctness matrix. Keep process-boundary checks and latency workloads in their existing modes.
 
 Final acceptance combines the passing 1,440-case matrix in 20 reused groups at source `ea35235` with all 46 non-matrix jobs on the signed `232e232` package from [release CI](https://github.com/hank-bond/foveonic/actions/runs/43879368810). Reviewed processing-source equivalence connects the matrix to the final package. Each proof retains its original source and binary identity. This is coverage of the 47 declared catalog jobs across those proofs. Publication remains subject to the unresolved native access-violation risk in the [release regression plan](./gui-release-regressions.md).
+
+## Reuse by default
+
+The owner decided that native correctness tests reuse an app session by default. A job needs a clean start only when it depends on how the app starts or stops: startup and first-render timing, first-run or upgrade behavior, shutdown, or a clean memory baseline. Reused sessions still start each case from explicitly applied, known state and compare it with a fresh render. The rule is recorded in the [session requirements](../docs/specs/slider-test-sessions.md) and [acceptance coverage](../docs/testing-coverage.md).
+
+- [x] Declare `clean_start` with a reason in the acceptance catalog. It marks the ten latency jobs, `scenario-initial` (cold first render), `scenario-warm-disk` (creates its disk cache), `capture-save-exit` and `shutdown-pending` (save on exit). A test pins this set.
+- [x] Make the slider matrix reuse sessions by default. `behavioral.py --clean-start` replaces `--reuse-session` and `acceptance.py --reuse-slider-sessions`, and acceptance passes it only to a slider job marked `clean_start`.
+- [x] Rerun a failed group's checked cases alone, up to where the session stopped, and report carry-over separately from case failures. The run still fails.
+- [x] Measure launches and duration before and after on the 32 GiB M1 Pro.
+- [ ] Share launches between smoke and scenario jobs. They already launch once per job, but native session support covers only slider cases.
+
+The lifecycle journey reopens folders inside one process, and the memory-pressure scenarios exercise app cache budgets rather than process memory baselines, so neither is marked.
+
+On the M1 Pro, with the same build, batch verification and pruning, the change-gate slider selection (12 cases) took 23 seconds in 12 launches before and 17 seconds in 6 launches after. Classic HIGH in the dark theme (116 cases) took 172 seconds in 116 launches before and 109 seconds in 2 launches after. All cases passed in every run and no group needed reruns. The full release matrix declares 1,440 cases, which now run in 20 launches instead of 1,440; its complete before/after duration was not measured. These are whole-command correctness durations from single runs, not application latency.
