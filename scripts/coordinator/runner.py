@@ -5,8 +5,8 @@ import shlex
 import time
 
 from coordinator.jobs import STAGES, Step, bootstrap_python, host_tool, stage_order
-from coordinator.layout import (BUNDLE, CHECKOUT, HOST_TOOL, LOCK, LOCK_OWNER, RUN, TARGET, TOOLS, WORK_FOLDER,
-                                from_checkout, in_work_folder)
+from coordinator.layout import (BUNDLE, CHECKOUT, HOST_TOOL, LOCK, LOCK_OWNER, PHOTOGRAPH_LIST, PHOTOGRAPHS, RUN,
+                                TARGET, TOOLS, WORK_FOLDER, from_checkout, in_work_folder)
 
 # The plan's full-size copies of the originals, deleted when a host is put back. The plan keeps their hashes.
 FIXTURES = in_work_folder(RUN, 'inputs', 'rust-fixtures')
@@ -65,9 +65,10 @@ class HostRun:
     run, the host's later jobs are never started, and the host is put back if the lock was taken.
     """
 
-    def __init__(self, host, rex, directory, run_id, log=print, sleep=time.sleep):
-        self.host, self.rex, self.directory, self.run_id, self.log, self.sleep = (
-            host, rex, Path(directory), run_id, log, sleep)
+    def __init__(self, host, rex, directory, run_id, photographs=None, log=print, sleep=time.sleep):
+        """`photographs`: the coordinating machine's example originals, which a run copies to the host."""
+        self.host, self.rex, self.directory, self.run_id, self.photographs, self.log, self.sleep = (
+            host, rex, Path(directory), run_id, photographs, log, sleep)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lock = FREE
         # The host's home folder, which the bootstrap step reports.
@@ -246,10 +247,25 @@ class HostRun:
                  # Ignored folders, such as .local with the test interpreter, stay.
                  Step('clean', ('git', 'clean', '--quiet', '-d', '--force')),
                  Step('test-tools', (bootstrap_python(self.host.platform), 'scripts/setup_tests.py', '--install')),
-                 Step('reset', host_tool(self.host, 'reset'))]
+                 Step('reset', host_tool(self.host, 'reset')),
+                 Step('photographs', host_tool(self.host, 'photographs'))]
         if not self.steps(session, 'prepare', steps, results):
             return self.stop('error', f"preparation step {results[-1]['name']} failed")
+        self.ship_photographs()
         return True
+
+    def ship_photographs(self):
+        """Copy the example originals the host's cache lacks. Downloading them needs GitHub credentials,
+        which hosts do not hold, so they come from the coordinating machine, once per host.
+        """
+        listing = self.directory / PHOTOGRAPH_LIST
+        self.rex.copy_from(in_work_folder(RUN, PHOTOGRAPH_LIST), listing)
+        present = json.loads(listing.read_text())
+        missing = [path for path in sorted(self.photographs.iterdir())
+                   if path.is_file() and not path.name.startswith('.') and present.get(path.name) != path.stat().st_size]
+        for path in missing:
+            self.rex.copy_to(path, in_work_folder(PHOTOGRAPHS, path.name))
+        self.report['shipped']['photographs'] = [path.name for path in missing]
 
     def checkout_head(self):
         """The commit the checkout last checked out, or None for a new checkout, whose HEAD names a branch."""

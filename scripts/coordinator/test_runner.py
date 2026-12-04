@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import dataclasses
+import json
 import os
 from pathlib import Path
 import shutil
@@ -229,6 +230,23 @@ class HostRunTests(unittest.TestCase):
         report = self.run_host([job()])
         self.assertNotIn(in_work_folder('revision.bundle'), self.rex.copied)
         self.assertEqual([step['name'] for step in report['prepare']][:4], ['bootstrap', 'tools', 'init', 'checkout'])
+
+    def test_only_the_example_originals_the_host_lacks_are_copied(self):
+        local = self.home / 'local-photographs'
+        local.mkdir()
+        for name, text in (('kept.x3f', 'same'), ('changed.x3f', 'new size'), ('new.x3f', 'x'), ('.DS_Store', '')):
+            (local / name).write_text(text)
+        (local / 'damaged').mkdir()
+        run = HostRun(self.host, self.rex, self.home / 'results', 'run1', local, log=lambda line: None)
+        run.home = str(self.home)
+        cache, listing = self.work / 'photographs', self.work / 'run/photographs.json'
+        cache.mkdir(parents=True)
+        listing.parent.mkdir()
+        listing.write_text(json.dumps({'kept.x3f': 4, 'changed.x3f': 3}))
+        run.report['shipped'] = {}
+        run.ship_photographs()
+        self.assertEqual(run.report['shipped']['photographs'], ['changed.x3f', 'new.x3f'])
+        self.assertEqual(sorted(path.name for path in cache.iterdir()), ['changed.x3f', 'new.x3f'])
 
     def test_the_checkout_head_is_the_base_of_the_next_bundle(self):
         self.run_.home = str(self.home)

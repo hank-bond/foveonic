@@ -96,8 +96,8 @@ def run(args, registry):
     started = time.monotonic()
 
     def run_host(host):
-        return HostRun(host, Rex(registry.rex_cli, host.rex_address), directory / host.name, run_id).run(
-            planned.whole_jobs(host), shipment, owner, pool)
+        return HostRun(host, Rex(registry.rex_cli, host.rex_address), directory / host.name, run_id,
+                       registry.example_photographs).run(planned.whole_jobs(host), shipment, owner, pool)
 
     with Shipment(repository, revision, f'refs/coordinator/{run_id}') as shipment, \
             ThreadPoolExecutor(max_workers=len(planned.hosts)) as executor:

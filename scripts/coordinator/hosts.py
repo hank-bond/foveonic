@@ -36,6 +36,8 @@ class Host:
 @dataclass(frozen=True)
 class Registry:
     rex_cli: str
+    # The coordinating machine's verified example originals, copied to hosts that lack them.
+    example_photographs: Path
     hosts: tuple
 
     def host(self, name):
@@ -64,8 +66,11 @@ def parse_registry(document, folder=Path('.')):
     """
     if not isinstance(document, dict) or document.get('schema_version') != 2:
         raise ValueError('unsupported host registry schema')
-    if set(document) != {'schema_version', 'rex_cli', 'hosts'}:
-        raise ValueError('host registry needs exactly schema_version, rex_cli and hosts')
+    if set(document) != {'schema_version', 'rex_cli', 'example_photographs', 'hosts'}:
+        raise ValueError('host registry needs exactly schema_version, rex_cli, example_photographs and hosts')
+    photographs = Path(folder) / str(document['example_photographs'])
+    if not isinstance(document['example_photographs'], str) or not photographs.is_dir():
+        raise ValueError(f"host registry: no example photographs folder {document['example_photographs']!r}")
     if not isinstance(document['rex_cli'], str) or not document['rex_cli'].strip():
         raise ValueError('host registry: rex_cli must be a nonempty string')
     rows = document['hosts']
@@ -106,7 +111,7 @@ def parse_registry(document, folder=Path('.')):
             teardown=tuple(_arguments(name, 'teardown', argv) for argv in row['teardown']),
             trace_processor=_text(row, 'trace_processor', empty=True),
             gui_prefix=_arguments(name, 'gui_prefix', row['gui_prefix'])))
-    return Registry(rex_cli=document['rex_cli'], hosts=tuple(hosts))
+    return Registry(rex_cli=document['rex_cli'], example_photographs=photographs.resolve(), hosts=tuple(hosts))
 
 
 def load_registry(path):

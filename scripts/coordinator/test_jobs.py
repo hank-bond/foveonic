@@ -25,7 +25,7 @@ def host(name, platform, **capabilities):
 
 
 def registry(*rows):
-    return parse_registry({'schema_version': 2, 'rex_cli': 'rex', 'hosts': list(rows)})
+    return parse_registry({'schema_version': 2, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': list(rows)})
 
 
 DESKTOP = {'gpu': True, 'display': True, 'interactive_desktop': True}
@@ -173,6 +173,9 @@ class CatalogJobTests(unittest.TestCase):
     def test_python_steps_use_the_platform_test_interpreter(self):
         steps = JOBS['python-suites'].steps(REGISTRY.host('mac'))
         self.assertEqual(steps[0].argv[0], '.local/test-python/bin/python')
+        # Windows cmd reads a forward slash in a command's name as a switch.
+        self.assertNotIn('/', JOBS['rust-workspace'].steps(REGISTRY.host('win'))[0].argv[0])
+        self.assertNotIn('/', JOBS['smoke-workspace'].steps(REGISTRY.host('win'))[0].argv[0])
         self.assertEqual(len(steps), len(PYTHON_SUITES))
 
 
@@ -193,7 +196,8 @@ class RegistryTests(unittest.TestCase):
 
     def test_host_files_resolve_against_the_registry_folder(self):
         row = {**host('mac', 'macos'), 'files': {'run.sh': Path(__file__).name}}
-        mac = parse_registry({'schema_version': 2, 'rex_cli': 'rex', 'hosts': [row]}, Path(__file__).parent).host('mac')
+        mac = parse_registry({'schema_version': 2, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': [row]},
+                             Path(__file__).parent).host('mac')
         self.assertEqual(mac.files, (('run.sh', Path(__file__).resolve()),))
 
     def test_host_names_are_unique(self):

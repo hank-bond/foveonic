@@ -72,9 +72,18 @@ def test_build(args):
                                '--message-format=json'], stdout=stdout).returncode
 
 
+def photographs(args):
+    """List the host's cached example originals with their sizes, so the coordinator copies only those it lacks."""
+    cache = WORK / layout.PHOTOGRAPHS
+    cache.mkdir(exist_ok=True)
+    sizes = {path.name: path.stat().st_size for path in cache.iterdir() if path.is_file()}
+    (RUN / layout.PHOTOGRAPH_LIST).write_text(json.dumps(sizes, indent=2) + '\n')
+    return 0
+
+
 def inputs(args):
-    """Download any missing example originals into the host's cache, verify them, and prepare the run's inputs."""
-    return subprocess.run([sys.executable, 'scripts/profiling/prepare_inputs.py', '--rust-fixtures',
+    """Verify the cached example originals and prepare the run's inputs from them."""
+    return subprocess.run([sys.executable, 'scripts/profiling/prepare_inputs.py', '--offline', '--rust-fixtures',
                            '--source-dir', str(WORK / layout.PHOTOGRAPHS), '--directory', str(RUN / 'inputs')]).returncode
 
 
@@ -138,7 +147,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     handlers = {'check-tools': check_tools, 'init': init, 'checkout': checkout, 'reset': reset,
-                'test-build': test_build, 'inputs': inputs, 'plan': plan, 'group': group, 'acceptance': acceptance}
+                'test-build': test_build, 'photographs': photographs, 'inputs': inputs, 'plan': plan, 'group': group, 'acceptance': acceptance}
     parsers = {name: commands.add_parser(name) for name in handlers}
     parsers['checkout'].add_argument('revision')
     parsers['group'].add_argument('group')

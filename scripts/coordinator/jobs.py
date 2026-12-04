@@ -67,8 +67,10 @@ def bootstrap_python(platform):
 
 
 def test_python(platform):
-    """The shared test interpreter that scripts/setup_tests.py prepares in the checkout."""
-    return '.local/test-python/' + ('Scripts/python.exe' if platform == 'windows' else 'bin/python')
+    """The shared test interpreter that scripts/setup_tests.py prepares in the checkout. Windows `cmd`
+    reads a forward slash in a command's name as a switch, so the Windows path uses backslashes.
+    """
+    return '.local\\test-python\\Scripts\\python.exe' if platform == 'windows' else '.local/test-python/bin/python'
 
 
 def host_tool(host, *arguments, python=test_python):
