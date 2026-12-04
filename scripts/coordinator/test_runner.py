@@ -385,7 +385,7 @@ class HostRunTests(unittest.TestCase):
             report = self.jobs_run([job(step('never'), name='needs', stages=('built',)), job(step('ok'), name='plain')])
         self.assertEqual(report['status'], 'ran')
         self.assertEqual([(job['outcome'], job['reason']) for job in report['jobs']],
-                         [('failed', 'stage built did not pass'), ('passed', None)])
+                         [('failed', 'stage built failed'), ('passed', None)])
 
     def test_a_job_whose_output_was_lost_is_not_run_and_stops_the_host(self):
         self.rex.fail_capture_on = lambda argv: 'a' in argv
@@ -427,7 +427,20 @@ class HostRunTests(unittest.TestCase):
                          [('built', True), ('broken', False)])
         self.assertEqual([(job['outcome'], len(job['steps'])) for job in report['jobs']],
                          [('passed', 1), ('failed', 0), ('passed', 1)])
-        self.assertEqual(report['jobs'][1]['reason'], 'stage broken did not pass')
+        self.assertEqual(report['jobs'][1]['reason'], 'stage broken failed')
+
+    def test_a_failed_stage_blocks_only_the_stages_that_need_it(self):
+        stages = {'compile': Stage((), lambda host: [Step('compile', ('false',))]),
+                  'plan': Stage(('compile',), lambda host: [step('plan')]),
+                  'app': Stage((), lambda host: [Step('app', ('touch', '../app-built'))])}
+        jobs = [job(step('group'), name='group', stages=('plan',)), job(step('smoke'), name='smoke', stages=('app',))]
+        with mock.patch.dict(STAGES, stages):
+            report = self.jobs_run(jobs)
+        self.assertEqual([(stage['name'], stage['passed'], stage['blocked_by']) for stage in report['stages']],
+                         [('compile', False, None), ('plan', False, 'compile'), ('app', True, None)])
+        self.assertTrue((self.work / 'app-built').exists())
+        self.assertEqual([(job['outcome'], job['reason']) for job in report['jobs']],
+                         [('failed', 'stage compile failed'), ('passed', None)])
 
     def test_job_evidence_is_copied_back_when_it_exists(self):
         evidence = Job('evidence', frozenset({'macos'}), frozenset(), evidence=('out/a.json', 'out/missing.json'),

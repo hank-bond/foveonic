@@ -281,13 +281,15 @@ class HostRun:
     def test(self, jobs, pool):
         shardable = pool.jobs_for(self.host.name)
         self.stages([*jobs, *shardable])
-        passed = {stage['name'] for stage in self.report['stages'] if stage['passed']}
+        stages = {stage['name']: stage for stage in self.report['stages']}
 
-        def missing(job):
-            return [name for name in stage_order([job]) if name not in passed]
+        def blocked(job):
+            """Why the job cannot run: the stage that failed, its own or one it needs."""
+            failed = [stages[name]['blocked_by'] or name for name in stage_order([job]) if not stages[name]['passed']]
+            return f'stage {failed[0]} failed' if failed else None
         for job in jobs:
-            self.job(job, f'stage {missing(job)[0]} did not pass' if missing(job) else None)
-        runnable = {job.id for job in shardable if not missing(job)}
+            self.job(job, blocked(job))
+        runnable = {job.id for job in shardable if not blocked(job)}
         while (shard := pool.take(self.host.name, runnable)) is not None:
             try:
                 self.job(shard)
@@ -296,20 +298,28 @@ class HostRun:
                 pool.done(shard, self.host.name, self.report['jobs'][-1])
 
     def stages(self, jobs):
-        """Run the stages the jobs need, in one session, stopping at the first that fails."""
+        """Run the stages the jobs need, in one session. A stage whose required stage failed does not
+        run, and records that failed stage as `blocked_by`; the others still run.
+        """
         names = stage_order(jobs)
         if not names:
             return
         session = self.session('stages')
         try:
+            failed = {}
             for name in names:
-                started = time.monotonic()
-                stage = {'name': name, 'steps': [], 'passed': False, 'seconds': None}
+                stage = {'name': name, 'steps': [], 'passed': False, 'blocked_by': None, 'seconds': None}
                 self.report['stages'].append(stage)
+                stage['blocked_by'] = next((failed[required] for required in STAGES[name].requires
+                                            if required in failed), None)
+                if stage['blocked_by']:
+                    failed[name] = stage['blocked_by']
+                    continue
+                started = time.monotonic()
                 stage['passed'] = self.steps(session, 'stages', STAGES[name].steps(self.host), stage['steps'])
                 stage['seconds'] = round(time.monotonic() - started, 1)
                 if not stage['passed']:
-                    break
+                    failed[name] = name
         finally:
             self.close(session)
 
