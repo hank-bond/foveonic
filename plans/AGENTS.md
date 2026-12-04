@@ -57,6 +57,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[multi-edit](./multi-edit.md)** Implement independent viewport editing selection, Pointer-only selection routing and shared mixed-value controls before finalizing memory policy.
 - **[one-memory-ledger](./one-memory-ledger.md)** Hold derived products in memory stores that share one ledger, so one budget and one trim order replace the fixed splits and per-cache trim rules.
 - **[one-original-reader](./one-original-reader.md)** Take everything from an original through one read-through reader that reads each part once, in display order, and hands the same bytes to the disk cache.
+- **[one-shutdown-owner](./one-shutdown-owner.md)** Give the app one owner of shutdown: one signal every long-lived thread listens to, one way to start such a thread, and one place that stops and waits for them before GPU state drops.
 - **[perceptual-editing](./perceptual-editing.md)** Evaluate shared colorfulness and an Exposure, spatial HDR and anchored Brightness workflow.
 - **[performance-diagnostics](./performance-diagnostics.md)** Integrate the owner-approved Perfetto recorder and application scenarios, then validate causal coverage, capture completeness and overhead before renderer experiments.
 - **[photographic-help](./photographic-help.md)** Replace technical hover copy with photographic explanations, then review a small set of obvious A/B examples before expanding coverage.
@@ -72,7 +73,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[sectional-rendering](./sectional-rendering.md)** Reduce native sectional rendering work through explicit input support and measured Whole comparisons.
 - **[sequoia-compatibility](./sequoia-compatibility.md)** Ship a macOS 15-targeted Apple Silicon build for Sequoia user testing while retaining explicit runtime coverage limits.
 - **[shared-photographic-finishing](./shared-photographic-finishing.md)** Integrate shared photographic tone, monochrome sensitivity, local contrast and sharpening with camera recipes and bounded interactive reuse.
-- **[slider-session-reuse](./slider-session-reuse.md)** Pilot native slider session reuse while retaining declared case isolation and independent photographic comparisons.
+- **[slider-session-reuse](./slider-session-reuse.md)** Native correctness tests reuse app sessions unless a job needs a clean start, retaining declared case isolation and independent photographic comparisons.
 - **[smooth-editing-performance](./smooth-editing-performance.md)** Measured interactive smoothness, buffer reuse, LUT caching, and neighborhood tiling experiments across Apple M1 Pro and NVIDIA RTX 3050.
 - **[support-logging](./support-logging.md)** Astra and eight Terra audits map missing user-support evidence to shared error reporting and staged logging work.
 - **[tiff-color-and-auto-sharpen](./tiff-color-and-auto-sharpen.md)** Add selectable TIFF destination color spaces and camera-derived Auto sharpening without changing existing defaults.

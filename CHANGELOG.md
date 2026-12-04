@@ -9,9 +9,28 @@ kind: reference
 
 ### New features
 
+- Linux: Packaged builds, as an AppImage and a tar.gz, alongside macOS and Windows.
 - macOS: Choose how Finder's space-bar preview renders. Settings has a Finder previews group with the size (reduced or full), the processing (Speed or Quality) and, for each camera family, the recipe: camera defaults, your family default or one of your whole-editor presets. Changes apply to the next preview.
 
 ### Performance improvements
+
+Measured against 0.9.3 on an Apple Silicon Mac (M1 Pro, 120 Hz display). Times are medians of two passes of 5 runs each, averaged, and count whole 120 Hz frames (8.3 ms); drags are pooled over 6 launches.
+
+| | 0.9.3 | 0.10.0 | |
+|---|---|---|---|
+| Open eight photographs together | 1500 ms | 1020 ms | 1.5× faster |
+| Open one photograph | 238 ms | 147 ms | 1.6× faster |
+| Edit eight photographs at once | 92 ms | 33 ms | 2.8× faster |
+| Edit while short of memory | 150 ms | 79 ms | 1.9× faster |
+| Rapid edits replacing each other | 184 ms | 95 ms | 1.9× faster |
+| Drag Exposure on six Quattro photographs, time between updates | 89 ms | 23 ms | 3.9× faster |
+| Drag Exposure on eight Classic photographs | 67 ms | 27 ms | 2.5× faster |
+| Drag a noise control on four Merrill photographs | 172 ms | 56 ms | 3.1× faster |
+| Drag a noise control on eight Merrill photographs | 217 ms | 128 ms | 1.7× faster |
+| Peak memory, eight photographs | 2.1 GB | 1.3 GB | 36% less |
+| Peak memory, eight photographs with the disk cache warm | 3.2 GB | 2.0 GB | 36% less |
+
+The window kept drawing at the display's 120 Hz throughout every drag on both versions. Opening a single photograph in Speed peaks about 240 MB higher than in 0.9.3.
 
 - Sliders update the photo sooner while you drag, most of all when editing several photographs at once. The app now uses wgpu 30, each photograph waits only for its own GPU work, and GPU work for the photos on screen is admitted against a small time budget so the window keeps drawing smoothly.
 - Zoomed Merrill photographs at every RAW size, and zoomed Quattro photographs, show the visible part first and then the whole image. The visible part now matches the same part of the whole image exactly, rotated photographs included.
@@ -23,6 +42,7 @@ kind: reference
 - A render that runs out of GPU memory runs once more on its own instead of crashing the app.
 - sd Quattro: Photographs taken with manual or adapted lenses open instead of being reported as damaged ("nonfinite camera matrix"). The camera records no aperture for such lenses, so processing uses the stand-in aperture the camera itself records (f/8).
 - The window's toolbar no longer jumps to two rows and back while the window is resized.
+- Linux: The app no longer crashes or hangs when quitting with NVIDIA drivers. Threads that still held GPU resources could outlive the app's exit.
 - Merrill: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the left, right and bottom edges of a photograph. Their brightness guide read the sensor's masked border as black image, which shifted tones in a band several hundred pixels deep along those edges. Photographs edited with either control change there. Local Contrast changes slightly at the very edge. Photographs at default settings are unchanged.
 - Classic: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the edges of a photograph, for the same reason. These photographs are small, so the change reaches up to about 600 pixels in from every edge. Universal sharpening no longer reads the masked border at the outermost pixels. Photographs at default settings are unchanged.
 - DNG export with Universal saturation no longer applies a saved Reference saturation amount on top of it. A photograph whose Reference amount had been moved away from 1 before switching to Universal exported more or less saturated than it looked.

@@ -102,7 +102,7 @@ class BehavioralTests(unittest.TestCase):
                 (evidence/'slider-drag.json').write_text(json.dumps({'inventory':[{'pointer':'/exposure','label':'Exposure','enabled':True,'visible':True}]}))
                 return 0
             with patch('behavioral.run_scenario',side_effect=fake_run), redirect_stdout(io.StringIO()):
-                report=run(binary,fixtures,cases,root/'result',compare_images=renderer)
+                report=run(binary,fixtures,cases,root/'result',compare_images=renderer,clean_start=True)
             self.assertTrue(report['passed']);self.assertEqual(len(report['results']),4)
             self.assertTrue(all(cmd[cmd.index('--compare-images')+1] == str(renderer.resolve()) for cmd in commands))
             self.assertEqual({row['theme'] for row in report['results']},{'dark','light'})
@@ -157,7 +157,7 @@ class BehavioralTests(unittest.TestCase):
                 with self.subTest(hints=hints), patch('behavioral.subprocess.Popen') as launch:
                     with self.assertRaises(ValueError):
                         run(first, [fixture], [case], root / 'output', max_memory_mb=8192,
-                            reuse_session=True, compare_images=second, workers=2, memory_budget_mb=16384)
+                            compare_images=second, workers=2, memory_budget_mb=16384)
                     launch.assert_not_called()
                     self.assertFalse((root / 'output').exists())
 

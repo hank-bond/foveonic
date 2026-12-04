@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from file_hash import digest
-from worker_resources import FAMILIES, validate_case_memory
+from worker_resources import FAMILIES, resolve_worker_memory_mb, validate_case_memory
 
 SECTIONS = ('WhiteBalance', 'Mix', 'Tone', 'Saturation', 'ColorEditor', 'Noise', 'Detail', 'Sharpening', 'Corrections')
 
@@ -201,7 +201,7 @@ def run_scenario(command, log):
         raise
 
 
-def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, disk_cache_bytes=0, background=True, selection=None, provenance=None, compare_images=None, max_memory_mb=None, reuse_session=False,
+def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, disk_cache_bytes=0, background=True, selection=None, provenance=None, compare_images=None, max_memory_mb=None, clean_start=False,
         *, workers=1, memory_budget_mb=None, cohort=None, batch_image_verification=False, prune_verified_images=False,
         stripe_of=None):
     """`stripe_of`: (index, count) to run only that stripe of the selection; see `stripe`."""
@@ -221,11 +221,13 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         raise ValueError('batch image verification requires Off correctness mode and a fresh renderer')
     if prune_verified_images and (mode != 'off' or compare_images is None):
         raise ValueError('verified-image pruning requires Off mode and independent image verification')
-    if reuse_session and (mode != 'off' or compare_images is None):
-        raise ValueError('session reuse requires Off correctness mode and a fresh image renderer')
+    if not clean_start and (mode != 'off' or compare_images is None):
+        raise ValueError('reused sessions require Off correctness mode and a fresh image renderer; use --clean-start otherwise')
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
         raise ValueError('workers must be a positive integer')
     jobs = selected_runs(fixtures, cases, stripe_of)
+    case_order = {(fixture['name'], case['name'], theme, case['processing_quality']): index
+                  for index, (fixture, case, theme) in enumerate(jobs)}
     groups, guards = None, None
     if workers > 1:
         if cohort is not None:
@@ -234,7 +236,7 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         from correctness_workers import validate_options
         groups = group_jobs(jobs, concurrent=True, guard_mb=max_memory_mb)
         guards = validate_options(groups, workers, memory_budget_mb, max_memory_mb,
-                                  mode, reuse_session, compare_images, background)
+                                  mode, not clean_start, compare_images, background)
     elif memory_budget_mb is not None:
         raise ValueError('a guarded-child memory budget requires concurrent workers')
     directory = directory.resolve()
@@ -243,15 +245,12 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
               'binary':str(binary), 'disk_cache_bytes':disk_cache_bytes, 'background':background, 'batch_image_verification':batch_image_verification,
               'selection':selection, 'selected_runs':len(jobs), 'provenance':provenance, 'passed':False, 'results':[],
               'limits':['Passed describes the declared selected cases; inspect coverage for untested controls and configurations.']}
-    if workers > 1:
-        from correctness_workers import run_parallel
-        return run_parallel(binary, compare_images, groups, guards, directory, workers,
-                            memory_budget_mb, report, disk_cache_bytes, batch_image_verification=batch_image_verification, prune_verified_images=prune_verified_images)
-    def prepare_case(fixture, case, theme):
+
+    def prepare_case(fixture, case, theme, root=directory, memory_mb=max_memory_mb):
         recipes = case['recipes']
         name = fixture['name']+'--'+case['name']+'--'+theme+'--'+case['processing_quality']
-        out = directory/name
-        inputs = directory/(name+'-inputs.json')
+        out = root/name
+        inputs = root/(name+'-inputs.json')
         inputs.write_text(json.dumps([{'source':source,'settings':recipe} for source,recipe in zip(fixture['sources'],recipes)],indent=2)+'\n')
         cmd = [sys.executable, str(Path(__file__).with_name('scenarios.py')), '--binary',str(binary),
                '--cases',str(inputs), '--directory',str(out), '--scenario','slider-drag',
@@ -265,44 +264,84 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
             cmd.append('--prune-verified-images')
         if batch_image_verification:
             cmd.append('--batch-image-verification')
-        if max_memory_mb is not None:
-            cmd += ['--max-memory-mb',str(max_memory_mb)]
+        if memory_mb is not None:
+            cmd += ['--max-memory-mb',str(memory_mb)]
         if trace_processor:
             cmd += ['--trace-processor',str(trace_processor)]
         if background:
             cmd += ['--background']
         return name, out, cmd
 
-    def append_result(fixture, case, theme, name, out, returncode):
-        result_path = out/'trial-00/evidence/scenario-result.json'
-        native = json.loads(result_path.read_text()) if result_path.exists() else {}
-        failure = native.get('failure')
-        shared_path = out/'trial-00/evidence/test-result.json'
-        if not failure and shared_path.exists():
-            failure = json.loads(shared_path.read_text()).get('failure')
-        if not native:
-            failure = 'scenario did not produce a result; inspect the log'
-        elif returncode and not failure:
-            failure = 'scenario runner failed; inspect the log'
-        report['results'].append({'fixture':fixture['name'], 'family':fixture['family'],
-            'raw_size':fixture.get('raw_size','unspecified'), 'case':case['name'], 'theme':theme,
-            'pointer':case['pointer'], 'processing_quality':case['processing_quality'], 'directory':str(out), 'passed':returncode==0 and native.get('passed') is True,
-            'failure':failure})
-        row = report['results'][-1]
-        if row['passed'] and prune_verified_images:
-            receipt = out/'sample-retention.json'
-            row['sample_retention'] = {'path': str(receipt), 'sha256': digest(receipt)}
-        if reuse_session:
-            row['session'] = native.get('session')
-            report['results'].sort(key=lambda r: case_order[(r['fixture'], r['case'], r['theme'], r['processing_quality'])])
-        print(name+': '+('passed' if row['passed'] else 'FAILED'),flush=True)
+    def launch_case(fixture, case, theme, root=directory, memory_mb=max_memory_mb):
+        """Run one case in its own app launch."""
+        name, out, cmd = prepare_case(fixture, case, theme, root, memory_mb)
+        with (root/(name+'.log')).open('w') as log:
+            returncode = run_scenario(cmd, log)
+        return name, out, *case_outcome(out, returncode)
+
+    def write_report():
         report['coverage'] = report_coverage(fixtures, report['results'])
         (directory/'behavioral-report.json').write_text(json.dumps(report, indent=2)+'\n')
 
+    def append_result(fixture, case, theme, name, out, passed, failure, unverified=False):
+        report['results'].append({'fixture':fixture['name'], 'family':fixture['family'],
+            'raw_size':fixture.get('raw_size','unspecified'), 'case':case['name'], 'theme':theme,
+            'pointer':case['pointer'], 'processing_quality':case['processing_quality'], 'directory':str(out), 'passed':passed,
+            'failure':failure})
+        row = report['results'][-1]
+        if unverified:
+            row['outcome'] = 'unrun'
+        if row['passed'] and prune_verified_images:
+            receipt = out/'sample-retention.json'
+            row['sample_retention'] = {'path': str(receipt), 'sha256': digest(receipt)}
+        if not clean_start:
+            row['session'] = native_result(out).get('session')
+            report['results'].sort(key=lambda r: case_order[(r['fixture'], r['case'], r['theme'], r['processing_quality'])])
+        print(name+': '+('passed' if row['passed'] else 'FAILED'),flush=True)
+        write_report()
+
+    def rerun_with_clean_start(rows):
+        """Rerun a failed session's cases in their own launches, up to where the session stopped.
+
+        A case that passes alone failed only because of what earlier cases left behind.
+        A sampled memory-guard stop is a capacity outcome and is not rerun.
+        """
+        reruns = report.setdefault('clean_start_reruns', [])
+        root = directory/'clean-start-reruns'
+        root.mkdir(exist_ok=True)
+        for row in rows:
+            if row.get('outcome') == 'unrun':
+                break
+            if not row['passed'] and not verifier_guard_stopped(Path(row['directory'])):
+                fixture, case, theme = jobs[case_order[(row['fixture'], row['case'], row['theme'], row['processing_quality'])]]
+                # A concurrent group ran under its resolved guard; keep it for the rerun.
+                memory_mb = (resolve_worker_memory_mb(fixture, max_memory_mb, case=case)
+                             if workers > 1 else max_memory_mb)
+                name, out, passed, failure = launch_case(fixture, case, theme, root, memory_mb)
+                reruns.append({'fixture':row['fixture'], 'case':row['case'], 'theme':row['theme'],
+                               'processing_quality':row['processing_quality'],
+                               'reused_session':{'directory':row['directory'], 'failure':row['failure']},
+                               'clean_start':{'directory':str(out), 'passed':passed, 'failure':failure},
+                               'finding':'carry-over' if passed else 'case'})
+                print(name+': '+('passed with a clean start; carry-over between cases' if passed
+                                 else 'also FAILED with a clean start'), flush=True)
+                write_report()
+            if native_result(Path(row['directory'])).get('passed') is not True:
+                break
+
+    if workers > 1:
+        from correctness_workers import run_parallel
+        report = run_parallel(binary, compare_images, groups, guards, directory, workers,
+                              memory_budget_mb, report, disk_cache_bytes, batch_image_verification=batch_image_verification, prune_verified_images=prune_verified_images)
+        for group in report['worker_groups']:
+            if group['outcome'] == 'failed' and Path(group['report']).is_file():
+                rerun_with_clean_start(json.loads(Path(group['report']).read_text())['results'])
+        return report
     try:
-        case_order = {(fixture['name'], case['name'], theme, case['processing_quality']): index
-                      for index, (fixture, case, theme) in enumerate(jobs)}
-        if reuse_session:
+        if clean_start:
+            for fixture, case, theme in jobs:
+                append_result(fixture, case, theme, *launch_case(fixture, case, theme))
+        else:
             from slider_sessions import group_jobs, run_group
             from scenarios import argument_parser
             report.update(session_reuse=True, timing_valid=False, session_groups=[])
@@ -323,23 +362,50 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
                                     **({} if cohort is None else {'cohort': cohort}))
                 entry.update(id=session['id'], passed=session['passed'], status=session['status'], pid=session.get('pid'))
                 for (fixture, case, theme, name, out, _), outcome in zip(prepared, session['cases']):
-                    append_result(fixture, case, theme, name, out, 0 if outcome['passed'] else 1)
+                    if outcome.get('outcome') == 'unrun':
+                        append_result(fixture, case, theme, name, out, False, outcome['failure'], unverified=True)
+                    else:
+                        append_result(fixture, case, theme, name, out, *case_outcome(out, 0 if outcome['passed'] else 1))
                 if not session['passed']:
+                    if cohort is None:
+                        names = {str(out) for *_, out, _ in prepared}
+                        rerun_with_clean_start([row for row in report['results'] if row['directory'] in names])
                     break
-        else:
-            for fixture, case, theme in jobs:
-                name, out, cmd = prepare_case(fixture, case, theme)
-                with (directory/(name+'.log')).open('w') as log:
-                    returncode = run_scenario(cmd, log)
-                append_result(fixture, case, theme, name, out, returncode)
         # A stripe may hold no runs; any other selection holds some, or select refused it.
         report['passed'] = ((bool(report['results']) or stripe_of is not None) and len(report['results']) == len(jobs)
                             and all(row['passed'] for row in report['results'])
-                            and (not reuse_session or all(group['passed'] for group in report['session_groups'])))
+                            and (clean_start or all(group['passed'] for group in report['session_groups'])))
     finally:
-        report['coverage'] = report_coverage(fixtures, report['results'])
-        (directory/'behavioral-report.json').write_text(json.dumps(report, indent=2)+'\n')
+        write_report()
     return report
+
+
+def native_result(out):
+    path = out/'trial-00/evidence/scenario-result.json'
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def verifier_guard_stopped(out):
+    """Whether every failed check of a case is a sampled memory-guard stop."""
+    path = out/'trial-00/evidence/test-result.json'
+    if not path.exists():
+        return False
+    failed = [check for check in json.loads(path.read_text()).get('assertions', []) if check['outcome'] != 'passed']
+    return bool(failed) and all(check.get('failure_kind') == 'memory_guard' for check in failed)
+
+
+def case_outcome(out, returncode):
+    """Whether a case passed, and its first recorded failure."""
+    native = native_result(out)
+    failure = native.get('failure')
+    shared_path = out/'trial-00/evidence/test-result.json'
+    if not failure and shared_path.exists():
+        failure = json.loads(shared_path.read_text()).get('failure')
+    if not native:
+        failure = 'scenario did not produce a result; inspect the log'
+    elif returncode and not failure:
+        failure = 'scenario runner failed; inspect the log'
+    return returncode == 0 and native.get('passed') is True, failure
 
 
 def main():
@@ -356,7 +422,7 @@ def main():
     parser.add_argument('--stripe',metavar='INDEX/COUNT',help='run every COUNTth (fixture, theme) pair of the selection from the INDEXth')
     parser.add_argument('--list',action='store_true',help='show the selected runs without opening the app')
     parser.add_argument('--mode',choices=['off','wall'],default='off')
-    parser.add_argument('--reuse-session',action='store_true',help='opt-in slider correctness groups sharing one app per fixture, theme and quality; requires --mode off and --compare-images')
+    parser.add_argument('--clean-start',action='store_true',help='launch the app for each case instead of sharing one per fixture, theme and quality; required unless --mode off and --compare-images')
     parser.add_argument('--trace-processor',type=Path)
     parser.add_argument('--compare-images',type=Path,metavar='RENDERER',help='compare settled app frames with fresh renders')
     parser.add_argument('--disk-cache-bytes',type=int,default=0,help='optional owned disk-cache budget; disabled by default')
@@ -389,7 +455,7 @@ def main():
         selection={'full':args.full, **filters, 'stripe':args.stripe}
         provenance={name:{'path':str(path.resolve()),'sha256':digest(path)} for name,path in
                     (('fixtures',args.fixtures),('cases',args.cases),('runner',Path(__file__)),('scenario_runner',Path(__file__).with_name('scenarios.py')))}
-        result=run(args.binary,fixtures,cases,args.directory,args.mode,args.trace_processor,args.disk_cache_bytes,not args.foreground,selection,provenance,args.compare_images,args.max_memory_mb,args.reuse_session,
+        result=run(args.binary,fixtures,cases,args.directory,args.mode,args.trace_processor,args.disk_cache_bytes,not args.foreground,selection,provenance,args.compare_images,args.max_memory_mb,args.clean_start,
                    workers=args.workers,memory_budget_mb=args.memory_budget_mb,batch_image_verification=args.batch_image_verification,prune_verified_images=args.prune_verified_images,
                    stripe_of=stripe_of)
     except (OSError,ValueError,KeyError,RuntimeError,json.JSONDecodeError,subprocess.TimeoutExpired) as error:

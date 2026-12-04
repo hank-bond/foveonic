@@ -62,7 +62,7 @@ def native_arguments(inputs, target, trace_processor, directory):
             '--slider-cases', str(PROFILING / 'slider_cases.json'),
             '--renderer', str(target / 'release/examples/profile_pipeline'),
             '--trace-processor', str(trace_processor),
-            '--reuse-slider-sessions', '--batch-image-verification', '--prune-verified-images',
+            '--batch-image-verification', '--prune-verified-images',
             '--directory', str(directory)]
 
 
