@@ -9,9 +9,28 @@ kind: reference
 
 ### New features
 
+- Linux: Packaged builds, as an AppImage and a tar.gz, alongside macOS and Windows.
 - macOS: Choose how Finder's space-bar preview renders. Settings has a Finder previews group with the size (reduced or full), the processing (Speed or Quality) and, for each camera family, the recipe: camera defaults, your family default or one of your whole-editor presets. Changes apply to the next preview.
 
 ### Performance improvements
+
+Measured against 0.9.3 on an Apple Silicon Mac (M1 Pro, 120 Hz display). Times are medians of 10 runs; drags are pooled over 6 launches.
+
+| | 0.9.3 | 0.10.0 | |
+|---|---|---|---|
+| Open eight photographs together | 1500 ms | 1000 ms | 1.5× faster |
+| Open one photograph | 238 ms | 147 ms | 1.6× faster |
+| Edit eight photographs at once | 92 ms | 33 ms | 2.8× faster |
+| Edit while short of memory | 150 ms | 79 ms | 1.9× faster |
+| Rapid edits replacing each other | 184 ms | 95 ms | 1.9× faster |
+| Drag Exposure on six Quattro photographs, time between updates | 89 ms | 23 ms | 3.9× faster |
+| Drag Exposure on eight Classic photographs | 67 ms | 27 ms | 2.5× faster |
+| Drag a noise control on four Merrill photographs | 172 ms | 56 ms | 3.1× faster |
+| Drag a noise control on eight Merrill photographs | 217 ms | 128 ms | 1.7× faster |
+| Peak memory, eight photographs | 2.1 GB | 1.3 GB | 36% less |
+| Peak memory, eight photographs with the disk cache warm | 3.2 GB | 2.0 GB | 36% less |
+
+The window kept drawing at the display's 120 Hz throughout every drag on both versions. Opening a single photograph in Speed peaks about 240 MB higher than in 0.9.3.
 
 - Sliders update the photo sooner while you drag, most of all when editing several photographs at once. The app now uses wgpu 30, each photograph waits only for its own GPU work, and GPU work for the photos on screen is admitted against a small time budget so the window keeps drawing smoothly.
 - Zoomed Merrill photographs at every RAW size, and zoomed Quattro photographs, show the visible part first and then the whole image. The visible part now matches the same part of the whole image exactly, rotated photographs included.
