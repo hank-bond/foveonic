@@ -23,8 +23,10 @@ RESTORE_RETRY_SECONDS = 30
 RECONNECT_SECONDS = 5 * 60
 RECONNECT_FIRST_PAUSE = 5
 RECONNECT_LONGEST_PAUSE = 60
-# What a host-tool step shows in the Rex app's program status, nested under the run.
+# What a host-tool step shows in the Rex app's program status, nested under the run. Preparation
+# steps report none, so the run shows one record for each stage and job.
 STATUS_RUN, STATUS_TASK = 'COORDINATOR_RUN', 'COORDINATOR_TASK'
+PREPARE = 'prepare'
 # Every session the coordinator opens is labelled with this, so putting a host back finds them all.
 SESSION_PREFIX = 'coord-'
 # The coordinator's own files, copied into every host's tools folder beside the registry's files.
@@ -149,8 +151,8 @@ class HostRun:
 
     def command(self, session, folder, step):
         """Run a step in the checkout through the host's command prefix."""
-        environment = {'CARGO_TARGET_DIR': from_checkout(TARGET), STATUS_RUN: self.run_id, STATUS_TASK: step.name,
-                       **step.environment}
+        status = {} if folder == PREPARE else {STATUS_RUN: self.run_id, STATUS_TASK: step.name}
+        environment = {'CARGO_TARGET_DIR': from_checkout(TARGET), **status, **step.environment}
         return {**self.step(session, folder, step.name, [*self.host.command_prefix, *step.argv], self.checkout,
                             environment), 'argv': list(step.argv)}
 
@@ -208,7 +210,7 @@ class HostRun:
         """
         started = time.monotonic()
         try:
-            session = self.session('prepare')
+            session = self.session(PREPARE)
             try:
                 prepared = self.prepare(session, shipment, owner)
             finally:
@@ -240,7 +242,7 @@ class HostRun:
         """Take the lock, ship the tools, run setup and check the host's tools."""
         results = self.report['prepare']
         self.lock = UNKNOWN
-        results.append(self.find_home(session, 'prepare', lock=True))
+        results.append(self.find_home(session, PREPARE, lock=True))
         if self.lock == UNKNOWN:
             return self.stop('error', 'the lock step ran too long, so the lock may be held')
         if self.lock == FREE:
@@ -254,10 +256,10 @@ class HostRun:
         self.ship_tools()
         # Setup runs before the revision is shipped, so a host that cannot run tests fails early.
         for index, argv in enumerate(self.host.setup):
-            results.append(self.hook(session, 'prepare', f'setup-{index}', argv))
+            results.append(self.hook(session, PREPARE, f'setup-{index}', argv))
             if results[-1]['returncode']:
                 return self.stop('error', f'setup command {index} failed')
-        if not self.steps(session, 'prepare', [Step('tools', self.tool('check-tools'))], results):
+        if not self.steps(session, PREPARE, [Step('tools', self.tool('check-tools'))], results):
             return self.stop('error', 'the host lacks a build or test tool; see the tools step')
         return True
 
@@ -268,7 +270,7 @@ class HostRun:
         bundle holds only the commits after that one.
         """
         results = self.report['prepare']
-        if not self.steps(session, 'prepare', [Step('init', self.tool('init'))], results):
+        if not self.steps(session, PREPARE, [Step('init', self.tool('init'))], results):
             return self.stop('error', 'preparation step init failed')
         bundle = self.directory / BUNDLE
         try:
@@ -285,7 +287,7 @@ class HostRun:
                  Step('test-tools', (bootstrap_python(self.host.platform), 'scripts/setup_tests.py', '--install')),
                  Step('reset', self.tool('reset')),
                  Step('photographs', self.tool('photographs'))]
-        if not self.steps(session, 'prepare', steps, results):
+        if not self.steps(session, PREPARE, steps, results):
             return self.stop('error', f"preparation step {results[-1]['name']} failed")
         self.ship_photographs()
         return True

@@ -14,7 +14,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 
 import layout
 
@@ -31,9 +30,9 @@ STATUS_RUN, STATUS_TASK = 'COORDINATOR_RUN', 'COORDINATOR_TASK'
 STATUS_APP = 'foveonic'
 STATUS_SEGMENT = re.compile(r'[A-Za-z0-9_.+-]{1,32}')
 STATUS_POLL_SECONDS = 5
-# Steps that report a status of their own besides the test groups and acceptance runs.
-STAGES = ('test-build', 'inputs', 'plan')
-TEST_OUTCOME = re.compile(rb'^test .* \.\.\. (ok|FAILED|ignored)\s*$')
+# A libtest outcome ends a line, after the test's name, or alone when the test printed output
+# between its name and its outcome (`--nocapture`).
+TEST_OUTCOME = re.compile(rb'^(?:test .* \.\.\. )?(ok|FAILED|ignored)\r?$')
 
 
 def status_segment(name):
@@ -47,10 +46,11 @@ def report_status(state, message, progress=None):
     run, task = os.environ.get(STATUS_RUN), os.environ.get(STATUS_TASK)
     if not (run and task):
         return
-    encode = lambda text: base64.b64encode(text.encode()).decode()
+    def encode(text):
+        return base64.b64encode(text.encode()).decode()
     fields = [f'state={state}', f'id={status_segment(run)}/{status_segment(task)}', f'app={STATUS_APP}',
               f'title={encode(task)}', f'msg={encode(message)}',
-              *([f'progress={round(progress)}'] if progress is not None else [])]
+              *([f'progress={int(progress)}'] if progress is not None else [])]
     sys.stdout.write(f"\x1b]7501;{':'.join(fields)}\x1b\\")
     sys.stdout.flush()
 
@@ -144,7 +144,7 @@ def group(args):
         index, count = (int(part) for part in args.stripe.split('/'))
         commands = stripe(commands, index, count)
         print(f"{args.group} stripe {args.stripe}: {sum(len(command['tests']) for command in commands)} tests")
-    total, outcomes = sum(len(command['tests']) for command in commands), {}
+    total, outcomes, code = sum(len(command['tests']) for command in commands), {}, 0
 
     def count(line):
         if match := TEST_OUTCOME.match(line):
@@ -160,7 +160,7 @@ def group(args):
         print(f"{args.group} partition {command['partition']}", flush=True)
         if code := passing_through(command['argv'], environment, count):
             break
-    return finish(code, test_counts(outcomes, total))
+    return code, test_counts(outcomes, total)
 
 
 def test_counts(outcomes, total):
@@ -169,18 +169,20 @@ def test_counts(outcomes, total):
 
 
 def passing_through(argv, environment, read_line):
-    """Run `argv`, passing its output through unchanged and handing each line to `read_line`."""
-    process = subprocess.Popen(argv, env=environment, stdout=subprocess.PIPE)
-    for line in process.stdout:
-        sys.stdout.buffer.write(line)
-        sys.stdout.buffer.flush()
-        read_line(line)
-    return process.wait()
-
-
-def finish(code, message):
-    report_status('error' if code else 'done', message, None if code else 100)
-    return code
+    """Run `argv`, passing its output through as it arrives and handing each finished line to
+    `read_line`. Passing through partial lines keeps the running test's name on screen.
+    """
+    with subprocess.Popen(argv, env=environment, stdout=subprocess.PIPE) as process:
+        pending = b''
+        while chunk := process.stdout.read1():
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            *lines, pending = (pending + chunk).split(b'\n')
+            for line in lines:
+                read_line(line)
+        if pending:
+            read_line(pending)
+    return process.returncode
 
 
 def acceptance(args):
@@ -208,7 +210,7 @@ def acceptance(args):
             process.wait(timeout=STATUS_POLL_SECONDS)
         except subprocess.TimeoutExpired:
             pass
-    return finish(process.returncode, acceptance_progress(directory)[0])
+    return process.returncode, acceptance_progress(directory)[0]
 
 
 def acceptance_progress(directory):
@@ -220,14 +222,16 @@ def acceptance_progress(directory):
         except (OSError, ValueError):
             return None
     parts, progress = [], None
-    if (report := read(directory / 'acceptance.json')) and len(report.get('selected_job_ids', ())) > 1:
-        parts.append(f"{len(report.get('jobs', ()))}/{len(report['selected_job_ids'])} jobs")
+    if (report := read(directory / 'acceptance.json')) and len(selected := report.get('selected_job_ids', ())) > 1:
+        parts.append(f"{len(report.get('jobs', ()))}/{len(selected)} jobs")
+        progress = 100 * len(report.get('jobs', ())) / len(selected)
     for path in sorted(directory.glob('*/behavioral-report.json')):
         if (slider := read(path)) and slider.get('selected_runs'):
             finished, total = len(slider['results']), slider['selected_runs']
             failed = sum(not row['passed'] for row in slider['results'])
             parts.append(f"{path.parent.name} {finished}/{total} cases" + (f', {failed} failed' if failed else ''))
-            progress = 100 * finished / total
+            if progress is None:
+                progress = 100 * finished / total
     return ', '.join(parts) or 'running', progress
 
 
@@ -247,11 +251,12 @@ def main():
     command.add_argument('--slider-stripe', metavar='INDEX/COUNT', help="one stripe of the slider matrix's selection")
     command.add_argument('--trace-processor', help='relative to home')
     args = parser.parse_args()
-    if args.command in STAGES:
-        report_status('working', args.command)
-        code = handlers[args.command](args)
-        return finish(code, f'exit code {code}' if code else 'finished')
-    return handlers[args.command](args)
+    report_status('working', 'running')
+    # A command returns its exit status, or that and a message for its final status.
+    outcome = handlers[args.command](args)
+    code, message = outcome if isinstance(outcome, tuple) else (outcome, f'exit code {outcome}' if outcome else 'finished')
+    report_status('error' if code else 'done', message, None if code else 100)
+    return code
 
 
 if __name__ == '__main__':

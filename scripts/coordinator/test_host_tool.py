@@ -137,20 +137,35 @@ class HostToolTests(unittest.TestCase):
         self.assertEqual(argv[-2:], ['--trace-processor', str(Path.home() / 'tools/tp')])
 
     def test_a_group_reports_its_test_count_and_failures_under_the_run(self):
-        outcomes = 'print("test a ... ok"); print("test b ... FAILED"); print("noise"); raise SystemExit(101)'
+        # With --nocapture a test's own output comes between its name and its outcome.
+        outcomes = ('print("test a ... ok"); print("test b ... ", end=""); print("noise"); print("FAILED");'
+                    ' print("test c ... ignored", end=""); raise SystemExit(101)')
         self.write_plan({'group': 'g', 'partition': 0, 'tests': ['a', 'b', 'c'],
                          'argv': [sys.executable, '-c', outcomes], 'unset_environment': [], 'environment': {},
                          'library_path': []})
         result = self.tool('group', 'g', environment=self.coordinated('g'))
         self.assertEqual(result.returncode, 101)
         # The test binary's own output passes through.
-        self.assertIn('test b ... FAILED', result.stdout)
+        self.assertIn('test b ... noise', result.stdout)
         records = status_records(result.stdout)
         self.assertEqual([(r['state'], r['msg'], r.get('progress')) for r in records],
-                         [('working', '1/3 tests', '33'), ('working', '2/3 tests, 1 failed', '67'),
-                          ('error', '2/3 tests, 1 failed', None)])
+                         [('working', 'running', None), ('working', '1/3 tests', '33'),
+                          ('working', '2/3 tests, 1 failed', '66'), ('working', '3/3 tests, 1 failed', '100'),
+                          ('error', '3/3 tests, 1 failed', None)])
         self.assertEqual((records[0]['id'], records[0]['app'], records[0]['title']),
                          ('20261204-120000-abcdef12/g', 'foveonic', 'g'))
+
+    def test_a_stripe_with_no_tests_on_this_platform_passes(self):
+        planner = self.checkout / 'scripts/profiling'
+        planner.mkdir(parents=True)
+        for name in ('rust_test_inventory.py', 'file_hash.py'):
+            shutil.copy(PROFILING / name, planner / name)
+        self.write_plan({'group': 'g', 'partition': 0, 'resource': 'gpu', 'tests': ['a'],
+                         'argv': ['missing-binary', 'a'], 'unset_environment': [], 'environment': {},
+                         'library_path': []})
+        result = self.tool('group', 'g', '--stripe', '3/6', environment=self.coordinated('g.4-of-6'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(status_records(result.stdout)[-1]['msg'], '0/0 tests')
 
     def test_a_name_that_is_no_status_id_segment_is_shortened_with_a_digest(self):
         (self.checkout / 'scripts/profiling').mkdir(parents=True)
@@ -159,7 +174,7 @@ class HostToolTests(unittest.TestCase):
         result = self.tool('plan', environment=self.coordinated(task))
         self.assertEqual(result.returncode, 0, result.stderr)
         records = status_records(result.stdout)
-        self.assertEqual([(r['state'], r['msg']) for r in records], [('working', 'plan'), ('done', 'finished')])
+        self.assertEqual([(r['state'], r['msg']) for r in records], [('working', 'running'), ('done', 'finished')])
         segment = records[0]['id'].split('/')[1]
         self.assertRegex(segment, r'^a_task_name_that_runs_w-[0-9a-f]{8}$')
         self.assertEqual(records[0]['title'], task)

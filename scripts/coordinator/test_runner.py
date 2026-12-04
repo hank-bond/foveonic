@@ -17,7 +17,7 @@ from coordinator.layout import CHECKOUT, FIXTURES, INPUTS, LOCK, LOCK_OWNER, RUN
 from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
 from coordinator.runner import (RECONNECT_FIRST_PAUSE, RECONNECT_SECONDS, RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS,
-                                STEP_TIMED_OUT, HostRun, bootstrap)
+                                PREPARE, STATUS_TASK, STEP_TIMED_OUT, HostRun, bootstrap)
 from coordinator.shards import ShardPool
 from coordinator.test_jobs import host as host_row, registry
 
@@ -40,6 +40,7 @@ class LocalRex:
 
     def __init__(self, home):
         self.home, self.labels, self.block_labels, self.killed, self.copied = home, [], [], [], []
+        self.environments = {}
         # Waits for the commands `waits_fail_on` picks that lose contact before the next one answers,
         # as when a link drops for a while.
         self.failed_waits, self.waits_fail_on = 0, lambda argv: True
@@ -69,6 +70,7 @@ class LocalRex:
     def run(self, session, argv, label, cwd=None, environment=None):
         self.reach()
         self.block_labels.append(label)
+        self.environments[label] = environment or {}
         if self.lose_contact_on(argv):
             self.lose_contact_on, self.refused = lambda argv: False, 1
             raise RexError('agent refused operation')
@@ -472,6 +474,15 @@ class HostRunTests(unittest.TestCase):
                                     name='labelled')])
         self.assertIn('labelled/show', self.rex.block_labels)
         self.assertEqual(Path(report['jobs'][0]['steps'][0]['log']).read_text().strip(), 'run1 show')
+
+    def test_preparation_steps_are_told_no_run_or_task(self):
+        # Only stages and jobs report a status, one record each.
+        self.run_.home = str(self.home)
+        (self.work / CHECKOUT).mkdir(parents=True)
+        self.run_.steps('session', PREPARE, [step('tools')], [])
+        self.run_.steps('session', 'stages', [step('plan')], [])
+        self.assertNotIn(STATUS_TASK, self.rex.environments[f'{PREPARE}/tools'])
+        self.assertEqual(self.rex.environments['stages/plan'][STATUS_TASK], 'plan')
 
     def test_a_step_that_runs_too_long_fails_its_job_only(self):
         self.rex.timeout_on = lambda argv: 'broken' in argv
