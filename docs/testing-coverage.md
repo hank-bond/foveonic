@@ -67,6 +67,52 @@ Each legacy smoke step has a 60-second liveness deadline. A stalled step fails w
 
 The catalog explicitly leaves native file-dialog selection missing and preference-input/restart coverage partial. Other recorded gaps include native clipboard round-trips, rating filters and persistence, destination disconnects during export, and headed recorder-startup/save races. Unit or handler coverage is identified separately where it exists.
 
+## Test coordinator
+
+The [coordinator](../scripts/coordinate.py) runs selected jobs for one revision on registered test hosts and merges their results into one JSON file. It runs on the machine that coordinates and reaches every host through a [Rex](https://www.superlogical.com/rex/docs) server, which must run on each host. Each host builds and tests in its own checkout and Cargo target under its work folder.
+
+```sh
+python3 scripts/coordinate.py --hosts path/to/hosts.json --revision HEAD \
+  --job python-suites --job rust-x3f@mac-host --job rust-workspace@windows-host
+```
+
+Each `--job` names a job from [the job list](../scripts/coordinator/jobs.py), alone to run it on every eligible host, or as `JOB@HOST` to run it on that host only. A host is eligible when the job supports its platform and the host has every capability the job needs. `--plan-only` prints the assignments without contacting any host. The jobs are:
+
+- `python-suites`: the three Python suites, on macOS and Linux only.
+- `rust-x3f`: the core crate's `x3f` unit tests in release mode, a short Rust check.
+- `rust-workspace`: the release build of the workspace tests, then the ordinary workspace tests.
+
+### Host registry
+
+The host registry is a JSON file that stays outside the repository, because it names private machines. It holds `schema_version` 1, `rex_cli` (the Rex command on the coordinating machine) and a `hosts` list. Each host sets every one of these fields:
+
+- `name`: the name used in `JOB@HOST` and in results.
+- `rex_address`: the Rex server address, such as `ssh://user@host`.
+- `rex_cli`: the Rex command on the host, for tools that run there.
+- `platform`: `macos`, `windows` or `linux`. It selects the shell: `sh` or Windows PowerShell.
+- `gpu`: a description of the GPU, for the result.
+- `capabilities`: `gpu`, `display`, `interactive_desktop` and `trusted_timing`, each `true` or `false`, as seen by programs the Rex server starts. A Windows Rex server started over SSH runs outside the desktop session, so it has no GPU there.
+- `work_folder`: the coordinator's folder, relative to the host's home directory.
+- `environment`: a snippet in the host's shell that every step runs first, such as sourcing a script that puts the build tools on `PATH`. It may be empty.
+- `lock`: the host lock folder, relative to the home directory.
+- `setup`: commands, each a list of arguments, run in the checkout after it is updated.
+
+Unknown or missing fields fail before anything runs.
+
+### What a run does
+
+The coordinator resolves the revision and writes a Git bundle of its full history. On every assigned host at once, it:
+
+1. Takes the host lock by creating the lock folder, and records its owner in `owner.json` inside it. If the folder already exists, the host is reported busy and nothing runs there. Other tools that take the same folder are kept out while the coordinator holds it.
+2. Creates the checkout with `git init` if needed, copies the bundle with `rex cp` to `revision.bundle` in the work folder (replaced on the next run), fetches it and checks out the revision with LF line endings. Ignored folders, such as the shared test interpreter and the Cargo target beside the checkout, stay between runs.
+3. Runs the host's `setup` commands and `scripts/setup_tests.py --install`.
+4. Runs each job in its own Rex session, one Rex terminal per step, stopping the job at its first failed step. If Rex itself fails during a job, that job fails with the error and the next job still runs.
+5. Closes the sessions, then releases the lock from a new session. If the lock step loses contact with Rex, the report says the lock may still be held.
+
+Each step's output is captured from its terminal into a log in the output directory, `.local/coordinator/RUN` by default. Each host's `report.json` lists its preparation and job steps with exit status, duration and log. `result.json` gives each job's outcome on each host: `passed`, `failed`, or `not-run` when its host was busy, unreachable or failed preparation before the job started. The run passes only when every assigned job passed. A terminal keeps about 64 MiB of output, so a step that prints more loses its oldest lines.
+
+Jobs run whole on each host. Splitting a job across hosts and reusing an application between jobs are not yet supported.
+
 ## Change gate
 
 The [change gate](../scripts/change_gate.py) is the smaller set of checks to run on every change. Release checks stay as described elsewhere in this document. The gate supports macOS only. Run it on a macOS GPU host with a desktop session, using the shared test interpreter:

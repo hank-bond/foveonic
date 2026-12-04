@@ -1,0 +1,76 @@
+"""Run commands and copy files on one host through the Rex command-line tool."""
+
+import json
+import subprocess
+
+# Session, capture and copy requests are short. Steps set their own limit.
+REQUEST_SECONDS = 120
+
+
+class RexError(RuntimeError):
+    """Rex itself failed, as opposed to a command that ran and returned an exit status."""
+
+
+def _json(text):
+    """The first JSON value in text. Rex prints one creation or exit payload per call."""
+    try:
+        return json.JSONDecoder().raw_decode(text.lstrip())[0]
+    except ValueError:
+        return None
+
+
+class Rex:
+    """One Rex server, addressed as `-S ADDRESS`, driven through the CLI at `cli`."""
+
+    def __init__(self, cli, address, runner=subprocess.run):
+        self.cli, self.address, self.runner = cli, address, runner
+
+    def _call(self, *arguments, timeout=REQUEST_SECONDS):
+        try:
+            return self.runner([self.cli, '-S', self.address, *arguments], capture_output=True, text=True,
+                               timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as error:
+            raise RexError(f'{self.address}: rex {arguments[0]} gave no answer in {timeout} s') from error
+
+    def _checked(self, *arguments, timeout=REQUEST_SECONDS):
+        result = self._call(*arguments, timeout=timeout)
+        if result.returncode:
+            raise RexError(f'{self.address}: rex {arguments[0]} failed: {result.stderr.strip()}')
+        return result.stdout
+
+    def new_session(self, label):
+        created = _json(self._checked('new', label, '--json'))
+        if not isinstance(created, dict) or 'session_id' not in created:
+            raise RexError(f'{self.address}: rex new returned no session')
+        return created['session_id']
+
+    def run(self, session, argv, timeout):
+        """Run argv in a new terminal of session and return (exit status, block ID).
+
+        `--keep-open` keeps the terminal, so its output can be captured after the command
+        exits. A second `wait` on the block reads the exit payload, which tells a command's
+        own exit status apart from Rex failing. It returns at once for an ended command and
+        resumes waiting if the first wait lost its connection.
+        """
+        started = self._call('run', '-s', session, '--keep-open', '--focus=false', '--json', '--wait',
+                             '--', *argv, timeout=timeout)
+        created = _json(started.stdout)
+        if not isinstance(created, dict) or not created.get('block_ids'):
+            raise RexError(f'{self.address}: rex run started no terminal (status {started.returncode}): '
+                           + started.stderr.strip())
+        block = created['block_ids'][0]
+        ended = _json(self._call('wait', '-s', session, block, '--json', timeout=timeout).stdout)
+        if not isinstance(ended, dict) or not isinstance(ended.get('exit_code'), int):
+            raise RexError(f'{self.address}: no exit status for {block}')
+        return ended['exit_code'], block
+
+    def capture(self, session, block):
+        """The terminal's screen and scrollback (about 64 MiB) as plain text."""
+        return self._checked('capture', '-s', session, '-b', block, '--trim', '--unwrap')
+
+    def copy_to(self, local, remote):
+        """Copy a local file or folder to a path relative to the host's home. Its parent must exist."""
+        self._checked('cp', '-r', str(local), ':' + remote)
+
+    def kill(self, session):
+        self._checked('kill', session)
