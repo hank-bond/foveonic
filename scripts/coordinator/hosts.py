@@ -22,8 +22,9 @@ class Host:
     # Arguments placed before every command a step runs, such as a wrapper that enters a development shell.
     command_prefix: tuple
     lock: str
-    # Commands run from the home directory: setup while preparing, teardown before the lock is
-    # released whenever it was taken, so a host setting that setup changes is always put back.
+    # Commands run from home in the plain login shell, without environment or command_prefix:
+    # setup while preparing, teardown before the lock is released whenever it was taken, so a host
+    # setting that setup changes is always put back.
     setup: tuple
     teardown: tuple
     # Cached example originals and an optional Perfetto Trace Processor, relative to home.

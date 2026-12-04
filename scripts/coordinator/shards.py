@@ -40,11 +40,15 @@ class ShardPool:
                     return None
                 self._changed.wait()
 
-    def done(self, shard, host, passed):
+    def done(self, shard, host, outcome):
+        """Record how a shard ended on host: passed, failed, or not-run when the host lost contact
+        before the shard's result was known. A not-run shard goes back as untried work.
+        """
         with self._changed:
             self._running.remove(shard)
-            self._tried[shard.id].append(host)
-            if not passed and len(self._tried[shard.id]) < ATTEMPTS:
+            if outcome != 'not-run':
+                self._tried[shard.id].append(host)
+            if outcome != 'passed' and len(self._tried[shard.id]) < ATTEMPTS:
                 # First in line, so a free host retries it before taking new work.
                 self._pending.insert(0, shard)
             self._changed.notify_all()

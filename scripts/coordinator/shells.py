@@ -5,6 +5,8 @@ import shlex
 
 # Exit status of a lock step when another owner holds the lock (EX_TEMPFAIL).
 LOCK_HELD = 75
+# Exit status of a lock owner step when there is no lock.
+NO_LOCK = 3
 
 
 class Posix:
@@ -37,6 +39,11 @@ class Posix:
 
     def unlock(self, path):
         return self.argv(f'cd ~ && rm -rf -- {shlex.quote(path)}')
+
+    def owner(self, path):
+        """Print the lock's owner.json, or exit NO_LOCK when there is no lock."""
+        quoted = shlex.quote(path)
+        return self.argv(f'cd ~ && {{ [ -d {quoted} ] || exit {NO_LOCK}; }} && cat -- {quoted}/owner.json')
 
 
 def _ps(value):
@@ -77,6 +84,12 @@ class PowerShell:
     def unlock(self, path):
         return self.argv(f"$ErrorActionPreference = 'Stop'\nSet-Location -LiteralPath $HOME\n"
                          f'Remove-Item -Recurse -Force -LiteralPath {_ps(path)}')
+
+    def owner(self, path):
+        return self.argv(f"$ErrorActionPreference = 'Stop'\nSet-Location -LiteralPath $HOME\n"
+                         f'$lock = {_ps(path)}\n'
+                         f'if (-not (Test-Path -LiteralPath $lock -PathType Container)) {{ exit {NO_LOCK} }}\n'
+                         'Get-Content -Raw -LiteralPath "$lock/owner.json"')
 
 
 SHELLS = {'macos': Posix(), 'linux': Posix(), 'windows': PowerShell()}

@@ -20,7 +20,8 @@ class PowerShellTests(unittest.TestCase):
         self.assertLess(text.index('. env.ps1'), text.index('Set-Location -LiteralPath $HOME'))
 
     def test_lock_scripts_stop_on_errors_and_quote_the_path(self):
-        for argv in (PowerShell().lock("it's/host.lock", '{}'), PowerShell().unlock("it's/host.lock")):
+        for argv in (PowerShell().lock("it's/host.lock", '{}'), PowerShell().unlock("it's/host.lock"),
+                     PowerShell().owner("it's/host.lock")):
             text = script(argv)
             self.assertIn("$ErrorActionPreference = 'Stop'", text)
             self.assertIn("'it''s/host.lock'", text)

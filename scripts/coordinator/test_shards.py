@@ -21,20 +21,29 @@ class ShardPoolTests(unittest.TestCase):
         pool = ShardPool([(JOB, ('a', 'b'))])
         first, second = pool.take('a', {'job'}), pool.take('b', {'job'})
         self.assertEqual([first.id, second.id], ['job.0', 'job.1'])
-        pool.done(first, 'a', True)
-        pool.done(second, 'b', True)
+        pool.done(first, 'a', 'passed')
+        pool.done(second, 'b', 'passed')
         self.assertIsNone(pool.take('a', {'job'}))
 
     def test_a_failed_shard_goes_to_another_host_once(self):
         pool = ShardPool([(sharded('job', 1), ('a', 'b', 'c'))])
         shard = pool.take('a', {'job'})
-        pool.done(shard, 'a', False)
+        pool.done(shard, 'a', 'failed')
         # The host that failed it never gets it back.
         self.assertIsNone(pool.take('a', {'job'}))
         retry = pool.take('b', {'job'})
         self.assertEqual(retry.id, shard.id)
-        pool.done(retry, 'b', False)
+        pool.done(retry, 'b', 'failed')
         self.assertIsNone(pool.take('c', {'job'}))
+
+    def test_a_shard_a_host_could_not_finish_goes_back_without_using_an_attempt(self):
+        pool = ShardPool([(sharded('job', 1), ('a', 'b', 'c'))])
+        shard = pool.take('a', {'job'})
+        pool.done(shard, 'a', 'not-run')
+        retry = pool.take('b', {'job'})
+        pool.done(retry, 'b', 'failed')
+        # b's failure is the first real attempt, so c still retries it.
+        self.assertEqual(pool.take('c', {'job'}).id, shard.id)
 
     def test_a_host_only_takes_shards_of_jobs_it_may_and_can_run(self):
         other = sharded('other', 1)
@@ -52,7 +61,7 @@ class ShardPoolTests(unittest.TestCase):
         waiter.start()
         waiter.join(0.1)
         self.assertTrue(waiter.is_alive())
-        pool.done(shard, 'a', False)
+        pool.done(shard, 'a', 'failed')
         waiter.join(5)
         self.assertEqual([job.id for job in taken], ['job.0'])
 
@@ -62,7 +71,9 @@ class ShardPoolTests(unittest.TestCase):
         taken = []
         waiter = threading.Thread(target=lambda: taken.append(pool.take('b', {'job'})))
         waiter.start()
-        pool.done(shard, 'a', True)
+        waiter.join(0.1)
+        self.assertTrue(waiter.is_alive())
+        pool.done(shard, 'a', 'passed')
         waiter.join(5)
         self.assertEqual(taken, [None])
 
