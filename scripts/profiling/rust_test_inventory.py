@@ -246,10 +246,17 @@ def libtest_arguments(executable, names, resource):
     return arguments
 
 
-def stripe(commands, index, count):
-    """A group's plan commands narrowed to every `count`th test from the `index`th, in plan order,
-    so hosts can split the group. Commands left with no test are dropped.
+def stripe(commands, selected):
+    """A group's plan commands narrowed to the stripe `selected`, given as INDEX/COUNT: every COUNTth
+    test from the INDEXth, in plan order, so hosts can split the group. Commands left with no test
+    are dropped.
     """
+    try:
+        index, count = (int(part) for part in selected.split('/'))
+    except ValueError:
+        raise ValueError(f'a stripe is INDEX/COUNT, not {selected!r}') from None
+    if not 0 <= index < count:
+        raise ValueError(f'stripe {selected} needs 0 <= INDEX < COUNT')
     narrowed, position = [], 0
     for command in commands:
         tests = command['tests']

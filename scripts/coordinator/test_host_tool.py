@@ -20,7 +20,7 @@ HERE = Path(__file__).parent
 PROFILING = HERE.parent / 'profiling'
 # A stand-in for the tested revision's acceptance runner that prints the arguments it was given.
 PRINT_ARGUMENTS = 'import json, sys; print(json.dumps(sys.argv[1:]))\n'
-STATUS_RUN, STATUS_TASK = 'COORDINATOR_RUN', 'COORDINATOR_TASK'
+STATUS_RUN, STATUS_TASK = layout.STATUS_RUN, layout.STATUS_TASK
 STATUS_RECORD = re.compile('\x1b\\]7501;([^\x1b]*)\x1b\\\\')
 # Without a run, as when these tests themselves run in a coordinated step, the tool reports no status.
 UNCOORDINATED = {name: value for name, value in os.environ.items() if name not in (STATUS_RUN, STATUS_TASK)}

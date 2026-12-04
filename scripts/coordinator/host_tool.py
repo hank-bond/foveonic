@@ -24,9 +24,9 @@ RUN = WORK / layout.RUN
 # prepares the test interpreter from it.
 TOOLS = ('git', 'cargo', 'rustc', *(('clang-cl', 'cmake') if sys.platform == 'win32' else ()))
 MINIMUM_PYTHON = (3, 10)
-# The coordinator names the run and the step in the environment. The tool reports the step's
-# state to the terminal as a Rex program status (OSC 7501) under the run's id, for display only.
-STATUS_RUN, STATUS_TASK = 'COORDINATOR_RUN', 'COORDINATOR_TASK'
+# When the coordinator names the run and the step in the environment (layout.STATUS_RUN and
+# STATUS_TASK), the tool reports the step's state to the terminal as a Rex program status (OSC 7501)
+# under the run's id, for display only.
 STATUS_APP = 'foveonic'
 STATUS_SEGMENT = re.compile(r'[A-Za-z0-9_.+-]{1,32}')
 STATUS_POLL_SECONDS = 5
@@ -43,7 +43,7 @@ def status_segment(name):
 
 
 def report_status(state, message, progress=None):
-    run, task = os.environ.get(STATUS_RUN), os.environ.get(STATUS_TASK)
+    run, task = os.environ.get(layout.STATUS_RUN), os.environ.get(layout.STATUS_TASK)
     if not (run and task):
         return
     def encode(text):
@@ -141,8 +141,7 @@ def group(args):
         # The tested revision's planner owns the shape of its commands.
         sys.path.insert(0, str(Path('scripts/profiling').resolve()))
         from rust_test_inventory import stripe
-        index, count = (int(part) for part in args.stripe.split('/'))
-        commands = stripe(commands, index, count)
+        commands = stripe(commands, args.stripe)
         print(f"{args.group} stripe {args.stripe}: {sum(len(command['tests']) for command in commands)} tests")
     total, outcomes, code = sum(len(command['tests']) for command in commands), {}, 0
 

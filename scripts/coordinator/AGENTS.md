@@ -6,6 +6,8 @@ summary: "The test coordinator plans jobs onto registered hosts, runs them throu
 
 Follow the [coordinator usage](../../docs/testing-coverage.md#test-coordinator). Coordination runs on one machine and execution happens on the hosts, each in its own checkout and target. Keep host names, addresses, paths and display layouts in the local registry, never in this code. Each host builds for itself. Every step runs through the Rex transport; add no second way to reach a host. A host needs only its Rex server, Tailscale and its build and test tools beforehand, which the [install scripts](./install/) check and prepare without anything owner-specific: the coordinator copies everything else it uses, every run. Paths on a host come from [layout.py](./layout.py).
 
+Putting a host back has two retry layers: each step's wait and capture ride out a dropped link for up to five minutes after the first failure (`RECONNECT_SECONDS`), plus one request of up to two minutes (`REQUEST_SECONDS`), and the whole restore is tried `RESTORE_ATTEMPTS` (3) times, `RESTORE_RETRY_SECONDS` (30 s) apart. With contact lost for good, a host is given up on after about 22 minutes: three attempts of about seven minutes and two pauses. A teardown command that hangs with contact intact can take up to `STEP_SECONDS` (3 hours) before its session is closed.
+
 <!-- INDEX:START -->
 
 <!-- Generated from source summaries and document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->

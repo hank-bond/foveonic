@@ -7,7 +7,8 @@ import time
 
 from coordinator.jobs import STAGES, Step, bootstrap_python, host_tool, stage_order
 from coordinator.layout import (BUNDLE, CHECKOUT, FIXTURES, HOST_TOOL, INPUTS, LOCK, LOCK_OWNER, PHOTOGRAPH_LIST,
-                                PHOTOGRAPHS, RUN, TARGET, TOOLS, WORK_FOLDER, from_checkout, in_work_folder)
+                                PHOTOGRAPHS, RUN, STATUS_RUN, STATUS_TASK, TARGET, TOOLS, WORK_FOLDER, from_checkout,
+                                in_work_folder)
 from coordinator.rex import RexError, StepTimeout
 
 # A step that runs longer is stopped with its session. Full workspace builds take minutes.
@@ -23,9 +24,7 @@ RESTORE_RETRY_SECONDS = 30
 RECONNECT_SECONDS = 5 * 60
 RECONNECT_FIRST_PAUSE = 5
 RECONNECT_LONGEST_PAUSE = 60
-# What a host-tool step shows in the Rex app's program status, nested under the run. Preparation
-# steps report none, so the run shows one record for each stage and job.
-STATUS_RUN, STATUS_TASK = 'COORDINATOR_RUN', 'COORDINATOR_TASK'
+# Preparation steps report no program status, so the run shows one record for each stage and job.
 PREPARE = 'prepare'
 # Every session the coordinator opens is labelled with this, so putting a host back finds them all.
 SESSION_PREFIX = 'coord-'

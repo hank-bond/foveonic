@@ -26,6 +26,9 @@ INPUTS = 'inputs'
 FIXTURES = 'rust-fixtures'
 BUNDLE = 'revision.bundle'
 HOST_TOOL = 'host_tool.py'
+# The environment in which the coordinator names the run and the task of a stage or job step, which
+# the host tool reports as a Rex program status.
+STATUS_RUN, STATUS_TASK = 'COORDINATOR_RUN', 'COORDINATOR_TASK'
 
 
 def in_work_folder(*parts):

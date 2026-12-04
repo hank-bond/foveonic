@@ -13,11 +13,12 @@ import unittest
 from unittest import mock
 
 from coordinator.jobs import STAGES, Job, Placement, Plan, Stage, Step
-from coordinator.layout import CHECKOUT, FIXTURES, INPUTS, LOCK, LOCK_OWNER, RUN, TOOLS, WORK_FOLDER, in_work_folder
+from coordinator.layout import (CHECKOUT, FIXTURES, INPUTS, LOCK, LOCK_OWNER, RUN, STATUS_TASK, TOOLS, WORK_FOLDER,
+                                in_work_folder)
 from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
 from coordinator.runner import (RECONNECT_FIRST_PAUSE, RECONNECT_SECONDS, RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS,
-                                PREPARE, STATUS_TASK, STEP_TIMED_OUT, HostRun, bootstrap)
+                                PREPARE, STEP_TIMED_OUT, HostRun, bootstrap)
 from coordinator.shards import ShardPool
 from coordinator.test_jobs import host as host_row, registry
 

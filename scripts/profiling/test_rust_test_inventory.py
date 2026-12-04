@@ -278,13 +278,16 @@ class InventoryTests(unittest.TestCase):
     def test_stripes_split_a_group_every_nth_test_across_its_commands(self):
         commands = [{'group': 'g', 'resource': 'gpu', 'tests': tests, 'argv': ['test-binary', *tests, '--ignored']}
                     for tests in (['a', 'b', 'c'], ['d'], ['e', 'f'])]
-        stripes = [stripe(commands, index, 2) for index in range(2)]
+        stripes = [stripe(commands, f'{index}/2') for index in range(2)]
         self.assertEqual([[c['tests'] for c in part] for part in stripes], [[['a', 'c'], ['e']], [['b'], ['d'], ['f']]])
         self.assertEqual(stripes[0][0]['argv'], ['test-binary', 'a', 'c', '--ignored', '--exact', '--test-threads=1'])
         # Together the stripes cover every test exactly once.
         self.assertEqual(sorted(t for part in stripes for c in part for t in c['tests']), list('abcdef'))
         # A stripe can leave a command with no test, which is dropped.
-        self.assertEqual([c['tests'] for c in stripe(commands, 3, 4)], [['d']])
+        self.assertEqual([c['tests'] for c in stripe(commands, '3/4')], [['d']])
+        for wrong in ('2/2', '1', 'a/b', '-1/2'):
+            with self.assertRaises(ValueError):
+                stripe(commands, wrong)
 
 if __name__ == '__main__':
     unittest.main()
