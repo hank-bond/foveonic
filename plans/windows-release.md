@@ -77,4 +77,4 @@ The Windows CI job gained the three Python suites, which had never run on Window
 - **Test fakes run as scripts.** `test_render_fingerprints` and `test_render_matrix` execute generated shebang scripts, which Windows rejects (WinError 193). Four further `test_render_matrix` checks fail for an untraced reason.
 - **POSIX path literals.** `test_native`, `test_rust_test_inventory`, `test_scenarios` and `test_setup_tests` compare `str(Path(...))` with forward-slash strings. `test_watch_workloads` supplies a `ps` listing, but Windows reads `tasklist`.
 - **Mocked `subprocess` reaches `platform`.** On Windows, `platform.uname()` runs a subprocess, so the mocks in `test_setup_tests` and `test_verify_gui_release` receive its call and break it.
-- **Text encoding.** `color_field_report.py` writes HTML containing U+2212 with the default code page, which fails on Windows. This one affects the tool itself, not only its tests.
+- **Text encoding.** Fixed after 0.10.0: `color_field_report.py` wrote and read its HTML and JSON with the default code page, which failed on Windows for U+2212; it now uses UTF-8 throughout.
