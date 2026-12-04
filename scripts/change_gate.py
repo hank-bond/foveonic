@@ -14,9 +14,11 @@ from setup_tests import cargo_target_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILING = ROOT / 'scripts/profiling'
-PYTHON_SUITES = ('crates/foveonic-gui/assets', 'scripts/profiling', 'scripts')
-# Matches the stack budget the contributing checks give test workers.
-TEST_STACK = '8388608'
+# The Python suites and the test stack, which matches the stack budget the contributing checks give
+# test workers. The test coordinator reads the same file from the revision it tests.
+SETTINGS = json.loads((ROOT / 'scripts/change_gate.json').read_text())
+PYTHON_SUITES = SETTINGS['python_suites']
+TEST_STACK = SETTINGS['test_stack']
 
 
 def require_pillow():

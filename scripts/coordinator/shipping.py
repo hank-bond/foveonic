@@ -28,6 +28,11 @@ class Repository:
         """
         return self.git('stash', 'create').stdout.strip() or self.commit('HEAD')
 
+    def read(self, revision, path):
+        """A file's text at revision, or None when the revision has no such file."""
+        shown = self.git('show', f'{revision}:{path}', check=False)
+        return None if shown.returncode else shown.stdout
+
     def extract(self, revision, path, directory):
         """Write the files under `path` at `revision` into `directory`, keeping their paths."""
         archive = subprocess.run(['git', 'archive', '--format=tar', revision, path], cwd=self.root,

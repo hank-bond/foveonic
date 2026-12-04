@@ -3,11 +3,12 @@ from dataclasses import dataclass, field
 import json
 from typing import Callable
 
-from change_gate import PYTHON_SUITES, TEST_STACK
 from coordinator.layout import HOST_TOOL, TOOLS, from_checkout
 
 ACCEPTANCE_CATALOG = 'scripts/profiling/acceptance_cases.json'
 RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
+# The change gate's Python suites and test stack. A revision without it predates the coordinator.
+GATE_SETTINGS = 'scripts/change_gate.json'
 # Jobs whose result does not depend on the host's platform. Selected for several hosts, they
 # split into stripes that any of those hosts may run: the slider matrix by (fixture, theme)
 # pairs of its selection, as behavioral.py stripes it, and these test groups by their tests, as
@@ -79,10 +80,6 @@ def _cargo(command, *arguments):
     return ('cargo', command, '--locked', '--release', *arguments)
 
 
-def _stack():
-    return {'RUST_MIN_STACK': TEST_STACK}
-
-
 STAGES = {
     'test-build': Stage((), lambda host: [Step('test-build', host_tool(host, 'test-build'))]),
     'inputs': Stage((), lambda host: [Step('inputs', host_tool(host, 'inputs'))]),
@@ -108,35 +105,38 @@ def stage_order(jobs):
     return ordered
 
 
-def fixed_jobs():
-    """Jobs the coordinator defines itself, with the suites and stack of its own checkout's change gate."""
+def fixed_jobs(settings):
+    """Jobs the coordinator defines itself, with the tested revision's change-gate suites and stack."""
+    stack = {'RUST_MIN_STACK': settings['test_stack']}
     return [
         # The profiling and scripts suites fail on Windows (see the Windows release plan).
         Job('python-suites', UNIX, frozenset(), lambda host: [
             Step('python-' + suite.replace('/', '-'),
                  (test_python(host.platform), '-m', 'unittest', 'discover', '-s', suite, '-p', 'test_*.py'))
-            for suite in PYTHON_SUITES], change_gate=True),
+            for suite in settings['python_suites']], change_gate=True),
         Job('rust-x3f', ALL_PLATFORMS, frozenset(), lambda host: [
-            Step('x3f-tests', _cargo('test', '-p', 'foveonic', '--lib', 'x3f::', '--', '--test-threads=1'), _stack())]),
+            Step('x3f-tests', _cargo('test', '-p', 'foveonic', '--lib', 'x3f::', '--', '--test-threads=1'), stack)]),
         Job('rust-workspace', ALL_PLATFORMS, frozenset(), lambda host: [
-            Step('workspace-tests', _cargo('test', '--workspace', '--', '--test-threads=1'), _stack())],
+            Step('workspace-tests', _cargo('test', '--workspace', '--', '--test-threads=1'), stack)],
             stages=('test-build',), change_gate=True),
         # Selecting the example across the workspace keeps the workspace's dependency features,
         # so its tests reuse the app build.
         Job('rust-renderer', ALL_PLATFORMS, frozenset(), lambda host: [
             Step('renderer-tests', _cargo('test', '--workspace', '--example', 'profile_pipeline', '--',
-                                          '--test-threads=1'), _stack())],
+                                          '--test-threads=1'), stack)],
             stages=('app-build',), change_gate=True),
     ]
 
 
-def group_jobs(inventory):
+def group_jobs(inventory, settings):
     """One job per ignored-test group of the Rust inventory, run from the host's test plan.
     A sharded group's shards each run one stripe of its tests.
     """
+    stack = {'RUST_MIN_STACK': settings['test_stack']}
+
     def group_job(group, job_id, *stripe, **fields):
         def steps(host):
-            return [Step(job_id, host_tool(host, 'group', group['id'], *stripe), _stack())]
+            return [Step(job_id, host_tool(host, 'group', group['id'], *stripe), stack)]
         return Job(job_id, frozenset(group.get('platforms', ALL_PLATFORMS)), RESOURCE_NEEDS[group['resource']], steps,
                    stages=('plan',), **fields)
     jobs = []
@@ -180,9 +180,16 @@ def acceptance_jobs(catalog):
 
 
 def load_jobs(read):
-    """Every job of a revision, by ID. `read(path)` returns a repository file's text at that revision."""
+    """Every job of a revision, by ID. `read(path)` returns a repository file's text at that revision,
+    or None when the revision has no such file.
+    """
+    settings = read(GATE_SETTINGS)
+    if settings is None:
+        raise ValueError(f'the revision predates the test coordinator: it has no {GATE_SETTINGS}. '
+                         'Test a revision from the coordinator\'s merge on.')
+    settings = json.loads(settings)
     jobs = {}
-    for job in [*fixed_jobs(), *group_jobs(json.loads(read(RUST_INVENTORY))),
+    for job in [*fixed_jobs(settings), *group_jobs(json.loads(read(RUST_INVENTORY)), settings),
                 *acceptance_jobs(json.loads(read(ACCEPTANCE_CATALOG)))]:
         if job.id == CHANGE_GATE:
             raise ValueError(f'{CHANGE_GATE} is reserved for the change-gate selector')

@@ -97,7 +97,7 @@ def run(args, registry):
     else:
         revision, snapshot = repository.commit(args.revision), None
     # The tested revision's own catalogs define its jobs.
-    jobs = load_jobs(lambda path: repository.git('show', f'{revision}:{path}').stdout)
+    jobs = load_jobs(lambda path: repository.read(revision, path))
     if args.list:
         for job in jobs.values():
             print(f"{job.id}: {', '.join(sorted(job.platforms))}; needs {', '.join(sorted(job.needs)) or 'nothing'}"

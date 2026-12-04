@@ -6,7 +6,8 @@ import unittest
 
 from change_gate import PYTHON_SUITES
 from coordinator.hosts import parse_registry
-from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GROUP_STRIPES, RUST_INVENTORY, SLIDER_STRIPES, Job,
+from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GATE_SETTINGS, GROUP_STRIPES, RUST_INVENTORY,
+                              SLIDER_STRIPES, Job,
                               acceptance_jobs, load_jobs, plan, stage_order)
 from coordinator.layout import HOST_TOOL, TOOLS, from_checkout
 
@@ -138,6 +139,12 @@ class CatalogJobTests(unittest.TestCase):
         self.assertNotIn('--change-gate', JOBS['slider-matrix'].steps(mac)[0].argv)
         self.assertEqual(JOBS['slider-matrix-change-gate'].evidence,
                          ('acceptance/slider-matrix-change-gate/acceptance.json',))
+
+    def test_a_revision_older_than_the_coordinator_is_refused_by_name(self):
+        def older(path):
+            return None if path == GATE_SETTINGS else (ROOT / path).read_text()
+        with self.assertRaisesRegex(ValueError, 'predates the test coordinator'):
+            load_jobs(older)
 
     def test_an_unknown_driver_fails(self):
         with self.assertRaisesRegex(ValueError, 'unknown driver'):
