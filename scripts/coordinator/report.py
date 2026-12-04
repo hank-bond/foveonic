@@ -14,16 +14,17 @@ def merge(revision, plan, host_reports, shard_results):
         if placement.split:
             continue
         for host in placement.hosts:
-            # A host that stopped early may have run some of its jobs. Those still count.
-            report = by_host.get(host.name) or {'jobs': [], 'reason': None}
+            # A host that stopped early may have run some of its jobs. Those still count, and its
+            # reason for stopping is the reason the others did not run.
+            report = by_host[host.name]
             job = next((job for job in report['jobs'] if job['id'] == placement.job.id), None)
             jobs.append({'host': host.name, 'job': placement.job.id,
                          'outcome': 'not-run' if job is None else job['outcome'],
                          'seconds': None if job is None else job['seconds'],
-                         'reason': (report['reason'] or 'its host did not report it') if job is None else job['reason']})
+                         'reason': report['reason'] if job is None else job['reason']})
     jobs += shard_results
     counts = {outcome: sum(job['outcome'] == outcome for job in jobs) for outcome in OUTCOMES}
     return {'schema_version': SCHEMA_VERSION, 'revision': revision,
             'passed': bool(jobs) and counts['passed'] == len(jobs), 'counts': counts, 'jobs': jobs,
-            'hosts': {host.name: by_host.get(host.name) for host in plan.hosts},
+            'hosts': {host.name: by_host[host.name] for host in plan.hosts},
             'left_behind': {name: report['left_behind'] for name, report in by_host.items() if report['left_behind']}}

@@ -84,11 +84,11 @@ def photographs(args):
 def inputs(args):
     """Verify the cached example originals and prepare the run's inputs from them."""
     return subprocess.run([sys.executable, 'scripts/profiling/prepare_inputs.py', '--offline', '--rust-fixtures',
-                           '--source-dir', str(WORK / layout.PHOTOGRAPHS), '--directory', str(RUN / 'inputs')]).returncode
+                           '--source-dir', str(WORK / layout.PHOTOGRAPHS), '--directory', str(RUN / layout.INPUTS)]).returncode
 
 
 def plan(args):
-    fixtures = RUN / 'inputs/rust-fixtures'
+    fixtures = RUN / layout.INPUTS / layout.FIXTURES
     return subprocess.run([sys.executable, 'scripts/profiling/rust_test_inventory.py',
                            '--compiler-json', str(RUN / 'compiler.jsonl'),
                            '--fixture-dir', str(fixtures / 'standard'),
@@ -126,7 +126,7 @@ def group(args):
 def acceptance(args):
     """Run one acceptance job against the built app with the prepared inputs."""
     release = Path(os.environ.get('CARGO_TARGET_DIR', 'target')).resolve() / 'release'
-    prepared = RUN / 'inputs'
+    prepared = RUN / layout.INPUTS
     cases = prepared / 'scenario-cases.json'
     sources = [argument for case in json.loads(cases.read_text()) for argument in ('--source', case['source'])]
     argv = [sys.executable, 'scripts/profiling/acceptance.py', '--job', args.job,

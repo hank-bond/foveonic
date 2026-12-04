@@ -54,9 +54,9 @@ def _text(row, key, empty=False):
     return value
 
 
-def _arguments(name, key, value):
-    if not isinstance(value, list) or not all(isinstance(arg, str) and arg for arg in value):
-        raise ValueError(f'host {name!r}: {key} must be a list of nonempty strings')
+def _arguments(name, key, value, nonempty=False):
+    if not isinstance(value, list) or not all(isinstance(arg, str) and arg for arg in value) or nonempty and not value:
+        raise ValueError(f"host {name!r}: {key} must be a {'nonempty ' if nonempty else ''}list of nonempty strings")
     return tuple(value)
 
 
@@ -100,15 +100,15 @@ def parse_registry(document, folder=Path('.')):
             if not (Path(folder) / source).is_file():
                 raise ValueError(f'host {name!r}: no file {source} for {target}')
         for key in ('setup', 'teardown'):
-            if not isinstance(row[key], list) or not all(isinstance(argv, list) and argv for argv in row[key]):
-                raise ValueError(f'host {name!r}: {key} must list commands, each a nonempty list of strings')
+            if not isinstance(row[key], list):
+                raise ValueError(f'host {name!r}: {key} must list commands')
         hosts.append(Host(
             name=name, rex_address=_text(row, 'rex_address'), platform=row['platform'], gpu=_text(row, 'gpu'),
             capabilities=frozenset(key for key, value in capabilities.items() if value),
             command_prefix=_arguments(name, 'command_prefix', row['command_prefix']),
             files=tuple((target, (Path(folder) / source).resolve()) for target, source in files.items()),
-            setup=tuple(_arguments(name, 'setup', argv) for argv in row['setup']),
-            teardown=tuple(_arguments(name, 'teardown', argv) for argv in row['teardown']),
+            setup=tuple(_arguments(name, 'setup', argv, nonempty=True) for argv in row['setup']),
+            teardown=tuple(_arguments(name, 'teardown', argv, nonempty=True) for argv in row['teardown']),
             trace_processor=_text(row, 'trace_processor', empty=True),
             gui_prefix=_arguments(name, 'gui_prefix', row['gui_prefix'])))
     return Registry(rex_cli=document['rex_cli'], example_photographs=photographs.resolve(), hosts=tuple(hosts))

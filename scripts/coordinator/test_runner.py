@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from coordinator.jobs import STAGES, Job, Placement, Plan, Stage, Step
-from coordinator.layout import CHECKOUT, LOCK, LOCK_OWNER, TOOLS, WORK_FOLDER, in_work_folder
+from coordinator.layout import CHECKOUT, FIXTURES, INPUTS, LOCK, LOCK_OWNER, RUN, TOOLS, WORK_FOLDER, in_work_folder
 from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
 from coordinator.runner import RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS, STEP_TIMED_OUT, HostRun, bootstrap
@@ -21,6 +21,7 @@ from coordinator.shards import ShardPool
 from coordinator.test_jobs import host as host_row, registry
 
 LOCK_PATH = in_work_folder(LOCK)
+FIXTURES_PATH = in_work_folder(RUN, INPUTS, FIXTURES)
 
 
 def marked(argv, mark):
@@ -321,7 +322,7 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(self.rex.labels, ['coord-run1-prepare', 'coord-run1-first', 'coord-run1-broken'])
         self.assertEqual(self.slept, [RESTORE_RETRY_SECONDS] * (RESTORE_ATTEMPTS - 1))
         self.assertEqual(report['left_behind'], {'lock': LOCK_PATH, 'teardown': [['touch', '../torn']],
-                                                 'sessions': ['coord-run1-broken']})
+                                                 'fixtures': FIXTURES_PATH, 'sessions': ['coord-run1-broken']})
         self.assertTrue((self.work / LOCK).is_dir())
 
     def test_putting_the_host_back_is_retried_until_contact_returns(self):
@@ -355,7 +356,7 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(report['jobs'][0]['outcome'], 'passed')
         self.assertEqual((report['status'], report['reason']), ('error', 'the host was not put back; see left_behind'))
         self.assertEqual(report['left_behind'], {'lock': LOCK_PATH, 'teardown': [['touch', '../torn']],
-                                                 'sessions': ['coord-run1-restore']})
+                                                 'fixtures': FIXTURES_PATH, 'sessions': ['coord-run1-restore']})
 
     def test_a_session_rex_no_longer_holds_does_not_stop_the_restore(self):
         self.run_.open['ghost'] = 'coord-run1-ghost'
@@ -472,7 +473,7 @@ class HostRunTests(unittest.TestCase):
         self.rex.open = {'coord-old-a': 'coord-old-a', 'coord-old-b': 'coord-old-b', 'mine': 'mine'}
         run = self.host_run(dataclasses.replace(self.host, command_prefix=('false',),
                                                 teardown=(('sh', '-c', 'exit 3'), ('touch', '../torn'))))
-        restored = run.restore()
+        restored = run.restore(every_run=True)
         self.assertEqual(restored['killed'], ['coord-old-a', 'coord-old-b'])
         self.assertEqual(list(self.rex.open), ['mine'])
         self.assertEqual([step['returncode'] for step in restored['teardown']], [3, 0])
@@ -480,7 +481,18 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual((restored['unlock']['returncode'], restored['error']), (0, None))
         self.assertFalse((self.work / LOCK).exists() or fixtures.exists())
         # Nothing left to put back is fine too.
-        self.assertEqual(run.restore()['unlock']['returncode'], 0)
+        self.assertEqual(run.restore(every_run=True)['unlock']['returncode'], 0)
+
+    def test_a_run_puts_back_only_its_own_sessions(self):
+        self.rex.open = {'coord-other-prepare': 'coord-other-prepare'}
+        report = self.jobs_run([job(step('ok'))])
+        self.assertEqual(list(self.rex.open), ['coord-other-prepare'])
+        self.assertIsNone(report['left_behind'])
+
+    def test_fixture_copies_that_could_not_be_deleted_are_left_behind(self):
+        self.rex.timeout_on = lambda argv: argv[:2] == ['rm', '-rf'] and 'rust-fixtures' in argv[-1]
+        report = self.jobs_run([job(step('ok'))])
+        self.assertEqual(report['left_behind'], {'fixtures': FIXTURES_PATH})
 
     def shards(self, count):
         shards = tuple(Job(f'split.{index}', frozenset({'macos'}), frozenset(), shard_of='split',
@@ -530,7 +542,8 @@ class HostRunTests(unittest.TestCase):
         self.assertIn('agent refused', result['jobs'][0]['reason'])
         self.assertEqual({attempt['host'] for shard in result['jobs'][2]['shards'] for attempt in shard['attempts']},
                          {'b'})
-        self.assertEqual(result['left_behind'], {'a': {'lock': LOCK_PATH, 'sessions': ['coord-run1-own']}})
+        self.assertEqual(result['left_behind'], {'a': {'lock': LOCK_PATH, 'fixtures': FIXTURES_PATH,
+                                                       'sessions': ['coord-run1-own']}})
 
 
 if __name__ == '__main__':

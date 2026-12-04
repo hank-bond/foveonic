@@ -35,12 +35,12 @@ class MergeTests(unittest.TestCase):
         self.assertEqual([(job['outcome'], job['reason']) for job in result['jobs']],
                          [('failed', 'step x failed'), ('passed', None), ('passed', None)])
 
-    def test_a_busy_or_missing_host_leaves_its_jobs_not_run_with_its_reason(self):
-        result = merge('abc', PLANNED, [report('mac', [], status='busy', reason='the host lock is held')], [])
+    def test_a_busy_host_leaves_its_jobs_not_run_with_its_reason(self):
+        result = merge('abc', PLANNED, [report('mac', [], status='busy', reason='the host lock is held'),
+                                        report('win', [job('rust-workspace')])], [])
         self.assertFalse(result['passed'])
         self.assertEqual([(job['outcome'], job['reason']) for job in result['jobs']],
-                         [('not-run', 'the host lock is held')] * 2 + [('not-run', 'its host did not report it')])
-        self.assertIsNone(result['hosts']['win'])
+                         [('not-run', 'the host lock is held')] * 2 + [('passed', None)])
 
     def test_a_host_that_stopped_early_keeps_the_jobs_it_ran(self):
         lost = 'agent refused operation'

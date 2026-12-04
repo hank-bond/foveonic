@@ -18,7 +18,7 @@ from coordinator.hosts import load_registry
 from coordinator.jobs import CHANGE_GATE, load_jobs, plan
 from coordinator.report import merge
 from coordinator.rex import Rex
-from coordinator.runner import HostRun
+from coordinator.runner import UNKNOWN, HostRun
 from coordinator.shards import ShardPool
 from coordinator.shipping import Repository, Shipment
 
@@ -39,6 +39,8 @@ def report_left_behind(result, registry):
             what.append(f"the lock {left['lock']} may be held")
         if 'teardown' in left:
             what.append(f"teardown did not finish: {'; '.join(shlex.join(argv) for argv in left['teardown'])}")
+        if 'fixtures' in left:
+            what.append(f"the fixture copies in {left['fixtures']} may remain")
         if 'sessions' in left:
             what.append(f"Rex sessions still open: {', '.join(left['sessions'])}")
         print(f"{name} was left behind: {', '.join(what)}.\n  Clean up with: {left['cleanup']}", file=sys.stderr)
@@ -49,21 +51,23 @@ def clean_up(args, registry):
     run_id = 'cleanup-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
     directory = (ROOT / '.local/coordinator' / f'{run_id}-{host.name}').resolve()
     run = HostRun(host, Rex(registry.rex_cli, host.rex_address), directory, run_id)
-    restored = run.restore()
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / 'cleanup.json').write_text(json.dumps({'host': host.name, **restored}, indent=2) + '\n')
+    # Whichever run holds the lock, cleanup releases it.
+    run.lock = UNKNOWN
+    restored = run.report['restore'] = run.restore(every_run=True)
+    left = run.left_behind()
+    (directory / 'cleanup.json').write_text(json.dumps({'host': host.name, **restored, 'left_behind': left},
+                                                       indent=2) + '\n')
     print(f"killed sessions: {', '.join(restored['killed']) or 'none'}")
-    done = (restored['error'] is None and all(step['returncode'] == 0 for step in restored['teardown'])
-            and restored['unlock'] is not None and restored['unlock']['returncode'] == 0 and not run.open)
     if restored['error']:
         print(restored['error'])
-    print(f"{'cleaned up' if done else 'NOT fully cleaned up'}: {directory / 'cleanup.json'}")
-    return 0 if done else 1
+    print(f"{'NOT fully cleaned up, see left_behind' if left else 'cleaned up'}: {directory / 'cleanup.json'}")
+    return 1 if left else 0
 
 
 def run(args, registry):
     repository = Repository(ROOT)
     if args.working_tree:
+        # A snapshot commit is reachable from no branch. Its first parent is the HEAD it was made on.
         head = repository.commit('HEAD')
         revision = repository.working_tree()
         snapshot = {'head': head, 'uncommitted_changes': revision != head}
@@ -102,7 +106,6 @@ def run(args, registry):
     with Shipment(repository, revision, f'refs/coordinator/{run_id}') as shipment, \
             ThreadPoolExecutor(max_workers=len(planned.hosts)) as executor:
         reports = list(executor.map(run_host, planned.hosts))
-    # A snapshot commit is reachable from no branch. Its first parent is the HEAD it was made on.
     result = {**merge(revision, planned, reports, pool.results()), 'run': run_id, 'working_tree_snapshot': snapshot,
               'seconds': round(time.monotonic() - started, 1)}
     report_left_behind(result, args.hosts)

@@ -5,11 +5,8 @@ import shlex
 import time
 
 from coordinator.jobs import STAGES, Step, bootstrap_python, host_tool, stage_order
-from coordinator.layout import (BUNDLE, CHECKOUT, HOST_TOOL, LOCK, LOCK_OWNER, PHOTOGRAPH_LIST, PHOTOGRAPHS, RUN,
-                                TARGET, TOOLS, WORK_FOLDER, from_checkout, in_work_folder)
-
-# The plan's full-size copies of the originals, deleted when a host is put back. The plan keeps their hashes.
-FIXTURES = in_work_folder(RUN, 'inputs', 'rust-fixtures')
+from coordinator.layout import (BUNDLE, CHECKOUT, FIXTURES, HOST_TOOL, INPUTS, LOCK, LOCK_OWNER, PHOTOGRAPH_LIST,
+                                PHOTOGRAPHS, RUN, TARGET, TOOLS, WORK_FOLDER, from_checkout, in_work_folder)
 from coordinator.rex import RexError, StepTimeout
 
 # A step that runs longer is stopped with its session. Full workspace builds take minutes.
@@ -249,8 +246,8 @@ class HostRun:
                  # Ignored folders, such as .local with the test interpreter, stay.
                  Step('clean', ('git', 'clean', '--quiet', '-d', '--force')),
                  Step('test-tools', (bootstrap_python(self.host.platform), 'scripts/setup_tests.py', '--install')),
-                 Step('reset', host_tool(self.host, 'reset')),
-                 Step('photographs', host_tool(self.host, 'photographs'))]
+                 Step('reset', self.tool('reset')),
+                 Step('photographs', self.tool('photographs'))]
         if not self.steps(session, 'prepare', steps, results):
             return self.stop('error', f"preparation step {results[-1]['name']} failed")
         self.ship_photographs()
@@ -368,9 +365,10 @@ class HostRun:
                 # A job that failed early may have written no evidence.
                 self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
 
-    def restore(self):
-        """Put the host back: kill every coordinator session on it, run its teardown commands, delete the
-        run's fixture copies, then release the lock. A run and the cleanup command share this.
+    def restore(self, every_run=False):
+        """Put the host back: kill this run's sessions, or with `every_run` every coordinator session on
+        the host, run its teardown commands, delete the run's fixture copies, then release the lock. A
+        run and the cleanup command share this.
 
         Each teardown command runs even if an earlier one failed. When Rex fails, the whole sequence
         is tried again, up to RESTORE_ATTEMPTS times, because it is safe to repeat.
@@ -379,7 +377,8 @@ class HostRun:
             restored = {'killed': [], 'teardown': [], 'drop_fixtures': None, 'unlock': None, 'error': None}
             try:
                 listed = dict(self.rex.sessions())
-                stale = {session: label for session, label in listed.items() if label.startswith(SESSION_PREFIX)}
+                prefix = SESSION_PREFIX if every_run else f'{SESSION_PREFIX}{self.run_id}-'
+                stale = {session: label for session, label in listed.items() if label.startswith(prefix)}
                 if stale:
                     self.rex.kill(*stale)
                 restored['killed'] = sorted(stale.values())
@@ -397,7 +396,8 @@ class HostRun:
                     for index, argv in enumerate(self.host.teardown):
                         restored['teardown'].append(self.hook(session, 'restore', f'teardown-{index}', argv))
                     platform = self.host.platform
-                    restored['drop_fixtures'] = self.step(session, 'restore', 'drop-fixtures', remove(platform, FIXTURES))
+                    restored['drop_fixtures'] = self.step(session, 'restore', 'drop-fixtures',
+                                                         remove(platform, in_work_folder(RUN, INPUTS, FIXTURES)))
                     restored['unlock'] = self.step(session, 'restore', 'unlock', remove(platform, in_work_folder(LOCK)))
                     if restored['unlock']['returncode'] == 0:
                         self.lock = FREE
@@ -425,6 +425,8 @@ class HostRun:
         if restored and hooks and not (len(restored['teardown']) == len(hooks)
                                        and all(step['returncode'] == 0 for step in restored['teardown'])):
             left['teardown'] = [list(argv) for argv in hooks]
+        if restored and not (restored['drop_fixtures'] and restored['drop_fixtures']['returncode'] == 0):
+            left['fixtures'] = in_work_folder(RUN, INPUTS, FIXTURES)
         if self.open:
             left['sessions'] = sorted(self.open.values())
         return left or None

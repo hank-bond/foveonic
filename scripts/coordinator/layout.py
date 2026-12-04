@@ -20,6 +20,10 @@ PHOTOGRAPH_LIST = 'photographs.json'
 # Held while a run uses the host. Taking it is creating the folder, which fails when it exists.
 LOCK = 'host.lock'
 LOCK_OWNER = 'owner.json'
+# Inside the run folder: the prepared test inputs, and in them the test plan's full-size copies of the
+# originals, deleted when the host is put back. The plan keeps their hashes.
+INPUTS = 'inputs'
+FIXTURES = 'rust-fixtures'
 BUNDLE = 'revision.bundle'
 HOST_TOOL = 'host_tool.py'
 
