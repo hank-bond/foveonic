@@ -532,12 +532,20 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual([(job['outcome'], job['reason']) for job in report['jobs']],
                          [('failed', 'stage compile failed'), ('passed', None)])
 
-    def test_job_evidence_is_copied_back_when_it_exists(self):
+    def test_job_evidence_is_copied_back_and_a_passed_job_without_it_fails(self):
         evidence = Job('evidence', frozenset({'macos'}), frozenset(), evidence=('out/a.json', 'out/missing.json'),
                        steps=lambda host: [Step('write', ('sh', '-c', 'mkdir -p ../run/out; echo {} > ../run/out/a.json'))])
         result = self.jobs_run([evidence])['jobs'][0]
         self.assertEqual([Path(path).name for path in result['evidence']], ['a.json'])
         self.assertEqual(Path(result['evidence'][0]).read_text(), '{}\n')
+        self.assertEqual(result['outcome'], 'failed')
+        self.assertRegex(result['reason'], '^its evidence out/missing.json did not come back')
+
+    def test_a_failed_job_without_evidence_keeps_its_own_reason(self):
+        evidence = Job('evidence', frozenset({'macos'}), frozenset(), evidence=('out/missing.json',),
+                       steps=lambda host: [Step('fails', ('sh', '-c', 'exit 2'))])
+        result = self.jobs_run([evidence])['jobs'][0]
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'step fails failed'))
 
     def test_cleanup_kills_coordinator_sessions_runs_teardown_and_releases_any_lock(self):
         (self.work / LOCK).mkdir(parents=True)

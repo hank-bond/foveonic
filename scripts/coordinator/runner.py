@@ -389,7 +389,9 @@ class HostRun:
             result['seconds'] = round(time.monotonic() - started, 1)
 
     def run_job(self, session, job, result):
-        """Run the job's steps, set its outcome, then copy back its evidence."""
+        """Run the job's steps, set its outcome, then copy back its evidence. A passed job whose
+        evidence did not come back fails, since nothing can show what it passed.
+        """
         if self.steps(session, job.id, job.steps(self.host), result['steps']):
             result['outcome'] = 'passed'
         else:
@@ -403,6 +405,8 @@ class HostRun:
             except RexError as error:
                 # A job that failed early may have written no evidence.
                 self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
+                if result['outcome'] == 'passed':
+                    result.update(outcome='failed', reason=f'its evidence {relative} did not come back: {error}')
 
     def restore(self, every_run=False):
         """Put the host back: kill this run's sessions, or with `every_run` every coordinator session on

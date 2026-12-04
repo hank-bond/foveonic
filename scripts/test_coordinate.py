@@ -58,15 +58,30 @@ class CoverageTests(unittest.TestCase):
         fixtures = [{'name': name, 'family': family} for name, family in names]
         with tempfile.TemporaryDirectory() as folder:
             reports = [stripe_report(folder, name, facts(name, family)) for name, family in names]
-            shard = lambda index, outcome: {'shard_of': 'slider-matrix', 'outcome': outcome, 'evidence': [reports[index]]}
-            result = {'hosts': {'a': {'jobs': [shard(0, 'passed'), shard(1, 'passed')]},
-                                'b': {'jobs': [shard(2, 'passed'), shard(3, 'passed')]}},
-                      'jobs': [{'host': None, 'job': 'slider-matrix', 'outcome': 'passed'}]}
+            result = sharded_result(reports, len(reports))
             combine_coverage(WorkingTree(), 'HEAD', result)
         job = result['jobs'][0]
         self.assertNotIn('coverage_error', job)
         self.assertTrue(job['coverage_complete'])
         self.assertEqual(job['coverage']['tested_controls'], 8)
+
+    def test_a_shard_without_its_report_leaves_the_coverage_uncombined(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reports = [stripe_report(folder, name, {}) for name in ('a', 'b')]
+            result = sharded_result(reports, 3)
+            combine_coverage(WorkingTree(), 'HEAD', result)
+        job = result['jobs'][0]
+        self.assertEqual(job['coverage_error'], 'not exactly one report from shards slider-matrix.3')
+        self.assertNotIn('coverage', job)
+
+
+def sharded_result(reports, shards):
+    """A passed slider job of `shards` shards, the first of which brought back `reports`, one each."""
+    ran = [{'id': f'slider-matrix.{index + 1}', 'shard_of': 'slider-matrix', 'outcome': 'passed', 'evidence': [report]}
+           for index, report in enumerate(reports)]
+    return {'hosts': {'a': {'jobs': ran[::2]}, 'b': {'jobs': ran[1::2]}},
+            'jobs': [{'host': None, 'job': 'slider-matrix', 'outcome': 'passed',
+                      'shards': [{'id': f'slider-matrix.{index + 1}'} for index in range(shards)]}]}
 
 
 if __name__ == '__main__':
