@@ -97,7 +97,9 @@ class HostRun:
         started = time.monotonic()
         block = self.rex.run(session, argv, cwd, environment)
         try:
-            code, note = self.rex.wait(session, block, STEP_SECONDS), ''
+            code, ended = self.rex.wait(session, block, STEP_SECONDS)
+            # Only Rex can say that a signal ended the command.
+            note = f'{ended}\n' if code and ended else ''
         except StepTimeout as error:
             code, note = STEP_TIMED_OUT, f'{error}\n'
         if exited:

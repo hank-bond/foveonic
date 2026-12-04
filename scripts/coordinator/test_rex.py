@@ -34,8 +34,14 @@ class RexTests(unittest.TestCase):
 
     def test_a_wait_returns_the_command_exit_status(self):
         runner, calls = answering((3, '{"exit_code": 3, "error": "exit status 3"}'))
-        self.assertEqual(Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60), 3)
+        self.assertEqual(Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60), (3, 'exit status 3'))
         self.assertEqual(calls, [['wait', '-s', 's', 'b1', '--json', '--for', '60s']])
+
+    def test_a_command_a_signal_ended_has_a_failed_status_not_lost_contact(self):
+        # What `rex wait --json` printed for `sh -c 'kill -SEGV $$'` on media-box (Rex 1.0.1).
+        runner, _ = answering((1, '{"exit_code":-1,"error":"signal: segmentation fault (core dumped)"}'))
+        self.assertEqual(Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60),
+                         (-1, 'signal: segmentation fault (core dumped)'))
 
     def test_a_wait_past_its_limit_is_a_timeout_but_an_early_end_without_a_status_is_lost_contact(self):
         runner, _ = answering((1, '', 0.05))

@@ -59,7 +59,10 @@ class Rex:
         return created['block_ids'][0]
 
     def wait(self, session, block, limit):
-        """The command's exit status. StepTimeout when it is still running after `limit` seconds."""
+        """The command's exit status and Rex's description of how it ended, such as `signal: killed`
+        for a command a signal ended, whose status is -1. StepTimeout when it is still running after
+        `limit` seconds.
+        """
         started = time.monotonic()
         result = self._call('wait', '-s', session, block, '--json', '--for', f'{limit:.0f}s',
                             timeout=limit + REQUEST_SECONDS)
@@ -68,7 +71,7 @@ class Rex:
         except ValueError:
             ended = None
         if isinstance(ended, dict) and isinstance(ended.get('exit_code'), int):
-            return ended['exit_code']
+            return ended['exit_code'], ended.get('error')
         if time.monotonic() - started >= limit:
             raise StepTimeout(f'{self.address}: the step ran past its time limit of {limit:.0f} s')
         raise RexError(f'{self.address}: no exit status for {block}: {result.stderr.strip()}')

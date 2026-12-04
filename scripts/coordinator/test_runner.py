@@ -82,7 +82,8 @@ class LocalRex:
         argv, code, _ = self.blocks[block]
         if code is None:
             raise StepTimeout('ran over')
-        return code
+        # As Rex reports it: a signal's end is status -1 with the signal named.
+        return (-1, f'signal: {-code}') if code < 0 else (code, f'exit status {code}' if code else None)
 
     def capture(self, session, block):
         self.reach()
@@ -409,6 +410,13 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual((report['jobs'][0]['outcome'], report['status']), ('passed', 'error'))
         # The finished shard is not run again.
         self.assertIsNone(pool.take('other', {'split'}))
+
+    def test_a_crashed_step_fails_its_job_only_and_names_the_signal(self):
+        report = self.jobs_run([job(Step('crash', ('sh', '-c', 'kill -SEGV $$')), name='crash'), job(step('ok'))])
+        self.assertEqual([job['outcome'] for job in report['jobs']], ['failed', 'passed'])
+        self.assertEqual(report['jobs'][0]['steps'][0]['returncode'], -1)
+        self.assertIn('signal', Path(report['jobs'][0]['steps'][0]['log']).read_text())
+        self.assertEqual(report['status'], 'ran')
 
     def test_a_step_that_runs_too_long_fails_its_job_only(self):
         self.rex.timeout_on = lambda argv: 'broken' in argv
