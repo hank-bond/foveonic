@@ -18,6 +18,13 @@ STEP_TIMED_OUT = 124
 # so a short outage does not leave the host locked. Then the report lists what was left behind.
 RESTORE_ATTEMPTS = 3
 RESTORE_RETRY_SECONDS = 30
+# A step's wait and capture outlast a dropped link this long, retried with growing pauses, before the
+# host counts as lost: long enough for a tailnet or network blip, short of hiding a host that is gone.
+RECONNECT_SECONDS = 5 * 60
+RECONNECT_FIRST_PAUSE = 5
+RECONNECT_LONGEST_PAUSE = 60
+# What a host-tool step shows in the Rex app's program status, nested under the run.
+STATUS_RUN, STATUS_TASK = 'COORDINATOR_RUN', 'COORDINATOR_TASK'
 # Every session the coordinator opens is labelled with this, so putting a host back finds them all.
 SESSION_PREFIX = 'coord-'
 # The coordinator's own files, copied into every host's tools folder beside the registry's files.
@@ -30,17 +37,16 @@ FREE, HELD, UNKNOWN = 'free', 'held', 'unknown'
 
 def bootstrap(platform, lock):
     """The first command on a host. Nothing is shipped yet, so it uses only the host's own shell: make
-    the tools and checkout folders, take the lock if asked, and print the home folder, where every
-    terminal starts. Creating the lock folder fails when it exists, so only one run takes it.
+    the tools and checkout folders, and take the lock if asked. Creating the lock folder fails when it
+    exists, so only one run takes it.
     """
     folders, lock_folder = [in_work_folder(TOOLS), in_work_folder(CHECKOUT)], in_work_folder(LOCK)
     if platform == 'windows':
         return ['powershell', '-NoProfile', '-NonInteractive', '-Command',
-                f"New-Item -ItemType Directory -Force {', '.join(folders)} | Out-Null; "
-                + (f'New-Item -ItemType Directory {lock_folder} -ErrorAction Stop | Out-Null; ' if lock else '')
-                + '(Get-Location).Path']
+                f"New-Item -ItemType Directory -Force {', '.join(folders)} | Out-Null"
+                + (f'; New-Item -ItemType Directory {lock_folder} -ErrorAction Stop | Out-Null' if lock else '')]
     return ['sh', '-c', ' && '.join([shlex.join(['mkdir', '-p', *folders]),
-                                     *([shlex.join(['mkdir', lock_folder])] if lock else []), 'pwd'])]
+                                     *([shlex.join(['mkdir', lock_folder])] if lock else [])])]
 
 
 def remove(platform, path):
@@ -97,28 +103,45 @@ class HostRun:
         self.rex.kill(session)
         del self.open[session]
 
+    def reconnecting(self, request):
+        """Repeat a Rex request that is safe to repeat, such as a wait, while contact is lost, pausing
+        longer each time, for up to RECONNECT_SECONDS of pauses. Then the RexError stands.
+        """
+        paused, pause = 0, RECONNECT_FIRST_PAUSE
+        while True:
+            try:
+                return request()
+            except RexError as error:
+                if paused >= RECONNECT_SECONDS:
+                    raise
+                self.log(f'[{self.host.name}] lost contact, trying again in {pause} s: {error}')
+                self.sleep(pause)
+                paused, pause = paused + pause, min(2 * pause, RECONNECT_LONGEST_PAUSE)
+
     def step(self, session, folder, name, argv, cwd=None, environment=None, exited=None):
         """Run argv and keep its output. A step past STEP_SECONDS fails with STEP_TIMED_OUT and
-        is stopped when its session is killed. `exited` hears the exit status before the output
-        is read back, which can still lose contact.
+        is stopped when its session is killed. Waiting for the step and reading its output back
+        outlast a dropped link (see `reconnecting`). `exited` hears the exit status before the
+        output is read back.
         """
         started = time.monotonic()
-        block = self.rex.run(session, argv, cwd, environment)
+        block = self.rex.run(session, argv, f'{folder}/{name}', cwd, environment)
         try:
-            code, ended = self.rex.wait(session, block, STEP_SECONDS)
+            code, ended = self.reconnecting(
+                lambda: self.rex.wait(session, block, max(started + STEP_SECONDS - time.monotonic(), 1)))
             # Only Rex can say that a signal ended the command.
             note = f'{ended}\n' if code and ended else ''
         except StepTimeout as error:
             code, note = STEP_TIMED_OUT, f'{error}\n'
         if exited:
             exited(code)
-        output = self.rex.capture(session, block) + note
+        output = self.reconnecting(lambda: self.rex.capture(session, block)) + note
         seconds = round(time.monotonic() - started, 1)
         log = self.directory / folder / f'{name}.log'
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(output)
         self.log(f"[{self.host.name}] {folder}/{name}: {'passed' if code == 0 else f'FAILED ({code})'} in {seconds} s")
-        return {'name': name, 'returncode': code, 'seconds': seconds, 'log': str(log)}
+        return {'name': name, 'returncode': code, 'seconds': seconds, 'log': str(log), 'block': block}
 
     @property
     def checkout(self):
@@ -126,7 +149,8 @@ class HostRun:
 
     def command(self, session, folder, step):
         """Run a step in the checkout through the host's command prefix."""
-        environment = {'CARGO_TARGET_DIR': from_checkout(TARGET), **step.environment}
+        environment = {'CARGO_TARGET_DIR': from_checkout(TARGET), STATUS_RUN: self.run_id, STATUS_TASK: step.name,
+                       **step.environment}
         return {**self.step(session, folder, step.name, [*self.host.command_prefix, *step.argv], self.checkout,
                             environment), 'argv': list(step.argv)}
 
@@ -149,15 +173,16 @@ class HostRun:
         return True
 
     def find_home(self, session, folder, lock=False):
-        """Run the bootstrap step and keep the home folder it prints. When it takes the lock, the lock
-        is held from the moment the step exits successfully, even if its output is then lost.
+        """Run the bootstrap step and keep the home folder its terminal reports. When it takes the
+        lock, the lock is held from the moment the step exits successfully, even if its output is
+        then lost.
         """
         def exited(code):
             if lock:
                 self.lock = HELD if code == 0 else UNKNOWN if code == STEP_TIMED_OUT else FREE
         result = self.step(session, folder, 'bootstrap', bootstrap(self.host.platform, lock), exited=exited)
         if result['returncode'] == 0:
-            self.home = Path(result['log']).read_text().strip().splitlines()[-1]
+            self.home = self.reconnecting(lambda: self.rex.process(session, result['block']))['home']
         return result
 
     def tool(self, *arguments):
@@ -166,7 +191,7 @@ class HostRun:
 
     def ship_tools(self):
         for name, source in (*TOOL_FILES, *self.host.files):
-            self.rex.copy_to(source, in_work_folder(TOOLS, name))
+            self.rex.copy_to(in_work_folder(TOOLS, name), source)
 
     def lock_holder(self):
         """The held lock's owner, or None when it cannot be read."""
@@ -225,7 +250,7 @@ class HostRun:
             return self.stop('busy', f'the host lock is held: {holder}')
         owner_file = self.directory / LOCK_OWNER
         owner_file.write_text(json.dumps(owner) + '\n')
-        self.rex.copy_to(owner_file, in_work_folder(LOCK, LOCK_OWNER))
+        self.rex.copy_to(in_work_folder(LOCK, LOCK_OWNER), owner_file)
         self.ship_tools()
         # Setup runs before the revision is shipped, so a host that cannot run tests fails early.
         for index, argv in enumerate(self.host.setup):
@@ -249,7 +274,7 @@ class HostRun:
         try:
             self.report['shipped'] = shipment.bundle(self.checkout_head(), bundle)
             if self.report['shipped']['kind'] != 'present':
-                self.rex.copy_to(bundle, in_work_folder(BUNDLE))
+                self.rex.copy_to(in_work_folder(BUNDLE), bundle)
         finally:
             bundle.unlink(missing_ok=True)
         fetch = self.report['shipped']['kind'] != 'present'
@@ -275,8 +300,8 @@ class HostRun:
         # The hidden release and sample inventories go too: offline verification reads them.
         missing = [path for path in sorted(self.photographs.iterdir())
                    if path.is_file() and path.name != FINDER_METADATA and present.get(path.name) != path.stat().st_size]
-        for path in missing:
-            self.rex.copy_to(path, in_work_folder(PHOTOGRAPHS, path.name))
+        if missing:
+            self.rex.copy_to(in_work_folder(PHOTOGRAPHS) + '/', *missing)
         self.report['shipped']['photographs'] = [path.name for path in missing]
 
     def checkout_head(self):

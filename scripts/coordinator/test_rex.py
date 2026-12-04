@@ -27,10 +27,11 @@ def answering(*answers):
 class RexTests(unittest.TestCase):
     def test_a_command_starts_directly_in_its_folder_with_its_environment(self):
         runner, calls = answering((0, '{"block_ids": ["b1"]}'))
-        block = Rex('rex', 'ssh://h', runner).run('s', ['cargo', 'test'], '/home/x/checkout', {'A': '1 2'})
+        block = Rex('rex', 'ssh://h', runner).run('s', ['cargo', 'test'], 'job/step', '/home/x/checkout', {'A': '1 2'})
         self.assertEqual(block, 'b1')
         self.assertEqual(calls, [['run', '-s', 's', '--keep-open', '--focus=false', '--shell=none', '--json',
-                                  '--cwd', '/home/x/checkout', '--env', 'A=1 2', '--', 'cargo', 'test']])
+                                  '--label', 'job/step', '--cwd', '/home/x/checkout', '--env', 'A=1 2', '--',
+                                  'cargo', 'test']])
 
     def test_a_wait_returns_the_command_exit_status(self):
         runner, calls = answering((3, '{"exit_code": 3, "error": "exit status 3"}'))
@@ -43,13 +44,24 @@ class RexTests(unittest.TestCase):
         self.assertEqual(Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60),
                          (-1, 'signal: segmentation fault (core dumped)'))
 
-    def test_a_wait_past_its_limit_is_a_timeout_but_an_early_end_without_a_status_is_lost_contact(self):
-        runner, _ = answering((1, '', 0.05))
+    def test_a_wait_without_a_status_asks_the_process_whether_the_step_ended_runs_on_or_is_unreachable(self):
+        # Ended after all: the process has its last exit.
+        runner, calls = answering((1, ''), (0, '{"last_exit": {"exit_code": 0}, "home": "/home/x"}'))
+        self.assertEqual(Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60), (0, None))
+        self.assertEqual(calls[1], ['block', 'call', '-s', 's', '-b', 'b1', 'process'])
+        # Still running past the limit.
+        runner, _ = answering((1, ''), (0, '{"last_exit": null, "home": "/home/x"}'))
         with self.assertRaises(StepTimeout):
-            Rex('rex', 'ssh://h', runner).wait('s', 'b1', 0.01)
-        runner, _ = answering((1, ''))
+            Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60)
+        # The host does not answer.
+        runner, _ = answering((1, ''), (1, ''))
         with self.assertRaises(RexError):
             Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60)
+
+    def test_several_files_go_to_a_folder_in_one_copy(self):
+        runner, calls = answering((0, ''))
+        Rex('rex', 'ssh://h', runner).copy_to('work/photographs/', 'a.x3f', 'b.x3f')
+        self.assertEqual(calls, [['cp', 'a.x3f', 'b.x3f', ':work/photographs/']])
 
     def test_a_silent_request_a_refused_call_or_an_answer_without_json_is_lost_contact(self):
         runner, _ = answering(subprocess.TimeoutExpired('rex', 60))
@@ -60,7 +72,7 @@ class RexTests(unittest.TestCase):
             Rex('rex', 'ssh://h', runner).kill('a', 'b')
         runner, _ = answering((0, 'no json'))
         with self.assertRaisesRegex(RexError, 'no JSON'):
-            Rex('rex', 'ssh://h', runner).run('s', ['true'])
+            Rex('rex', 'ssh://h', runner).run('s', ['true'], 'step')
 
     def test_sessions_lists_ids_and_labels(self):
         runner, calls = answering((0, '{"sessions": [{"session_id": "session:1", "label": "coord-x"},'

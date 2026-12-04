@@ -16,7 +16,8 @@ from coordinator.jobs import STAGES, Job, Placement, Plan, Stage, Step
 from coordinator.layout import CHECKOUT, FIXTURES, INPUTS, LOCK, LOCK_OWNER, RUN, TOOLS, WORK_FOLDER, in_work_folder
 from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
-from coordinator.runner import RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS, STEP_TIMED_OUT, HostRun, bootstrap
+from coordinator.runner import (RECONNECT_FIRST_PAUSE, RECONNECT_SECONDS, RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS,
+                                STEP_TIMED_OUT, HostRun, bootstrap)
 from coordinator.shards import ShardPool
 from coordinator.test_jobs import host as host_row, registry
 
@@ -38,7 +39,10 @@ class LocalRex:
     """
 
     def __init__(self, home):
-        self.home, self.labels, self.killed, self.copied = home, [], [], []
+        self.home, self.labels, self.block_labels, self.killed, self.copied = home, [], [], [], []
+        # Waits for the commands `waits_fail_on` picks that lose contact before the next one answers,
+        # as when a link drops for a while.
+        self.failed_waits, self.waits_fail_on = 0, lambda argv: True
         self.lose_contact_on = self.timeout_on = self.fail_capture_on = lambda argv: False
         self.capture_error, self.refusals, self.refused = RexError('connection lost'), float('inf'), 0
         # Blocks by ID: (argv, exit status, output). Sessions the server holds, by ID; their IDs are their labels.
@@ -62,8 +66,9 @@ class LocalRex:
         self.open[label] = label
         return label
 
-    def run(self, session, argv, cwd=None, environment=None):
+    def run(self, session, argv, label, cwd=None, environment=None):
         self.reach()
+        self.block_labels.append(label)
         if self.lose_contact_on(argv):
             self.lose_contact_on, self.refused = lambda argv: False, 1
             raise RexError('agent refused operation')
@@ -80,10 +85,17 @@ class LocalRex:
     def wait(self, session, block, limit):
         self.reach()
         argv, code, _ = self.blocks[block]
+        if self.failed_waits and self.waits_fail_on(argv):
+            self.failed_waits -= 1
+            raise RexError('server went away: operation timed out')
         if code is None:
             raise StepTimeout('ran over')
         # As Rex reports it: a signal's end is status -1 with the signal named.
         return (-1, f'signal: {-code}') if code < 0 else (code, f'exit status {code}' if code else None)
+
+    def process(self, session, block):
+        self.reach()
+        return {'home': str(self.home), 'last_exit': None}
 
     def capture(self, session, block):
         self.reach()
@@ -92,13 +104,15 @@ class LocalRex:
             raise self.capture_error
         return output
 
-    def copy_to(self, local, remote):
+    def copy_to(self, remote, *local):
         self.reach()
         target = self.home / remote
-        if not target.parent.is_dir():
-            raise RexError(f'no folder for {remote}')
-        shutil.copy(local, target)
-        self.copied.append(remote)
+        folder = target if remote.endswith('/') else target.parent
+        if not folder.is_dir() or any(not Path(path).is_file() for path in local):
+            raise RexError(f'cannot copy to {remote}')
+        for path in local:
+            shutil.copy(path, target)
+            self.copied.append(remote + Path(path).name if remote.endswith('/') else remote)
 
     def copy_from(self, remote, local):
         self.reach()
@@ -180,10 +194,9 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(lines[1], '../target x y')
         self.assertEqual(self.rex.killed, ['coord-run1-local'])
 
-    def test_the_bootstrap_makes_the_folders_takes_the_lock_once_and_prints_home(self):
+    def test_the_bootstrap_makes_the_folders_and_takes_the_lock_once(self):
         argv = bootstrap('macos', lock=True)
-        first = subprocess.run(argv, cwd=self.home, capture_output=True, text=True)
-        self.assertEqual((first.returncode, Path(first.stdout.strip())), (0, self.home))
+        self.assertEqual(subprocess.run(argv, cwd=self.home, capture_output=True).returncode, 0)
         self.assertTrue((self.work / TOOLS).is_dir() and (self.work / CHECKOUT).is_dir() and (self.work / LOCK).is_dir())
         self.assertNotEqual(subprocess.run(argv, cwd=self.home, capture_output=True).returncode, 0)
         self.assertEqual(subprocess.run(bootstrap('macos', lock=False), cwd=self.home, capture_output=True).returncode, 0)
@@ -438,6 +451,27 @@ class HostRunTests(unittest.TestCase):
         self.assertFalse((self.work / LOCK).exists())
         self.assertIsNone(report['left_behind'])
         self.assertIsNone(pool.take('other', {'split'}))
+
+    def test_a_dropped_link_while_waiting_is_retried_until_the_step_ends(self):
+        self.rex.failed_waits, self.rex.waits_fail_on = 2, lambda argv: 'exit 3' in argv
+        report = self.jobs_run([job(Step('ok', ('sh', '-c', 'exit 3')), name='flaky')])
+        self.assertEqual((report['status'], report['jobs'][0]['steps'][0]['returncode']), ('ran', 3))
+        self.assertEqual(self.slept, [RECONNECT_FIRST_PAUSE, 2 * RECONNECT_FIRST_PAUSE])
+
+    def test_a_link_down_past_the_reconnect_window_loses_the_host(self):
+        self.rex.failed_waits, self.rex.waits_fail_on = 1000, lambda argv: 'lost' in argv
+        report = self.jobs_run([job(step('lost'), name='lost')])
+        self.assertEqual((report['status'], report['jobs'][0]['outcome']), ('error', 'not-run'))
+        self.assertIn('server went away', report['reason'])
+        # Every pause here is a reconnect pause; the host was put back once the job was abandoned.
+        self.assertGreaterEqual(sum(self.slept), RECONNECT_SECONDS)
+        self.assertLess(sum(self.slept[:-1]), RECONNECT_SECONDS)
+
+    def test_steps_are_labelled_by_folder_and_name_and_told_the_run_and_task(self):
+        report = self.jobs_run([job(Step('show', ('sh', '-c', 'echo "$COORDINATOR_RUN $COORDINATOR_TASK"')),
+                                    name='labelled')])
+        self.assertIn('labelled/show', self.rex.block_labels)
+        self.assertEqual(Path(report['jobs'][0]['steps'][0]['log']).read_text().strip(), 'run1 show')
 
     def test_a_step_that_runs_too_long_fails_its_job_only(self):
         self.rex.timeout_on = lambda argv: 'broken' in argv
