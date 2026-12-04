@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 
 # Session, capture and copy requests are short. A wait has its step's limit plus this.
 REQUEST_SECONDS = 120
@@ -65,9 +66,11 @@ class Rex:
         for a command a signal ended, whose status is -1.
 
         A wait can be repeated, and returns at once for a command that has ended. When it ends without
-        a status, the block's process tells the three cases apart: the command has ended after all,
-        it is still running past `limit` (StepTimeout), or the host cannot be reached (RexError).
+        a status, the block's process tells the cases apart: the command has ended after all, it is
+        still running past `limit` (StepTimeout), or the wait broke off early or the host cannot be
+        reached (RexError).
         """
+        started = time.monotonic()
         result = self._call('wait', '-s', session, block, '--json', '--for', f'{limit:.0f}s',
                             timeout=limit + REQUEST_SECONDS)
         try:
@@ -76,6 +79,8 @@ class Rex:
             ended = None
         if not (isinstance(ended, dict) and isinstance(ended.get('exit_code'), int)):
             ended = self.process(session, block)['last_exit']
+            if ended is None and time.monotonic() - started < limit:
+                raise RexError(f'{self.address}: rex wait broke off: {result.stderr.strip()}')
             if ended is None:
                 raise StepTimeout(f'{self.address}: the step ran past its time limit of {limit:.0f} s')
         return ended['exit_code'], ended.get('error')

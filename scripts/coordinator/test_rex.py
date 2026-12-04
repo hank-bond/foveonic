@@ -44,14 +44,18 @@ class RexTests(unittest.TestCase):
         self.assertEqual(Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60),
                          (-1, 'signal: segmentation fault (core dumped)'))
 
-    def test_a_wait_without_a_status_asks_the_process_whether_the_step_ended_runs_on_or_is_unreachable(self):
+    def test_a_wait_without_a_status_asks_the_process_whether_the_step_ended_ran_out_of_time_or_broke_off(self):
         # Ended after all: the process has its last exit.
         runner, calls = answering((1, ''), (0, '{"last_exit": {"exit_code": 0}, "home": "/home/x"}'))
         self.assertEqual(Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60), (0, None))
         self.assertEqual(calls[1], ['block', 'call', '-s', 's', '-b', 'b1', 'process'])
-        # Still running past the limit.
-        runner, _ = answering((1, ''), (0, '{"last_exit": null, "home": "/home/x"}'))
+        # Still running once the wait has lasted its limit.
+        runner, _ = answering((1, '', 1.1), (0, '{"last_exit": null, "home": "/home/x"}'))
         with self.assertRaises(StepTimeout):
+            Rex('rex', 'ssh://h', runner).wait('s', 'b1', 1)
+        # Still running, but the wait broke off early, as when the link drops for a moment.
+        runner, _ = answering((1, ''), (0, '{"last_exit": null, "home": "/home/x"}'))
+        with self.assertRaisesRegex(RexError, 'broke off'):
             Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60)
         # The host does not answer.
         runner, _ = answering((1, ''), (1, ''))
