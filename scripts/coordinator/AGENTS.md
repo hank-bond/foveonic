@@ -4,7 +4,7 @@ summary: "The test coordinator plans jobs onto registered hosts, runs them throu
 
 # Test coordinator
 
-Follow the [coordinator usage](../../docs/testing-coverage.md#test-coordinator). Coordination runs on one machine and execution happens on the hosts, each in its own checkout and target. Keep host names, addresses, paths and display layouts in the local registry, never in this code. Each host builds for itself. Every step runs through the Rex transport; add no second way to reach a host. A host needs only its Rex server and its build and test tools beforehand: the coordinator copies everything else it uses, every run. Paths on a host come from [layout.py](./layout.py).
+Follow the [coordinator usage](../../docs/testing-coverage.md#test-coordinator). Coordination runs on one machine and execution happens on the hosts, each in its own checkout and target. Keep host names, addresses, paths and display layouts in the local registry, never in this code. Each host builds for itself. Every step runs through the Rex transport; add no second way to reach a host. A host needs only its Rex server, Tailscale and its build and test tools beforehand, which the [install scripts](./install/) check and prepare without anything owner-specific: the coordinator copies everything else it uses, every run. Paths on a host come from [layout.py](./layout.py).
 
 <!-- INDEX:START -->
 
