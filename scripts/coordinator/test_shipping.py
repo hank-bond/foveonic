@@ -1,11 +1,18 @@
 """Check bundles ship only the commits a host lacks, and that a working-tree snapshot touches no branch or stash."""
 
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from coordinator.shipping import Repository, Shipment
+
+# A fetch starts git's automatic maintenance in the background, which can still be writing
+# into a test repository's .git while the temporary folder is removed (4 in 30 on media-box).
+NO_BACKGROUND_MAINTENANCE = {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'maintenance.auto',
+                             'GIT_CONFIG_VALUE_0': 'false'}
 
 
 def git(directory, *arguments):
@@ -22,6 +29,9 @@ def commit(directory, name, text):
 
 class ShippingTests(unittest.TestCase):
     def setUp(self):
+        environment = mock.patch.dict(os.environ, NO_BACKGROUND_MAINTENANCE)
+        environment.start()
+        self.addCleanup(environment.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
