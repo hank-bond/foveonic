@@ -60,13 +60,15 @@ class FakeShipment:
     """Writes a file that is not a bundle, so a fetch from it fails."""
     revision, ref = 'abc', 'refs/x'
 
-    def __init__(self):
-        self.bases = []
+    def __init__(self, kind='full'):
+        self.bases, self.kind = [], kind
 
     def bundle(self, base, path):
         self.bases.append(base)
+        if self.kind == 'present':
+            return {'kind': 'present', 'base': base, 'bytes': 0}
         Path(path).write_text('not a bundle')
-        return {'kind': 'full', 'base': base, 'bytes': 12}
+        return {'kind': self.kind, 'base': base, 'bytes': 12}
 
 
 def job(*steps, name='local', stages=()):
@@ -121,6 +123,28 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(report['shipped']['kind'], 'full')
         self.assertFalse((self.home / 'results' / 'revision.bundle').exists())
         self.assertEqual(report['unlock']['returncode'], 0)
+        self.assertFalse((self.home / self.host.lock).exists())
+
+    def test_a_host_that_has_the_revision_gets_no_bundle_and_no_fetch(self):
+        self.shipment.kind = 'present'
+        report = self.run_.run([job()], self.shipment, {'owner': 'me'})
+        self.assertEqual([remote for local, remote in self.rex.copied], ['work/coordinator-host.py'])
+        names = [step['name'] for step in report['prepare']]
+        self.assertNotIn('fetch', names)
+        self.assertEqual(names[:5], ['lock', 'init', 'head', 'autocrlf', 'checkout'])
+
+    def test_a_failure_during_the_stages_keeps_the_finished_ones_and_still_cleans_up(self):
+        (self.home / 'work/checkout').mkdir(parents=True)
+        # Blocks: 0 lock, 1 the inputs stage, 2 the stage whose capture fails.
+        self.rex.fail_capture, self.rex.capture_error = 'block-2', OSError('disk full')
+        stages = {'inputs': Stage((), lambda host: [Step('inputs', ('true',))]),
+                  'later': Stage(('inputs',), lambda host: [Step('later', ('true',))])}
+        with mock.patch.dict(STAGES, stages):
+            report = self.jobs_run([job(Step('never', ('true',)), stages=('later',))])
+        self.assertEqual((report['status'], report['reason']), ('error', 'OSError: disk full'))
+        self.assertEqual([(stage['name'], stage['passed']) for stage in report['stages']],
+                         [('inputs', True), ('later', False)])
+        self.assertTrue((self.home / 'results/prepare/cleanup.log').exists())
         self.assertFalse((self.home / self.host.lock).exists())
 
     def test_the_lock_script_records_its_owner_and_refuses_a_second_taker(self):

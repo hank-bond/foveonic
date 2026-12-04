@@ -98,6 +98,7 @@ def stage_order(jobs):
 
 
 def fixed_jobs():
+    """Jobs the coordinator defines itself, with the suites and stack of its own checkout's change gate."""
     return [
         # The profiling and scripts suites fail on Windows (see the Windows release plan).
         Job('python-suites', UNIX, frozenset(), lambda host: [
@@ -147,6 +148,7 @@ def acceptance_jobs(catalog):
                 return [Step(job_id, host_tool(host, 'acceptance', HOST_RUN, catalog_id, job_id, *options, *prefix))]
             jobs.append(Job(job_id, DRIVER_PLATFORMS[entry['driver']], needs, steps, stages=('app-build', 'inputs'),
                             evidence=(f'acceptance/{job_id}/acceptance.json',),
+                            # When the gate narrows a job, only the narrowed variant belongs to the gate.
                             change_gate=entry['id'] in gate and (narrowed or not gate[entry['id']]),
                             clean_start=entry.get('clean_start')))
     return jobs
@@ -157,7 +159,9 @@ def load_jobs(read):
     jobs = {}
     for job in [*fixed_jobs(), *group_jobs(json.loads(read(RUST_INVENTORY))),
                 *acceptance_jobs(json.loads(read(ACCEPTANCE_CATALOG)))]:
-        if job.id in jobs or job.id == CHANGE_GATE:
+        if job.id == CHANGE_GATE:
+            raise ValueError(f'{CHANGE_GATE} is reserved for the change-gate selector')
+        if job.id in jobs:
             raise ValueError(f'two jobs are named {job.id}')
         jobs[job.id] = job
     return jobs
@@ -184,24 +188,20 @@ def plan(registry, selectors, jobs):
         name, _, host_name = selector.partition('@')
         hosts = [registry.host(host_name)] if host_name else list(registry.hosts)
         if name == CHANGE_GATE:
-            for job in (job for job in jobs.values() if job.change_gate):
-                if job.placement != 'host':
-                    raise ValueError(f'{job.id}: only host placement is supported')
-                placed = [host for host in hosts if eligible(job, host)]
-                if not placed and not host_name:
-                    raise ValueError(f'no registered host can run change-gate job {job.id}')
-                chosen += [(host.name, job.id) for host in placed]
-            continue
-        if name not in jobs:
+            selected = [job for job in jobs.values() if job.change_gate]
+        elif name in jobs:
+            selected = [jobs[name]]
+        else:
             raise ValueError(f'unknown job: {name}')
-        job = jobs[name]
-        if job.placement != 'host':
-            raise ValueError(f'{name}: only host placement is supported')
-        placed = [host for host in hosts if eligible(job, host)]
-        if not placed:
-            raise ValueError(f'{name} cannot run on {host_name} ({hosts[0].platform})' if host_name
-                             else f'no registered host can run {name}')
-        chosen += [(host.name, name) for host in placed]
+        for job in selected:
+            if job.placement != 'host':
+                raise ValueError(f'{job.id}: only host placement is supported')
+            placed = [host for host in hosts if eligible(job, host)]
+            # The gate on one host keeps the jobs that host can run; anything else must be placeable.
+            if not placed and not (name == CHANGE_GATE and host_name):
+                raise ValueError(f'{job.id} cannot run on {host_name} ({hosts[0].platform})' if host_name
+                                 else f'no registered host can run {job.id}')
+            chosen += [(host.name, job.id) for host in placed]
     if len(set(chosen)) != len(chosen):
         raise ValueError('a job is selected twice for one host')
     return [Assignment(host, jobs[job_id]) for host in registry.hosts

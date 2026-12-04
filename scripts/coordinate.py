@@ -34,6 +34,8 @@ def main():
     parser.add_argument('--directory', type=Path, help='new output directory (default .local/coordinator/RUN)')
     parser.add_argument('--plan-only', action='store_true', help='print the assignments without running anything')
     args = parser.parse_args()
+    # Progress lines should reach a log file as each step ends.
+    sys.stdout.reconfigure(line_buffering=True)
     try:
         registry = load_registry(args.hosts)
         repository = Repository(ROOT)

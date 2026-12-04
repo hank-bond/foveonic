@@ -126,7 +126,8 @@ def select(catalog, domains, jobs, full, change_gate=False):
             or len({(p['domain'], p['path']) for p in catalog['paths']}) != len(catalog['paths'])):
         raise ValueError('catalog jobs and paths must be unique')
     # --job may narrow --change-gate to some of its jobs.
-    if sum([full, change_gate, bool(domains or jobs) and not change_gate]) != 1 or change_gate and domains:
+    selected_by_name = bool(domains or jobs) and not change_gate
+    if sum([full, change_gate, selected_by_name]) != 1 or (change_gate and domains):
         raise ValueError('select --domain or --job, or explicitly request --full or --change-gate')
     if set(domains) - known_domains or set(jobs) - known_jobs:
         raise ValueError('unknown domain or job selector')

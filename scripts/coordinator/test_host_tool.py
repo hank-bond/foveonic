@@ -51,6 +51,25 @@ class HostToolTests(unittest.TestCase):
         self.assertEqual(result.stdout.split('\n'), ['g partition 0', 'set None', 'g partition 1', 'set None', ''])
         self.assertEqual(tool(self.folder, 'group', str(run), 'missing').returncode, 1)
 
+    @unittest.skipIf(sys.platform == 'win32', 'uses echo as the prefix')
+    def test_acceptance_runs_the_built_app_with_the_prepared_inputs_after_its_prefix(self):
+        inputs = self.folder / 'run/inputs'
+        inputs.mkdir(parents=True)
+        (inputs / 'scenario-cases.json').write_text(json.dumps([{'source': 'a.x3f'}, {'source': 'b.x3f'}]))
+        result = tool(self.folder, 'acceptance', 'run', 'slider-matrix', 'slider-gate', '--change-gate',
+                      '--trace-processor', 'tools/tp', '--prefix=echo', '--prefix=-n',
+                      environment={**os.environ, 'CARGO_TARGET_DIR': 'out'})
+        self.assertEqual(result.returncode, 0)
+        argv = result.stdout.split(' ')
+        release = (self.folder / 'out/release').resolve()
+        self.assertEqual(argv[:6], [sys.executable, 'scripts/profiling/acceptance.py', '--job', 'slider-matrix',
+                                    '--change-gate', '--binary'])
+        self.assertEqual(argv[6], str(release / 'foveonic-gui'))
+        self.assertEqual(argv[7:11], ['--source', 'a.x3f', '--source', 'b.x3f'])
+        self.assertIn(str(release / 'examples/profile_pipeline'), argv)
+        self.assertEqual(argv[argv.index('--directory') + 1], str((self.folder / 'run/acceptance/slider-gate').resolve()))
+        self.assertEqual(argv[-2:], ['--trace-processor', str(Path.home() / 'tools/tp')])
+
 
 if __name__ == '__main__':
     unittest.main()

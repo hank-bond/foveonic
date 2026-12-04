@@ -73,14 +73,19 @@ The [coordinator](../scripts/coordinate.py) runs selected jobs for one revision 
 
 ```sh
 python3 scripts/coordinate.py --hosts path/to/hosts.json --revision HEAD \
-  --job python-suites --job rust-x3f@mac-host --job rust-workspace@windows-host
+  --job change-gate --job smoke-browser@windows-host
 ```
 
-Each `--job` names a job from [the job list](../scripts/coordinator/jobs.py), alone to run it on every eligible host, or as `JOB@HOST` to run it on that host only. A host is eligible when the job supports its platform and the host has every capability the job needs. `--plan-only` prints the assignments without contacting any host. The jobs are:
+Jobs come from the tested revision's own catalogs, so `--list` prints that revision's jobs with their platforms and needs. Each `--job` names a job, alone to run it on every eligible host, or as `JOB@HOST` to run it on that host only. A host is eligible when the job supports its platform and the host has every capability the job needs. `change-gate` selects every job marked for the [change gate](#change-gate) and places each on every eligible host; `change-gate@HOST` keeps the ones that host can run. `--working-tree` tests the tracked working tree, including uncommitted changes, as a snapshot commit made with `git stash create`, which leaves the branch, index and stash list alone. Untracked files are not included, and no local ref keeps the snapshot, so Git may later prune it here. `--plan-only` prints the assignments without contacting any host. The jobs are:
 
 - `python-suites`: the three Python suites, on macOS and Linux only.
 - `rust-x3f`: the core crate's `x3f` unit tests in release mode, a short Rust check.
-- `rust-workspace`: the release build of the workspace tests, then the ordinary workspace tests.
+- `rust-workspace`: the ordinary workspace tests in release mode.
+- `rust-renderer`: the renderer example's tests in release mode.
+- One job per group of the [ignored Rust test inventory](#ignored-rust-test-inventory), named by its group ID, on the group's platforms. GPU resources need `gpu`.
+- One job per [acceptance catalog](../scripts/profiling/acceptance_cases.json) job, named by its ID. Every one needs `gpu`, `display` and `interactive_desktop`, and latency jobs also need `trusted_timing`. Smoke jobs run on every platform. Scenario, slider and latency jobs need Unix process groups, so they run on macOS and Linux only. A job the change gate narrows, such as the slider matrix, also has a `-change-gate` job with the gate's selection. Jobs whose catalog entry needs a Tiger or Dehaze source cannot run yet, because the coordinator supplies neither.
+
+Test groups and change-gate marks come from the catalogs. The catalog's `clean_start` reason, where the revision declares one, is kept with the job for a later session-reuse step.
 
 ### Host registry
 
@@ -91,25 +96,35 @@ The host registry is a JSON file that stays outside the repository, because it n
 - `rex_cli`: the Rex command on the host, for tools that run there.
 - `platform`: `macos`, `windows` or `linux`. It selects the shell: `sh` or Windows PowerShell.
 - `gpu`: a description of the GPU, for the result.
-- `capabilities`: `gpu`, `display`, `interactive_desktop` and `trusted_timing`, each `true` or `false`, as seen by programs the Rex server starts. A Windows Rex server started over SSH runs outside the desktop session, so it has no GPU there.
+- `capabilities`: `gpu`, `display`, `interactive_desktop` and `trusted_timing`, each `true` or `false`, as seen by programs the Rex server starts. On Windows these depend on where the server runs: one started at sign-in runs in the desktop session, with the GPU and a display, but one started over SSH runs in session 0, with neither.
 - `work_folder`: the coordinator's folder, relative to the host's home directory.
 - `environment`: a snippet in the host's shell that every step runs first, such as sourcing a script that puts the build tools on `PATH`. It may be empty.
 - `lock`: the host lock folder, relative to the home directory.
-- `setup`: commands, each a list of arguments, run in the checkout after it is updated.
+- `setup`: commands, each a list of arguments, run in the checkout after it is updated. A Windows host can use one to fail preparation when its Rex server runs in session 0.
+- `example_photographs`: the cached example originals, relative to the home directory, for the shared test inputs.
+- `trace_processor`: a Perfetto Trace Processor relative to the home directory, for acceptance jobs that record captures, or empty.
+- `gui_prefix`: arguments placed before every acceptance command, such as `caffeinate -u -d` to keep a Mac display awake, or an empty list.
 
 Unknown or missing fields fail before anything runs.
 
+### Windows desktop sessions
+
+A Windows Rex server serves one user on the named pipe `\\.\pipe\rex-<SID>`. An `ssh://` address reaches the server on that pipe, and starts one in session 0 when none is running. Start the server at sign-in with `rex server install --user`, so the one on the pipe runs in the desktop session, and keep that user signed in. A second server for the same user can run with its own `REX_RUNTIME_DIR`, which adds a suffix to its pipe name, but an `ssh://` address cannot reach it.
+
 ### What a run does
 
-The coordinator resolves the revision and writes a Git bundle of its full history. On every assigned host at once, it:
+The coordinator resolves the revision. On every assigned host at once, it:
 
 1. Takes the host lock by creating the lock folder, and records its owner in `owner.json` inside it. If the folder already exists, the host is reported busy and nothing runs there. Other tools that take the same folder are kept out while the coordinator holds it.
-2. Creates the checkout with `git init` if needed, copies the bundle with `rex cp` to `revision.bundle` in the work folder (replaced on the next run), fetches it and checks out the revision with LF line endings. Ignored folders, such as the shared test interpreter and the Cargo target beside the checkout, stay between runs.
-3. Runs the host's `setup` commands and `scripts/setup_tests.py --install`.
-4. Runs each job in its own Rex session, one Rex terminal per step, stopping the job at its first failed step. If Rex itself fails during a job, that job fails with the error and the next job still runs.
-5. Closes the sessions, then releases the lock from a new session. If the lock step loses contact with Rex, the report says the lock may still be held.
+2. Creates the checkout with `git init` if needed and reads its current commit. It sends a Git bundle with `rex cp` holding only the commits after that one, the full history when the host has nothing the coordinating repository knows, or nothing when the host already has the revision. The host fetches the bundle and checks out the revision with LF line endings, skipping the checkout when the clean checkout is already at the revision: rewriting the Git index would make the core crate's build script rerun and recompile the workspace crates. Ignored folders, such as the shared test interpreter and the Cargo target beside the checkout, stay between runs.
+3. Runs the host's `setup` commands and `scripts/setup_tests.py --install`, and empties the host's run folder beside the checkout.
+4. Runs the shared stages its jobs need, once, stopping at the first failure: the workspace test build with its compiler messages, the shared test inputs with the inventory's fixture copies, the Rust test plan, and the app and renderer build. A job whose stage did not pass fails without running.
+5. Runs each job in its own Rex session, one Rex terminal per step, stopping the job at its first failed step, and copies back its evidence, such as an acceptance job's `acceptance.json`. Other evidence stays in the host's run folder until the next run. If Rex or anything else fails during a job, that job fails with the error and the next job still runs.
+6. Closes the sessions, deletes the fixture copies, then releases the lock from a new session. If the lock step loses contact with Rex, the report says the lock may still be held.
 
-Each step's output is captured from its terminal into a log in the output directory, `.local/coordinator/RUN` by default. Each host's `report.json` lists its preparation and job steps with exit status, duration and log. `result.json` gives each job's outcome on each host: `passed`, `failed`, or `not-run` when its host was busy, unreachable or failed preparation before the job started. The run passes only when every assigned job passed. A terminal keeps about 64 MiB of output, so a step that prints more loses its oldest lines.
+Steps that run on the host beyond plain commands go through a [host tool](../scripts/coordinator/host_tool.py) that the coordinator copies beside the checkout for each run, so they work with any tested revision.
+
+Each step's output is captured from its terminal into a log in the output directory, `.local/coordinator/RUN` by default. Each host's `report.json` lists what was shipped, its preparation, stage and job steps with exit status, duration and log. `result.json` gives each job's outcome on each host: `passed`, `failed`, or `not-run` when its host was busy, unreachable or failed preparation before the job started, and marks a working-tree snapshot with the commit it was made on. The run passes only when every assigned job passed. A terminal keeps about 64 MiB of output, so a step that prints more loses its oldest lines.
 
 Jobs run whole on each host. Splitting a job across hosts and reusing an application between jobs are not yet supported.
 

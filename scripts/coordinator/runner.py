@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import time
 
-from coordinator.jobs import HOST_RUN, HOST_TOOL, STAGES, Step, stage_order, test_python
+from coordinator.jobs import HOST_RUN, HOST_TOOL, STAGES, Step, host_tool, stage_order
 from coordinator.rex import RexError
 from coordinator.shells import LOCK_HELD, SHELLS
 
@@ -43,8 +43,7 @@ def prepare_steps(host, revision, ref, fetch):
         Step('clean', ('git', 'clean', '--quiet', '-d', '--force')),
         *(Step(f'setup-{index}', argv) for index, argv in enumerate(host.setup)),
         Step('test-tools', (bootstrap, 'scripts/setup_tests.py', '--install')),
-        Step('interpreter', (test_python(host.platform), '--version')),
-        Step('run-folder', (test_python(host.platform), HOST_TOOL, 'reset', HOST_RUN)),
+        Step('run-folder', host_tool(host, 'reset', HOST_RUN)),
     ]
 
 
@@ -99,10 +98,12 @@ class HostRun:
                   'status': 'ran', 'reason': None, 'shipped': None, 'prepare': [], 'stages': [], 'jobs': [],
                   'unlock': None}
         started = time.monotonic()
-        locked = False
+        # Whether the lock step started, and whether it took the lock.
+        attempted = locked = False
         try:
             session = self.session('prepare')
             try:
+                attempted = True
                 lock = self.step(session, 'prepare', 'lock', self.shell.lock(self.host.lock, json.dumps(owner)))
                 report['prepare'].append(lock)
                 if lock['returncode']:
@@ -110,23 +111,21 @@ class HostRun:
                                   reason=Path(lock['log']).read_text().strip())
                     return report
                 locked = True
-                report['prepare'] += self.prepare(session, shipment, report)
+                self.prepare(session, shipment, report)
             finally:
                 self.close(session)
             if report['prepare'][-1]['returncode']:
                 report.update(status='error', reason=f"preparation step {report['prepare'][-1]['name']} failed")
                 return report
-            report['stages'] = self.stages(jobs)
+            self.stages(jobs, report['stages'])
             passed = {stage['name'] for stage in report['stages'] if stage['passed']}
             for job in jobs:
                 missing = [name for name in stage_order([job]) if name not in passed]
-                report['jobs'].append(self.job(job) if not missing else {
-                    'id': job.id, 'planned_steps': len(job.steps(self.host)), 'steps': [], 'seconds': 0.0,
-                    'error': f"stage {missing[0]} did not pass"})
+                report['jobs'].append(self.job(job, f'stage {missing[0]} did not pass' if missing else None))
         except Exception as error:
             # A Rex failure or anything else, such as a local log write, stops this host only.
-            # When the lock step itself failed, it may have taken the lock.
-            unknown = '' if locked or report['prepare'] else f' (the host lock {self.host.lock} may be held)'
+            # When the lock step itself lost contact, it may have taken the lock.
+            unknown = f' (the host lock {self.host.lock} may be held)' if attempted and not report['prepare'] else ''
             report.update(status='error', reason=f'{describe(error)}{unknown}')
         finally:
             if locked:
@@ -146,8 +145,7 @@ class HostRun:
             return {'name': 'unlock', 'returncode': None, 'error': str(error)}
         try:
             if cleanup:
-                self.steps(session, 'prepare', [Step('cleanup', (test_python(self.host.platform), HOST_TOOL,
-                                                                 'cleanup', HOST_RUN))])
+                self.steps(session, 'prepare', [Step('cleanup', host_tool(self.host, 'cleanup', HOST_RUN))])
             return self.step(session, 'prepare', 'unlock', self.shell.unlock(self.host.lock))
         except Exception as error:
             return {'name': 'unlock', 'returncode': None, 'error': describe(error)}
@@ -158,17 +156,20 @@ class HostRun:
         """Update the checkout from a bundle of the commits it lacks, then prepare its tools.
 
         The checkout keeps its history between runs, and its HEAD is the last tested commit,
-        so the bundle holds only the commits after that one.
+        so the bundle holds only the commits after that one. Steps go into the report as they end.
         """
+        results = report['prepare']
         # git init, run from home, creates the work folder and is harmless on an existing checkout.
-        results = self.steps(session, 'prepare', [Step('init', ('git', 'init', '--quiet', checkout(self.host)))], '.')
+        self.steps(session, 'prepare', [Step('init', ('git', 'init', '--quiet', checkout(self.host)))], '.', results)
         if results[-1]['returncode']:
-            return results
+            return
         # A new checkout has no HEAD yet, so this step may fail without failing preparation.
         head = self.step(session, 'prepare', 'head', self.shell.command(
             self.host.environment, checkout(self.host), {}, ['git', 'rev-parse', '--verify', '--quiet', 'HEAD']))
+        results.append(head)
         found = re.findall(r'^[0-9a-f]{40}$', Path(head['log']).read_text(), re.MULTILINE)
         bundle = self.directory / BUNDLE
+        bundle.parent.mkdir(parents=True, exist_ok=True)
         try:
             report['shipped'] = shipment.bundle(found[-1] if head['returncode'] == 0 and found else None, bundle)
             if report['shipped']['kind'] != 'present':
@@ -176,51 +177,59 @@ class HostRun:
         finally:
             bundle.unlink(missing_ok=True)
         self.rex.copy_to(HOST_TOOL_SOURCE, from_checkout(self.host, HOST_TOOL))
-        return results + self.steps(session, 'prepare', prepare_steps(
-            self.host, shipment.revision, shipment.ref, report['shipped']['kind'] != 'present'))
+        self.steps(session, 'prepare', prepare_steps(
+            self.host, shipment.revision, shipment.ref, report['shipped']['kind'] != 'present'), results=results)
 
-    def stages(self, jobs):
-        """Run the stages the jobs need, in one session, stopping at the first that fails."""
+    def stages(self, jobs, results):
+        """Run the stages the jobs need, in one session, stopping at the first that fails.
+
+        Each stage goes into `results` as it starts, so a caller keeps it if Rex fails later.
+        """
         names = stage_order(jobs)
         if not names:
-            return []
-        results = []
+            return
         session = self.session('stages')
         try:
             for name in names:
                 started = time.monotonic()
-                steps = self.steps(session, 'stages', STAGES[name].steps(self.host))
-                results.append({'name': name, 'steps': steps, 'passed': steps[-1]['returncode'] == 0,
-                                'seconds': round(time.monotonic() - started, 1)})
-                if not results[-1]['passed']:
+                stage = {'name': name, 'steps': [], 'passed': False, 'seconds': None}
+                results.append(stage)
+                self.steps(session, 'stages', STAGES[name].steps(self.host), results=stage['steps'])
+                stage.update(passed=stage['steps'][-1]['returncode'] == 0,
+                             seconds=round(time.monotonic() - started, 1))
+                if not stage['passed']:
                     break
         finally:
             self.close(session)
-        return results
 
-    def job(self, job):
-        """Run a job in its own Rex session, then copy back its evidence.
+    def job(self, job, blocked=None):
+        """Run a job in its own Rex session, then copy back its evidence. A `blocked` reason fails it unrun.
 
         Any failure fails this job only, keeping its finished steps.
         """
-        steps = job.steps(self.host)
-        result = {'id': job.id, 'planned_steps': len(steps), 'steps': [], 'error': None, 'evidence': []}
+        result = {'id': job.id, 'planned_steps': None, 'steps': [], 'error': blocked, 'evidence': []}
         started = time.monotonic()
         try:
-            session = self.session(job.id)
-            try:
-                self.steps(session, job.id, steps, results=result['steps'])
-                # Rex copies only while the server holds a session, so copy before closing this one.
-                for relative in job.evidence:
-                    local = self.directory / job.id / Path(relative).name
-                    try:
-                        self.rex.copy_from(from_checkout(self.host, f'{HOST_RUN}/{relative}'), local)
-                        result['evidence'].append(str(local))
-                    except RexError as error:
-                        self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
-            finally:
-                self.close(session)
+            steps = job.steps(self.host)
+            result['planned_steps'] = len(steps)
+            if not blocked:
+                self.run_job(job, steps, result)
         except Exception as error:
             result['error'] = describe(error)
         result['seconds'] = round(time.monotonic() - started, 1)
         return result
+
+    def run_job(self, job, steps, result):
+        session = self.session(job.id)
+        try:
+            self.steps(session, job.id, steps, results=result['steps'])
+            # Rex copies only while the server holds a session, so copy before closing this one.
+            for relative in job.evidence:
+                local = self.directory / job.id / Path(relative).name
+                try:
+                    self.rex.copy_from(from_checkout(self.host, f'{HOST_RUN}/{relative}'), local)
+                    result['evidence'].append(str(local))
+                except RexError as error:
+                    self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
+        finally:
+            self.close(session)

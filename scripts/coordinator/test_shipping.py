@@ -59,7 +59,9 @@ class ShippingTests(unittest.TestCase):
 
     def test_a_host_that_has_the_revision_gets_nothing_and_an_unknown_base_gets_everything(self):
         with Shipment(self.repository, self.first, 'refs/coordinator/a') as shipment:
+            # The host is ahead of the revision, so it already has it.
             self.assertEqual(shipment.bundle(self.second, self.folder / 'none.bundle')['kind'], 'present')
+            self.assertEqual(shipment.bundle(self.first, self.folder / 'none.bundle')['kind'], 'present')
             self.assertFalse((self.folder / 'none.bundle').exists())
             self.assertEqual(shipment.bundle('0' * 40, self.folder / 'all.bundle')['kind'], 'full')
 

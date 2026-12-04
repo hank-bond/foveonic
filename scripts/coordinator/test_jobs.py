@@ -80,7 +80,7 @@ class PlanTests(unittest.TestCase):
                          [a for n, a in assigned if n == 'win']])
 
     def test_a_change_gate_job_no_host_can_run_fails_the_plan(self):
-        with self.assertRaisesRegex(ValueError, 'no registered host can run change-gate job smoke-workspace'):
+        with self.assertRaisesRegex(ValueError, 'no registered host can run smoke-workspace'):
             plan(REGISTRY, [CHANGE_GATE], JOBS)
 
 
