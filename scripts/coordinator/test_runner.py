@@ -170,12 +170,18 @@ class HostRunTests(unittest.TestCase):
         self.rex = LocalRex(self.home)
         self.host = registry(host_row('mac', 'macos')).host('mac')
         self.shipment = FakeShipment()
-        self.slept = []
+        # A clock that moves only when the run sleeps or a test moves it.
+        self.slept, self.now = [], 0
         self.run_ = self.host_run(self.host)
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
 
     def host_run(self, host, rex=None, home=None):
         home = home or self.home
-        return HostRun(host, rex or self.rex, home / 'results', 'run1', log=lambda line: None, sleep=self.slept.append)
+        return HostRun(host, rex or self.rex, home / 'results', 'run1', log=lambda line: None, sleep=self.sleep,
+                       clock=lambda: self.now)
 
     def run_host(self, jobs=(), pool=None, run=None):
         return (run or self.run_).run(list(jobs), self.shipment, {'run': 'run1'}, pool or ShardPool([]))
@@ -483,9 +489,23 @@ class HostRunTests(unittest.TestCase):
         report = self.jobs_run([job(step('lost'), name='lost')])
         self.assertEqual((report['status'], report['jobs'][0]['outcome']), ('error', 'not-run'))
         self.assertIn('server went away', report['reason'])
-        # Every pause here is a reconnect pause; the host was put back once the job was abandoned.
-        self.assertGreaterEqual(sum(self.slept), RECONNECT_SECONDS)
-        self.assertLess(sum(self.slept[:-1]), RECONNECT_SECONDS)
+        # Every pause here is a reconnect pause, and together they end the window.
+        self.assertEqual(sum(self.slept), RECONNECT_SECONDS)
+
+    def test_the_reconnect_window_counts_the_failed_requests_own_time(self):
+        # A silent drop: each failing wait itself takes a minute to give up.
+        real_wait = self.rex.wait
+
+        def wait(session, block, limit):
+            if 'lost' not in self.rex.blocks[block][0]:
+                return real_wait(session, block, limit)
+            self.now += 60
+            raise RexError('server went away: operation timed out')
+        self.rex.wait = wait
+        report = self.jobs_run([job(step('lost'), name='lost')])
+        self.assertEqual(report['jobs'][0]['outcome'], 'not-run')
+        # The window opens at the first failure, a minute in, and the last request may take its minute.
+        self.assertLessEqual(self.now, 60 + RECONNECT_SECONDS + 60)
 
     def test_steps_are_labelled_by_folder_and_name_and_told_the_run_and_task(self):
         report = self.jobs_run([job(Step('show', ('sh', '-c', 'echo "$COORDINATOR_RUN $COORDINATOR_TASK"')),

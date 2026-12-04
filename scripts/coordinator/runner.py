@@ -77,12 +77,13 @@ class HostRun:
     run, the host's later jobs are never started, and the host is put back if the lock was taken.
     """
 
-    def __init__(self, host, rex, directory, run_id, photographs=None, stopping=None, log=print, sleep=time.sleep):
+    def __init__(self, host, rex, directory, run_id, photographs=None, stopping=None, log=print, sleep=time.sleep,
+                 clock=time.monotonic):
         """`photographs`: the coordinating machine's example originals, which a run copies to the host.
         `stopping`: the run's stop flag, read before every step.
         """
-        self.host, self.rex, self.directory, self.run_id, self.photographs, self.log, self.sleep = (
-            host, rex, Path(directory), run_id, photographs, log, sleep)
+        self.host, self.rex, self.directory, self.run_id, self.photographs, self.log, self.sleep, self.clock = (
+            host, rex, Path(directory), run_id, photographs, log, sleep, clock)
         self.stopping = stopping or threading.Event()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lock = FREE
@@ -107,18 +108,23 @@ class HostRun:
 
     def reconnecting(self, request):
         """Repeat a Rex request that is safe to repeat, such as a wait, while contact is lost, pausing
-        longer each time, for up to RECONNECT_SECONDS of pauses. Then the RexError stands.
+        longer each time, until RECONNECT_SECONDS after the first failure, counting the failed
+        requests' own time. Then the RexError stands.
         """
-        paused, pause = 0, RECONNECT_FIRST_PAUSE
+        deadline, pause = None, RECONNECT_FIRST_PAUSE
         while True:
             try:
                 return request()
             except RexError as error:
-                if paused >= RECONNECT_SECONDS:
+                if deadline is None:
+                    deadline = self.clock() + RECONNECT_SECONDS
+                remaining = deadline - self.clock()
+                if remaining <= 0:
                     raise
-                self.log(f'[{self.host.name}] lost contact, trying again in {pause} s: {error}')
+                pause = min(pause, remaining)
+                self.log(f'[{self.host.name}] lost contact, trying again in {pause:.0f} s: {error}')
                 self.sleep(pause)
-                paused, pause = paused + pause, min(2 * pause, RECONNECT_LONGEST_PAUSE)
+                pause = min(2 * pause, RECONNECT_LONGEST_PAUSE)
 
     def step(self, session, folder, name, argv, cwd=None, environment=None, exited=None):
         """Run argv and keep its output. A step past STEP_SECONDS fails with STEP_TIMED_OUT and
