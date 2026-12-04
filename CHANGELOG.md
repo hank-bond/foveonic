@@ -14,11 +14,11 @@ kind: reference
 
 ### Performance improvements
 
-Measured against 0.9.3 on an Apple Silicon Mac (M1 Pro, 120 Hz display). Times are medians of 10 runs; drags are pooled over 6 launches.
+Measured against 0.9.3 on an Apple Silicon Mac (M1 Pro, 120 Hz display). Times are medians of two passes of 5 runs each, averaged, and count whole 120 Hz frames (8.3 ms); drags are pooled over 6 launches.
 
 | | 0.9.3 | 0.10.0 | |
 |---|---|---|---|
-| Open eight photographs together | 1500 ms | 1000 ms | 1.5× faster |
+| Open eight photographs together | 1500 ms | 1020 ms | 1.5× faster |
 | Open one photograph | 238 ms | 147 ms | 1.6× faster |
 | Edit eight photographs at once | 92 ms | 33 ms | 2.8× faster |
 | Edit while short of memory | 150 ms | 79 ms | 1.9× faster |
