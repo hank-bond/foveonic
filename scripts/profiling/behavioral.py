@@ -225,13 +225,14 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         raise ValueError('session reuse requires Off correctness mode and a fresh image renderer')
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
         raise ValueError('workers must be a positive integer')
+    jobs = selected_runs(fixtures, cases, stripe_of)
     groups, guards = None, None
     if workers > 1:
         if cohort is not None:
             raise ValueError('nested correctness worker pools are not supported')
         from slider_sessions import group_jobs
         from correctness_workers import validate_options
-        groups = group_jobs(selected_runs(fixtures, cases, stripe_of), concurrent=True, guard_mb=max_memory_mb)
+        groups = group_jobs(jobs, concurrent=True, guard_mb=max_memory_mb)
         guards = validate_options(groups, workers, memory_budget_mb, max_memory_mb,
                                   mode, reuse_session, compare_images, background)
     elif memory_budget_mb is not None:
@@ -240,7 +241,7 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
     directory.mkdir(parents=True, exist_ok=False)
     report = {'schema_version':1, 'kind':'slider-behavior-matrix', 'mode':mode,
               'binary':str(binary), 'disk_cache_bytes':disk_cache_bytes, 'background':background, 'batch_image_verification':batch_image_verification,
-              'selection':selection, 'provenance':provenance, 'passed':False, 'results':[],
+              'selection':selection, 'selected_runs':len(jobs), 'provenance':provenance, 'passed':False, 'results':[],
               'limits':['Passed describes the declared selected cases; inspect coverage for untested controls and configurations.']}
     if workers > 1:
         from correctness_workers import run_parallel
@@ -299,7 +300,6 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         (directory/'behavioral-report.json').write_text(json.dumps(report, indent=2)+'\n')
 
     try:
-        jobs = selected_runs(fixtures, cases, stripe_of)
         case_order = {(fixture['name'], case['name'], theme, case['processing_quality']): index
                       for index, (fixture, case, theme) in enumerate(jobs)}
         if reuse_session:

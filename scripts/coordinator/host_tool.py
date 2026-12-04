@@ -5,12 +5,16 @@ whatever revision is under test. It runs from the checkout and uses only the sta
 from the tested revision's own test planner.
 """
 import argparse
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import time
 
 import layout
 
@@ -21,6 +25,34 @@ RUN = WORK / layout.RUN
 # prepares the test interpreter from it.
 TOOLS = ('git', 'cargo', 'rustc', *(('clang-cl', 'cmake') if sys.platform == 'win32' else ()))
 MINIMUM_PYTHON = (3, 10)
+# The coordinator names the run and the step in the environment. The tool reports the step's
+# state to the terminal as a Rex program status (OSC 7501) under the run's id, for display only.
+STATUS_RUN, STATUS_TASK = 'COORDINATOR_RUN', 'COORDINATOR_TASK'
+STATUS_APP = 'foveonic'
+STATUS_SEGMENT = re.compile(r'[A-Za-z0-9_.+-]{1,32}')
+STATUS_POLL_SECONDS = 5
+# Steps that report a status of their own besides the test groups and acceptance runs.
+STAGES = ('test-build', 'inputs', 'plan')
+TEST_OUTCOME = re.compile(rb'^test .* \.\.\. (ok|FAILED|ignored)\s*$')
+
+
+def status_segment(name):
+    """`name` as one status id segment, shortened with a digest when it does not fit."""
+    if STATUS_SEGMENT.fullmatch(name):
+        return name
+    return re.sub(r'[^A-Za-z0-9_.+-]', '_', name)[:23] + '-' + hashlib.sha1(name.encode()).hexdigest()[:8]
+
+
+def report_status(state, message, progress=None):
+    run, task = os.environ.get(STATUS_RUN), os.environ.get(STATUS_TASK)
+    if not (run and task):
+        return
+    encode = lambda text: base64.b64encode(text.encode()).decode()
+    fields = [f'state={state}', f'id={status_segment(run)}/{status_segment(task)}', f'app={STATUS_APP}',
+              f'title={encode(task)}', f'msg={encode(message)}',
+              *([f'progress={round(progress)}'] if progress is not None else [])]
+    sys.stdout.write(f"\x1b]7501;{':'.join(fields)}\x1b\\")
+    sys.stdout.flush()
 
 
 def check_tools(args):
@@ -112,15 +144,43 @@ def group(args):
         index, count = (int(part) for part in args.stripe.split('/'))
         commands = stripe(commands, index, count)
         print(f"{args.group} stripe {args.stripe}: {sum(len(command['tests']) for command in commands)} tests")
+    total, outcomes = sum(len(command['tests']) for command in commands), {}
+
+    def count(line):
+        if match := TEST_OUTCOME.match(line):
+            outcome = match.group(1).decode()
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+            report_status('working', test_counts(outcomes, total), 100 * sum(outcomes.values()) / total)
+
     for command in commands:
         environment = {name: value for name, value in os.environ.items()
                        if name not in command['unset_environment']}
         environment.update(command['environment'])
         environment['PATH'] = os.pathsep.join([*command['library_path'], environment.get('PATH', '')])
         print(f"{args.group} partition {command['partition']}", flush=True)
-        if code := subprocess.run(command['argv'], env=environment).returncode:
-            return code
-    return 0
+        if code := passing_through(command['argv'], environment, count):
+            break
+    return finish(code, test_counts(outcomes, total))
+
+
+def test_counts(outcomes, total):
+    failed = f", {outcomes['FAILED']} failed" if outcomes.get('FAILED') else ''
+    return f'{sum(outcomes.values())}/{total} tests{failed}'
+
+
+def passing_through(argv, environment, read_line):
+    """Run `argv`, passing its output through unchanged and handing each line to `read_line`."""
+    process = subprocess.Popen(argv, env=environment, stdout=subprocess.PIPE)
+    for line in process.stdout:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+        read_line(line)
+    return process.wait()
+
+
+def finish(code, message):
+    report_status('error' if code else 'done', message, None if code else 100)
+    return code
 
 
 def acceptance(args):
@@ -140,7 +200,35 @@ def acceptance(args):
             '--directory', str(RUN / 'acceptance' / args.name)]
     if args.trace_processor:
         argv += ['--trace-processor', str(Path.home() / args.trace_processor)]
-    return subprocess.run(argv).returncode
+    directory = RUN / 'acceptance' / args.name
+    process = subprocess.Popen(argv)
+    while process.poll() is None:
+        report_status('working', *acceptance_progress(directory))
+        try:
+            process.wait(timeout=STATUS_POLL_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+    return finish(process.returncode, acceptance_progress(directory)[0])
+
+
+def acceptance_progress(directory):
+    """A message and percentage from the reports the acceptance run has written so far: its finished
+    jobs and, for a slider job, its finished cases."""
+    def read(path):
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+    parts, progress = [], None
+    if (report := read(directory / 'acceptance.json')) and len(report.get('selected_job_ids', ())) > 1:
+        parts.append(f"{len(report.get('jobs', ()))}/{len(report['selected_job_ids'])} jobs")
+    for path in sorted(directory.glob('*/behavioral-report.json')):
+        if (slider := read(path)) and slider.get('selected_runs'):
+            finished, total = len(slider['results']), slider['selected_runs']
+            failed = sum(not row['passed'] for row in slider['results'])
+            parts.append(f"{path.parent.name} {finished}/{total} cases" + (f', {failed} failed' if failed else ''))
+            progress = 100 * finished / total
+    return ', '.join(parts) or 'running', progress
 
 
 def main():
@@ -159,6 +247,10 @@ def main():
     command.add_argument('--slider-stripe', metavar='INDEX/COUNT', help="one stripe of the slider matrix's selection")
     command.add_argument('--trace-processor', help='relative to home')
     args = parser.parse_args()
+    if args.command in STAGES:
+        report_status('working', args.command)
+        code = handlers[args.command](args)
+        return finish(code, f'exit code {code}' if code else 'finished')
     return handlers[args.command](args)
 
 
