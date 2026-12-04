@@ -3068,6 +3068,9 @@ impl App {
                                 })
                             }
                             "smart-full" | "smart-edit" => current_native_whole,
+                            // Entering Crop next keeps the whole image's grid, so wait
+                            // for the speculative native whole behind the patch.
+                            "smart-crop-zoom" => current_native_whole,
                             "cache-settings" => self.browser.files.iter().any(|p| {
                                 Some(p) != self.selected.as_ref()
                                     && self.worker.cache.selection(p).is_some()
