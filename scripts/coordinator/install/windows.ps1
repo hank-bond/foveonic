@@ -15,9 +15,12 @@ $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 $script:Pending = 0
 function Ok($What) { "ok: $What" }
 function Owner($What) { "for you to run: $What"; $script:Pending = 1 }
-# Run $Action with -Apply, otherwise say it would.
+# Run $Action with -Apply, stopping if its command fails, otherwise say it would.
 function Change($Description, [scriptblock]$Action) {
-    if ($Apply) { "changing: $Description"; & $Action } else { "would change: $Description"; $script:Pending = 1 }
+    if (-not $Apply) { "would change: $Description"; $script:Pending = 1; return }
+    "changing: $Description"
+    & $Action
+    if ($LASTEXITCODE) { "failed: $Description (exit status $LASTEXITCODE)"; exit 1 }
 }
 function Found($Command, $Paths) {
     if (Get-Command $Command -ErrorAction SilentlyContinue) { return $true }
@@ -82,10 +85,10 @@ if ($rex) { Ok "Rex at $rex" } else {
 $tailscale = "$env:ProgramFiles\Tailscale\tailscale.exe"
 if (-not (Test-Path $tailscale)) {
     Owner "$(WingetCommand 'Tailscale.Tailscale'), then sign in from its tray icon"
-} elseif ($(& $tailscale status *> $null; $LASTEXITCODE) -eq 0) {
-    Ok 'Tailscale is up'
 } else {
-    Owner "sign in to Tailscale: & '$tailscale' up"
+    & $tailscale status *> $null
+    if ($LASTEXITCODE -eq 0) { Ok 'Tailscale is up' } else {
+    Owner "sign in to Tailscale: & '$tailscale' up" }
 }
 
 # The Rex server starts at sign-in, in the desktop session that GPU and GUI tests need, and listens

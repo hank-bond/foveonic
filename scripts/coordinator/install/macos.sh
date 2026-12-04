@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepare a macOS test host for the test coordinator: the build and test tools, Rex and Tailscale.
+# Prepare an Apple silicon macOS test host for the test coordinator: the build and test tools, Rex and Tailscale.
 #
 # The coordinator ships everything else. Without --apply this only checks and prints what it would
 # change. It changes only what the current user may, and prints the command for anything that
@@ -32,7 +32,7 @@ change() {
 
 if [ ! -x "$BREW" ]; then
   owner "install Homebrew (asks for your password): /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
-  [ $pending = 0 ] || exit 1
+  exit 1
 fi
 ok "Homebrew"
 # brew_tool COMMAND FORMULA: install FORMULA unless COMMAND is already there.
@@ -73,7 +73,9 @@ fi
 
 rex=$(command -v rex || true)
 if [ -z "$rex" ]; then
-  rex=$(printf '%s\n' "$REX_CANDIDATES" | while read -r candidate; do [ -x "$candidate" ] && { echo "$candidate"; break; }; done)
+  rex=$(printf '%s\n' "$REX_CANDIDATES" | while read -r candidate; do
+    if [ -x "$candidate" ]; then echo "$candidate"; break; fi
+  done)
 fi
 if [ -n "$rex" ]; then
   ok "Rex at $rex"
@@ -103,6 +105,9 @@ else
 fi
 
 # A login item keeps the Rex server running with the tailnet listener.
+if [ -d /Applications/Rex.app ]; then
+  echo "warning: the Rex app runs a server of its own; a test host runs the command-line server from the login item instead"
+fi
 if [ -n "$rex" ]; then
   wanted="<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
@@ -123,10 +128,10 @@ if [ -n "$rex" ]; then
   # Starting or restarting the server ends the terminals it holds, perhaps this one, so those
   # are left to you.
   start="\"$rex\" server stop; launchctl bootstrap $domain \"$AGENT\""
+  loaded=false
   if launchctl print "$domain/$AGENT_LABEL" >/dev/null 2>&1; then
-    loaded=true start="launchctl bootout $domain/$AGENT_LABEL; $start"
-  else
-    loaded=false
+    loaded=true
+    start="launchctl bootout $domain/$AGENT_LABEL; $start"
   fi
   if [ "$(cat "$AGENT" 2>/dev/null)" = "$wanted" ]; then
     ok "the Rex login item $AGENT"

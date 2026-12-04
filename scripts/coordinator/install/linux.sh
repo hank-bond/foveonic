@@ -46,23 +46,38 @@ else
   owner "install Tailscale (needs root): curl -fsSL https://tailscale.com/install.sh | sh, then sudo tailscale up"
 fi
 
-# The Rex server runs as this user's systemd unit, which `rex server install` writes. The drop-in
-# adds the tailnet listener, so the coordinator reaches the server through Tailscale identity.
+# The Rex server runs as this user's systemd unit, which `rex server install` writes, enabled so it
+# starts at boot with lingering. The drop-in adds the tailnet listener to the unit's own command,
+# so the coordinator reaches the server through Tailscale identity.
 if [ -n "$rex" ]; then
-  if systemctl --user cat rex.service >/dev/null 2>&1; then
+  unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/rex.service"
+  if [ -f "$unit" ]; then
     ok "the rex.service user unit is installed"
   else
-    change "install the Rex server as a user unit" "$rex" server install --user
+    change "install the Rex server as a user unit" "$rex" server install
   fi
-  wanted="# Listen on the machine's tailnet address too, so the test coordinator reaches
-# this server through Tailscale identity.
-[Service]
-ExecStart=
-ExecStart=$rex server run --log-format text --extra-listen tailnet://:$REX_PORT"
-  if grep -q -- "--extra-listen tailnet://:$REX_PORT" "$DROP_IN" 2>/dev/null; then
+  if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ]; then
+    ok "this user's services start at boot (lingering)"
+  else
+    owner "let this user's services start at boot (may ask for a password): loginctl enable-linger $(id -un)"
+  fi
+  if systemctl --user is-enabled rex.service >/dev/null 2>&1; then
+    ok "rex.service starts at boot"
+  else
+    change "systemctl --user enable rex.service" systemctl --user enable rex.service
+  fi
+  base=$(sed -n 's/^ExecStart=//p' "$unit" 2>/dev/null | tail -n 1)
+  wanted="ExecStart=$base --extra-listen tailnet://:$REX_PORT"
+  if [ -n "$base" ] && grep -qxF -- "$wanted" "$DROP_IN" 2>/dev/null; then
     ok "the Rex server listens on the tailnet ($DROP_IN)"
   else
-    write_drop_in() { mkdir -p "$(dirname "$DROP_IN")" && printf '%s\n' "$wanted" > "$DROP_IN" && systemctl --user daemon-reload; }
+    write_drop_in() {
+      mkdir -p "$(dirname "$DROP_IN")"
+      base=$(sed -n 's/^ExecStart=//p' "$unit" | tail -n 1)
+      printf '%s\n' "# Add the tailnet listener, so the test coordinator reaches this server through Tailscale identity." \
+        '[Service]' 'ExecStart=' "ExecStart=$base --extra-listen tailnet://:$REX_PORT" > "$DROP_IN"
+      systemctl --user daemon-reload
+    }
     change "write $DROP_IN" write_drop_in
     # Restarting the server ends every terminal it holds, perhaps this one.
     owner "restart the Rex server: systemctl --user restart rex.service"
