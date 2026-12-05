@@ -111,7 +111,7 @@ The app builds all of its compute pipelines before it is ready. One at a time, t
 
 ### Keep compiled shaders between launches
 
-Pipelines that compile on every launch are cache misses. Check where each platform caches compiled shaders and whether a launch can reach that cache. With a new home per test launch, the NVIDIA Linux driver compiled every pipeline again: 1.1 s per launch on an RTX 3050, against 0.05 s with its cache kept. wgpu's DX12 backend runs DXC in the process and keeps the results only in memory. A disk cache keyed by the compile's whole input cut a Windows launch from 3.3–3.55 s to 0.26 s on a UHD 630 host. [Measurements](../plans/shader-caches.md#measurements)
+Pipelines that compile on every launch are cache misses. Check where each platform caches compiled shaders and whether a launch can reach that cache. With a new home per test launch, the NVIDIA Linux driver compiled every pipeline again: 1.1 s per launch on an RTX 3050, against 0.05 s with its cache kept. wgpu's DX12 backend runs DXC in the process and keeps the results only in memory. A disk cache cut a Windows launch from 3.3–3.55 s to 0.26 s on a UHD 630 host, but it needed a patch to the vendored wgpu-hal that every wgpu upgrade would carry, and the owner declined it. [Measurements](../plans/shader-caches.md#measurements)
 
 ## Width
 
