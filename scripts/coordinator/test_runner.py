@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from coordinator.jobs import STAGES, Job, Placement, Plan, Stage, Step
+from coordinator.jobs import STAGES, Job, Placement, Plan, Stage, Step, acceptance_jobs
 from coordinator.layout import (CHECKOUT, FIXTURES, INPUTS, LOCK, LOCK_OWNER, RUN, STATUS_TASK, TOOLS, WORK_FOLDER,
                                 in_work_folder)
 from coordinator.report import merge
@@ -590,6 +590,23 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(Path(result['evidence'][0]).read_text(), '{}\n')
         self.assertEqual(result['outcome'], 'failed')
         self.assertRegex(result['reason'], '^its evidence out/missing.json did not come back')
+
+    def test_an_acceptance_job_passes_only_when_its_report_says_so(self):
+        # Like kde-inhibit, the host's GUI prefix exits 0 whatever its command returns.
+        inhibit = ('sh', '-c', '"$@"; exit 0', 'inhibit')
+        catalog = {'jobs': [{'id': 'smoke-a', 'driver': 'smoke'}], 'change_gate': {'jobs': {}}}
+        [acceptance] = acceptance_jobs(catalog)
+
+        def outcome(jobs_passed):
+            report = json.dumps({'jobs_passed': jobs_passed})
+            write = f"mkdir -p ../run/acceptance/smoke-a; echo '{report}' > ../run/acceptance/smoke-a/acceptance.json"
+            ran = dataclasses.replace(acceptance, stages=(), steps=lambda host: [
+                Step('smoke-a', (*inhibit, 'sh', '-c', f"{write}; exit {0 if jobs_passed else 1}"))])
+            result = self.jobs_run([ran], run=self.host_run(self.host))['jobs'][0]
+            return result['outcome'], result['reason']
+
+        self.assertEqual(outcome(True), ('passed', None))
+        self.assertEqual(outcome(False), ('failed', 'its report acceptance/smoke-a/acceptance.json does not show it passed'))
 
     def test_a_failed_job_without_evidence_keeps_its_own_reason(self):
         evidence = Job('evidence', frozenset({'macos'}), frozenset(), evidence=('out/missing.json',),

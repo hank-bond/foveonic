@@ -69,6 +69,14 @@ def remove(platform, path):
     return ['rm', '-rf', path]
 
 
+def reported_passed(report):
+    """Whether a copied-back acceptance report says all its jobs passed."""
+    try:
+        return json.loads(report.read_text()).get('jobs_passed') is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 class Stopped(Exception):
     """The coordinator was stopped. The host starts nothing more and is put back."""
 
@@ -412,7 +420,7 @@ class HostRun:
 
     def run_job(self, session, job, result):
         """Run the job's steps, set its outcome, then copy back its evidence. A passed job whose
-        evidence did not come back fails, since nothing can show what it passed.
+        evidence did not come back, or whose report does not say it passed, fails.
         """
         if self.steps(session, job.id, job.steps(self.host), result['steps']):
             result['outcome'] = 'passed'
@@ -429,6 +437,9 @@ class HostRun:
                 self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
                 if result['outcome'] == 'passed':
                     result.update(outcome='failed', reason=f'its evidence {relative} did not come back: {error}')
+        if result['outcome'] == 'passed' and job.report:
+            if not reported_passed(self.directory / job.id / Path(job.report).name):
+                result.update(outcome='failed', reason=f'its report {job.report} does not show it passed')
 
     def restore(self, every_run=False):
         """Put the host back: kill this run's sessions, or with `every_run` every coordinator session on

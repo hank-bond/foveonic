@@ -54,6 +54,10 @@ class Job:
     stages: tuple = ()
     # Files under the host run folder copied back after the job.
     evidence: tuple = ()
+    # The evidence file whose `jobs_passed` must be true for the job to pass. A host's GUI prefix,
+    # such as kde-inhibit, can exit 0 whatever its command returned, so the exit status alone
+    # cannot pass a GUI job.
+    report: str = None
     change_gate: bool = False
     # Jobs that together cover this one when it is split across hosts, and for a shard, the job it belongs to.
     shards: tuple = ()
@@ -162,8 +166,9 @@ def acceptance_jobs(catalog):
             options = [*selection, *(['--trace-processor', host.trace_processor] if host.trace_processor else [])]
             return [Step(job_id, (*host.gui_prefix, *host_tool(host, 'acceptance', entry['id'], job_id, *options)))]
         needs = NATIVE_NEEDS | ({'trusted_timing'} if entry['driver'] == 'latency' else frozenset())
+        report = f'acceptance/{job_id}/acceptance.json'
         return Job(job_id, DRIVER_PLATFORMS[entry['driver']], needs, steps, stages=('app-build', 'inputs'),
-                   evidence=(f'acceptance/{job_id}/acceptance.json',), **fields)
+                   evidence=(report,), report=report, **fields)
 
     for entry in catalog['jobs']:
         if entry['driver'] not in DRIVER_PLATFORMS:
