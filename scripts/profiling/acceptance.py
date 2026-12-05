@@ -123,9 +123,9 @@ def load_catalog(path=None):
 
 
 def build_comparisons(catalog):
-    """The catalog's latency jobs, by ID. They time two builds against each other, so perf_compare.py runs
-    them as its workflows, and acceptance runs do not."""
-    return {job['id']: job for job in catalog['jobs'] if job['driver'] == 'latency'}
+    """The catalog's jobs that time two builds against each other, by ID: its `build_comparison` driver's.
+    perf_compare.py runs them as its workflows, and acceptance runs do not."""
+    return {job['id']: job for job in catalog['jobs'] if job['driver'] == catalog['build_comparison']['driver']}
 
 
 def select(catalog, domains, jobs, full, change_gate=False):
@@ -140,9 +140,7 @@ def select(catalog, domains, jobs, full, change_gate=False):
         raise ValueError('select --domain or --job, or explicitly request --full or --change-gate')
     if set(domains) - known_domains or set(jobs) - known_jobs:
         raise ValueError('unknown domain or job selector')
-    latency = build_comparisons(catalog)
-    if any(set(p['jobs']) <= set(latency) for p in catalog['paths'] if p['domain'] in domains) or set(jobs) & set(latency):
-        raise ValueError('latency jobs compare two builds: run them with perf_compare.py')
+    latency = set(build_comparisons(catalog))
     if change_gate:
         # A gate job may narrow its release selection, such as a few slider cases.
         gate = catalog['change_gate']['jobs']
@@ -153,9 +151,12 @@ def select(catalog, domains, jobs, full, change_gate=False):
         chosen = set(jobs) or set(gate)
         paths = [p for p in catalog['paths'] if set(p['jobs']) & chosen]
         return [{**j, **gate[j['id']]} for j in catalog['jobs'] if j['id'] in chosen], paths
-    paths = [p for p in catalog['paths'] if (full and not set(p['jobs']) <= set(latency)) or p['domain'] in domains
-             or set(p['jobs']) & set(jobs)]
-    domain_jobs = {job for path in paths if path['domain'] in domains for job in path['jobs']}
+    domain_jobs = {job for path in catalog['paths'] if path['domain'] in domains for job in path['jobs']}
+    if (domain_jobs | set(jobs)) & latency:
+        raise ValueError('latency jobs compare two builds: run them with perf_compare.py')
+    # A full run leaves out the latency jobs, and the paths that only they cover.
+    paths = [p for p in catalog['paths'] if (full and not (p['jobs'] and set(p['jobs']) <= latency))
+             or p['domain'] in domains or set(p['jobs']) & set(jobs)]
     selected = [j for j in catalog['jobs'] if (full and j['id'] not in latency) or j['id'] in domain_jobs or j['id'] in jobs]
     return selected, paths
 

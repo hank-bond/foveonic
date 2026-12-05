@@ -161,7 +161,8 @@ class CatalogJobTests(unittest.TestCase):
 
     def test_an_unknown_driver_fails(self):
         with self.assertRaisesRegex(ValueError, 'unknown driver'):
-            acceptance_jobs({'jobs': [{'id': 'a', 'driver': 'pending'}], 'change_gate': {'jobs': {}}})
+            acceptance_jobs({'jobs': [{'id': 'a', 'driver': 'pending'}], 'change_gate': {'jobs': {}},
+                             'build_comparison': {'driver': 'latency'}})
 
     def test_stages_come_with_the_stages_they_require_once_each(self):
         self.assertEqual(stage_order([JOBS['smoke-workspace'], JOBS['core_synthetic-none'], JOBS['rust-workspace']]),

@@ -872,8 +872,12 @@
       }
     }
   },
-  "compare_default": [
-    "latency-warm-edit-quality-1",
-    "latency-cached-switch-8"
-  ]
+  "build_comparison": {
+    "driver": "latency",
+    "default": [
+      "latency-warm-edit-quality-1",
+      "latency-cached-switch-8"
+    ],
+    "reason": "Jobs of this driver time two builds against each other: perf_compare.py runs them as its workflows, and acceptance runs and coordinator jobs leave them out. The default covers editing, opening and switching photos."
+  }
 }

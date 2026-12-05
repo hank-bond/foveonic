@@ -251,27 +251,26 @@ def compare(args, registry):
     print(f"comparing {revision[:8]} with {base[:8]} on {host.name}: {', '.join(w['id'] for w in workflows)}")
     result, directory = execute(args, registry, repository, revision, snapshot,
                                 Plan((Placement(job, (host,), split=False),)), base)
-    text, regressed = comparison_outcome(result['hosts'][host.name])
-    print(text)
+    print(comparison_outcome(result['hosts'][host.name]))
     print(f"{directory / 'result.json'}")
-    return 0 if result['passed'] and not regressed and not result['left_behind'] else 1
+    # perf_compare.py exits with status 1 on a regression, which fails the run.
+    return 0 if result['passed'] and not result['left_behind'] else 1
 
 
 def comparison_outcome(host_report):
-    """What to print of the comparison job in a host's report, and whether it found a regression."""
+    """What to print of the comparison job in a host's report: the summary of a finished comparison, which
+    perf_compare.py writes last, or else the workflows it finished and why it stopped."""
     report = next((row for row in host_report['jobs'] if row['id'] == COMPARE), None)
     evidence = {Path(path).name: Path(path) for path in report['evidence']} if report else {}
-    compared = json.loads(evidence['comparison.json'].read_text()) if 'comparison.json' in evidence else None
-    regressed = bool(compared) and compared['verdict'] == 'regression'
-    if report and report['outcome'] == 'passed' and 'summary.txt' in evidence:
-        return evidence['summary.txt'].read_text().rstrip('\n'), regressed
-    # A comparison that stopped part way still wrote the workflows it finished.
-    lines = [f"{workflow['workflow']}: {workflow['verdict']}" for workflow in (compared or {}).get('workflows', [])]
+    if 'summary.txt' in evidence:
+        return evidence['summary.txt'].read_text().rstrip('\n')
+    compared = json.loads(evidence['comparison.json'].read_text()) if 'comparison.json' in evidence else {}
+    lines = [f"{workflow['workflow']}: {workflow['verdict']}" for workflow in compared.get('workflows', [])]
     lines.append(f"FAILED: {(report or host_report)['reason']}")
-    return '\n'.join(lines), regressed
+    return '\n'.join(lines)
 
 
-def main():
+def main_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     running = commands.add_parser('run', help='run jobs for a revision')
@@ -288,7 +287,7 @@ def main():
     comparing.add_argument('--host', help='the host to measure on (default: the first registered one that can)')
     comparing.add_argument('--workflow', action='append', default=[], dest='workflows', metavar='WORKFLOW',
                            help="a latency workflow of the revision's acceptance catalog; repeat for more "
-                                '(default: its compare_default; --list shows them)')
+                                '(default: its build_comparison default; --list shows them)')
     comparing.add_argument('--full', action='store_true', help='every latency workflow, as before a release')
     comparing.add_argument('--memory', action='store_true', help='also compare peak memory, in trials of its own (macOS)')
     comparing.add_argument('--trials', type=int, help="trials per build (default: perf_compare.py's)")
@@ -311,6 +310,11 @@ def main():
     emptying.add_argument('--host', action='append', required=True, help='a host to empty; repeat for more')
     for command in (running, comparing, cleaning, emptying):
         command.add_argument('--hosts', type=Path, required=True, help='host registry JSON (kept outside the repository)')
+    return parser
+
+
+def main():
+    parser = main_parser()
     args = parser.parse_args()
     # Progress lines should reach a log file as each step ends.
     sys.stdout.reconfigure(line_buffering=True)

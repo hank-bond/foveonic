@@ -210,15 +210,24 @@ class HostToolTests(unittest.TestCase):
         self.assertEqual((records[-1]['state'], records[-1]['msg']),
                          ('error', '1/2 jobs, slider-matrix 2/4 cases, 1 failed'))
 
-    def test_the_state_prints_this_hosts_time_free_disk_and_work_folder_size(self):
+    def test_the_state_prints_this_hosts_time_free_disk_work_folder_size_and_future_build_output(self):
         (self.work / 'some-file').write_bytes(b'x' * 1000)
         result = self.tool('state')
         self.assertEqual(result.returncode, 0, result.stderr)
-        lines = dict(line.split(' ', 1) for line in result.stdout.splitlines())
-        self.assertAlmostEqual(float(lines['clock']), time.time(), delta=60)
-        free, used = (int(value) for value in lines['disk'].split())
+        clock, free, used, future = layout.parse_state(result.stdout)
+        self.assertAlmostEqual(clock, time.time(), delta=60)
         self.assertGreater(free, 0)
         self.assertGreaterEqual(used, 1000)
+        self.assertEqual(future, 0)
+        # Build output dated ahead of the host's clock, as a clock that ran fast leaves it, is counted;
+        # a future-dated file elsewhere in the work folder is not build output.
+        ahead = time.time() + 3600
+        for path in (self.work / layout.TARGET / 'release/app', self.work / layout.BUILDS / layout.BUILD_TARGET / 'lib',
+                     self.work / 'photographs/a.x3f'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'x')
+            os.utime(path, (ahead, ahead))
+        self.assertEqual(layout.parse_state(self.tool('state').stdout)[3], 2)
 
     @unittest.skipIf(sys.platform == 'win32', 'runs a shell script as cargo')
     def test_a_base_build_is_made_once_per_commit_in_its_own_checkout_and_target(self):
@@ -292,9 +301,17 @@ def entry(path, size, used):
 class StateTests(unittest.TestCase):
     def test_the_state_is_read_through_status_records_sharing_its_lines(self):
         record = '\x1b]7501;id=run:state=working\x1b\\'
-        text = f"{record}{layout.CLOCK_FORMAT.format(12.5)}\n{layout.DISK_FORMAT.format(3, 4)}{record}\n"
-        self.assertEqual(layout.parse_state(text), (12.5, 3, 4))
-        self.assertIsNone(layout.parse_state(layout.CLOCK_FORMAT.format(1)))
+        lines = layout.state_lines(12.5, 3, 4, 0)
+        text = record + f'{record}\n'.join(lines) + record + '\n'
+        self.assertEqual(layout.parse_state(text), (12.5, 3, 4, 0))
+        self.assertIsNone(layout.parse_state(lines[0]))
+
+    def test_sizes_skip_files_that_vanish_while_they_are_walked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'kept').write_bytes(b'x' * 10)
+            walked = [(folder, [], ['kept', 'gone'])]
+            with mock.patch.object(host_tool.os, 'walk', return_value=walked):
+                self.assertEqual(host_tool.size(Path(folder)), 10)
 
 
 class PruneTests(unittest.TestCase):
@@ -315,6 +332,9 @@ class PruneTests(unittest.TestCase):
         # By size: the two most recent fit in 25 bytes, so the oldest left goes.
         self.assertEqual(host_tool.prune_least_recent([paths[0], paths[2], paths[3]], 3, 25), [paths[3]])
         self.assertEqual(host_tool.prune_least_recent([paths[0], paths[2]], 3, 25), [])
+        # The most recently used entry stays even past the size alone, as a build just made does.
+        self.assertEqual(host_tool.prune_least_recent([paths[0], paths[2]], 3, 5), [paths[0]])
+        self.assertTrue(paths[2].exists())
 
     def test_prune_bounds_builds_and_before_sets_and_drops_oversized_targets(self):
         builds, sets = self.work / layout.BUILDS, self.work / layout.BEFORE_SETS
@@ -323,6 +343,8 @@ class PruneTests(unittest.TestCase):
         source = entry(builds / layout.BUILD_SOURCE, 10, 1)
         old_set = entry(sets / 'old.json', 10, 1)
         new_set = entry(sets / 'new.json', 10, 2)
+        interrupted = sets / 'stopped.partial'
+        interrupted.write_text('{"recorded')
         target = entry(self.work / layout.TARGET, 100, 1)
         base_target = entry(builds / layout.BUILD_TARGET, 10, 1)
         with mock.patch.object(host_tool, 'BEFORE_SETS_KEPT', 1), mock.patch.object(host_tool, 'TARGET_MAX_BYTES', 50):
@@ -332,7 +354,7 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in builds.iterdir()),
                          sorted([*(path.name for path in kept[1:]), layout.BUILD_SOURCE, layout.BUILD_TARGET]))
         self.assertTrue(source.exists() and base_target.exists() and new_set.exists())
-        self.assertFalse(old_set.exists() or target.exists())
+        self.assertFalse(old_set.exists() or target.exists() or interrupted.exists())
 
     def test_an_empty_work_folder_has_nothing_to_prune(self):
         self.assertEqual(host_tool.prune(None), 0)

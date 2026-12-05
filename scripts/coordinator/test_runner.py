@@ -325,11 +325,29 @@ class HostRunTests(unittest.TestCase):
         self.assertIn('GiB free, below the', report['reason'])
         self.assertEqual(report['restore']['unlock']['returncode'], 0)
 
+    def test_build_output_dated_ahead_of_the_host_clock_stops_the_host_with_the_recovery(self):
+        output = self.work / TARGET / 'release/app'
+        output.parent.mkdir(parents=True)
+        output.write_bytes(b'x')
+        ahead = time.time() + 3600
+        os.utime(output, (ahead, ahead))
+        report = self.run_host([job()])
+        self.assertEqual(report['status'], 'error')
+        self.assertIn('1 file of build output dated after the host', report['reason'])
+        self.assertIn(f'with coordinate.py clean --host {self.host.name}', report['reason'])
+
     def test_steps_keep_temporary_files_in_the_work_folder_and_the_restore_deletes_them(self):
         temporary = self.work / TEMPORARY
         report = self.jobs_run([job(Step('t', ('sh', '-c', 'touch "$TMPDIR/left" && test -e ../tmp/left')))])
         self.assertEqual(report['jobs'][0]['outcome'], 'passed')
         self.assertFalse(temporary.exists())
+
+    def test_a_windows_host_gets_its_temporary_folder_with_its_own_separators(self):
+        run = self.host_run(dataclasses.replace(self.host, platform='windows'))
+        run.home = 'C:\\Users\\tester'
+        self.assertEqual(run.temporary_folder, f'C:\\Users\\tester\\{WORK_FOLDER}\\{TEMPORARY}')
+        self.run_.home = '/home/tester'
+        self.assertEqual(self.run_.temporary_folder, f'/home/tester/{WORK_FOLDER}/{TEMPORARY}')
 
     def test_setup_runs_in_the_checkout_first_and_teardown_runs_after_a_failed_preparation(self):
         host = dataclasses.replace(self.host, setup=(('sh', '-c', 'pwd > ../setup-ran'),),

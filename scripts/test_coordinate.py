@@ -3,13 +3,18 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import coordinate
 from coordinate import combine_coverage, comparison_host, comparison_outcome, report_left_behind
+from coordinator import layout
 from coordinator.jobs import compare_job
 from coordinator.test_jobs import DESKTOP, host, registry
 
@@ -105,19 +110,109 @@ class ComparisonOutcomeTests(unittest.TestCase):
         return {'reason': 'host reason', 'jobs': [{'id': 'compare', 'outcome': outcome, 'reason': reason,
                                                   'evidence': evidence}]}
 
-    def test_a_passed_comparison_prints_its_summary_and_says_whether_it_regressed(self):
-        self.assertEqual(comparison_outcome(self.host('passed', 'within noise')), ('the summary', False))
-        self.assertEqual(comparison_outcome(self.host('passed', 'regression')), ('the summary', True))
+    def test_a_finished_comparison_prints_its_summary_whether_or_not_it_found_a_regression(self):
+        self.assertEqual(comparison_outcome(self.host('passed', 'within noise')), 'the summary')
+        # perf_compare.py exits with status 1 on a regression, which fails the job.
+        self.assertEqual(comparison_outcome(self.host('failed', 'regression', reason='step compare failed')),
+                         'the summary')
 
-    def test_a_failed_comparison_prints_the_workflows_it_finished_and_why_it_failed(self):
-        text, regressed = comparison_outcome(self.host('failed', 'regression', ['a'], 'step compare failed', False))
-        self.assertEqual((text, regressed), ('a: regression\nFAILED: step compare failed', True))
+    def test_an_unfinished_comparison_prints_the_workflows_it_finished_and_why_it_failed(self):
+        text = comparison_outcome(self.host('failed', 'regression', ['a'], 'step compare failed', False))
+        self.assertEqual(text, 'a: regression\nFAILED: step compare failed')
         self.assertEqual(comparison_outcome(self.host('failed', reason='no evidence', summary=False)),
-                         ('FAILED: no evidence', False))
+                         'FAILED: no evidence')
 
     def test_a_host_that_never_ran_the_comparison_gives_its_own_reason(self):
         self.assertEqual(comparison_outcome({'reason': 'the host lock is held', 'jobs': []}),
-                         ('FAILED: the host lock is held', False))
+                         'FAILED: the host lock is held')
+
+
+# A stand-in for the tested revision's perf_compare.py: it lists the real catalog's workflows, and a
+# comparison records its arguments and reports the verdict in FAKE_VERDICT, exiting 1 on a regression.
+FAKE_PERF_COMPARE = '''import json, os, subprocess, sys
+from pathlib import Path
+if '--list' in sys.argv:
+    sys.exit(subprocess.run([sys.executable, os.environ['REAL_PERF_COMPARE'], *sys.argv[1:]]).returncode)
+directory = Path(sys.argv[sys.argv.index('--directory') + 1])
+directory.mkdir(parents=True)
+verdict = os.environ['FAKE_VERDICT']
+(directory / 'arguments.json').write_text(json.dumps(sys.argv[1:]))
+(directory / 'comparison.json').write_text(json.dumps({'verdict': verdict, 'workflows': []}))
+(directory / 'summary.txt').write_text(f'overall: {verdict}\\n')
+sys.exit(1 if verdict == 'regression' else 0)
+'''
+
+
+class CompareEndToEndTests(unittest.TestCase):
+    """The compare command's options, through its job's steps and the host tool, to the tested revision's
+    perf_compare.py, on a fake host: a work folder here whose base build is already made."""
+    base, revision = 'b' * 40, 'a' * 40
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve() / layout.WORK_FOLDER
+        self.checkout = self.work / layout.CHECKOUT
+        tools = self.work / layout.TOOLS
+        tools.mkdir(parents=True)
+        for name in (layout.HOST_TOOL, 'layout.py'):
+            shutil.copy(SCRIPTS / 'coordinator' / name, tools / name)
+        (self.checkout / 'scripts/profiling').mkdir(parents=True)
+        (self.checkout / 'scripts/profiling/perf_compare.py').write_text(FAKE_PERF_COMPARE)
+        python = self.checkout / '.local/test-python/bin/python'
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        built = self.work / layout.BUILDS / self.base / 'foveonic-gui'
+        built.parent.mkdir(parents=True)
+        built.write_text('base app')
+        self.registry = registry(host('mac', 'macos', **DESKTOP, trusted_timing=True))
+        self.environment = {**os.environ, 'REAL_PERF_COMPARE': str(SCRIPTS / 'profiling/perf_compare.py'),
+                            'CARGO_TARGET_DIR': '../target'}
+        for name in (layout.STATUS_RUN, layout.STATUS_TASK):
+            self.environment.pop(name, None)
+
+    def execute(self, args, registry, repository, revision, snapshot, planned, *others):
+        """Run the planned job's steps in the fake host's checkout, as the runner would."""
+        self.assertEqual((revision, others), (self.revision, (self.base,)))
+        (placement,) = planned.placements
+        (host_row,) = placement.hosts
+        failed = None
+        for step in placement.job.steps(host_row):
+            code = subprocess.run(step.argv, cwd=self.checkout, env=self.environment, capture_output=True).returncode
+            if code:
+                failed = f'step {step.name} failed'
+                break
+        evidence = [str(self.work / layout.RUN / path) for path in placement.job.evidence]
+        report = {'id': 'compare', 'outcome': 'failed' if failed else 'passed', 'reason': failed,
+                  'evidence': [path for path in evidence if Path(path).is_file()]}
+        return {'hosts': {host_row.name: {'reason': None, 'jobs': [report]}}, 'passed': not failed,
+                'left_behind': {}}, self.work
+
+    def compare(self, verdict, *options):
+        self.environment['FAKE_VERDICT'] = verdict
+        args = coordinate.main_parser().parse_args(['compare', '--hosts', 'hosts.json', *options])
+        repository = mock.Mock(commit=lambda name: self.base, extract=WorkingTree().extract)
+        output = io.StringIO()
+        with mock.patch.object(coordinate, 'Repository', return_value=repository), \
+                mock.patch.object(coordinate, 'tested_revision', return_value=(self.revision, None)), \
+                mock.patch.object(coordinate, 'execute', self.execute), contextlib.redirect_stdout(output):
+            status = coordinate.compare(args, self.registry)
+        return status, output.getvalue()
+
+    def test_options_reach_the_tested_revisions_comparison_with_the_base_build_and_its_status_decides(self):
+        status, output = self.compare('within noise', '--workflow', 'latency-slider-drag-2', '--memory',
+                                      '--trials', '8', '--fresh-base')
+        self.assertEqual(status, 0)
+        self.assertIn('overall: within noise', output)
+        arguments = json.loads((self.work / layout.RUN / layout.COMPARISON / 'arguments.json').read_text())
+        value = dict(zip(arguments, arguments[1:]))
+        self.assertEqual(Path(value['--before']), self.work / layout.BUILDS / self.base / 'foveonic-gui')
+        self.assertEqual(Path(value['--cache']), self.work / layout.BEFORE_SETS)
+        self.assertEqual(arguments[-4:], ['--workflow=latency-slider-drag-2', '--memory', '--trials=8', '--fresh-before'])
+        shutil.rmtree(self.work / layout.RUN)
+        status, output = self.compare('regression')
+        self.assertEqual(status, 1)
+        self.assertIn('overall: regression', output)
 
 
 class ComparisonHostTests(unittest.TestCase):

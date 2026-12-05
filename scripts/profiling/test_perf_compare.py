@@ -1,6 +1,10 @@
 """Check workflow selection, trial commands and order, the before-set cache and verdicts of build comparisons."""
 
+import contextlib
+from copy import deepcopy
+import io
 import json
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,8 +12,9 @@ from unittest import mock
 
 import acceptance
 import perf_compare
-from perf_compare import (CACHE_HOURS, MEMORY_GUARD_MB, BeforeCache, compare_builds, peak_footprint, pooled,
+from perf_compare import (CACHE_HOURS, DRIFT_TRIALS, MEMORY_GUARD_MB, MINIMUM_TRIALS, BeforeCache, compare_builds, peak_footprint, pooled,
                           scenario_command, select, summary, trial_order)
+from interaction_latency import value_hash
 from test_compare import report
 
 
@@ -17,7 +22,7 @@ class SelectionTests(unittest.TestCase):
     catalog = acceptance.load_catalog()
 
     def test_the_default_full_and_named_selections(self):
-        self.assertEqual([job['id'] for job in select(self.catalog, [], False)], self.catalog['compare_default'])
+        self.assertEqual([job['id'] for job in select(self.catalog, [], False)], self.catalog['build_comparison']['default'])
         full = select(self.catalog, [], True)
         self.assertEqual({job['id'] for job in full},
                          {job['id'] for job in self.catalog['jobs'] if job['driver'] == 'latency'})
@@ -53,6 +58,14 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(sum(order[0] == 'before' for order in orders), 3)
 
 
+def elsewhere(trial):
+    """The trial as if measured on another display: another, matching workload key."""
+    descriptor = deepcopy(trial['workload_key']['descriptor'])
+    descriptor['geometry']['display_scale'] = 3
+    key = {**trial['workload_key'], 'descriptor': descriptor, 'sha256': value_hash(descriptor)}
+    return {**trial, 'workload_key': key, 'trials': [{**row, 'workload_key': key} for row in trial['trials']]}
+
+
 class CompareBuildsTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -62,27 +75,40 @@ class CompareBuildsTests(unittest.TestCase):
         for path, text in ((self.before, 'one build'), (self.after, 'another build'), (self.cases, '[]')):
             path.write_text(text)
         self.jobs = select(acceptance.load_catalog(), ['latency-initial-1', 'latency-cached-switch-8'], False)
-        self.calls, self.now = [], 1_000_000.0
-        # Trial times by build: the after build is slower by `self.slowdown` ms.
-        self.slowdown = 0
+        self.calls, self.warm_ups, self.now = [], [], 1_000_000.0
+        # Trial times: the after build is slower by `slowdown` ms and the before build by `drift`; the
+        # trials spread by `jitter`.
+        self.slowdown = self.drift = 0
+        self.jitter = [0, 2, -2, 1, -1, 0]
+        # Builds whose trials report another workload.
+        self.moved = set()
 
     def fake_trial(self, job, binary, cases, directory, memory):
         side = 'before' if binary == self.before else 'after'
         self.assertEqual(directory.parent.parent.name, 'memory' if memory else 'timing')
         self.calls.append((job['id'], side, directory.name))
-        jitter = [0, 2, -2, 1, -1, 0][int(directory.name[-2:]) % 6]
-        value = 200 + jitter + (self.slowdown if side == 'after' else 0)
-        return report([value]), (1000. + jitter if memory else None)
+        jitter = self.jitter[int(directory.name[-2:]) % 6]
+        value = 200 + jitter + (self.slowdown if side == 'after' else self.drift)
+        trial = report([value])
+        return (elsewhere(trial) if side in self.moved else trial), (1000. + jitter if memory else None)
+
+    def fake_warm_up(self, job, binary, cases, directory):
+        self.warm_ups.append((job['id'], 'before' if binary == self.before else 'after'))
 
     def compare(self, cache=None, directory='run', memory=False):
         with mock.patch.object(perf_compare, 'run_trial', self.fake_trial), \
+                mock.patch.object(perf_compare, 'warm_up', self.fake_warm_up), \
                 mock.patch.object(perf_compare.sys, 'platform', 'darwin'):
             return compare_builds(self.jobs, self.before, self.after, self.cases, self.folder / directory, 6,
                                   cache, memory=memory, log=lambda line: None)
 
-    def test_both_builds_alternate_on_each_workflow_in_turn(self):
+    def before_calls(self):
+        return sum(side == 'before' for _, side, _ in self.calls)
+
+    def test_both_builds_alternate_on_each_workflow_in_turn_after_one_discarded_launch_each(self):
         result = self.compare()
         first = 'latency-initial-1'
+        self.assertEqual(self.warm_ups, [(job['id'], side) for job in self.jobs for side in ('before', 'after')])
         self.assertEqual(self.calls[:4], [(first, 'before', 'trial-00'), (first, 'after', 'trial-00'),
                                           (first, 'after', 'trial-01'), (first, 'before', 'trial-01')])
         self.assertEqual({workflow for workflow, _, _ in self.calls[12:]}, {'latency-cached-switch-8'})
@@ -102,6 +128,12 @@ class CompareBuildsTests(unittest.TestCase):
         self.slowdown = -50
         self.assertEqual(self.compare(directory='again')['verdict'], 'improvement')
 
+    def test_trials_that_overlap_are_within_noise_even_past_the_floors(self):
+        self.jitter, self.slowdown = [0, 60, -60, 30, -30, 0], 30
+        row = self.compare()['workflows'][0]['actions'][0]
+        self.assertGreater(row['trial_median']['delta_ms'], row['trial_median']['floor_ms'])
+        self.assertEqual(row['verdict'], 'within noise')
+
     def test_memory_peaks_come_from_trials_of_their_own_with_their_own_verdict(self):
         self.assertIsNone(self.compare()['workflows'][0]['memory'])
         self.calls.clear()
@@ -111,21 +143,47 @@ class CompareBuildsTests(unittest.TestCase):
         self.assertEqual((memory['before'], memory['verdict']), (1000., 'within noise'))
         self.assertIn('peak footprint', summary(result))
 
-    def test_a_cached_before_set_is_reused_until_it_expires_or_a_fresh_one_is_asked_for(self):
+    def test_a_cached_before_set_is_checked_by_a_few_new_trials_until_it_expires(self):
         cache = BeforeCache(self.folder / 'cache', False, now=lambda: self.now)
         self.compare(cache)
         self.assertEqual(len(list((self.folder / 'cache').glob('*.json'))), 2)
         self.calls.clear()
         result = self.compare(cache, 'second')
-        self.assertEqual({side for _, side, _ in self.calls}, {'after'})
+        # Each workflow measures the before build DRIFT_TRIALS times, in the first rounds, alternating.
+        self.assertEqual(self.before_calls(), 2 * DRIFT_TRIALS)
+        self.assertEqual([side for workflow, side, _ in self.calls if workflow == 'latency-initial-1'][:4],
+                         ['before', 'after', 'after', 'before'])
         self.assertTrue(all(row['before_cached'] for row in result['workflows']))
         self.calls.clear()
         self.compare(BeforeCache(self.folder / 'cache', True, now=lambda: self.now), 'fresh')
-        self.assertEqual(sum(side == 'before' for _, side, _ in self.calls), 12)
+        self.assertEqual(self.before_calls(), 12)
         self.calls.clear()
         self.now += CACHE_HOURS * 3600
         self.compare(cache, 'expired')
-        self.assertEqual(sum(side == 'before' for _, side, _ in self.calls), 12)
+        self.assertEqual(self.before_calls(), 12)
+
+    def test_a_before_build_that_drifted_from_its_cached_set_is_measured_again_alternating(self):
+        cache = BeforeCache(self.folder / 'cache', False, now=lambda: self.now)
+        self.compare(cache)
+        self.calls.clear()
+        self.drift = 40
+        result = self.compare(cache, 'drifted')
+        self.assertEqual(self.before_calls(), 2 * (DRIFT_TRIALS + 6))
+        self.assertTrue(all(row['before_cached'] is None for row in result['workflows']))
+        # The fresh comparison sees the before build slower now, not a regression of the after build.
+        self.assertEqual(result['verdict'], 'improvement')
+
+    def test_a_cached_set_of_another_workload_is_a_miss_and_only_a_difference_between_the_builds_fails(self):
+        cache = BeforeCache(self.folder / 'cache', False, now=lambda: self.now)
+        self.compare(cache)
+        self.calls.clear()
+        self.moved = {'before', 'after'}
+        result = self.compare(cache, 'moved')
+        self.assertEqual(self.before_calls(), 2 * (DRIFT_TRIALS + 6))
+        self.assertEqual(result['verdict'], 'within noise')
+        self.moved = {'after'}
+        with self.assertRaisesRegex(ValueError, 'different workload keys'):
+            self.compare(directory='apart')
 
     def test_another_before_build_or_trial_count_misses_the_cache(self):
         cache = BeforeCache(self.folder / 'cache', False, now=lambda: self.now)
@@ -135,6 +193,14 @@ class CompareBuildsTests(unittest.TestCase):
         self.assertNotEqual(path, cache.path(job, sha, cases, 8, False))
         self.assertNotEqual(path, cache.path(job, sha, cases, 6, True))
         self.assertNotEqual(path, cache.path(self.jobs[1], sha, cases, 6, False))
+
+    def test_a_set_whose_writing_was_interrupted_leaves_the_last_one_readable(self):
+        cache = BeforeCache(self.folder / 'cache', False, now=lambda: self.now)
+        path = cache.path(self.jobs[0], 'a' * 64, 'c' * 64, 6, False)
+        cache.store(path, {'first': True}, [])
+        with mock.patch.object(Path, 'replace', side_effect=OSError('stopped')), self.assertRaises(OSError):
+            cache.store(path, {'second': True}, [])
+        self.assertEqual(cache.load(path)['report'], {'first': True})
 
     def test_a_failure_keeps_the_finished_workflows(self):
         fake = self.fake_trial
@@ -149,22 +215,20 @@ class CompareBuildsTests(unittest.TestCase):
         written = json.loads((self.folder / 'run' / 'comparison.json').read_text())
         self.assertEqual([row['workflow'] for row in written['workflows']], ['latency-initial-1'])
 
-    def test_a_cached_before_set_of_another_workload_asks_for_a_fresh_one(self):
-        cache = BeforeCache(self.folder / 'cache', False, now=lambda: self.now)
-        self.compare(cache)
-        fake = self.fake_trial
+    def test_too_few_or_an_odd_number_of_trials_are_refused(self):
+        for count in (MINIMUM_TRIALS - 2, MINIMUM_TRIALS + 1):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, 'trials'):
+                compare_builds(self.jobs, self.before, self.after, self.cases, self.folder / 'x', count)
 
-        def elsewhere(*arguments):
-            trial, peak = fake(*arguments)
-            trial['workload_key'] = {**trial['workload_key'], 'sha256': 'another display'}
-            return trial, peak
-        self.fake_trial = elsewhere
-        with self.assertRaisesRegex(ValueError, 'cached before-set does not match.*--fresh-before'):
-            self.compare(cache, 'moved')
-
-    def test_too_few_trials_are_refused(self):
-        with self.assertRaisesRegex(ValueError, 'at least'):
-            compare_builds(self.jobs, self.before, self.after, self.cases, self.folder / 'x', 2)
+    def test_the_command_exits_with_status_1_on_a_regression(self):
+        for verdict, status in (('regression', 1), ('within noise', 0), ('improvement', 0)):
+            result = {'verdict': verdict, 'workflows': []}
+            argv = ['perf_compare.py', '--before', str(self.before), '--after', str(self.after), '--cases',
+                    str(self.cases), '--directory', str(self.folder / verdict)]
+            with self.subTest(verdict=verdict), mock.patch.object(sys, 'argv', argv), \
+                    mock.patch.object(perf_compare, 'compare_builds', return_value=result), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(perf_compare.main(), status)
 
 
 class TrialFileTests(unittest.TestCase):

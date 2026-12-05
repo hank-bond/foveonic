@@ -114,7 +114,7 @@ class HostRun:
         # Sessions opened and not yet killed: ID to label.
         self.open = {}
         self.report = {'host': host.name, 'platform': host.platform, 'gpu': host.gpu, 'status': 'ran',
-                       'reason': None, 'disk': None, 'shipped': None, 'prepare': [], 'stages': [], 'jobs': [], 'restore': None,
+                       'reason': None, 'disk': None, 'future_build_files': None, 'shipped': None, 'prepare': [], 'stages': [], 'jobs': [], 'restore': None,
                        'left_behind': None, 'seconds': None}
 
     def session(self, label):
@@ -177,11 +177,17 @@ class HostRun:
     def checkout(self):
         return f'{self.home}/{WORK_FOLDER}/{CHECKOUT}'
 
+    @property
+    def temporary_folder(self):
+        """Every step's temporary folder, an environment value, so in the host's own path form."""
+        separator = '\\' if self.host.platform == 'windows' else '/'
+        return separator.join((self.home, WORK_FOLDER, TEMPORARY))
+
     def command(self, session, folder, step):
         """Run a step in the checkout through the host's command prefix."""
         status = {} if folder == PREPARE else {STATUS_RUN: self.run_id, STATUS_TASK: step.name}
         # Temporary files stay in the work folder, so putting the host back deletes them.
-        temporary = f'{self.home}/{WORK_FOLDER}/{TEMPORARY}'
+        temporary = self.temporary_folder
         environment = {'CARGO_TARGET_DIR': from_checkout(TARGET), 'TMPDIR': temporary, 'TMP': temporary,
                        'TEMP': temporary, **status, **step.environment}
         return {**self.step(session, folder, step.name, [*self.host.command_prefix, *step.argv], self.checkout,
@@ -343,16 +349,18 @@ class HostRun:
         after = self.wall_clock()
         state = parse_state(Path(results[-1]['log']).read_text())
         if state is None:
-            self.stop('error', 'the state step printed no clock or disk')
+            self.stop('error', 'the state step printed no complete state: clock, disk and future-dated files')
             return None
-        host, free, used = state
+        host, free, used, future = state
         self.report['disk'] = {'free_bytes': free, 'work_folder_bytes': used}
+        self.report['future_build_files'] = future
         self.log(f'[{self.host.name}] {free / GIB:.1f} GiB free, {used / GIB:.1f} GiB in {WORK_FOLDER}')
         return before, host, after
 
     def check_state(self, session):
-        """Stop unless the host has DISK_FLOOR_BYTES free and its clock is within CLOCK_TOLERANCE_SECONDS
-        of this machine's while it reads it."""
+        """Stop unless the host has DISK_FLOOR_BYTES free, its clock is within CLOCK_TOLERANCE_SECONDS of
+        this machine's while it reads it, and no build output is dated after it: a clock that ran ahead
+        before leaves such output, which Cargo would never rebuild."""
         read = self.read_state(session)
         if read is None:
             return False
@@ -362,14 +370,20 @@ class HostRun:
                 f"the host has {disk['free_bytes'] / GIB:.1f} GiB free, below the {DISK_FLOOR_BYTES / GIB:.0f} GiB "
                 f"a run needs; {WORK_FOLDER} holds {disk['work_folder_bytes'] / GIB:.1f} GiB. Free space there, "
                 'or empty its caches with the clean command.'))
-        if before - CLOCK_TOLERANCE_SECONDS <= host <= after + CLOCK_TOLERANCE_SECONDS:
-            return True
+        recovery = (f'empty its caches, {in_work_folder(TARGET)} and {in_work_folder(BUILDS)} among them, with '
+                    f'coordinate.py clean --host {self.host.name}')
         offset = host - (before + after) / 2
-        return self.stop('error', (
-            f"the host's clock is {abs(offset):.0f} s {'ahead of' if offset > 0 else 'behind'} this machine's, more "
-            f"than {CLOCK_TOLERANCE_SECONDS} s. Cargo would not rebuild output dated in the future, so the host "
-            f"could test stale code. Set its clock, then, if it was ahead, delete {in_work_folder(TARGET)} and "
-            f"{in_work_folder(BUILDS)} there."))
+        if not before - CLOCK_TOLERANCE_SECONDS <= host <= after + CLOCK_TOLERANCE_SECONDS:
+            return self.stop('error', (
+                f"the host's clock is {abs(offset):.0f} s {'ahead of' if offset > 0 else 'behind'} this machine's, "
+                f"more than {CLOCK_TOLERANCE_SECONDS} s. Cargo would not rebuild output dated in the future, so the "
+                f"host could test stale code. Set its clock, then, if it was ahead, {recovery}."))
+        if future := self.report['future_build_files']:
+            return self.stop('error', (
+                f"the host has {future} file{'s' if future > 1 else ''} of build output dated after the host's clock, "
+                f"left by a clock that ran ahead. Cargo would never rebuild {'them' if future > 1 else 'it'}, so the "
+                f"host could test stale code: {recovery}."))
+        return True
 
     def update_checkout(self, session, shipment, photographs):
         """Update the checkout from a bundle of the commits it lacks, then prepare its test tools and,

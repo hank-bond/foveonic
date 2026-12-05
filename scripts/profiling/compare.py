@@ -1,6 +1,7 @@
-"""Compare matched, uncontended native Off reports: a verdict against trial noise, and explicit optional regression budgets."""
+"""Compare matched, uncontended native Off reports: a verdict from the trials' separation and fixed floors, and explicit optional regression budgets."""
 
 import argparse
+import functools
 from collections import Counter, defaultdict
 import hashlib
 import json
@@ -12,10 +13,13 @@ from trace_analysis import distribution
 from interaction_latency import geometry_identity, value_hash
 from cache_workflow import latency_samples
 
-# A change counts only beyond the noise: NOISE_SIGMAS standard errors of the difference of the two
-# medians, estimated from each side's trials. A comparison checks many actions at once, and three
-# standard errors keep the chance that an unchanged build shows a regression in one of them small.
-NOISE_SIGMAS = 3
+# A change counts only when the two builds' trials are separated beyond chance: a one-sided exact
+# rank test (Mann-Whitney) of their per-trial values must give at most this probability that unchanged
+# builds would be as far apart. It assumes nothing about the trials' distribution, so the rate holds for
+# skewed or occasionally slow trials too. Across about six actions, as the catalog's default comparison
+# checks, this keeps a false regression to about one comparison in 150 or fewer. With six trials each,
+# only trials that do not overlap at all pass it (chance 1 in 924).
+SIGNIFICANCE = 0.0015
 # Spread within one session misses slower drift between trials and sessions, so a change must also
 # exceed this share of the before median. Identical builds on a quiet timing host agreed within
 # about 1.3%; twice that, rounded up, leaves room for the host's day-to-day state.
@@ -23,30 +27,43 @@ NOISE_FLOOR_PERCENT = 3
 # Scenario milestones are seen on UI frames, which the scenario repaints at least every 20 ms
 # (`scenario_poll_ms`), so a smaller change in a duration can be the phase of that observation.
 NOISE_FLOOR_MS = 20
-# The median absolute deviation times this estimates a normal standard deviation, and a median's
-# standard error is sqrt(pi / 2) times a mean's.
-MAD_TO_DEVIATION = 1.4826
-MEDIAN_ERROR = math.sqrt(math.pi / 2)
 VERDICTS = ('regression', 'improvement', 'within noise')
 
 
-def standard_error(values):
-    """The standard error of the median of `values`, from their median absolute deviation, so one
-    bad trial does not widen it."""
-    middle = statistics.median(values)
-    deviation = statistics.median(abs(value - middle) for value in values)
-    return MAD_TO_DEVIATION * deviation * MEDIAN_ERROR / math.sqrt(len(values))
+@functools.cache
+def rank_sum_counts(n, m):
+    """How many orderings of n values among m others put each number of (value, other) pairs with the
+    value above: the null distribution of the Mann-Whitney U statistic."""
+    if n == 0 or m == 0:
+        return (1,)
+    # The largest of all n + m values is either one of the n, above all m others, or one of the m.
+    counts = [0] * (n * m + 1)
+    for u, count in enumerate(rank_sum_counts(n - 1, m)):
+        counts[u + m] += count
+    for u, count in enumerate(rank_sum_counts(n, m - 1)):
+        counts[u] += count
+    return tuple(counts)
+
+
+def chance_at_least(slower, faster):
+    """The probability, were both sets drawn alike, that `slower` would sit at least this far above
+    `faster`, by an exact one-sided rank test. A tie counts against the change, so it never passes on
+    one, as frame-quantized milestones make likely."""
+    u = sum(a > b for a in slower for b in faster)
+    counts = rank_sum_counts(len(slower), len(faster))
+    return sum(counts[u:]) / sum(counts)
 
 
 def change(before, after, floor_percent=NOISE_FLOOR_PERCENT, floor=NOISE_FLOOR_MS):
-    """The change between the medians of two sets of per-trial values, the noise it must exceed,
-    and the verdict."""
+    """The change between the medians of two sets of per-trial values, the floor it must exceed, the
+    chance of trials this far apart from unchanged builds in each direction, and the verdict."""
     old, new = statistics.median(before), statistics.median(after)
-    spread = math.hypot(standard_error(before), standard_error(after))
-    noise = max(NOISE_SIGMAS * spread, floor_percent / 100 * old, floor)
-    delta = new - old
-    return {'before': old, 'after': new, 'delta': delta, 'noise': noise,
-            'verdict': 'regression' if delta > noise else 'improvement' if delta < -noise else 'within noise'}
+    delta, smallest = new - old, max(floor_percent / 100 * old, floor)
+    slower, faster = chance_at_least(after, before), chance_at_least(before, after)
+    verdict = ('regression' if delta > smallest and slower <= SIGNIFICANCE else
+               'improvement' if delta < -smallest and faster <= SIGNIFICANCE else 'within noise')
+    return {'before': old, 'after': new, 'delta': delta, 'floor': smallest, 'chance_slower': slower,
+            'chance_faster': faster, 'verdict': verdict}
 
 
 def overall(verdicts):
@@ -135,7 +152,8 @@ def compare_reports(before, after, default_budget=None, action_budgets=None):
                        [statistics.median(trial) for trial in right[action]])
         actions.append({'action':action,'before_samples':baseline['count'],'after_samples':candidate['count'],
                         'max_regression_percent':budget,**metrics,
-                        'trial_median':{key+'_ms':typical[key] for key in ('before','after','delta','noise')},
+                        'trial_median':{**{key+'_ms':typical[key] for key in ('before','after','delta','floor')},
+                                        **{key:typical[key] for key in ('chance_slower','chance_faster')}},
                         'verdict':typical['verdict']})
     return {'schema_version':1,'input_kind':'native-off-comparison','workload_key':before['workload_key'],
             'passed':all(decisions) if decisions else None,
@@ -143,7 +161,7 @@ def compare_reports(before, after, default_budget=None, action_budgets=None):
             'artifacts':{'before':[trial['artifacts'] for trial in before['trials']],
                          'after':[trial['artifacts'] for trial in after['trials']]},
             'limits':['Budgets are caller-supplied. Without a budget this command reports deltas without a pass/fail threshold.',
-                      'Verdicts compare the median of per-trial medians against noise estimated from the trials, with fixed floors; they are not significance tests.',
+                      'A verdict needs the median of per-trial medians to move past fixed floors and the trials to be separated by an exact one-sided rank test at the stated significance; it covers these builds on this host only.',
                       'Median and nearest-rank p95 describe these samples, not statistical significance.',
                       'Workload matching includes recorded host, application GPU, window/viewport geometry and pixel density.',
                       'Controlled-delivery journeys include intentional harness waiting and are not natural rendering throughput measurements.',

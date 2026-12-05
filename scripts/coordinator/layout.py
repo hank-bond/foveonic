@@ -39,9 +39,9 @@ COMPARISON = 'compare'
 # Every step's temporary folder (TMPDIR, TMP and TEMP), so what the app and the tools leave in temporary
 # storage stays in the work folder. It is deleted when the host is put back.
 TEMPORARY = 'tmp'
-# How the host tool's state command prints the host's clock, and its free disk and the work folder's size.
-CLOCK_FORMAT = 'clock {:.3f}'
-DISK_FORMAT = 'disk {} {}'
+# The names of the lines in which the host tool's state command prints the host's clock, its free disk
+# and the work folder's size, and the count of build output files dated after that clock.
+CLOCK, DISK, FUTURE = 'clock', 'disk', 'future'
 GIB = 1 << 30
 # The environment in which the coordinator names the run and the task of a stage or job step, which
 # the host tool reports as a Rex program status.
@@ -58,9 +58,17 @@ def from_checkout(*parts):
     return '/'.join(('..', *parts))
 
 
+def state_lines(clock, free, used, future):
+    return [f'{CLOCK} {clock:.3f}', f'{DISK} {free} {used}', f'{FUTURE} {future}']
+
+
 def parse_state(text):
-    """The host's clock in seconds since the epoch, its free disk and the work folder's size in bytes, from
-    the last values in `text` that the state command printed in CLOCK_FORMAT and DISK_FORMAT, or None.
-    A terminal's status records may share their lines."""
-    clock, disk = re.findall(r'\bclock (\d+(?:\.\d+)?)', text), re.findall(r'\bdisk (\d+) (\d+)', text)
-    return (float(clock[-1]), *(int(value) for value in disk[-1])) if clock and disk else None
+    """The host's clock in seconds since the epoch, its free disk and the work folder's size in bytes, and
+    its future-dated build output files, from the last state_lines in `text`, or None. A terminal's status
+    records may share their lines."""
+    clock = re.findall(rf'\b{CLOCK} (\d+(?:\.\d+)?)', text)
+    disk = re.findall(rf'\b{DISK} (\d+) (\d+)', text)
+    future = re.findall(rf'\b{FUTURE} (\d+)', text)
+    if not (clock and disk and future):
+        return None
+    return float(clock[-1]), int(disk[-1][0]), int(disk[-1][1]), int(future[-1])

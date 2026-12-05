@@ -1,9 +1,10 @@
 """Check strict matched Off comparisons and explicit caller regression budgets portably."""
 
 from copy import deepcopy
+import random
 import unittest
 
-from compare import NOISE_FLOOR_MS, change, compare_reports
+from compare import NOISE_FLOOR_MS, NOISE_FLOOR_PERCENT, change, compare_reports
 from interaction_latency import matched_workload, value_hash
 
 
@@ -209,13 +210,16 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(change(before,[value-40 for value in before])['verdict'],'improvement')
         self.assertEqual(change(before,before)['verdict'],'within noise')
 
-    def test_noisy_trials_widen_the_noise_but_one_bad_trial_does_not(self):
+    def test_noisy_trials_hide_a_shift_and_one_bad_trial_needs_more_trials(self):
         steady=[1000,1004,996,1002,998,1000]
         noisy=[1000,1200,800,1150,850,1000]
         shifted=[value+60 for value in steady]
         self.assertEqual(change(steady,shifted)['verdict'],'regression')
         self.assertEqual(change(noisy,[value+60 for value in noisy])['verdict'],'within noise')
-        self.assertEqual(change(steady[:-1]+[5000],shifted)['verdict'],'regression')
+        # Six trials on each side that overlap at all are within noise; ten tolerate one slow trial.
+        self.assertEqual(change(steady[:-1]+[5000],shifted)['verdict'],'within noise')
+        steady10=steady+[1001,999,1003,997]
+        self.assertEqual(change(steady10[:-1]+[5000],[value+60 for value in steady10])['verdict'],'regression')
 
     def test_changes_under_the_floors_are_within_noise(self):
         # Perfectly steady trials have no spread, so only the floors stand between them.
@@ -236,6 +240,51 @@ class VerdictTests(unittest.TestCase):
         result=compare_reports(steady,slower)
         self.assertEqual((result['actions'][0]['verdict'],result['verdict']),('regression','regression'))
         self.assertEqual(compare_reports(steady,steady)['verdict'],'within noise')
+
+
+class FalseRegressionTests(unittest.TestCase):
+    """Identical builds, simulated without the floors, so the noise rule alone decides."""
+    # The default comparison checks six actions: two in warm edit, four in cached switch.
+    ACTIONS = 6
+    RUNS = 3000
+
+    def false_regression_rate(self, trial_values, trials):
+        rng = random.Random(7)
+        flagged = 0
+        for _ in range(self.RUNS):
+            verdicts = {change([trial_values(rng) for _ in range(trials)], [trial_values(rng) for _ in range(trials)],
+                               floor_percent=0, floor=0)['verdict'] for _ in range(self.ACTIONS)}
+            flagged += 'regression' in verdicts
+        return flagged / self.RUNS
+
+    def test_identical_builds_show_a_regression_in_at_most_about_one_default_run_in_a_hundred(self):
+        shapes = {'normal': lambda rng: rng.gauss(100, 5),
+                  'skewed': lambda rng: 100 * rng.lognormvariate(0, 0.3),
+                  'one slow trial in ten': lambda rng: rng.gauss(100, 5) * (3 if rng.random() < 0.1 else 1)}
+        for trials in (6, 10):
+            for name, shape in shapes.items():
+                with self.subTest(shape=name, trials=trials):
+                    self.assertLessEqual(self.false_regression_rate(shape, trials), 0.012)
+
+    def test_a_clear_shift_is_still_found(self):
+        rng = random.Random(3)
+        # Six trials each find a shift of five times the trials' spread.
+        found = sum(change([rng.gauss(100, 5) for _ in range(6)], [rng.gauss(125, 5) for _ in range(6)],
+                           floor_percent=0, floor=0)['verdict'] == 'regression' for _ in range(500))
+        self.assertGreater(found / 500, 0.9)
+
+    def test_a_tie_between_the_builds_counts_against_the_change(self):
+        # One tied pair: the exact chance is 2 in 924, short of the significance.
+        result = change([100, 101, 102, 103, 104, 110], [110, 120, 121, 122, 123, 124], floor_percent=0, floor=0)
+        self.assertEqual(result['verdict'], 'within noise')
+
+    def test_overlapping_trials_beyond_the_floors_are_within_noise(self):
+        # The medians differ by 60 ms, past both floors, but the trials overlap, so the noise decides.
+        before = [1000, 1100, 900, 1080, 940, 1010]
+        after = [1060, 1160, 960, 1140, 1000, 1070]
+        result = change(before, after)
+        self.assertGreater(result['delta'], max(NOISE_FLOOR_MS, NOISE_FLOOR_PERCENT / 100 * result['before']))
+        self.assertEqual(result['verdict'], 'within noise')
 
 
 if __name__=='__main__':unittest.main()

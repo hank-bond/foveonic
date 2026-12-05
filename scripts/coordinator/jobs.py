@@ -21,9 +21,6 @@ ALL_PLATFORMS = frozenset({'macos', 'windows', 'linux'})
 UNIX = frozenset({'macos', 'linux'})
 # Scenario and slider runners still need Unix process groups, so Windows runs only smoke jobs.
 DRIVER_PLATFORMS = {'smoke': ALL_PLATFORMS, 'scenario': UNIX, 'behavioral': UNIX}
-# Latency jobs compare two builds, so they are the comparison's workflows rather than jobs. The tested
-# revision's acceptance.build_comparisons selects them the same way.
-COMPARED_DRIVER = 'latency'
 NATIVE_NEEDS = frozenset({'gpu', 'display', 'interactive_desktop'})
 # A comparison times the app, so its host must be trusted for timing.
 COMPARE = 'compare'
@@ -164,6 +161,8 @@ def acceptance_jobs(catalog):
     SLIDER_STRIPES shards, each one stripe of its declared selection.
     """
     gate = catalog['change_gate']['jobs']
+    # Jobs that compare two builds are the comparison's workflows rather than jobs.
+    compared = catalog['build_comparison']['driver']
     jobs = []
 
     def acceptance_job(entry, job_id, *selection, **fields):
@@ -174,7 +173,7 @@ def acceptance_jobs(catalog):
                    evidence=(f'acceptance/{job_id}/acceptance.json',), **fields)
 
     for entry in catalog['jobs']:
-        if entry['driver'] == COMPARED_DRIVER:
+        if entry['driver'] == compared:
             continue
         if entry['driver'] not in DRIVER_PLATFORMS:
             raise ValueError(f"acceptance job {entry['id']}: unknown driver {entry['driver']}")

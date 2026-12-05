@@ -32,12 +32,17 @@ STATUS_APP = 'foveonic'
 STATUS_SEGMENT = re.compile(r'[A-Za-z0-9_.+-]{1,32}')
 STATUS_POLL_SECONDS = 5
 GUI = f'foveonic-gui{EXECUTABLE_SUFFIX}'
+# A file the host just wrote may carry a time rounded up to its filesystem's resolution, at most two
+# seconds on FAT and a second elsewhere, so only later times count as written by a clock that ran ahead.
+FUTURE_SLACK_SECONDS = 2
 # A base build's folder is named by its full commit.
 COMMIT = re.compile(r'[0-9a-f]{40}')
-# Caches are bounded by a count and a size, and the least recently used entries go first. An entry
-# larger than its whole size cap goes too, which none comes near.
+# Caches are bounded by a count and a size, and the least recently used entries go first, but never the
+# most recently used, such as a build just made.
 # Base builds by commit: a base build takes minutes, and work compares against main and at most a
-# release or two. Each holds one app of about 100 MB.
+# release or two. Each holds one release app, with line tables for symbolized traces: about 115 MB on
+# Linux and 40 MB on macOS and Windows, whose debug information stays beside the build. Three of the
+# largest fill a third of the size bound, which leaves room for the app to grow twofold.
 BUILDS_KEPT = 3
 BUILDS_MAX_BYTES = layout.GIB
 # Measured before-sets, each a JSON report of some hundred kilobytes; a day's comparisons need a few dozen.
@@ -235,17 +240,42 @@ def acceptance(args):
 
 
 def state(args):
-    """Print this host's clock, its free disk and what the work folder holds, which the coordinator checks."""
-    print(layout.CLOCK_FORMAT.format(time.time()))
-    print(layout.DISK_FORMAT.format(shutil.disk_usage(WORK).free, size(WORK)))
+    """Print this host's clock, its free disk, what the work folder holds and how many files of build
+    output are dated after the clock, which the coordinator checks. One walk of the work folder finds both."""
+    now = time.time()
+    used, future = survey(WORK, (WORK / layout.TARGET, WORK / layout.BUILDS / layout.BUILD_TARGET), now)
+    print('\n'.join(layout.state_lines(now, shutil.disk_usage(WORK).free, used, future)))
     return 0
+
+
+def file_stat(path):
+    """A file's own status, not its link's target's, or None when it vanished, as a build running
+    beside the walk may delete it."""
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def survey(path, watched, now):
+    """The bytes of everything in a folder, not following links, and how many files in the `watched`
+    folders in it are dated after `now`, past FUTURE_SLACK_SECONDS."""
+    used = future = 0
+    for folder, _, names in os.walk(path):
+        under_watch = any(Path(folder).is_relative_to(root) for root in watched)
+        for name in names:
+            if found := file_stat(Path(folder) / name):
+                used += found.st_size
+                future += under_watch and found.st_mtime > now + FUTURE_SLACK_SECONDS
+    return used, future
 
 
 def size(path):
     """The bytes of a file, or of everything in a folder, not following links."""
     if not path.is_dir() or path.is_symlink():
-        return path.lstat().st_size
-    return sum((Path(folder) / name).lstat().st_size for folder, _, names in os.walk(path) for name in names)
+        found = file_stat(path)
+        return found.st_size if found else 0
+    return survey(path, (), 0)[0]
 
 
 def delete(path):
@@ -257,11 +287,11 @@ def delete(path):
 
 def prune_least_recent(entries, kept, max_bytes):
     """Delete all but the most recently used of `entries`, at most `kept` of them and `max_bytes` together,
-    and return the deleted ones, least recent first."""
+    though always the most recent one, and return the deleted ones, least recent first."""
     total, deleted = 0, []
     for index, path in enumerate(sorted(entries, key=lambda path: path.lstat().st_mtime, reverse=True)):
         total += size(path)
-        if index >= kept or total > max_bytes:
+        if index >= kept or (index > 0 and total > max_bytes):
             deleted.append(path)
     for path in reversed(deleted):
         delete(path)
@@ -282,7 +312,11 @@ def prune_builds():
 def prune(args):
     """Bound the work folder's caches: base builds and before-sets by use and size, Cargo targets by size."""
     before_sets = WORK / layout.BEFORE_SETS
-    deleted = [*prune_builds(), *prune_least_recent(list(before_sets.glob('*.json')) if before_sets.is_dir() else [],
+    # A set whose writing was stopped is never read.
+    interrupted = list(before_sets.glob('*.partial')) if before_sets.is_dir() else []
+    for path in interrupted:
+        path.unlink()
+    deleted = [*prune_builds(), *interrupted, *prune_least_recent(list(before_sets.glob('*.json')) if before_sets.is_dir() else [],
                                                     BEFORE_SETS_KEPT, BEFORE_SETS_MAX_BYTES)]
     for target in (WORK / layout.TARGET, WORK / layout.BUILDS / layout.BUILD_TARGET):
         if target.is_dir() and size(target) > TARGET_MAX_BYTES:

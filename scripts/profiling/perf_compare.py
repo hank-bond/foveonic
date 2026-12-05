@@ -1,4 +1,4 @@
-"""Compare two app builds on the same latency workflows in alternating trials, and judge each change against its noise."""
+"""Compare two app builds on the same latency workflows in alternating trials, and judge each change against their spread."""
 
 import argparse
 import datetime
@@ -15,14 +15,15 @@ from file_hash import digest
 from interaction_latency import value_hash
 
 HERE = Path(__file__).resolve().parent
-# Trials per build for each workflow. The noise estimate takes the median deviation of each side's
-# trials, which needs about five to settle, and an even count puts each build first equally often.
-DEFAULT_TRIALS = 6
-# With fewer, one or two trials set each side's median deviation, and so the noise.
-MINIMUM_TRIALS = 4
-# A cached before-set is reused for this long. Within a working day the host's state and the noise
-# floors cover the difference between sessions; over days its updates and background work change.
+# Trials per build for each workflow, an even count so each build goes first equally often. Six is the
+# fewest whose rank test can reach compare.SIGNIFICANCE: five each give at best a 1 in 252 chance.
+DEFAULT_TRIALS = MINIMUM_TRIALS = 6
+# A cached before-set is reused for this long, and checked in every comparison that reuses it by this
+# many new trials of the before build, alternating with the after build's first rounds. Should their
+# per-trial medians move past the floors from the cached ones, as when the host runs warmer or slower
+# than when the set was measured, the workflow is measured again with both builds alternating.
 CACHE_HOURS = 24
+DRIFT_TRIALS = 2
 # Peak memory comes from the scenario's physical-footprint sampler, which reads macOS process usage
 # and needs a limit. The limit only stops a runaway app: no workflow comes near it. Memory trials are
 # separate from timing trials, which run without the sampler.
@@ -41,11 +42,17 @@ def select(catalog, names, full):
     known = build_comparisons(catalog)
     if full and names:
         raise ValueError('choose --workflow or --full')
-    chosen = list(known) if full else names or catalog['compare_default']
+    chosen = list(known) if full else names or catalog['build_comparison']['default']
     unknown = [name for name in chosen if name not in known]
     if unknown or len(set(chosen)) != len(chosen):
         raise ValueError(f"unknown or repeated workflow: {', '.join(unknown) or 'a repeat'}; --list shows them")
     return [known[name] for name in chosen]
+
+
+def check_trials(trials):
+    if trials < MINIMUM_TRIALS or trials % 2:
+        raise ValueError(f'an even number of at least {MINIMUM_TRIALS} trials is needed, so each build goes '
+                         'first equally often and the rank test can decide')
 
 
 def scenario_command(job, binary, cases, directory, memory):
@@ -77,6 +84,18 @@ def peak_footprint(directory):
     if not values:
         raise RuntimeError(f'no memory sample in {samples}')
     return max(values) / MIB
+
+
+def warm_up(job, binary, cases, directory):
+    """Launch a build once on a workflow and discard the run: the first launch of a new binary pays for
+    code signing checks, loading and shader caches, which later trials do not."""
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    log = directory.with_suffix('.log')
+    with log.open('x') as output:
+        code = subprocess.run(scenario_command(job, binary, cases, directory, False), stdout=output,
+                              stderr=subprocess.STDOUT).returncode
+    if code:
+        raise RuntimeError(f"{job['id']}: the warm-up launch failed (status {code}); see {log}")
 
 
 def run_trial(job, binary, cases, directory, memory):
@@ -135,18 +154,91 @@ class BeforeCache:
     def store(self, path, report, peaks):
         self.folder.mkdir(parents=True, exist_ok=True)
         recorded = self.now()
-        path.write_text(json.dumps({'recorded_epoch': recorded,
-                                    'recorded': datetime.datetime.fromtimestamp(recorded).astimezone().isoformat(timespec='seconds'),
-                                    'report': report, 'peaks': peaks}) + '\n')
+        # A step stopped while writing must not leave a set that later comparisons cannot read.
+        partial = path.with_suffix('.partial')
+        partial.write_text(json.dumps({'recorded_epoch': recorded,
+                                       'recorded': datetime.datetime.fromtimestamp(recorded).astimezone().isoformat(timespec='seconds'),
+                                       'report': report, 'peaks': peaks}) + '\n')
+        partial.replace(path)
+
+
+def measure(job, binaries, cases, directory, trials, kinds, before_rounds, log):
+    """Each build's trials of each kind, alternating round by round; the before build only in the first
+    `before_rounds` rounds."""
+    measured = {(side, kind): [] for side in binaries for kind in kinds}
+    for index in range(trials):
+        for kind in kinds:
+            for side in trial_order(index):
+                if side == 'before' and index >= before_rounds:
+                    continue
+                trial = directory / kind / side / f'trial-{index:02}'
+                measured[side, kind].append(run_trial(job, binaries[side], cases, trial, kind == 'memory'))
+                log(f"{job['id']}: {side} {kind} trial {index + 1} of {trials} done")
+    return measured
+
+
+def reports(measured, side, kind='timing'):
+    return [report for report, _ in measured.get((side, kind), [])]
+
+
+def peaks(measured, side):
+    return [peak for _, peak in measured.get((side, 'memory'), [])]
+
+
+def peak_change(before, after):
+    return {'metric': PEAK_FOOTPRINT, 'unit': 'MiB', **change(before, after, MEMORY_FLOOR_PERCENT, MEMORY_FLOOR_MIB)}
+
+
+def drift(entry, measured, memory):
+    """How the before build's new trials differ from its cached set beyond the floors, or None when
+    they agree."""
+    try:
+        rows = compare_reports(entry['report'], pooled(reports(measured, 'before')))['actions']
+    except ValueError as error:
+        return f'another workload: {error}'
+    moved = [row['action'] for row in rows if abs(row['trial_median']['delta_ms']) > row['trial_median']['floor_ms']]
+    if memory:
+        peak = peak_change(entry['peaks'], peaks(measured, 'before'))
+        moved += [PEAK_FOOTPRINT] if abs(peak['delta']) > peak['floor'] else []
+    return ', '.join(moved) or None
+
+
+def compare_workflow(job, binaries, cases, directory, trials, kinds, cache_path, cache, log):
+    """One workflow's comparison and the before-set to keep, or None when the cached one served."""
+    for side, binary in binaries.items():
+        warm_up(job, binary, cases, directory / 'warm-up' / side)
+    entry = cache and cache.load(cache_path)
+    memory = 'memory' in kinds
+    if entry:
+        log(f"{job['id']}: before build measured {entry['recorded']}, checking it with {DRIFT_TRIALS} new trials")
+        measured = measure(job, binaries, cases, directory, trials, kinds, DRIFT_TRIALS, log)
+        if moved := drift(entry, measured, memory):
+            log(f"{job['id']}: the before build no longer matches its cached set ({moved}); measuring both again")
+            entry = None
+            directory = directory / 'measured-again'
+    if not entry:
+        measured = measure(job, binaries, cases, directory, trials, kinds, trials, log)
+    before_report = entry['report'] if entry else pooled(reports(measured, 'before'))
+    before_peaks = entry['peaks'] if entry else peaks(measured, 'before')
+    comparison = compare_reports(before_report, pooled(reports(measured, 'after')))
+    workflow = {'workflow': job['id'], 'scenario': job['scenario'], 'actions': comparison['actions'],
+                'before_cached': entry['recorded'] if entry else None,
+                'workload_key': comparison['workload_key']['sha256'], 'memory': None}
+    verdicts = {comparison['verdict']}
+    if memory:
+        workflow['memory'] = peak_change(before_peaks, peaks(measured, 'after'))
+        verdicts.add(workflow['memory']['verdict'])
+    workflow['verdict'] = overall(verdicts)
+    return workflow, None if entry else (before_report, before_peaks)
 
 
 def compare_builds(jobs, before, after, cases, directory, trials, cache=None, memory=False, log=print):
-    """Measure both builds on each workflow in turn, alternating, and compare them: their timing, and
-    with `memory` their peak memory in trials of its own. A before-set in `cache`, a BeforeCache, is used
-    instead of measuring the before build again. The comparison so far is written to comparison.json in
-    `directory` after each workflow, so a failure keeps the finished ones."""
-    if trials < MINIMUM_TRIALS:
-        raise ValueError(f'at least {MINIMUM_TRIALS} trials are needed to estimate the noise')
+    """Measure both builds on each workflow in turn, alternating after one discarded launch each, and
+    compare them: their timing, and with `memory` their peak memory in trials of its own. A before-set
+    in `cache`, a BeforeCache, stands in for most of the before build's trials once a few new ones agree
+    with it. The comparison so far is written to comparison.json in `directory` after each workflow, so
+    a failure keeps the finished ones."""
+    check_trials(trials)
     if memory and sys.platform != 'darwin':
         raise ValueError('peak memory is sampled on macOS only')
     kinds = ('timing', 'memory') if memory else ('timing',)
@@ -161,70 +253,40 @@ def compare_builds(jobs, before, after, cases, directory, trials, cache=None, me
               'cases': {'path': str(cases), 'sha256': cases_sha256},
               'memory': 'sampled macOS physical footprint, in trials of its own' if memory else 'not measured',
               'verdict': None, 'workflows': [], 'seconds': None,
-              'limits': ['Verdicts compare the median of per-trial medians against noise estimated from the trials, '
-                         'with fixed floors; they are not significance tests.',
-                         'A cached before-set was measured in an earlier session, so its trials did not alternate '
-                         'with these.']}
+              'limits': ['A verdict needs the median of per-trial medians to move past fixed floors and the trials '
+                         'to be separated by an exact one-sided rank test; it covers these builds on this host only.',
+                         f'A cached before-set was measured in an earlier session; {DRIFT_TRIALS} new trials of the '
+                         'before build, alternating with these, checked it.']}
     for job in jobs:
         path = cache and cache.path(job, shas['before'], cases_sha256, trials, memory)
-        entry = cache and cache.load(path)
-        if entry:
-            log(f"{job['id']}: before build measured {entry['recorded']}, reusing it")
-        measured = {(side, kind): [] for side in binaries for kind in kinds}
-        for index in range(trials):
-            for kind in kinds:
-                for side in trial_order(index):
-                    if side == 'before' and entry:
-                        continue
-                    trial = directory / job['id'] / kind / side / f'trial-{index:02}'
-                    measured[side, kind].append(run_trial(job, binaries[side], cases, trial, kind == 'memory'))
-                    log(f"{job['id']}: {side} {kind} trial {index + 1} of {trials} done")
-        if entry:
-            before_report, before_peaks = entry['report'], entry['peaks']
-        else:
-            before_report = pooled([report for report, _ in measured['before', 'timing']])
-            before_peaks = [peak for _, peak in measured.get(('before', 'memory'), [])]
-        try:
-            comparison = compare_reports(before_report, pooled([report for report, _ in measured['after', 'timing']]))
-        except ValueError as error:
-            if entry:
-                raise ValueError(f"{job['id']}: the cached before-set does not match: {error}; "
-                                 'measure it again with --fresh-before') from error
-            raise
-        workflow = {'workflow': job['id'], 'scenario': job['scenario'], 'actions': comparison['actions'],
-                    'before_cached': entry['recorded'] if entry else None,
-                    'workload_key': comparison['workload_key']['sha256'], 'memory': None}
-        verdicts = {comparison['verdict']}
-        if memory:
-            after_peaks = [peak for _, peak in measured['after', 'memory']]
-            workflow['memory'] = {'metric': PEAK_FOOTPRINT, 'unit': 'MiB',
-                                  **change(before_peaks, after_peaks, MEMORY_FLOOR_PERCENT, MEMORY_FLOOR_MIB)}
-            verdicts.add(workflow['memory']['verdict'])
-        workflow['verdict'] = overall(verdicts)
+        workflow, measured_before = compare_workflow(job, binaries, cases, directory / job['id'], trials, kinds, path,
+                                                     cache, log)
         result['workflows'].append(workflow)
         result.update(verdict=overall({row['verdict'] for row in result['workflows']}),
                       seconds=round(time.monotonic() - started, 1))
         (directory / 'comparison.json').write_text(json.dumps(result, indent=2, allow_nan=False) + '\n')
-        if cache and not entry:
-            cache.store(path, before_report, before_peaks)
+        if cache and measured_before:
+            cache.store(path, *measured_before)
     return result
 
 
 def summary(result):
-    """The comparison as text: each workflow's verdict, then a line per action and for peak memory."""
+    """The comparison as text: each workflow's verdict, then a line per action and for peak memory, with
+    the floor a change must pass and the chance that unchanged builds' trials would sit this far apart."""
     lines = []
     for workflow in result['workflows']:
         cached = f", before cached {workflow['before_cached']}" if workflow['before_cached'] else ''
         lines.append(f"{workflow['workflow']}: {workflow['verdict']}{cached}")
-        rows = [(row['action'], 'ms', *(row['trial_median'][key + '_ms'] for key in ('before', 'after', 'delta', 'noise')),
-                 row['verdict']) for row in workflow['actions']]
+        rows = [(row['action'], 'ms', {key: row['trial_median'][key + '_ms'] for key in ('before', 'after', 'delta', 'floor')},
+                 row['trial_median'], row['verdict']) for row in workflow['actions']]
         if memory := workflow['memory']:
-            rows.append((PEAK_FOOTPRINT, memory['unit'], *(memory[key] for key in ('before', 'after', 'delta', 'noise')),
-                         memory['verdict']))
-        for name, unit, before, after, delta, noise, verdict in rows:
+            rows.append((PEAK_FOOTPRINT, memory['unit'], memory, memory, memory['verdict']))
+        for name, unit, values, chances, verdict in rows:
+            before, delta = values['before'], values['delta']
             percent = f' ({100 * delta / before:+.1f}%)' if before else ''
-            lines.append(f'  {name:<34} {before:9.1f} -> {after:9.1f} {unit:<3} {delta:+8.1f}{percent:<10} '
-                         f'noise {noise:7.1f}  {verdict}')
+            chance = chances['chance_slower' if delta >= 0 else 'chance_faster']
+            lines.append(f"  {name:<34} {before:9.1f} -> {values['after']:9.1f} {unit:<3} {delta:+8.1f}{percent:<10} "
+                         f"floor {values['floor']:6.1f}  p {chance:.4f}  {verdict}")
     lines.append(f"overall: {result['verdict']}")
     return '\n'.join(lines)
 
@@ -236,7 +298,7 @@ def main():
     parser.add_argument('--cases', type=Path, help="prepared scenario cases, as prepare_inputs.py writes them")
     parser.add_argument('--directory', type=Path, help='new output directory')
     parser.add_argument('--workflow', action='append', default=[], help="a latency job of the acceptance catalog; "
-                        "repeat for more (default: the catalog's compare_default)")
+                        "repeat for more (default: the catalog's build_comparison default)")
     parser.add_argument('--full', action='store_true', help='every latency workflow, as before a release')
     parser.add_argument('--memory', action='store_true', help='also compare peak memory, in separate trials (macOS)')
     parser.add_argument('--trials', type=int, default=DEFAULT_TRIALS, help=f'trials per build (default {DEFAULT_TRIALS})')
@@ -246,8 +308,7 @@ def main():
     args = parser.parse_args()
     try:
         jobs = select(load_catalog(), args.workflow, args.full)
-        if args.trials < MINIMUM_TRIALS:
-            raise ValueError(f'at least {MINIMUM_TRIALS} trials are needed to estimate the noise')
+        check_trials(args.trials)
         if args.list:
             print(json.dumps([{'id': job['id'], 'scenario': job['scenario'], 'count': job.get('count', 1),
                                'evidence': job['evidence']} for job in jobs], indent=2))
@@ -264,7 +325,7 @@ def main():
         parser.exit(1, f'{error}\n')
     (directory / 'summary.txt').write_text(summary(result) + '\n')
     print(summary(result))
-    return 0
+    return 1 if result['verdict'] == 'regression' else 0
 
 
 if __name__ == '__main__':

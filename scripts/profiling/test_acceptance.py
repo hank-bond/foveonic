@@ -120,6 +120,12 @@ class AcceptanceTests(unittest.TestCase):
         jobs, paths = acceptance.select(self.catalog, [], [], True)
         self.assertFalse(any(job['driver'] == 'latency' for job in jobs))
         self.assertFalse(any(p['domain'] == 'latency' for p in paths))
+        # Only latency jobs are left out: every other path stays, including one with no jobs yet.
+        self.assertEqual(len(paths), len([p for p in self.catalog['paths'] if p['domain'] != 'latency']))
+        self.assertTrue(any(not p['jobs'] for p in paths))
+        startup, startup_paths = acceptance.select(self.catalog, ['startup'], [], False)
+        self.assertEqual({p['domain'] for p in startup_paths}, {'startup'})
+        self.assertTrue(startup)
         for domains, jobs in ((['latency'], []), ([], ['latency-warm-edit-quality-1'])):
             with self.subTest(domains=domains, jobs=jobs), self.assertRaisesRegex(ValueError, 'perf_compare.py'):
                 acceptance.select(self.catalog, domains, jobs, False)
