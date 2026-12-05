@@ -108,6 +108,19 @@ class NativeTests(unittest.TestCase):
             self.assertNotIn('FOVEONIC_UI_TIMING', env)
             self.assertNotIn('FOVEONIC_GUI_SMOKE_DETAIL', env)
 
+    def test_launches_keep_the_host_users_gpu_shader_caches(self):
+        names = ['XDG_CACHE_HOME', '__GL_SHADER_DISK_CACHE_PATH', 'MESA_SHADER_CACHE_DIR']
+        with patch.dict(os.environ):
+            for name in names:
+                os.environ.pop(name, None)
+            env = recording_environment(Path('/tmp/test-home'), 'off')
+            self.assertEqual(env['__GL_SHADER_DISK_CACHE_PATH'], str(Path.home() / '.cache' / 'nvidia'))
+            self.assertEqual(env['MESA_SHADER_CACHE_DIR'], str(Path.home() / '.cache'))
+            os.environ.update({'XDG_CACHE_HOME': '/caches', '__GL_SHADER_DISK_CACHE_PATH': '/empty'})
+            env = recording_environment(Path('/tmp/test-home'), 'off')
+            self.assertEqual(env['__GL_SHADER_DISK_CACHE_PATH'], '/empty')
+            self.assertEqual(env['MESA_SHADER_CACHE_DIR'], str(Path('/caches')))
+
     def test_source_hash_tracks_inputs_but_excludes_unrelated_documents(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

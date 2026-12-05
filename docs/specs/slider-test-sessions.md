@@ -7,7 +7,7 @@ implementation: conforming
 
 # Slider test sessions
 
-The owner approved session reuse to reduce repeated application startup. Native correctness checks must reuse an application session by default. A check must start a new application only when it depends on how the app starts or stops: startup and first-render timing, first-run or upgrade behavior, shutdown, or a clean memory baseline. The acceptance catalog must declare that need, with its reason, on the job. Native session support currently covers slider cases.
+The owner approved session reuse to reduce repeated application startup. Native correctness checks must reuse an application session by default. A check must start a new application only when it depends on how the app starts or stops: startup and first-render timing, first-run or upgrade behavior, shutdown, or a clean memory baseline. The acceptance catalog must declare that need, with its reason, on the job. Native session support currently covers slider cases. Smoke and scenario jobs keep one launch each, which the owner deferred changing in the [session reuse plan](../../plans/slider-session-reuse.md#reuse-by-default).
 
 Each declared case must retain its source identities, photographic recipes, control pointer, gesture, theme, processing quality, deadline, observations and image comparisons. Reusing a session must restore the case's declared starting state and wait for the corresponding photographs to settle before driving the control. A preceding case's edits, selection or pending work must not satisfy the next case's checks.
 

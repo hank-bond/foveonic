@@ -36,6 +36,13 @@ def recording_environment(home, mode):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('FOVEONIC_GUI_SMOKE_', 'FOVEONIC_GUI_SCENARIO_', 'FOVEONIC_DIAGNOSTICS_')) and k not in
            ['FOVEONIC_PROFILE', 'FOVEONIC_UI_TIMING', 'FOVEONIC_UI_GPU_PROFILE']}
+    # NVIDIA's Linux driver keeps its shader cache under home, so a new home would compile every pipeline
+    # again on each launch (about 1.1 s on an RTX 3050). Keep the host user's own driver caches, as macOS
+    # and Windows do by keeping theirs outside home. Mesa's setting is its default, made explicit in case
+    # it also follows home. An explicit setting still wins.
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+    env.setdefault('__GL_SHADER_DISK_CACHE_PATH', str(cache / 'nvidia'))
+    env.setdefault('MESA_SHADER_CACHE_DIR', str(cache))
     env.update(HOME=str(home), FOVEONIC_PROFILE=mode)
     return env
 
