@@ -41,9 +41,10 @@ pub struct Capabilities {
     pub gpu_backends: wgpu::Backends,
     /// The GPU limit where the device reports no memory at all.
     pub gpu_memory_bytes: Option<u64>,
-    /// The most system memory the engine may hold where the build has a hard
-    /// ceiling. A build with one keeps CPU and GPU totals apart, since that
-    /// ceiling does not cover GPU memory.
+    /// The system-memory target, and the most a preference may set, where
+    /// the build has a hard heap. The ledger counts only part of the heap, so
+    /// this target leaves the rest of it free. A build with one keeps CPU and
+    /// GPU totals apart, since the heap does not hold GPU memory.
     pub cpu_memory_bytes: Option<u64>,
     /// Decoded originals and previews kept on disk between sessions.
     pub disk_cache: bool,
@@ -77,7 +78,7 @@ pub const CAPABILITIES: Capabilities = if cfg!(target_arch = "wasm32") {
     NATIVE
 };
 
-pub const NATIVE: Capabilities = Capabilities {
+pub(crate) const NATIVE: Capabilities = Capabilities {
     threads: Threads::Native,
     gpu_backends: wgpu::Backends::PRIMARY,
     gpu_memory_bytes: None,
@@ -93,12 +94,14 @@ const BROWSER_HEAP_BYTES: u64 = 4 << 30;
 /// module's code and data, task stacks, the interface and decoded originals.
 const BROWSER_HEAP_MARGIN_BYTES: u64 = 1 << 30;
 
-/// WebGPU reports no memory, so its GPU limit is a fixed conservative value.
+/// WebGPU reports no memory, so the browser's GPU limit is a fixed conservative value.
+const BROWSER_GPU_BYTES: u64 = 2 << 30;
+
 /// GPU memory lives in the browser's GPU process, outside the module's heap.
-pub const BROWSER: Capabilities = Capabilities {
+pub(crate) const BROWSER: Capabilities = Capabilities {
     threads: Threads::Cooperative,
     gpu_backends: wgpu::Backends::BROWSER_WEBGPU,
-    gpu_memory_bytes: Some(2 << 30),
+    gpu_memory_bytes: Some(BROWSER_GPU_BYTES),
     cpu_memory_bytes: Some(BROWSER_HEAP_BYTES - BROWSER_HEAP_MARGIN_BYTES),
     disk_cache: false,
     jpeg_xl_export: false,

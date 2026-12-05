@@ -915,8 +915,9 @@ fn a_shortfall_lowers_each_side_of_a_split_target_and_one_combined_total() {
 fn automatic_in_a_browser_is_the_heap_less_its_margin_and_the_fixed_gpu_limit() {
     const GIB: u64 = 1 << 30;
     let browser = crate::platform::BROWSER;
-    // WebGPU reports no memory, so the build's fixed limit applies and the
-    // module heap keeps the CPU total apart.
+    // What `Gpu::memory_now` reports in a browser, where WebGPU reports no
+    // memory: the build's fixed limit, with the CPU total kept apart (see
+    // `device_memory`'s browser test).
     let gpu = crate::gpu::GpuMemoryNow {
         unified: false,
         limit_bytes: browser.gpu_memory_bytes.unwrap(),

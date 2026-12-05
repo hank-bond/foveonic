@@ -45,14 +45,14 @@ fn without_a_budget_the_limit_follows_the_device_size() {
 
 #[test]
 fn a_browser_device_that_reports_nothing_gets_the_fixed_limit_and_its_own_total() {
-    let browser = for_build(
+    let browser = with_build(
         DeviceMemory::default(),
         wgpu::DeviceType::IntegratedGpu,
         &crate::platform::BROWSER,
     );
     assert_eq!(browser.limit_bytes(), Some(2 * GIB));
     assert!(!browser.unified);
-    let native = for_build(
+    let native = with_build(
         DeviceMemory::default(),
         wgpu::DeviceType::IntegratedGpu,
         &crate::platform::NATIVE,

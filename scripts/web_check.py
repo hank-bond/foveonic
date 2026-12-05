@@ -36,17 +36,19 @@ PHOTOS = (
 DESTINATION_BUTTON = [217, 20]
 # The toolbar widens once the destination is named.
 PROCESS_BUTTON = [503, 20]
-# Opened one after another, these must fit the 4 GiB module heap.
+# Opened one after another, these must fit the 4 GiB module heap. Listed in
+# the browser's order, so each heap reading belongs to the photo named here.
 LARGE_PHOTOS = (
-    "sd-quattro-h.x3f",
-    "dp3-quattro.x3f",
-    "dp3-quattro-iso800.x3f",
-    "sd-quattro.x3f",
     "dp0-quattro.x3f",
     "dp2-quattro.x3f",
+    "dp3-quattro-iso800.x3f",
+    "dp3-quattro.x3f",
     "merrill-hazy-coast.x3f",
+    "sd-quattro-h.x3f",
+    "sd-quattro.x3f",
     "sunlit-metal-latch.x3f",
 )
+HEAP_LIMIT_BYTES = 4 << 30
 HEAP = "window.foveonicHeapBytes()"
 STARTUP_MS = 12_000
 OPEN_MS = 20_000
@@ -134,7 +136,12 @@ def main() -> None:
     native_exports(photos, native)
     drive(arguments, arguments.evidence / "exports", steps(native), photos)
     output = drive(arguments, arguments.evidence / "memory", memory_steps(), large)
-    heaps = [int(line.split(": ", 1)[1]) for line in output.splitlines() if line.startswith("heap: ")]
+    readings = [line.split(": ", 1)[1] for line in output.splitlines() if line.startswith("heap: ")]
+    if len(readings) != len(LARGE_PHOTOS) or not all(reading.isdigit() for reading in readings):
+        raise SystemExit(f"the page reported no heap size for every photo: {readings}")
+    heaps = [int(reading) for reading in readings]
+    if max(heaps) >= HEAP_LIMIT_BYTES:
+        raise SystemExit(f"the heap reached {max(heaps)} bytes")
     print(f"peak heap after each photo: {', '.join(f'{heap / 2**20:.0f} MiB' for heap in heaps)}")
     (arguments.evidence / "heap.json").write_text(json.dumps({"photos": LARGE_PHOTOS, "heap_bytes": heaps}))
 

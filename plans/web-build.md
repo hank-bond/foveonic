@@ -33,6 +33,8 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 
 - Decide the Classic and Merrill tolerance or find why they differ.
 - Review findings left open: a suspending `OnceLock` initializer, such as the Color Field compile, would panic if a second task reached it; restoring the stack pointer from Rust after a suspension relies on `resumed` not touching the stack; ratings files now take the owner-only permissions of `json_file` on Unix; `files::metadata` needs a readable modification time.
+- The memory preference's hover text describes native Automatic only; in a browser Automatic is 3 GB of system memory and 2 GB of GPU memory.
+- The combination from the browser capabilities through `Gpu::memory_now` to the scheduler is tested in two halves; `Gpu::report_memory` bypasses the build step.
 - Remaining long frame gaps come from decode and preparation work without checkpoints.
 
 - Move code that differs between native operating systems, now about 80 `target_os` checks and the per-backend device-memory readers, into `platform` where it reads better there.

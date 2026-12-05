@@ -33,7 +33,7 @@ Code that differs between native operating systems still checks `target_os` wher
 | Threads | Operating-system threads | Cooperative tasks on the page's one thread. The build has no worker threads. |
 | GPU backends | Vulkan, Metal, DX12 | WebGPU |
 | GPU memory limit where the device reports none | none | 2 GiB |
-| System memory ceiling | none | 3 GiB: the 4 GiB module heap less 1 GiB for code, stacks, the interface and decoded originals |
+| System-memory target | Automatic default | 3 GiB at most: the 4 GiB module heap less 1 GiB for what the ledger does not count, such as code, stacks, the interface and decoded originals |
 | Disk cache | yes | no |
 | JPEG XL export | yes | no |
 | Exports | Staged in the destination folder and renamed into place | Offered as downloads. DNG export is unavailable. |
@@ -87,7 +87,7 @@ After the catch-up with main, the same check measured these on 2026-12-05, so it
 | `dp3-quattro.x3f` | 0.20% | 7 of 255 |
 | `dp1.x3f` | 0.010% | 3 of 255 |
 
-Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not crash. On 2026-12-05 the heap peaked at 750 MiB, after the fifth photo.
+Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not crash. On 2026-12-05 the heap reached 621 MiB on the first photo and peaked at 750 MiB.
 
 ## Open questions
 

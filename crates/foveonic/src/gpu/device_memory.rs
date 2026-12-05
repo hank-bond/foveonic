@@ -3,7 +3,8 @@
 //! access, and nothing outside this module knows which backend it is on.
 //! The engine's GPU limit is derived here from what the device reports.
 
-/// What the device reports about its memory, `None` where it reports nothing.
+/// What the device reports about its memory, `None` where it reports
+/// nothing, with the build's fixed limit and how it counts the two totals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DeviceMemory {
     /// The device's own memory: device-local heaps on Vulkan, dedicated
@@ -15,7 +16,8 @@ pub struct DeviceMemory {
     pub budget_bytes: Option<u64>,
     /// What this process uses now.
     pub usage_bytes: Option<u64>,
-    /// The CPU and the GPU share one memory. Only a discrete GPU has its own.
+    /// CPU and GPU memory count as one total: they share one memory, as
+    /// everywhere but beside a discrete GPU, and the build has no separate heap.
     pub unified: bool,
     /// The build's GPU limit, used where the device reports no memory.
     pub fixed_limit_bytes: Option<u64>,
@@ -53,7 +55,7 @@ impl DeviceMemory {
 }
 
 pub(super) fn read(device: &wgpu::Device) -> DeviceMemory {
-    for_build(
+    with_build(
         read_backend(device),
         device.adapter_info().device_type,
         &crate::platform::CAPABILITIES,
@@ -61,7 +63,7 @@ pub(super) fn read(device: &wgpu::Device) -> DeviceMemory {
 }
 
 /// Add what the build knows to what the backend reports.
-fn for_build(
+fn with_build(
     memory: DeviceMemory,
     device_type: wgpu::DeviceType,
     capabilities: &crate::platform::Capabilities,

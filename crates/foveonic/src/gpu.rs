@@ -114,7 +114,7 @@ pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 /// The device's memory now: the engine's GPU limit and what is used.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuMemoryNow {
-    /// The CPU and the GPU share one memory, as on Apple silicon.
+    /// CPU and GPU memory count as one total, as on Apple silicon natively.
     pub unified: bool,
     pub limit_bytes: u64,
     pub used_bytes: u64,
@@ -570,8 +570,8 @@ impl Gpu {
     /// they do not count against the target: the next render allocates out
     /// of them, so counting them would release storage only to allocate it
     /// again. Where the device reports no usage, what the engine holds and
-    /// has in flight stands in. `None` where it reports neither a budget nor
-    /// a size.
+    /// has in flight stands in. `None` where the device reports neither a
+    /// budget nor a size and the build sets no fixed limit.
     pub(crate) fn memory_now(&self) -> Option<GpuMemoryNow> {
         let device = self.device_memory();
         let limit_bytes = device.limit_bytes()?;
