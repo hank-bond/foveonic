@@ -1,6 +1,7 @@
 //! Reads what the device reports about its memory. wgpu does not expose
 //! these numbers, so each backend has a small reader through wgpu's backend
 //! access, and nothing outside this module knows which backend it is on.
+//! The engine's GPU limit is derived here from what the device reports.
 
 /// What the device reports about its memory, `None` where it reports nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -16,7 +17,27 @@ pub struct DeviceMemory {
     pub usage_bytes: Option<u64>,
 }
 
+/// Kept clear of the engine's work on the device: the display, the GUI's
+/// textures, upload staging and driver memory the engine does not see.
+const MARGIN_PERCENT: u64 = 10;
+const MIN_MARGIN_BYTES: u64 = 256 << 20;
+
 impl DeviceMemory {
+    /// The most the engine lets this process use on the device: the live
+    /// budget where the device reports one, otherwise its size, less a
+    /// margin. `None` where it reports neither.
+    pub fn limit_bytes(&self) -> Option<u64> {
+        let available = self.budget_bytes.or(self.size_bytes)?;
+        let margin = (available / 100 * MARGIN_PERCENT).max(MIN_MARGIN_BYTES);
+        Some(available.saturating_sub(margin))
+    }
+
+    /// What other processes and the display take: the device's size less
+    /// this process's budget. Metal reports no size, so it is unknown there.
+    pub fn others_bytes(&self) -> Option<u64> {
+        Some(self.size_bytes?.saturating_sub(self.budget_bytes?))
+    }
+
     /// The usage less the `counted` bytes the engine knows of: what it cannot
     /// see, such as the GUI's textures, wgpu's own resources and driver padding.
     pub(super) fn untracked(&self, counted: u64) -> Option<i64> {
@@ -41,6 +62,10 @@ pub(super) fn read(device: &wgpu::Device) -> DeviceMemory {
     let _ = device;
     DeviceMemory::default()
 }
+
+#[cfg(test)]
+#[path = "device_memory_test.rs"]
+mod tests;
 
 #[cfg(target_vendor = "apple")]
 mod metal {

@@ -106,12 +106,9 @@ impl Host<TestJob> for RecordingHost {
             self.stalling = None;
             engine.gpu.stall_next_submission(STALL_ITERATIONS);
         }
-        let mut settings = settings();
-        settings.parameters.preview_region = Some([0, 0, 64, 64]);
-        settings.exposure += self.exposure;
         Start::Render(Box::new(Render {
             key: job.key,
-            settings,
+            settings: edit(self.exposure),
             names: vec!["final".into()],
             profile: Profile::default(),
         }))
@@ -148,6 +145,14 @@ impl Host<TestJob> for RecordingHost {
     fn retained(&mut self) -> MemoryReservation {
         MemoryReservation::default()
     }
+}
+
+/// The settings of every test job's render.
+fn edit(exposure: f32) -> Settings {
+    let mut settings = settings();
+    settings.parameters.preview_region = Some([0, 0, 64, 64]);
+    settings.exposure += exposure;
+    settings
 }
 
 fn scheduler() -> Scheduler<TestJob> {
@@ -312,6 +317,7 @@ fn needed_by_two_edits() -> u64 {
     scheduler
         .needed(&MemoryReservation::default(), None)
         .unwrap()
+        .total()
 }
 
 #[test]
@@ -1007,4 +1013,213 @@ fn only_a_viewport_tick_that_steps_arms_the_viewport_rest() {
     while scheduler.tick(&mut host) {}
     assert_eq!(host.rendered, ["edit"]);
     assert!(rests());
+}
+
+fn protect(scheduler: &mut Scheduler<TestJob>, photos: &[u64]) {
+    scheduler.set_eviction_protected(photos.iter().map(|&photo| PhotoKey {
+        photo,
+        resolution: Resolution::Native,
+    }));
+}
+
+/// Report a device whose GPU limit leaves `room` beside what the engine
+/// holds and has in flight now. It reports no usage, so what the engine
+/// holds stands in for it as jobs run.
+fn leave_gpu_room(scheduler: &Scheduler<TestJob>, room: u64) {
+    const MIB: u64 = 1 << 20;
+    let gpu = &scheduler.engine().gpu;
+    let budget = |budget| crate::gpu::DeviceMemory {
+        budget_bytes: Some(budget),
+        ..Default::default()
+    };
+    gpu.report_memory(budget(u64::MAX));
+    let limit = gpu.memory_limit().unwrap().used_bytes.saturating_add(room);
+    // The margin is 256 MiB until a tenth of the budget exceeds it.
+    let mut budget_bytes = limit.saturating_add(256 * MIB);
+    if budget_bytes / 10 > 256 * MIB {
+        budget_bytes = limit.saturating_mul(10).div_ceil(9);
+    }
+    gpu.report_memory(budget(budget_bytes));
+    assert!(gpu.memory_limit().unwrap().limit_bytes >= limit);
+}
+
+const ROOMY: u64 = 1 << 40;
+
+/// Report a device whose budget is smaller than its margin, so the GPU
+/// limit is zero.
+fn exhaust_gpu_budget(scheduler: &Scheduler<TestJob>) {
+    scheduler
+        .engine()
+        .gpu
+        .report_memory(crate::gpu::DeviceMemory {
+            budget_bytes: Some(1),
+            ..Default::default()
+        });
+}
+
+/// The estimated GPU peak of a test job's render of `photo`, as admission
+/// sees it before the render's first step.
+fn estimated_peak(scheduler: &mut Scheduler<TestJob>, photo: u64) -> u64 {
+    let (engine, working) = scheduler.engine_and_working();
+    let mut profile = Profile::default();
+    let Ok(RenderExecutionStart::Ready(execution)) = engine.begin_render_execution(
+        working,
+        PhotoKey {
+            photo,
+            resolution: Resolution::Native,
+        },
+        &edit(0.),
+        &["final"],
+        &|| false,
+        &mut profile,
+        None,
+    ) else {
+        panic!("a render of photo {photo}")
+    };
+    let peak = execution.future_bytes().unwrap();
+    let _ = execution.finish(engine, working, Err(Box::new(Superseded)), &mut profile);
+    peak
+}
+
+/// What a working photo holds, none once it is evicted.
+fn photo_bytes(working: &WorkingSet, photo: u64) -> u64 {
+    working.native(photo).map_or(0, |native| {
+        native
+            .checkpoints()
+            .entries
+            .iter()
+            .map(|entry| entry.byte_len)
+            .sum()
+    })
+}
+
+/// The GPU limit is read again at every admission. A job that fits beside
+/// a running one while the budget is large waits once the budget shrinks,
+/// as when another program takes GPU memory, and runs beside it again once
+/// the budget grows.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn the_gpu_limit_follows_the_budget_between_admissions() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    // A job over the limit releases every other photo's cache.
+    protect(&mut scheduler, &[1, 2]);
+    leave_gpu_room(&scheduler, ROOMY);
+    scheduler.submit(job("first", 1, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(admitted(&scheduler), ["first"]);
+    exhaust_gpu_budget(&scheduler);
+    scheduler.submit(job("second", 2, false));
+    scheduler.tick(&mut host);
+    assert_eq!(admitted(&scheduler), ["first"], "the second waited");
+    leave_gpu_room(&scheduler, ROOMY);
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["first", "second"]);
+    assert_eq!(scheduler.widest(), 1);
+    // A new edit, so neither finds its image already rendered.
+    host.exposure += 0.5;
+    leave_gpu_room(&scheduler, ROOMY);
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(scheduler.widest(), 2, "they ran together");
+    assert_eq!(scheduler.over_limit_alone(), 0);
+}
+
+/// The first job's peak counts against the GPU limit. When it does not fit
+/// beside what is held, admission releases cache before it runs, here a
+/// photo rendered earlier that nothing needs, instead of running over.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    let leftover = PhotoKey {
+        photo: 3,
+        resolution: Resolution::Native,
+    };
+    let (engine, working) = scheduler.engine_and_working();
+    working
+        .insert_native(
+            leftover.photo,
+            NativePhoto::new(fixture()),
+            engine,
+            Purpose::View,
+        )
+        .unwrap();
+    scheduler.submit(job("leftover", leftover.photo, false));
+    while scheduler.tick(&mut host) {}
+    protect(&mut scheduler, &[1, 2]);
+    // Spare storage would make room first.
+    scheduler.engine().gpu.drop_spare();
+    let before = photo_bytes(&scheduler.working, leftover.photo);
+    // Room for all but half of what the leftover holds.
+    let peak = estimated_peak(&mut scheduler, 1);
+    leave_gpu_room(&scheduler, peak - before / 2);
+    scheduler.submit(job("edit", 1, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(admitted(&scheduler), ["edit"]);
+    assert!(
+        photo_bytes(&scheduler.working, leftover.photo) < before,
+        "the leftover made room"
+    );
+    assert_eq!(scheduler.over_limit_alone(), 0);
+    while scheduler.tick(&mut host) {}
+}
+
+/// A job that cannot fit the GPU limit even with every cache released runs
+/// alone, so nothing waits forever, and nothing joins it.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_too_large_for_the_limit_runs_alone() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    protect(&mut scheduler, &[1, 2]);
+    exhaust_gpu_budget(&scheduler);
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(admitted(&scheduler), ["first"]);
+    assert_eq!(scheduler.over_limit_alone(), 1);
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["first", "second"]);
+    assert_eq!(scheduler.widest(), 1);
+    assert_eq!(scheduler.over_limit_alone(), 2);
+}
+
+/// System memory and GPU memory each have their own limit: either one,
+/// short, keeps two jobs apart while the other has room.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn cpu_and_gpu_limits_hold_jobs_apart_independently() {
+    for (cpu_limit, gpu_room, together) in [
+        (0, ROOMY, false),
+        (DEFAULT_CPU_LIMIT_BYTES, 0, false),
+        (DEFAULT_CPU_LIMIT_BYTES, ROOMY, true),
+    ] {
+        let mut scheduler = scheduler();
+        let mut host = RecordingHost::default();
+        protect(&mut scheduler, &[1, 2]);
+        scheduler.set_cpu_limit(cpu_limit);
+        if gpu_room == 0 {
+            exhaust_gpu_budget(&scheduler);
+        } else {
+            leave_gpu_room(&scheduler, gpu_room);
+        }
+        scheduler.submit(job("first", 1, false));
+        scheduler.submit(job("second", 2, false));
+        assert!(scheduler.tick(&mut host));
+        let expected: &[&str] = if together {
+            &["first", "second"]
+        } else {
+            &["first"]
+        };
+        assert_eq!(
+            admitted(&scheduler),
+            expected,
+            "CPU limit {cpu_limit}, GPU room {gpu_room}"
+        );
+        while scheduler.tick(&mut host) {}
+        assert_eq!(host.rendered.len(), 2);
+    }
 }

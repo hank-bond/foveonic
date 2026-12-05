@@ -109,6 +109,16 @@ pub use device_memory::DeviceMemory;
 pub use kernels::Kernel;
 pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 
+/// The engine's GPU limit against what the device holds now.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GpuMemoryLimit {
+    pub limit_bytes: u64,
+    pub used_bytes: u64,
+    /// The part of `used_bytes` the engine released that its submitted
+    /// work still uses. It is free once that work retires.
+    pub in_flight_bytes: u64,
+}
+
 /// The GPU work one job has submitted on a shared executor: its first and
 /// last submissions. A job waits for its own work only. Dropping this before
 /// `retire` waits too, so a job that ends early, by an error or a panic,
@@ -400,6 +410,9 @@ pub struct Gpu {
     /// Tests make this many allocations fail as if GPU memory were full.
     #[cfg(test)]
     pub(crate) failing_allocations: std::sync::atomic::AtomicU32,
+    /// Tests report this device memory instead of reading the device.
+    #[cfg(test)]
+    reported_memory: std::sync::Arc<std::sync::Mutex<Option<DeviceMemory>>>,
     /// Tests make the device's next submission, from any executor, also run
     /// a kernel of this many iterations per invocation, long enough for the
     /// driver to abort the command buffer.
@@ -543,6 +556,37 @@ impl Gpu {
             .num_kept_from_user
     }
 
+    /// The engine's GPU limit and what the device holds now, read live so
+    /// the limit shrinks when other programs take memory. What the engine
+    /// does not hold, such as the GUI's textures and driver memory, counts
+    /// as used. Where the device reports no usage, what the engine holds and
+    /// has in flight stands in. `None` where it reports neither a budget nor
+    /// a size.
+    pub(crate) fn memory_limit(&self) -> Option<GpuMemoryLimit> {
+        let device = self.device_memory();
+        let limit_bytes = device.limit_bytes()?;
+        let (held, in_flight_bytes) = self.attribution.now();
+        Some(GpuMemoryLimit {
+            limit_bytes,
+            used_bytes: device.usage_bytes.unwrap_or(held + in_flight_bytes),
+            in_flight_bytes,
+        })
+    }
+
+    fn device_memory(&self) -> DeviceMemory {
+        #[cfg(test)]
+        if let Some(memory) = *self.reported_memory.lock().expect("reported memory") {
+            return memory;
+        }
+        device_memory::read(&self.device)
+    }
+
+    /// Report `memory` instead of reading the device, on every executor of it.
+    #[cfg(test)]
+    pub(crate) fn report_memory(&self, memory: DeviceMemory) {
+        *self.reported_memory.lock().expect("reported memory") = Some(memory);
+    }
+
     /// Record the device's memory now as trace counters: what the engine
     /// holds, what it released that is still in flight, and the device's numbers.
     pub(crate) fn trace_memory(&self) {
@@ -550,7 +594,7 @@ impl Gpu {
         let (held, in_flight) = self.attribution.now();
         counter(Memory, "gpu_memory.held_bytes", held as f64);
         counter(Memory, "gpu_memory.in_flight_bytes", in_flight as f64);
-        let device = device_memory::read(&self.device);
+        let device = self.device_memory();
         if let Some(untracked) = device.untracked(held + in_flight) {
             counter(Memory, "gpu_memory.untracked_bytes", untracked as f64);
         }
@@ -558,6 +602,8 @@ impl Gpu {
             ("gpu_memory.device_size_bytes", device.size_bytes),
             ("gpu_memory.device_budget_bytes", device.budget_bytes),
             ("gpu_memory.device_usage_bytes", device.usage_bytes),
+            ("gpu_memory.others_bytes", device.others_bytes()),
+            ("gpu_memory.limit_bytes", device.limit_bytes()),
         ] {
             if let Some(value) = value {
                 counter(Memory, name, value as f64);
@@ -738,6 +784,8 @@ impl Gpu {
             observed: self.observed.clone(),
             #[cfg(test)]
             failing_allocations: Default::default(),
+            #[cfg(test)]
+            reported_memory: self.reported_memory.clone(),
             #[cfg(test)]
             stalling_submission: self.stalling_submission.clone(),
             #[cfg(test)]

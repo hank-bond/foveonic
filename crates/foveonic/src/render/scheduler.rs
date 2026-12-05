@@ -98,6 +98,22 @@ pub trait Host<J: Job> {
     fn retained(&mut self) -> MemoryReservation;
 }
 
+/// What admission weighs: memory held now and what running jobs will add.
+#[derive(Clone, Copy)]
+struct Needed {
+    /// CPU, GPU and the host's other pools.
+    held_bytes: u64,
+    cpu_bytes: u64,
+    /// The estimated GPU peaks of the jobs' remaining steps.
+    future_bytes: u64,
+}
+
+impl Needed {
+    fn total(self) -> u64 {
+        self.held_bytes.saturating_add(self.future_bytes)
+    }
+}
+
 struct Admitted<J> {
     job: J,
     /// When the target was first submitted.
@@ -107,10 +123,17 @@ struct Admitted<J> {
     outcome: Option<Result<()>>,
 }
 
+/// The most system memory the engine may hold. The GPU's limit is read
+/// from the device at each admission (`Gpu::memory_limit`).
+pub const DEFAULT_CPU_LIMIT_BYTES: u64 = 4 << 30;
+
 pub struct Scheduler<J: Job> {
     engine: Engine,
     working: WorkingSet,
+    /// The steady state memory aims for, CPU and GPU together. Jobs may
+    /// exceed it while they run, but never the CPU or GPU limit.
     target_bytes: u64,
+    cpu_limit_bytes: u64,
     width_cap: Option<usize>,
     queue: Queue<J>,
     admitted: Vec<Admitted<J>>,
@@ -118,6 +141,9 @@ pub struct Scheduler<J: Job> {
     widest: usize,
     #[cfg(test)]
     abandoned: u64,
+    /// First jobs that ran over a limit because nothing could make room.
+    #[cfg(test)]
+    over_limit_alone: u64,
     /// Targets retried once after GPU memory ran out or their GPU work did
     /// not run. They run alone, and another such failure fails them. A
     /// target leaves when its job ends.
@@ -130,6 +156,7 @@ impl<J: Job> Scheduler<J> {
             engine,
             working: WorkingSet::new(),
             target_bytes,
+            cpu_limit_bytes: DEFAULT_CPU_LIMIT_BYTES,
             width_cap: None,
             queue: Queue::new(),
             admitted: Vec::new(),
@@ -137,6 +164,8 @@ impl<J: Job> Scheduler<J> {
             widest: 0,
             #[cfg(test)]
             abandoned: 0,
+            #[cfg(test)]
+            over_limit_alone: 0,
             retried: Vec::new(),
         }
     }
@@ -167,6 +196,16 @@ impl<J: Job> Scheduler<J> {
         limit: u64,
     ) -> (MemoryReservation, MemoryTrim) {
         self.release_down_to(retained, limit, self.target_bytes)
+    }
+
+    /// Release cache, in the trimming order, until `bytes` have gone.
+    fn release_by(&mut self, retained: &MemoryReservation, bytes: u64) {
+        let held = self.with_cached_images(retained.clone());
+        let total = self
+            .engine
+            .memory_resources(&self.working, &held)
+            .total_bytes;
+        self.release_cache(retained, total.saturating_sub(bytes));
     }
 
     /// After the GPU ran out of memory: the device is short, which the target
@@ -218,6 +257,16 @@ impl<J: Job> Scheduler<J> {
         }
     }
 
+    /// A lower CPU limit lets nothing new fit until memory changes, as a
+    /// smaller target does.
+    pub fn set_cpu_limit(&mut self, bytes: u64) {
+        let grew = bytes > self.cpu_limit_bytes;
+        self.cpu_limit_bytes = bytes;
+        if grew {
+            self.memory_changed();
+        }
+    }
+
     /// Working photos that trimming never evicts.
     pub fn set_eviction_protected(&mut self, keys: impl IntoIterator<Item = PhotoKey>) {
         self.working.set_eviction_protected(keys);
@@ -243,6 +292,11 @@ impl<J: Job> Scheduler<J> {
     #[cfg(test)]
     pub(crate) fn abandoned(&self) -> u64 {
         self.abandoned
+    }
+
+    #[cfg(test)]
+    pub(crate) fn over_limit_alone(&self) -> u64 {
+        self.over_limit_alone
     }
 
     pub fn is_idle(&self) -> bool {
@@ -464,14 +518,20 @@ impl<J: Job> Scheduler<J> {
         };
         let retained = host.retained();
         let speculative = priority == Priority::Speculative;
-        let fits = if self.admitted.is_empty() {
-            // The first job always runs, and trimming after the tick returns memory
-            // to the target. A first speculative job runs only when its result fits
-            // in free memory, so it never forces an eviction. The target describes
-            // the steady state, so its transient peak is not counted.
-            !speculative || self.result_fits(&self.with_cached_images(retained), &execution)
-        } else {
+        let fits = if !self.admitted.is_empty() {
             self.group_fits(priority, &retained, Some(&execution))
+        } else if speculative {
+            // A first speculative job runs only when its result fits in free
+            // memory, so it never forces an eviction. The target describes
+            // the steady state, so its transient peak is not counted.
+            let held = self.with_cached_images(retained);
+            self.result_fits(&held, &execution)
+                && self
+                    .needed(&held, Some(&execution))
+                    .is_none_or(|needed| self.over_limits(needed) == 0)
+        } else {
+            self.make_room_alone(&retained, &execution);
+            true
         };
         if !fits {
             self.abandon(execution, queued, render.profile);
@@ -492,6 +552,9 @@ impl<J: Job> Scheduler<J> {
     /// down to the room they leave: cache has room only beside one render of
     /// every editing target together, so a group that still cannot fit leaves
     /// it none, and takes turns. Other work runs wider only in free memory.
+    /// A candidate must also fit the CPU and GPU limits. Without one, only the
+    /// target is checked: running jobs use the device memory their estimates
+    /// already count.
     fn group_fits(
         &mut self,
         priority: Priority,
@@ -505,7 +568,10 @@ impl<J: Job> Scheduler<J> {
         let Some(needed) = self.needed(&held, candidate) else {
             return false;
         };
-        let excess = needed.saturating_sub(self.target_bytes);
+        let mut excess = needed.total().saturating_sub(self.target_bytes);
+        if candidate.is_some() {
+            excess = excess.max(self.over_limits(needed));
+        }
         if excess == 0 {
             return true;
         }
@@ -516,19 +582,92 @@ impl<J: Job> Scheduler<J> {
         if excess > cache {
             return false;
         }
-        let total = self
-            .engine
-            .memory_resources(&self.working, &held)
-            .total_bytes;
-        let (held, _) = self.release_cache(retained, total.saturating_sub(excess));
+        self.release_by(retained, excess);
+        let held = self.with_cached_images(retained.clone());
         self.fits(&held, candidate)
     }
 
     /// Whether every admitted execution, and the candidate, fit the target
-    /// alongside retained memory without evicting anything.
+    /// alongside retained memory without evicting anything, and a candidate
+    /// fits the limits.
     fn fits(&self, retained: &MemoryReservation, candidate: Option<&RenderExecution>) -> bool {
-        self.needed(retained, candidate)
-            .is_some_and(|needed| needed <= self.target_bytes)
+        self.needed(retained, candidate).is_some_and(|needed| {
+            needed.total() <= self.target_bytes
+                && (candidate.is_none() || self.over_limits(needed) == 0)
+        })
+    }
+
+    /// The first job runs whatever the target, which describes the steady
+    /// state: trimming after the tick returns memory to it. It must still fit
+    /// the CPU and GPU limits beside what is held, so this releases cache and
+    /// waits for released memory its submitted work still uses. A job that
+    /// cannot fit even then runs alone, since nothing that will finish holds
+    /// the memory it lacks, and a shortage retries it once.
+    fn make_room_alone(&mut self, retained: &MemoryReservation, execution: &RenderExecution) {
+        let excess = |scheduler: &Self| {
+            let held = scheduler.with_cached_images(retained.clone());
+            scheduler
+                .needed(&held, Some(execution))
+                .map(|needed| (needed, scheduler.over_limits(needed)))
+        };
+        // A job without an estimate runs alone.
+        let Some((_, over)) = excess(self) else {
+            return;
+        };
+        if over == 0 {
+            return;
+        }
+        self.release_by(retained, over);
+        // Released storage returns as spare, which the trim keeps while it
+        // fits the target. It is still GPU memory, so the shortfall goes too.
+        let gpu = &self.engine.gpu;
+        gpu.trim_kept_for_reuse(gpu.kept_for_reuse_bytes().saturating_sub(over));
+        if self
+            .engine
+            .gpu
+            .memory_limit()
+            .is_some_and(|gpu| gpu.in_flight_bytes > 0)
+        {
+            // A lost device fails the job's own work, so the error is its to report.
+            let _ = self.engine.wait_for_submitted_work();
+        }
+        let Some((needed, over)) = excess(self) else {
+            return;
+        };
+        if over == 0 {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.over_limit_alone += 1;
+        }
+        let gpu = self.engine.gpu.memory_limit();
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Memory,
+            "memory.over_limit_alone",
+            |fields| {
+                fields.u64("over_bytes", over);
+                fields.u64("future_bytes", needed.future_bytes);
+                fields.u64("cpu_bytes", needed.cpu_bytes);
+                fields.u64("cpu_limit_bytes", self.cpu_limit_bytes);
+                if let Some(gpu) = gpu {
+                    fields.u64("gpu_used_bytes", gpu.used_bytes);
+                    fields.u64("gpu_limit_bytes", gpu.limit_bytes);
+                }
+            },
+        );
+    }
+
+    /// How far what is needed exceeds the CPU or GPU limit, whichever is
+    /// further. The GPU limit and use are read from the device now.
+    fn over_limits(&self, needed: Needed) -> u64 {
+        let cpu = needed.cpu_bytes.saturating_sub(self.cpu_limit_bytes);
+        let gpu = self.engine.gpu.memory_limit().map_or(0, |gpu| {
+            gpu.used_bytes
+                .saturating_add(needed.future_bytes)
+                .saturating_sub(gpu.limit_bytes)
+        });
+        cpu.max(gpu)
     }
 
     /// What retained memory, every admitted execution and the candidate need
@@ -537,20 +676,24 @@ impl<J: Job> Scheduler<J> {
         &self,
         retained: &MemoryReservation,
         candidate: Option<&RenderExecution>,
-    ) -> Option<u64> {
+    ) -> Option<Needed> {
         let executions: Vec<&RenderExecution> = self
             .admitted
             .iter()
             .map(|admitted| &admitted.execution)
             .chain(candidate)
             .collect();
-        let future = executions.iter().try_fold(0_u64, |total, execution| {
+        let future_bytes = executions.iter().try_fold(0_u64, |total, execution| {
             total.checked_add(execution.future_bytes()?)
         })?;
-        self.engine
-            .execution_memory_resources(&self.working, retained, &executions)
-            .total_bytes
-            .checked_add(future)
+        let resources =
+            self.engine
+                .execution_memory_resources(&self.working, retained, &executions);
+        Some(Needed {
+            held_bytes: resources.total_bytes,
+            cpu_bytes: resources.cpu_bytes,
+            future_bytes,
+        })
     }
 
     /// Whether retained memory plus the execution's delivered image fit the target.
