@@ -31,7 +31,7 @@ The owner decided that native correctness tests reuse an app session by default.
 - [x] Make the slider matrix reuse sessions by default. `behavioral.py --clean-start` replaces `--reuse-session` and `acceptance.py --reuse-slider-sessions`, and acceptance passes it only to a slider job marked `clean_start`.
 - [x] Rerun a failed group's checked cases alone, up to where the session stopped, and report carry-over separately from case failures. The run still fails.
 - [x] Measure launches and duration before and after on the 32 GiB M1 Pro.
-- [ ] Share launches between smoke and scenario jobs. They already launch once per job, but native session support covers only slider cases.
+- [ ] Share launches between smoke and scenario jobs. Deferred by the owner on 2026-12-04: a warm launch reaches ready in about 0.4 s, so sharing would save an estimated 20–80 s per host on a full run, while smoke suites would need a native case boundary, per-case results and state resets. They keep one launch per job.
 
 The lifecycle journey reopens folders inside one process, and the memory-pressure scenarios exercise app cache budgets rather than process memory baselines, so neither is marked.
 
