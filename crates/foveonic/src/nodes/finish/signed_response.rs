@@ -3,6 +3,8 @@
 //! Equations are independently recovered in the reference implementation research.
 //! The operation contract uses signed 16-bit code values, not normalized linear RGB.
 
+use crate::recipe::{RetainedBytes, Shared};
+
 // Signed codes address tables through their low 16 bits, including negatives.
 const LUT_LEN: usize = 65536;
 const LUT_MASK: i32 = 65535;
@@ -38,7 +40,7 @@ pub(crate) struct ToneAdjustments {
 pub(crate) struct Prepared {
     /// Exponential, root, three tone channels, linear response tables.
     /// The response stores f32 bits. Other tables contain integer code values.
-    tables: Vec<i32>,
+    tables: Shared<i32>,
     saturation: [i32; 9],
     detail_q14: i32,
     guard_white: f32,
@@ -46,11 +48,14 @@ pub(crate) struct Prepared {
 
 impl Prepared {
     pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::default()
-            .slice(&self.tables)
+        self.tables
+            .key()
             .slice(&self.saturation)
             .with(&self.detail_q14)
             .with(&self.guard_white)
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.tables.account(retained);
     }
 
     pub(crate) fn with_clipping_protection(mut self, enabled: bool) -> Self {
@@ -168,7 +173,7 @@ pub(crate) fn prepare(
         (value * SATURATION_Q12_UNIT + 0.5) as i32
     });
     Ok(Prepared {
-        tables,
+        tables: tables.into(),
         saturation,
         detail_q14: ((c.detail + 1.) * DETAIL_Q14_UNIT) as i32,
         guard_white: 0.,
@@ -380,7 +385,7 @@ enum ResponseMode {
 /// LUT addressing intentionally wraps to 16 bits. Output is normalized linear ROMM,
 /// with destination gamut clipping and encoding left to the output consumer.
 pub(crate) fn apply(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     source: &crate::gpu::ReadGuard,
     detail: &crate::gpu::ReadGuard,
     dimensions: [u32; 2],
@@ -403,7 +408,7 @@ pub(crate) fn apply(
 
 /// Apply only the photographic response to already-restored linear codes.
 pub(crate) fn apply_linear(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     source: &crate::gpu::ReadGuard,
     extent: [u32; 2],
     prepared: &Prepared,
@@ -425,7 +430,7 @@ pub(crate) fn apply_linear(
 
 /// Restores linear integral codes after applying root-domain spatial detail.
 pub(crate) fn apply_linear_detail(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     source: &crate::gpu::ReadGuard,
     detail: &crate::gpu::ReadGuard,
     dimensions: [u32; 2],
@@ -448,7 +453,7 @@ pub(crate) fn apply_linear_detail(
 
 #[allow(clippy::too_many_arguments)]
 fn dispatch_response(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     source: &crate::gpu::ReadGuard,
     detail: &crate::gpu::ReadGuard,
     dimensions: [u32; 2],
@@ -485,7 +490,7 @@ fn dispatch_response(
     }
     if [w.div_ceil(8), h.div_ceil(8)]
         .iter()
-        .any(|&groups| groups > gpu.device.limits().max_compute_workgroups_per_dimension)
+        .any(|&groups| groups > gpu.limits().max_compute_workgroups_per_dimension)
     {
         return Err("signed response exceeds GPU dispatch limits".into());
     }
@@ -502,7 +507,7 @@ fn dispatch_response(
         detail: [detail_q14, guard_white.to_bits() as i32, 0, 0],
     };
     let mut output = gpu.storage("Signed response RGB", pixels * 12)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let tables = gpu.upload("Signed response tables", tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
@@ -586,7 +591,7 @@ mod tests {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn signed_response_gpu_generic_output_measures_captured_stage4_difference() {
-    use crate::{gpu::Gpu, profile::Profile};
+    use crate::{gpu::Context, profile::Profile};
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/data/signed-lut-finish-reference.json"
     ))
@@ -599,7 +604,7 @@ fn signed_response_gpu_generic_output_measures_captured_stage4_difference() {
             .map(|x| x.as_f64().unwrap() as f32)
             .collect()
     };
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let source = gpu
         .upload("Captured signed Stage3 RGB", &values("source"))
         .unwrap();
@@ -673,8 +678,8 @@ mod response_tests;
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn linear_detail_preserves_signed_codes_and_headroom_without_photographic_tone() {
-    use crate::{gpu::Gpu, profile::Profile};
-    let gpu = Gpu::test_executor();
+    use crate::{gpu::Context, profile::Profile};
+    let gpu = Context::test();
     let source = gpu
         .upload("Root samples", &[4096_f32, 0., -4096., 8192., 4096., 0.])
         .unwrap();
@@ -714,8 +719,8 @@ fn linear_detail_preserves_signed_codes_and_headroom_without_photographic_tone()
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn pointwise_profile_response_matches_gpu_without_spatial_detail() {
-    use crate::{gpu::Gpu, profile::Profile};
-    let gpu = Gpu::test_executor();
+    use crate::{gpu::Context, profile::Profile};
+    let gpu = Context::test();
     let prepared = prepare(
         Controls {
             exposure: 0.3,

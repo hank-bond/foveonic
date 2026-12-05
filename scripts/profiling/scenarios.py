@@ -11,12 +11,12 @@ import struct
 import re
 import uuid
 
-from native import recording_environment, source_tree_hash, workload_monitor
+from native import recording_environment, remove_diagnostic_cache, source_tree_hash, workload_monitor
 from trace_analysis import analyze_capture, distribution
 from watch_workloads import require_quiet, concurrent_workloads
 from file_hash import digest
 from results import PROCESSING_QUALITIES, include_assertions, render_result
-from interaction_latency import matched_workload, summarize_ui_ticks
+from interaction_latency import matched_workload, summarize_slider_drag, summarize_ui_ticks, summarize_paint_hitches
 from inputs import stage_inputs
 from scenario_checks import checked_scenario_images, pointer_value, same_numeric, validate_choice_recipes, check_cache_workflow
 from image_replay import replay_images
@@ -24,7 +24,8 @@ from cache_workflow import associate_trace, retention_assertion
 from process_memory import MemoryGuardExceeded, wait_guarded
 from correctness_cohort import CohortStopped
 
-NAMES = ('initial', 'warm-disk', 'prefetched-selection', 'warm-edit', 'cached-switch', 'rapid-supersession', 'memory-pressure', 'slider-drag', 'selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'collection-journey', 'choice-journey', 'source-loading', 'cache-workflow')
+NAMES = ('initial', 'warm-disk', 'warm-edit', 'cached-switch', 'rapid-supersession', 'memory-pressure', 'slider-drag', 'selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'collection-journey', 'choice-journey', 'source-loading', 'cache-workflow', 'smoothness')
+EDIT_KINDS = ('exposure', 'shadows', 'highlights', 'saturation', 'clarity', 'sharpen', 'wb', 'noise')
 
 
 def selected_cases(cases, count, quality, scenario):
@@ -108,7 +109,7 @@ def application_result(native_result, scenario, quality, inputs, binary_sha256=N
             if source is None:
                 missing.append(photo['source'])
             requested_quality = (photo.get('requested_processing_quality')
-                                 if scenario in ('transition-journey','cache-workflow') and step['action'] != 'initial-selection'
+                                 if scenario == 'transition-journey' and step['action'] != 'initial-selection'
                                  else quality)
             observations.append({'step':step['action'], 'source':source['source'] if source else photo['source'],
                                  'source_sha256':source['sha256'] if source else None,
@@ -121,38 +122,6 @@ def application_result(native_result, scenario, quality, inputs, binary_sha256=N
     environment = {'binary_sha256':binary_sha256, 'adapter':native_result.get('hardware', {}).get('adapter')}
     return render_result('application', scenario, quality, observations,
                          native_result['passed'] and not missing, failure, environment)
-
-
-def prefetched_assertions(native_result, inputs, repeats):
-    """Check every prepared and warm result against declared exposure recipes."""
-    steps = native_result.get('steps', [])
-    expected_actions = ['initial-selection', 'prepare-demand-grid'] + ['warm-edit'] * repeats
-    actual_actions = [step.get('action') for step in steps]
-    valid = actual_actions == expected_actions
-    expected = {item['staged_source']: struct.unpack('f', struct.pack('f', item['settings']['exposure']))[0]
-                for item in inputs}
-    for index, step in enumerate(steps):
-        if index >= len(expected_actions):
-            valid = False
-            break
-        if step.get('step') != index + 1:
-            valid = False
-        delta = 0.125 if index == 1 else (0.25 if index % 2 == 0 else -0.25) if index >= 2 else 0.
-        if index == 1 and step.get('exposure_delta') != delta:
-            valid = False
-        expected = {path: struct.unpack('f', struct.pack('f', max(-4., min(4., value + delta))))[0]
-                    for path, value in expected.items()}
-        photos = {photo['source']: photo for photo in step.get('photos', [])}
-        if len(step.get('photos', [])) != len(expected) or set(photos) != set(expected):
-            valid = False
-            continue
-        for path, value in expected.items():
-            settings = photos[path].get('settings', {})
-            if settings.get('exposure_auto') is not False or not same_numeric(settings.get('exposure'), value):
-                valid = False
-    return [{'name':'prefetched_edits', 'outcome':'passed' if valid else 'failed',
-             'expected':expected_actions, 'actual':actual_actions,
-             'failure':None if valid else 'prepared or warm steps differ from declared exposure edits'}]
 
 
 def selection_setup_assertions(native_result, inputs, scenario):
@@ -183,8 +152,34 @@ def selection_setup_assertions(native_result, inputs, scenario):
              'failure':None if valid else 'selection preparation or action sequence differs from declared inputs'}]
 
 
-def check_export(image, expected_extent, decoded):
-    """Decode an actual exported image with macOS's image reader after the app exits."""
+def check_background_overlap(background):
+    """The foreground edit was delivered while the batch ran, and the batch
+    finished work after that. The delivered images must be newer requests
+    than those shown at the edit, at the edited exposures."""
+    at_edit = background.get('background_at_edit') or {}
+    delivery = background.get('edit_delivery') or {}
+    after = background.get('batch_completed_after_delivery')
+    failures = []
+    if not (at_edit.get('running') is True and at_edit.get('decisions_saved') is True
+            and (at_edit.get('exposure_control') or {}).get('enabled') is True):
+        failures.append('the batch was not running with the exposure control enabled at the edit')
+    requests, before = delivery.get('requests') or [], delivery.get('requests_at_edit') or []
+    exposures, expected = delivery.get('exposures') or [], delivery.get('expected_exposures') or []
+    if (not requests or len(requests) != len(before) or len(exposures) != len(expected)
+            or any(request is None or request == old for request, old in zip(requests, before))
+            or any(value is None or not same_numeric(value, wanted) for value, wanted in zip(exposures, expected))):
+        failures.append('no delivered image belongs to the foreground edit')
+    completed = delivery.get('batch_completed')
+    if delivery.get('batch_running') is not True or type(completed) is not int or type(after) is not int or after <= completed:
+        failures.append('the batch did not run and make progress after the edit was delivered')
+    return {'name':'background_overlap','step':'background-edit','source':None,
+            'expected':'the foreground edit delivered while a started batch ran and progressed',
+            'actual':{'at_edit':at_edit,'delivery':delivery,'batch_completed_after_delivery':after},
+            'outcome':'failed' if failures else 'passed', 'failure':'; '.join(failures) or None}
+
+
+def check_export(image, expected_extent):
+    """Decode every pixel of an actual exported image after the app exits."""
     assertion = {'name':'export_decode', 'expected':expected_extent, 'actual':None, 'outcome':'failed'}
     if (not isinstance(expected_extent, list) or len(expected_extent) != 2
             or any(type(value) is not int or value <= 0 for value in expected_extent)):
@@ -193,23 +188,29 @@ def check_export(image, expected_extent, decoded):
     if not image.is_file():
         assertion['failure'] = 'the batch did not produce its expected TIFF'
         return assertion
-    if platform.system() != 'Darwin':
-        assertion.update(outcome='unverified', failure='export decoding needs the macOS image reader')
-        return assertion
-    result = subprocess.run(['/usr/bin/sips', '-s', 'format', 'png', str(image), '--out', str(decoded)],
-                            capture_output=True, text=True)
-    if result.returncode:
-        assertion['failure'] = 'export could not be decoded: ' + result.stderr
+    # Imported here so scenarios that never export still run without the test environment.
+    try:
+        from PIL import Image
+    except ImportError:
+        assertion['failure'] = 'export decoding needs Pillow from the shared test environment'
         return assertion
     try:
-        with decoded.open('rb') as stream:
-            header = stream.read(24)
-        if len(header) != 24 or header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR':
-            raise ValueError('decoder did not produce a PNG image')
-        assertion['actual'] = list(struct.unpack('>II', header[16:24]))
-        assertion['outcome'] = 'passed' if assertion['actual'] == expected_extent else 'failed'
+        with Image.open(image) as decoded:
+            decoded.load()
+            assertion['actual'] = list(decoded.size)
+            bands = decoded.getextrema()
     except (OSError, ValueError) as error:
-        assertion['failure'] = str(error)
+        assertion['failure'] = 'export could not be decoded: ' + str(error)
+        return assertion
+    # A single-band image reports one (low, high) pair rather than one per band.
+    bands = [bands] if not isinstance(bands[0], tuple) else list(bands)
+    assertion['pixel_extrema'] = [list(band) for band in bands]
+    if assertion['actual'] != expected_extent:
+        assertion['failure'] = 'export dimensions differ'
+    elif all(low == high for low, high in bands):
+        assertion['failure'] = 'every exported pixel has the same value'
+    else:
+        assertion['outcome'] = 'passed'
     return assertion
 
 
@@ -217,6 +218,8 @@ def validate_shutdown(args, selected):
     folder_mode = getattr(args, 'folder_mode', 'import')
     if args.scenario == 'background-edit' and folder_mode != 'import':
         raise ValueError('background-edit requires import mode')
+    if args.scenario == 'browser-journey' and folder_mode != 'import':
+        raise ValueError('browser-journey marks picks, which only import mode has')
     if not getattr(args, 'exit_with_pending', False):
         return
     if (folder_mode != 'browse' or not getattr(args, 'save_on_exit', False)
@@ -328,6 +331,8 @@ def prepare_trial(args, selected, directory, source_hash):
     if args.scenario == 'slider-drag':
         manifest['scenario'].update(control_pointer=args.control_pointer, drag_steps=args.drag_steps,
                                     drag_fraction=args.drag_fraction, drag_pattern=args.drag_pattern, light_theme=args.theme=='light', mixed_values=args.initial_values=='mixed', editing_section=args.editing_section)
+    if args.scenario == 'warm-edit' and getattr(args, 'edit_kind', 'exposure') != 'exposure':
+        manifest['scenario']['edit_kind'] = args.edit_kind
     launch = directory / 'launch.json'
     launch.write_text(json.dumps(manifest, indent=2) + '\n')
     return {'directory':directory, 'home':home, 'evidence':evidence,
@@ -397,8 +402,6 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
              'outcome':'passed' if native_result.get('scenario') == manifest['scenario'] else 'failed'},
         ])
     include_assertions(test_result, result.pop('trace_assertions', []))
-    if args.scenario == 'prefetched-selection':
-        include_assertions(test_result, prefetched_assertions(native_result, inputs, args.repeats))
     if args.scenario in ('selection-journey', 'selection-pressure'):
         include_assertions(test_result, selection_setup_assertions(native_result, inputs, args.scenario))
     if manifest['scenario']['save_on_exit']:
@@ -409,12 +412,28 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
             'expected':'application_exit', 'actual':actions}])
     if manifest['scenario']['exit_with_pending']:
         include_assertions(test_result, shutdown_assertions(native_result, inputs))
+    # Reused sessions are correctness evidence; their drag cadence is not a timing.
+    if args.scenario == 'slider-drag' and session is None:
+        result['slider_drags'] = [
+            {'step': step['step'], 'evidence': step['evidence'], 'baseline_elapsed_ms': step.get('baseline_elapsed_ms'),
+             **summarize_slider_drag(json.loads((evidence/step['evidence']).read_text()))}
+            for step in native_result['steps'] if step['action'] == 'slider-drag']
     ui_latency = summarize_ui_ticks(native_result.get('ui_samples', []), getattr(args, 'max_ui_gap_ms', None))
     if ui_latency['assertion'] is not None:
         include_assertions(test_result, [ui_latency['assertion']])
+    paint_hitches = summarize_paint_hitches(
+        native_result.get('paint_stages', []),
+        native_result.get('smoothness'),
+        native_result.get('ui_samples', []),
+        getattr(args, 'max_hitch_ms', None),
+        getattr(args, 'max_surface_acquire_ms', None),
+    )
+    if paint_hitches['assertions']:
+        include_assertions(test_result, paint_hitches['assertions'])
     if args.scenario == 'cache-workflow':
         try:
-            result['cache_workflow'] = check_cache_workflow(native_result, inputs, manifest['scenario']['native_photo_count'])
+            result['cache_workflow'] = check_cache_workflow(
+                native_result, inputs, manifest['scenario']['native_photo_count'])
             if args.mode != 'off':
                 analysis = json.loads((capture_directory/'summary.json').read_text())['analysis']
                 result['cache_workflow']['trace'] = associate_trace(native_result['cache_workflow'], analysis)
@@ -427,17 +446,12 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
             assertion = {'name':'cache_workflow_actions', 'outcome':'failed', 'failure':str(error)}
         include_assertions(test_result, [assertion])
     if args.scenario == 'background-edit':
-        at_edit = (native_result.get('background') or {}).get('background_at_edit') or {}
-        overlaps = sum(sample.get('action') == 'background-edit' and sample.get('worker_busy') is True
-                       and sample.get('background_running') is True for sample in native_result.get('ui_samples', []))
-        complete = (at_edit.get('running') is True and at_edit.get('decisions_saved') is True
-                    and (at_edit.get('exposure_control') or {}).get('enabled') is True and overlaps > 0)
-        include_assertions(test_result, [{'name':'background_overlap','step':'background-edit','source':None,
-            'expected':'a started batch active during foreground work','actual':{'at_edit':at_edit,'ui_samples':overlaps},
-            'outcome':'passed' if complete else 'unverified'}])
+        background = native_result.get('background') or {}
+        at_edit = background.get('background_at_edit') or {}
+        include_assertions(test_result, [check_background_overlap(background)])
         include_assertions(test_result, [check_export(
             directory/'background-output'/(Path(inputs[0]['staged_source']).stem+'.tiff'),
-            at_edit.get('expected_export_extent'), directory/'export-decoded.png')])
+            at_edit.get('expected_export_extent'))])
     fresh_binary = getattr(args, 'compare_images', None)
     if fresh_binary and native_result['passed']:
         manifest['fresh_renderer'] = {'path':str(fresh_binary), 'sha256':digest(fresh_binary)}
@@ -464,6 +478,7 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
     result['passed'] = result['passed'] and test_result['outcome']=='passed' and workload_key['descriptor']['cache_policy_matches']
     result['test_result'] = test_result
     result['ui_latency'] = ui_latency
+    result['paint_hitches'] = paint_hitches
     if session is not None:
         result['measurement_kind'] = 'reused-session-correctness'
         result['session_reuse'] = session
@@ -479,10 +494,9 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
         files = [directory/'fresh-batch.json', *sorted(directory.glob('fresh-*-terminal.json'))]
         result['artifacts']['fresh_verification_batch'] = [
             {'path': str(path), 'sha256': digest(path)} for path in files if path.is_file()]
-    for name in ('slider-drag.json', 'slider-observation.json', 'slider-failure.png'):
-        path=evidence/name
+    for path in sorted([*evidence.glob('slider-drag*.json'), evidence/'slider-observation.json', evidence/'slider-failure.png']):
         if path.exists():
-            result['artifacts'][name]={'path':str(path),'sha256':digest(path)}
+            result['artifacts'][path.name]={'path':str(path),'sha256':digest(path)}
     result['artifacts']['test_result']={'path':str(test_result_path),'sha256':digest(test_result_path)}
     if args.mode != 'off':
         summary_path=capture_directory/'summary.json'
@@ -508,6 +522,8 @@ def validated_inputs(args):
     args.count = len(cases) if args.count is None else args.count
     if getattr(args, 'native_photo_count', None) is not None and args.scenario != 'cache-workflow':
         raise ValueError('--native-photo-count is only available for cache-workflow')
+    if getattr(args, 'edit_kind', 'exposure') != 'exposure' and args.scenario != 'warm-edit':
+        raise ValueError('--edit-kind is only available for warm-edit')
     if args.scenario == 'cache-workflow' and getattr(args, 'native_photo_count', None) is None:
         args.native_photo_count = 1
     if args.scenario == 'cache-workflow' and not 1 <= args.native_photo_count <= args.count:
@@ -516,20 +532,16 @@ def validated_inputs(args):
     validate_shutdown(args, selected)
     if getattr(args, 'save_on_exit', False) and (args.mode == 'off' or getattr(args, 'compare_images', None)):
         raise ValueError('save-on-exit needs an enabled capture and no post-scenario image readback')
-    if args.disk_cache_bytes < 0 or (args.scenario in ('warm-disk', 'prefetched-selection') and args.disk_cache_bytes == 0):
+    if args.disk_cache_bytes < 0 or (args.scenario == 'warm-disk' and args.disk_cache_bytes == 0):
         raise ValueError('disk cache budget must be nonnegative and the requested cache scenario requires an enabled disk cache')
-    if args.scenario == 'prefetched-selection' and (args.count < 2):
-        raise ValueError('prefetched-selection requires at least two photographs')
-    if args.scenario == 'prefetched-selection' and any(
-            not isinstance(case.get('settings'), dict)
-            or case['settings'].get('exposure_auto') is not False
-            or type(case['settings'].get('exposure')) not in (int, float)
-            or not -4 <= case['settings']['exposure'] <= 3.625 for case in selected):
-        raise ValueError('prefetched-selection needs manual exposures between -4 and 3.625')
     if args.memory_cache_bytes < 1:
         raise ValueError('memory cache budget must be positive')
+    if args.repeats is None:
+        args.repeats = 1 if args.scenario == 'slider-drag' else 5
     if args.scenario == 'slider-drag' and (not args.control_pointer.startswith('/') or args.drag_steps < 3 or not 0 < args.drag_fraction < 0.45):
         raise ValueError('slider drag needs a setting pointer, at least three steps, and a fraction between 0 and 0.45')
+    if args.scenario == 'slider-drag' and getattr(args, 'compare_images', None) and args.repeats != 1:
+        raise ValueError('slider image comparison checks one drag; use --repeats 1')
     if args.scenario == 'transition-journey' and (not 0 <= args.seed < 2**64 or not 1 <= args.action_count <= 64):
         raise ValueError('transition seed must be uint64 and action-count must be 1 through 64')
     if args.scenario == 'collection-journey' and any(not isinstance(case.get('settings'), dict) or case['settings'].get('exposure_auto') is not False or type(case['settings'].get('exposure')) not in (int,float) for case in selected):
@@ -556,6 +568,10 @@ def validated_inputs(args):
         args.compare_images = args.compare_images.resolve(strict=True)
     if getattr(args, 'max_ui_gap_ms', None) is not None:
         summarize_ui_ticks([], args.max_ui_gap_ms)
+    if getattr(args, 'max_hitch_ms', None) is not None or getattr(args, 'max_surface_acquire_ms', None) is not None:
+        summarize_paint_hitches([], max_hitch_ms=getattr(args, 'max_hitch_ms', None),
+                                max_surface_acquire_ms=getattr(args, 'max_surface_acquire_ms', None))
+    args.generated_cache_namespace = not args.cache_namespace
     args.cache_namespace = args.cache_namespace or 'scenario-'+uuid.uuid4().hex
     if re.fullmatch(r'[A-Za-z0-9_-]{1,64}',args.cache_namespace) is None:
         raise ValueError('cache namespace must be one ASCII alphanumeric, dash or underscore component (up to 64 characters)')
@@ -580,6 +596,8 @@ def run(args):
             if results[-1]['workload_key'] != results[0]['workload_key']:
                 raise ValueError('trials have different matched workload keys; inspect inputs, resolved settings and hardware')
     finally:
+        if args.generated_cache_namespace:
+            remove_diagnostic_cache(args.cache_namespace)
         report = write_trial_report(args, directory, results)
     return report
 
@@ -642,7 +660,7 @@ def argument_parser():
     parser.add_argument('--mode',choices=['off','wall','gpu'],default='wall')
     parser.add_argument('--trace-processor',type=Path)
     parser.add_argument('--trials',type=int,default=3)
-    parser.add_argument('--repeats',type=int,default=5)
+    parser.add_argument('--repeats',type=int,help='repeated edits, or drags for slider-drag (default: 5; 1 for slider-drag)')
     parser.add_argument('--rapid-edits',type=int,default=12)
     parser.add_argument('--seed',type=int,default=0,help='replay seed for transition-journey')
     parser.add_argument('--action-count',type=int,default=8,help='bounded selection/edit pairs for transition-journey')
@@ -661,6 +679,9 @@ def argument_parser():
     parser.add_argument('--batch-image-verification', action='store_true', help='verify all photos of a correctness case with one independent device and fresh graphs')
     parser.add_argument('--compare-images',type=Path,metavar='RENDERER',help='compare final slider or journey frames with fresh renders from this profile_pipeline binary')
     parser.add_argument('--max-ui-gap-ms',type=float,help='optional caller-selected maximum UI update gap during measured scenario actions')
+    parser.add_argument('--max-hitch-ms',type=float,help='optional caller-selected maximum UI frame-to-frame gap during measured smoothness compute windows')
+    parser.add_argument('--max-surface-acquire-ms',type=float,help='optional caller-selected maximum SurfaceAcquire stall during measured smoothness compute windows')
+    parser.add_argument('--edit-kind',choices=EDIT_KINDS,default='exposure',help='control edited during warm-edit repeats')
     parser.add_argument('--pressure-mib',type=int,default=128)
     parser.add_argument('--step-timeout',type=int,default=60)
     parser.add_argument('--timeout',type=int,default=600)

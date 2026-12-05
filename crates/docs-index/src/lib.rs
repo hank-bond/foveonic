@@ -288,7 +288,7 @@ fn collect_document_entries(root: &Path, layer: &Layer) -> Result<Vec<Entry>> {
 fn collect_container_entries(root: &Path, layer: &Layer) -> Result<Vec<Entry>> {
     let directory = root.join(layer.directory);
     let paths: Vec<PathBuf> = if layer.directory == "." {
-        ["docs", "plans", "crates", "scripts"]
+        ["docs", "plans", "crates", "scripts", "site"]
             .iter()
             .map(|child| root.join(child))
             .filter(|path| path.join("AGENTS.md").exists())

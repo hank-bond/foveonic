@@ -7,7 +7,8 @@ use foveonic::platform::sync::mpsc;
 use foveonic::platform::sync::Condvar;
 use foveonic::platform::sync::Mutex;
 use foveonic::{
-    decode_cache::Cache,
+    disk_cache::Cache,
+    priority::{Demand, Gate, Priority},
     review::{self, Rating},
 };
 use std::collections::BTreeMap;
@@ -17,6 +18,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// One read already spreads its calibration decoding over the decode pool, so
+/// a 1,000-photo folder gained nothing past four readers.
+const BACKGROUND_READERS: usize = 4;
+
 struct Request {
     generation: u64,
     path: PathBuf,
@@ -25,16 +30,39 @@ struct Request {
 struct State {
     generation: u64,
     queue: VecDeque<PathBuf>,
+    /// Background reads in progress.
+    active: usize,
+    /// Held while the folder pass has work, so reading ahead waits for it.
+    demand: Option<Demand>,
     /// Photos the app needs now, read without yielding to rendering.
     needed: VecDeque<PathBuf>,
     saves: BTreeMap<PathBuf, Rating>,
+    /// A rating write is in progress.
+    saving: bool,
     stop: bool,
 }
+impl State {
+    fn reserve(&mut self, gate: Option<&Arc<Gate>>) {
+        if self.queue.is_empty() && self.active == 0 {
+            self.demand = None;
+        } else if self.demand.is_none() {
+            self.demand = gate.map(|gate| gate.demand(Priority::Summary));
+        }
+    }
+}
+/// One listing's ratings by folder, shared by every reader so that a save
+/// reaches them all.
+#[derive(Default)]
+struct Folders {
+    generation: u64,
+    ratings: HashMap<PathBuf, Result<BTreeMap<PathBuf, Rating>, String>>,
+}
+type Slot = (Mutex<State>, Condvar);
 pub(super) enum Reply {
     Loaded {
         generation: u64,
         path: PathBuf,
-        entry: Entry,
+        entry: Box<Entry>,
         error: Option<String>,
     },
     Saved {
@@ -43,150 +71,57 @@ pub(super) enum Reply {
     },
 }
 pub(super) struct Loader {
-    state: Arc<(Mutex<State>, Condvar)>,
+    state: Arc<Slot>,
+    gate: Option<Arc<Gate>>,
     replies: mpsc::Receiver<Reply>,
     /// The needed lane's replies, received before the background lane's.
     needed_replies: mpsc::Receiver<Reply>,
-    thread: Option<foveonic::platform::thread::JoinHandle<()>>,
-    needed: Option<foveonic::platform::thread::JoinHandle<()>>,
+    threads: Vec<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Loader {
     pub fn new(ctx: egui::Context, cache: Option<Arc<Cache>>) -> Self {
         let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
-        let slot = state.clone();
+        let folders = Arc::new(Mutex::new(Folders::default()));
+        let gate = cache.as_ref().map(|cache| cache.priority().clone());
         let (sender, replies) = mpsc::channel();
         let (needed_sender, needed_replies) = mpsc::channel();
-        let (needed_ctx, cache_needed) = (ctx.clone(), cache.clone());
-        let builder = foveonic::platform::thread::Builder::new().name("browser-metadata".into());
-        let thread = builder.spawn(move || {
-            let mut folders = HashMap::new();
-            let mut generation = 0;
-            loop {
-                enum Job {
-                    Load(Request),
-                    Save(PathBuf, BTreeMap<PathBuf, Rating>),
-                }
-                let job = {
-                    let mut state = slot.0.lock().unwrap();
-                    while state.queue.is_empty() && state.saves.is_empty() && !state.stop {
-                        state = slot.1.wait(state).unwrap();
-                    }
-                    if let Some((path, rating)) = state.saves.pop_first() {
-                        let folder = path.parent().unwrap_or(Path::new(".")).to_owned();
-                        let neighbors: Vec<_> = state
-                            .saves
-                            .keys()
-                            .filter(|path| path.parent() == Some(folder.as_path()))
-                            .cloned()
-                            .collect();
-                        let mut ratings = BTreeMap::from([(path, rating)]);
-                        for path in neighbors {
-                            ratings.insert(path.clone(), state.saves.remove(&path).unwrap());
+        let mut threads: Vec<_> = (0..BACKGROUND_READERS)
+            .map(|reader| {
+                let (slot, folders, cache) = (state.clone(), folders.clone(), cache.clone());
+                let (gate, sender, ctx) = (gate.clone(), sender.clone(), ctx.clone());
+                foveonic::platform::thread::Builder::new()
+                    .name(format!("browser-metadata-{reader}"))
+                    .spawn(move || {
+                        while let Some(reply) =
+                            background(&slot, &folders, cache.as_deref(), gate.as_ref())
+                        {
+                            if sender.send(reply).is_err() {
+                                break;
+                            }
+                            ctx.request_repaint();
                         }
-                        Job::Save(folder, ratings)
-                    } else if state.stop {
+                    })
+                    .expect("start browser-metadata thread")
+            })
+            .collect();
+        // One thread writes ratings, so the later of two saves for a photo wins.
+        // It takes no tier: a rating is written while rendering holds demand.
+        let (slot, shared, ratings_ctx) = (state.clone(), folders.clone(), ctx.clone());
+        let ratings = foveonic::platform::thread::Builder::new()
+            .name("browser-ratings".into())
+            .spawn(move || {
+                while let Some(reply) = save_next(&slot, &shared) {
+                    if sender.send(reply).is_err() {
                         break;
-                    } else {
-                        Job::Load(Request {
-                            generation: state.generation,
-                            path: state.queue.pop_front().unwrap(),
-                        })
                     }
-                };
-                let reply = match job {
-                    Job::Save(folder, ratings) => {
-                        let _context = trace::enabled().then(|| {
-                            trace::enter(trace::Context {
-                                task: 0,
-                                revision: 0,
-                                photo: 0,
-                                purpose: "browser_ratings",
-                                node: None,
-                            })
-                        });
-                        let _save = trace::scope_with(
-                            trace::Category::Io,
-                            "browser.ratings_save",
-                            |fields| {
-                                fields
-                                    .str("folder", &folder.to_string_lossy())
-                                    .u64("photos", ratings.len() as u64);
-                            },
-                        );
-                        let changes = ratings
-                            .iter()
-                            .map(|(path, rating)| {
-                                (PathBuf::from(path.file_name().unwrap_or_default()), *rating)
-                            })
-                            .collect();
-                        let error = review::save_many(&folder, &changes).err().map(|error| {
-                            foveonic::support::report_error(
-                                "ratings.save",
-                                error.as_ref(),
-                                foveonic::support::OperationContext {
-                                    destination: Some(folder.to_string_lossy().into_owned()),
-                                    settings: Some(serde_json::json!({"changes":changes.iter().map(|(path,rating)|serde_json::json!({"photo":crate::support::path(path),"rating":rating})).collect::<Vec<_>>()})),
-                                    ..Default::default()
-                                },
-                            );
-                            error.to_string()
-                        });
-                        trace::event(trace::Category::Io, "browser.ratings_result", |fields| {
-                            fields.bool("success", error.is_none());
-                        });
-                        if let Some(error) = &error {
-                            eprintln!("Cannot save ratings for {}: {error}", folder.display());
-                        }
-                        folders.remove(&folder);
-                        Reply::Saved { ratings, error }
-                    }
-                    Job::Load(request) => {
-                        let _context = trace::enabled().then(|| {
-                            trace::enter(crate::timing::context_for(
-                                0,
-                                request.generation,
-                                &request.path,
-                                "browser_metadata",
-                            ))
-                        });
-                        let _job = trace::scope_with(
-                            trace::Category::Cpu,
-                            "browser.metadata_job",
-                            |fields| {
-                                fields
-                                    .str("source", &request.path.to_string_lossy())
-                                    .u64("generation", request.generation);
-                            },
-                        );
-                        if generation != request.generation {
-                            generation = request.generation;
-                            folders.clear();
-                        }
-                        let mut read = || read_entry(&request, cache.as_deref(), &mut folders, &slot);
-                        let reply = if let Some(cache) = &cache {
-                            cache.background(read)
-                        } else {
-                            read()
-                        };
-                        let Some(reply) = reply else {
-                            continue;
-                        };
-                        reply
-                    }
-                };
-                if sender.send(reply).is_err() {
-                    break;
+                    ratings_ctx.request_repaint();
                 }
-                ctx.request_repaint();
-            }
-        });
-        let thread = thread.expect("start browser-metadata thread");
+            });
+        threads.push(ratings.expect("start browser-ratings thread"));
         let slot = state.clone();
         let builder =
             foveonic::platform::thread::Builder::new().name("browser-metadata-needed".into());
         let needed = builder.spawn(move || {
-            let mut folders = HashMap::new();
-            let mut generation = 0;
             loop {
                 let request = {
                     let mut state = slot.0.lock().unwrap();
@@ -201,10 +136,6 @@ impl Loader {
                         path: state.needed.pop_front().unwrap(),
                     }
                 };
-                if generation != request.generation {
-                    generation = request.generation;
-                    folders.clear();
-                }
                 let _context = trace::enabled().then(|| {
                     trace::enter(crate::timing::context_for(
                         0,
@@ -215,23 +146,22 @@ impl Loader {
                 });
                 // Planning waits for these, and selection holds viewport demand, so
                 // waiting for that demand to end would never finish.
-                let Some(reply) =
-                    read_entry(&request, cache_needed.as_deref(), &mut folders, &slot)
-                else {
+                let Some(reply) = read_entry(&request, cache.as_deref(), &folders, &slot) else {
                     continue;
                 };
                 if needed_sender.send(reply).is_err() {
                     break;
                 }
-                needed_ctx.request_repaint();
+                ctx.request_repaint();
             }
         });
+        threads.push(needed.expect("start browser-metadata-needed thread"));
         Self {
             state,
+            gate,
             replies,
             needed_replies,
-            thread: Some(thread),
-            needed: Some(needed.expect("start browser-metadata-needed thread")),
+            threads,
         }
     }
 
@@ -246,6 +176,7 @@ impl Loader {
                 added = true;
             }
         }
+        state.reserve(self.gate.as_ref());
         if added {
             self.state.1.notify_all();
         }
@@ -255,6 +186,7 @@ impl Loader {
         state.generation += 1;
         state.queue = files.iter().cloned().collect();
         state.needed.clear();
+        state.reserve(self.gate.as_ref());
         self.state.1.notify_all();
         state.generation
     }
@@ -297,13 +229,136 @@ impl Drop for Loader {
         self.state.1.notify_all();
         drop(state);
         // Flush requested rating writes just as the editing writer flushes edits.
-        for thread in [self.thread.take(), self.needed.take()]
-            .into_iter()
-            .flatten()
-        {
+        for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
     }
+}
+
+/// Write the next folder's requested ratings. `None` when the loader stops,
+/// after every requested write.
+fn save_next(slot: &Slot, folders: &Mutex<Folders>) -> Option<Reply> {
+    let mut state = slot.0.lock().unwrap();
+    while state.saves.is_empty() && !state.stop {
+        state = slot.1.wait(state).unwrap();
+    }
+    let (path, rating) = state.saves.pop_first()?;
+    let folder = path.parent().unwrap_or(Path::new(".")).to_owned();
+    let neighbors: Vec<_> = state
+        .saves
+        .keys()
+        .filter(|path| path.parent() == Some(folder.as_path()))
+        .cloned()
+        .collect();
+    let mut ratings = BTreeMap::from([(path, rating)]);
+    for path in neighbors {
+        ratings.insert(path.clone(), state.saves.remove(&path).unwrap());
+    }
+    state.saving = true;
+    drop(state);
+    let reply = save_ratings(&folder, ratings, folders);
+    slot.0.lock().unwrap().saving = false;
+    slot.1.notify_all();
+    Some(reply)
+}
+
+/// The folder pass's next reply. `None` when the loader stops.
+fn background(
+    slot: &Slot,
+    folders: &Mutex<Folders>,
+    cache: Option<&Cache>,
+    gate: Option<&Arc<Gate>>,
+) -> Option<Reply> {
+    loop {
+        let request = {
+            let mut state = slot.0.lock().unwrap();
+            // A read waits for requested rating writes, so it never loads the
+            // ratings they are about to replace.
+            while !state.stop && (state.queue.is_empty() || !state.saves.is_empty() || state.saving)
+            {
+                state = slot.1.wait(state).unwrap();
+            }
+            if state.stop {
+                return None;
+            }
+            let path = state.queue.pop_front().unwrap();
+            state.active += 1;
+            Request {
+                generation: state.generation,
+                path,
+            }
+        };
+        let _context = trace::enabled().then(|| {
+            trace::enter(crate::timing::context_for(
+                0,
+                request.generation,
+                &request.path,
+                "browser_metadata",
+            ))
+        });
+        let _job = trace::scope_with(trace::Category::Cpu, "browser.metadata_job", |fields| {
+            fields
+                .str("source", &request.path.to_string_lossy())
+                .u64("generation", request.generation);
+        });
+        let read = || read_entry(&request, cache, folders, slot);
+        let reply = match gate {
+            Some(gate) => gate.run(Priority::Summary, read),
+            None => read(),
+        };
+        let mut state = slot.0.lock().unwrap();
+        state.active -= 1;
+        state.reserve(gate);
+        drop(state);
+        if reply.is_some() {
+            return reply;
+        }
+    }
+}
+
+fn save_ratings(
+    folder: &Path,
+    ratings: BTreeMap<PathBuf, Rating>,
+    folders: &Mutex<Folders>,
+) -> Reply {
+    let _context = trace::enabled().then(|| {
+        trace::enter(trace::Context {
+            task: 0,
+            revision: 0,
+            photo: 0,
+            purpose: "browser_ratings",
+            node: None,
+        })
+    });
+    let _save = trace::scope_with(trace::Category::Io, "browser.ratings_save", |fields| {
+        fields
+            .str("folder", &folder.to_string_lossy())
+            .u64("photos", ratings.len() as u64);
+    });
+    let changes = ratings
+        .iter()
+        .map(|(path, rating)| (PathBuf::from(path.file_name().unwrap_or_default()), *rating))
+        .collect();
+    let error = review::save_many(folder, &changes).err().map(|error| {
+        foveonic::support::report_error(
+            "ratings.save",
+            error.as_ref(),
+            foveonic::support::OperationContext {
+                destination: Some(folder.to_string_lossy().into_owned()),
+                settings: Some(serde_json::json!({"changes":changes.iter().map(|(path,rating)|serde_json::json!({"photo":crate::support::path(path),"rating":rating})).collect::<Vec<_>>()})),
+                ..Default::default()
+            },
+        );
+        error.to_string()
+    });
+    trace::event(trace::Category::Io, "browser.ratings_result", |fields| {
+        fields.bool("success", error.is_none());
+    });
+    if let Some(error) = &error {
+        eprintln!("Cannot save ratings for {}: {error}", folder.display());
+    }
+    folders.lock().unwrap().ratings.remove(folder);
+    Reply::Saved { ratings, error }
 }
 
 /// Read one photo's capture metadata, file size and rating. `None` when a newer
@@ -311,8 +366,8 @@ impl Drop for Loader {
 fn read_entry(
     request: &Request,
     cache: Option<&Cache>,
-    folders: &mut HashMap<PathBuf, std::result::Result<BTreeMap<PathBuf, Rating>, String>>,
-    slot: &(Mutex<State>, Condvar),
+    folders: &Mutex<Folders>,
+    slot: &Slot,
 ) -> Option<Reply> {
     if slot.0.lock().unwrap().generation != request.generation {
         trace::event(
@@ -324,34 +379,39 @@ fn read_entry(
     }
     let _read = trace::scope(trace::Category::Cpu, "browser.metadata_read");
     let folder = request.path.parent().unwrap_or(Path::new(""));
-    let ratings = folders.entry(folder.to_owned()).or_insert_with(|| {
-        review::load(folder).map_err(|error| {
-            foveonic::support::report_error(
-                "ratings.load",
-                error.as_ref(),
-                foveonic::support::OperationContext {
-                    source: Some(folder.to_string_lossy().into_owned()),
-                    ..Default::default()
-                },
-            );
-            error.to_string()
-        })
-    });
-    let error = ratings.as_ref().err().cloned();
-    let rating = ratings
-        .as_ref()
-        .ok()
-        .and_then(|ratings| ratings.get(Path::new(request.path.file_name().unwrap_or_default())))
-        .copied()
-        .unwrap_or_default();
+    let (rating, error) = {
+        let mut folders = folders.lock().unwrap();
+        if folders.generation < request.generation {
+            folders.generation = request.generation;
+            folders.ratings.clear();
+        }
+        let ratings = folders.ratings.entry(folder.to_owned()).or_insert_with(|| {
+            review::load(folder).map_err(|error| {
+                foveonic::support::report_error(
+                    "ratings.load",
+                    error.as_ref(),
+                    foveonic::support::OperationContext {
+                        source: Some(folder.to_string_lossy().into_owned()),
+                        ..Default::default()
+                    },
+                );
+                error.to_string()
+            })
+        });
+        let name = Path::new(request.path.file_name().unwrap_or_default());
+        match ratings {
+            Ok(ratings) => (ratings.get(name).copied().unwrap_or_default(), None),
+            Err(error) => (Rating::default(), Some(error.clone())),
+        }
+    };
     // A photo whose metadata cannot be read is listed without it and renders
     // at full size.
     let summary = cache
         .map_or_else(
-            || foveonic::source::read_metadata_summary(&request.path),
+            || foveonic::render::read_summary(&request.path),
             |cache| cache.metadata_summary(&request.path),
         )
-        .unwrap_or_else(|error| {
+        .inspect_err(|error| {
             foveonic::support::report_error(
                 "capture.metadata",
                 error.as_ref(),
@@ -360,15 +420,17 @@ fn read_entry(
                     ..Default::default()
                 },
             );
-            Default::default()
-        });
-    let bytes = cache
-        .and_then(|cache| cache.source_bytes(&request.path))
-        .or_else(|| std::fs::metadata(&request.path).ok().map(|info| info.len()));
+        })
+        .ok();
+    // A trusted identity already holds the length, so an offline card still has it.
+    let bytes = match cache.and_then(|cache| cache.source_origin(&request.path)) {
+        Some(foveonic::source::SourceOrigin::File(identity)) => Some(identity.length()),
+        _ => std::fs::metadata(&request.path).ok().map(|info| info.len()),
+    };
     Some(Reply::Loaded {
         generation: request.generation,
         path: request.path.clone(),
-        entry: Entry::new(summary, bytes, rating),
+        entry: Box::new(Entry::new(summary, bytes, rating)),
         error,
     })
 }
@@ -405,7 +467,7 @@ impl super::Browser {
                         self.rating_errors.insert(path.clone(), error);
                     }
                     self.metadata_loaded.insert(path.clone());
-                    self.records.insert(path, entry);
+                    self.records.insert(path, *entry);
                     self.query_dirty = true;
                 }
                 Reply::Saved { ratings, error } => {
@@ -437,7 +499,7 @@ impl super::Browser {
             self.invalidate_organizer();
             self.query_dirty = false;
             // Metadata arrivals cannot change a filename sort. Avoid rebuilding
-            // the whole decode neighborhood as each thumbnail acquires metadata.
+            // the whole read-ahead neighborhood as each thumbnail acquires metadata.
             if self.sort != self.applied_sort || self.sort.field != super::query::Field::Name {
                 super::query::sort(&mut self.files, &self.records, self.sort);
                 self.reindex_files();

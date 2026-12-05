@@ -28,9 +28,9 @@ impl App {
                 // it, with its authored composition.
                 let extent = self
                     .browser
-                    .metadata_summary(path)
-                    .and_then(|summary| summary.extent)
-                    .unwrap_or(PLACEHOLDER_ASPECT);
+                    .summary(path)
+                    .read()
+                    .map_or(PLACEHOLDER_ASPECT, |summary| summary.extent.shown());
                 settings.map_or(extent[0] as f32 / extent[1].max(1) as f32, |settings| {
                     composition_aspect(extent, settings)
                 })
@@ -46,7 +46,7 @@ impl App {
                 .flat_map(|path| {
                     [
                         self.viewports.view(Some(path)).id(),
-                        egui::Id::new(("comparison photo caption", path)),
+                        egui::Id::unique(("comparison photo caption", path)),
                     ]
                 }),
         );
@@ -65,7 +65,7 @@ impl App {
                 &aspects,
                 paths.len(),
                 available,
-                self.preferences.equal_viewport_grid,
+                self.preferences.value.equal_viewport_grid,
                 freeze,
             )
             .clone();
@@ -102,7 +102,7 @@ impl App {
             // needs a separate selection response.
             let caption = ui.interact(
                 egui::Rect::from_min_max(egui::pos2(rect.left(), image_rect.bottom()), rect.max),
-                egui::Id::new(("comparison photo caption", path)),
+                egui::Id::unique(("comparison photo caption", path)),
                 if selecting {
                     egui::Sense::click_and_drag()
                 } else {
@@ -212,7 +212,7 @@ impl App {
             }
             ui.interact(
                 rect,
-                ui.id().with("comparison overflow"),
+                ui.scope_id().with("comparison overflow"),
                 egui::Sense::hover(),
             )
             .on_hover_text("Use the browser to choose which photographs appear here.");

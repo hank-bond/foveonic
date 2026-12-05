@@ -56,13 +56,16 @@ pub fn controls(ui: &mut egui::Ui, scope: &mut Scope, viewport: &mut bool) {
     });
 }
 
+/// Plot images for one scope result. Each is built on the UI thread the first
+/// time its mode is drawn, so a hidden scope or the histogram builds neither.
+#[derive(Default)]
 pub struct Images {
-    parade: PlotImage,
-    waveform: PlotImage,
+    parade: Option<PlotImage>,
+    waveform: Option<PlotImage>,
 }
 impl Images {
     pub(crate) fn memory_resources(&self, inventory: &mut crate::memory::Inventory) {
-        for plot in [&self.parade, &self.waveform] {
+        for plot in self.parade.iter().chain(&self.waveform) {
             inventory.cpu(plot.source.as_raw().capacity() as u64);
             if let Some(texture) = &plot.texture {
                 let [width, height] = texture.size();
@@ -71,7 +74,7 @@ impl Images {
         }
     }
     pub(crate) fn memory_key(&self, key: &mut Vec<u64>) {
-        for plot in [&self.parade, &self.waveform] {
+        for plot in self.parade.iter().chain(&self.waveform) {
             key.push(plot.source.as_raw().capacity() as u64);
             if let Some(texture) = &plot.texture {
                 let [width, height] = texture.size();
@@ -83,11 +86,13 @@ impl Images {
             }
         }
     }
-    pub fn new(data: &Scopes) -> Self {
-        Self {
-            parade: PlotImage::new(density_image(data, true), data.channels()),
-            waveform: PlotImage::new(density_image(data, false), 1),
-        }
+    fn plot(&mut self, data: &Scopes, parade: bool) -> &mut PlotImage {
+        let (slot, panels) = if parade {
+            (&mut self.parade, data.channels())
+        } else {
+            (&mut self.waveform, 1)
+        };
+        slot.get_or_insert_with(|| PlotImage::new(density_image(data, parade), panels))
     }
 }
 
@@ -337,11 +342,7 @@ pub fn show(
         }
         Scope::Parade | Scope::Waveform => {
             if let Some(images) = images {
-                let image = if mode == Scope::Parade {
-                    &mut images.parade
-                } else {
-                    &mut images.waveform
-                };
+                let image = images.plot(data, mode == Scope::Parade);
                 let (aligned, size) = display_geometry(plot, ui.ctx().pixels_per_point());
                 let texture = image.texture(ui.ctx(), size);
                 ui.painter().image(
@@ -365,6 +366,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     use image::GenericImageView;
 
     #[test]
@@ -454,15 +456,18 @@ mod tests {
         };
         data.counts[4 * BINS + 100 * BINS + 50] = 25 * DENSITY_SCALE;
         let original = data.counts.clone();
-        let mut images = Images::new(&data);
-        let source = images.waveform.source.clone();
-        let id = images.waveform.texture(&ctx, [794, 324]);
-        assert_eq!(images.waveform.texture.as_ref().unwrap().size(), [794, 324]);
-        assert_eq!(images.waveform.texture(&ctx, [794, 324]), id);
-        assert_eq!(images.waveform.texture(&ctx, [633, 324]), id);
-        assert_eq!(images.waveform.source, source);
+        let mut images = Images::default();
+        let waveform = images.plot(&data, false);
+        let source = waveform.source.clone();
+        let id = waveform.texture(&ctx, [794, 324]);
+        assert_eq!(waveform.texture.as_ref().unwrap().size(), [794, 324]);
+        assert_eq!(waveform.texture(&ctx, [794, 324]), id);
+        assert_eq!(waveform.texture(&ctx, [633, 324]), id);
+        let reused = images.plot(&data, false);
+        assert_eq!(reused.source, source);
+        assert_eq!(reused.texture(&ctx, [794, 324]), id);
         assert_eq!(data.counts, original);
-        assert!(images.parade.texture.is_none());
+        assert!(images.parade.is_none());
     }
 
     fn scope_height(space: Option<Space>) -> f32 {
@@ -474,12 +479,14 @@ mod tests {
         });
         let ctx = egui::Context::default();
         let mut height = 0.;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                show(ui, Scope::Histogram, data.as_ref(), None, WAITING);
-                height = ui.min_rect().height();
-            });
-        });
+        let _ = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(ui, Scope::Histogram, data.as_ref(), None, WAITING);
+                    height = ui.min_rect().height();
+                });
+            })
+            .discard_textures();
         height
     }
 

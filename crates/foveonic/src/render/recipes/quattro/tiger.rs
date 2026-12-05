@@ -11,8 +11,8 @@ pub(super) fn supported(metadata: &Metadata) -> bool {
         .processing_version
         .is_some_and(|v| v[0] == PROCESSING_MAJOR)
         && metadata.scalar("CAMERAID").is_ok_and(|id| id == CAMERA_ID)
-        && ([metadata.width, metadata.height] == SENSOR_EXTENT
-            || [metadata.width, metadata.height] == SENSOR_EXTENT.map(|v| v / 2))
+        && ([metadata.width(), metadata.height()] == SENSOR_EXTENT
+            || [metadata.width(), metadata.height()] == SENSOR_EXTENT.map(|v| v / 2))
 }
 
 /// These request gains are independent of sensor-adjustment shading gains.
@@ -119,7 +119,7 @@ pub(super) fn luma(metadata: &Metadata) -> Result<crate::nodes::sensor::fppd::Pr
         });
         gains.extend(expand(&curve)?);
     }
-    let extent = [metadata.width as u32, metadata.height as u32];
+    let extent = metadata.record.extent.stored;
     let severity = super::defects::severity(metadata)?.image;
     let defects = super::defects::expand_records(metadata, "BadPixelsLumaF23")?
         .into_iter()
@@ -184,6 +184,7 @@ pub(super) fn stage1_preservation(metadata: &Metadata) -> Result<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::recipes::FamilyRecipe as _;
 
     #[test]
     #[ignore = "requires TIGER_X3F and TIGER_FPPD_REFERENCE"]
@@ -218,6 +219,7 @@ mod tests {
         source.origin = Default::default();
         // Isolate phase-detection sites from unrelated factory defects in a flat field.
         Arc::make_mut(&mut source.metadata)
+            .calibration
             .matrices
             .remove("BadPixelsLumaF23");
         let offset = source.metadata.scalar("RawOffset").unwrap() as f32;
@@ -226,17 +228,18 @@ mod tests {
             cell[2..].fill(flat_code);
         }
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         let blue_for_reduction = |source: &Source| {
-            let built = super::super::build(
-                &engine,
-                super::super::super::RecipeInput::Original(source),
-                &settings,
-                &["final"],
-                &mut crate::profile::Profile::default(),
-                &mut crate::interactive::Execution::default(),
-            )
-            .unwrap();
+            let built = super::super::Quattro
+                .build(
+                    &engine,
+                    super::super::super::RecipeInput::Original(source),
+                    &settings,
+                    &["final"],
+                    &mut crate::profile::Profile::default(),
+                    &mut crate::interactive::Execution::default(),
+                )
+                .unwrap();
             let reconstruction = built
                 .graph
                 .nodes
@@ -266,7 +269,7 @@ mod tests {
             let x = 233 + column * 16;
             let y = 592 + row * 32;
             for y in [y, y + 1] {
-                let cell = (y / 2 * (source.metadata.width / 2) + x / 2) * 6;
+                let cell = (y / 2 * (source.metadata.width() / 2) + x / 2) * 6;
                 let phase = 2 + (y % 2) * 2 + x % 2;
                 source.samples_mut()[cell + phase] = offset + error;
             }

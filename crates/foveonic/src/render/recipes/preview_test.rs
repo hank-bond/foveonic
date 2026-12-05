@@ -1,9 +1,8 @@
 //! Checks working-grid framing through exposure and reconstruction edits.
 
 use crate::{
-    inspection::Content,
     profile::Profile,
-    render::{ControlCapabilities, Engine, NativePhoto, Rendering, Scale, Settings},
+    render::{Engine, NativePhoto, Rendering, Scale, Settings},
     source::Source,
 };
 
@@ -24,6 +23,7 @@ fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
         + requested.color_mode.capacity();
     let prepared = super::PreparedRecipe {
         built: super::BuiltRecipe {
+            sampling: None,
             graph,
             final_id,
             params: bytemuck::Zeroable::zeroed(),
@@ -44,8 +44,8 @@ fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F, optional SMALL_PREVIEW_OUT"]
 fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
     let source = Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap();
-    let native = crate::render::native_extent(&source.metadata).unwrap();
-    let cap = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let metadata = source.metadata.clone();
+    let cap = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = Settings::new(
         cap.default_white_balance(&source.metadata).unwrap(),
         cap.default_color_mode(&source.metadata).unwrap(),
@@ -64,7 +64,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
         Scale::new(4).unwrap(),
         Scale::new(8).unwrap(),
     ] {
-        settings.working_scale = quality;
+        settings.parameters.working_scale = quality;
         for (exposure, chroma) in [(0., 0), (0.75, 0), (0.75, 2)] {
             settings.exposure = exposure;
             settings.reconstruction.as_mut().unwrap().chroma = chroma;
@@ -80,17 +80,15 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
                 .unwrap()
                 .pop()
                 .unwrap();
-            let Content::Image(image) = artifact.content else {
-                panic!("expected image")
-            };
-            assert_eq!(artifact.settings.working_scale, quality);
-            assert_eq!(image.view().extent, native.map(|v| v / quality.divisor()));
+            let image = Box::new(artifact.content.into_image().expect("image"));
+            assert_eq!(artifact.settings.parameters.working_scale, quality);
+            assert_eq!(image.view().extent, reduced_extent(&metadata, quality));
             let texture = engine
                 .view_texture(&image, None, &mut Profile::default())
                 .unwrap();
             engine
                 .device()
-                .poll(wgpu::PollType::Wait)
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             assert_eq!(texture.description().extent, image.view().extent);
             if exposure == 0.75 && chroma == 0 {
@@ -112,7 +110,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn working_scale_survives_output_views_monochrome_and_inspection() {
     let source = Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap();
-    let cap = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let cap = crate::render::family_of(&source.metadata).unwrap();
     let base = Settings::new(
         cap.default_white_balance(&source.metadata).unwrap(),
         cap.default_color_mode(&source.metadata).unwrap(),
@@ -121,14 +119,14 @@ fn working_scale_survives_output_views_monochrome_and_inspection() {
     let engine = Engine::test_executor();
     for case in 0..4 {
         let mut settings = base.clone();
-        settings.working_scale = Scale::new(4).unwrap();
+        settings.parameters.working_scale = Scale::new(4).unwrap();
         let names = match case {
             0 => {
-                settings.output_size = Some([64, 96]);
+                settings.parameters.output_size = Some([64, 96]);
                 &["final"][..]
             }
             1 => {
-                settings.preview_region = Some([100, 100, 164, 196]);
+                settings.parameters.preview_region = Some([100, 100, 164, 196]);
                 &["final"][..]
             }
             2 => {
@@ -151,7 +149,7 @@ fn working_scale_survives_output_views_monochrome_and_inspection() {
         assert!(
             artifacts
                 .iter()
-                .all(|a| a.settings.working_scale == settings.working_scale),
+                .all(|a| a.settings.parameters.working_scale == settings.parameters.working_scale),
             "case {case}"
         );
     }
@@ -165,24 +163,23 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
 
     let directory = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
-    let verifier = engine.executor();
+    let verifier = engine.executor(crate::priority::Priority::Viewport);
     for (name, family) in [
         ("blue-parking-sign.x3f", ProcessingFamily::Merrill),
         ("dp1s.x3f", ProcessingFamily::Classic),
         ("dp2-quattro.x3f", ProcessingFamily::Quattro),
     ] {
         let source = Arc::new(Source::open(directory.join(name)).unwrap());
-        assert_eq!(source.metadata.processing_family().unwrap(), family);
-        let native = crate::render::native_extent(&source.metadata).unwrap();
-        let cap = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+        assert_eq!(source.metadata.record.family, family);
+        let cap = crate::render::family_of(&source.metadata).unwrap();
         let mut base = cap
-            .editing_defaults(&source.metadata, Rendering::Color)
+            .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         base.white_balance = cap.default_white_balance(&source.metadata).unwrap();
         base.color_mode = cap.default_color_mode(&source.metadata).unwrap();
         let mut session = NativePhoto::new(source.clone());
         for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
-            base.working_scale = quality;
+            base.parameters.working_scale = quality;
             let neutral = engine
                 .render_native_photo(
                     &mut session,
@@ -195,9 +192,7 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                 .unwrap()
                 .pop()
                 .unwrap();
-            let Content::Image(neutral) = neutral.content else {
-                panic!("expected image")
-            };
+            let neutral = Box::new(neutral.content.into_image().expect("image"));
             let neutral_bytes = engine.readback_image(&neutral).unwrap();
             for advanced in [false, true] {
                 for saturation in [-0.3, 0.4] {
@@ -230,11 +225,12 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                         .unwrap()
                         .pop()
                         .unwrap();
-                    assert_eq!(artifact.settings.working_scale, quality);
-                    let Content::Image(image) = artifact.content else {
-                        panic!("expected image")
-                    };
-                    assert_eq!(image.view().extent, native.map(|v| v / quality.divisor()));
+                    assert_eq!(artifact.settings.parameters.working_scale, quality);
+                    let image = Box::new(artifact.content.into_image().expect("image"));
+                    assert_eq!(
+                        image.view().extent,
+                        reduced_extent(&source.metadata, quality)
+                    );
                     let fresh = verifier
                         .render(&source, &settings, &mut Profile::default())
                         .unwrap();
@@ -263,12 +259,10 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                 .unwrap()
                 .pop()
                 .unwrap();
-            assert_eq!(inspection.settings.working_scale, quality);
-            let Content::Image(image) = inspection.content else {
-                panic!("expected image")
-            };
+            assert_eq!(inspection.settings.parameters.working_scale, quality);
+            let image = Box::new(inspection.content.into_image().expect("image"));
             let mut native_request = base.clone();
-            native_request.working_scale = Scale::NATIVE;
+            native_request.parameters.working_scale = Scale::NATIVE;
             let native = verifier
                 .render_artifacts(
                     &source,
@@ -279,12 +273,32 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                 .unwrap()
                 .pop()
                 .unwrap();
-            assert_eq!(native.settings.working_scale, Scale::NATIVE);
-            let Content::Image(native) = native.content else {
-                panic!("expected image")
-            };
+            assert_eq!(native.settings.parameters.working_scale, Scale::NATIVE);
+            let native = Box::new(native.content.into_image().expect("image"));
             assert!(native.description().extent[0] > image.description().extent[0]);
             eprintln!("{name} {quality:?}: cached/fresh color edits exact, explicit native inspection preserved");
         }
+    }
+}
+
+/// The size of a reduced photograph: the whole cells of its window, turned
+/// as the camera was held. Classic counts cells from the photograph's first
+/// sample; Merrill and Quattro from the stored sensor's, so a photograph that
+/// starts inside a cell gives that cell up.
+pub(super) fn reduced_extent(metadata: &crate::source::Metadata, scale: Scale) -> [u32; 2] {
+    use crate::source::ProcessingFamily;
+    let d = scale.divisor();
+    let window = match metadata.record.family {
+        ProcessingFamily::Classic => {
+            return metadata.record.extent.shown().map(|side| side / d);
+        }
+        ProcessingFamily::Merrill | ProcessingFamily::Quattro => metadata.record.extent.window,
+    };
+    let [left, top, right, bottom] = scale.snap(window);
+    let cells = [(right - left) / d, (bottom - top) / d];
+    if matches!(metadata.record.extent.orientation % 360, 90 | 270) {
+        [cells[1], cells[0]]
+    } else {
+        cells
     }
 }

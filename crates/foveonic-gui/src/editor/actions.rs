@@ -1,9 +1,9 @@
 //! Applies queued editor actions through shared recipe scopes and the existing editing session.
 
-use super::{menus::Action, recipes::Defaults, Scope};
+use super::{menus::Action, Defaults, Scope};
 use crate::{
     multi_edit_controls::{field, Edit},
-    multi_edit_runtime::{Change, Runtime},
+    multi_edit_runtime::{Change, FamilyIdOf, Runtime},
     App,
 };
 use foveonic::{
@@ -22,16 +22,11 @@ impl App {
             self.editor_ui.actions.clear();
             return false;
         }
-        let (Some(metadata), Some(family)) = (
-            self.selected_metadata(),
-            self.selected
-                .as_deref()
-                .and_then(|path| self.multi_edit.family(path)),
-        ) else {
+        let (Some(metadata), Some(family)) = (self.selected_metadata(), self.selected_family())
+        else {
             self.editor_ui.actions.clear();
             return false;
         };
-        let previous_defaults = self.preferences.editor.defaults.clone();
         let mut changed = false;
         for action in std::mem::take(&mut self.editor_ui.actions) {
             let settings = self
@@ -65,8 +60,11 @@ impl App {
                 }
                 Action::Apply(scope, source) => {
                     // The menu lists presets for the selected photo's camera family.
-                    let paths =
-                        preset_targets(&self.multi_edit, self.edit_selection.paths(), family);
+                    let paths = preset_targets(
+                        &|path| self.browser.family(path),
+                        self.edit_selection.paths(),
+                        family,
+                    );
                     changed |= self.edit_paths(&paths, &Change::Scope { scope, source });
                     None
                 }
@@ -78,17 +76,19 @@ impl App {
                 Action::Default(scope) => {
                     let settings = settings.clone();
                     self.preferences
+                        .value
+                        .shared
                         .editor
                         .defaults
                         .set(family, scope, &settings);
                     None
                 }
                 Action::ClearDefaults => {
-                    self.preferences.editor.defaults.clear(family);
+                    self.preferences.value.shared.editor.defaults.clear(family);
                     None
                 }
                 Action::Delete(index) => {
-                    self.preferences.editor.presets.remove(index);
+                    self.preferences.value.shared.editor.presets.remove(index);
                     None
                 }
             };
@@ -105,26 +105,20 @@ impl App {
                 Some(family),
             );
         }
-        if previous_defaults != self.preferences.editor.defaults {
-            let defaults = &self.preferences.editor.defaults;
-            self.sidecars.set_defaults(defaults);
-            self.worker.cache.configure_photo_defaults(defaults);
-            self.import.set_defaults(
-                defaults,
-                &mut self.browser,
-                self.preferences.processing_destination.as_deref(),
-            );
-            self.browser.invalidate_previews();
-            self.previews.invalidate();
-        }
         changed
     }
 
     /// Reset every editing photo to its own camera values or editor defaults.
     fn reset_editing(&mut self, scope: Scope, camera: bool) -> bool {
         let paths = self.edit_selection.paths().to_vec();
-        let defaults = (!camera).then_some(&self.preferences.editor.defaults);
-        let baselines = match reset_baselines(&self.multi_edit, defaults, &paths, scope) {
+        let defaults = (!camera).then_some(&self.preferences.value.shared.editor.defaults);
+        let baselines = match reset_baselines(
+            &self.multi_edit,
+            &|path| self.browser.family(path),
+            defaults,
+            &paths,
+            scope,
+        ) {
             Ok(baselines) => baselines,
             Err(error) => {
                 self.fail(error.to_string());
@@ -148,6 +142,7 @@ impl App {
 /// Empty unless every photo has been rendered.
 fn reset_baselines(
     photos: &Runtime,
+    family_id_of: FamilyIdOf<'_>,
     defaults: Option<&Defaults>,
     paths: &[PathBuf],
     scope: Scope,
@@ -156,13 +151,13 @@ fn reset_baselines(
     for path in paths {
         let (Some(metadata), Some(family), Some(settings)) = (
             photos.metadata(path),
-            photos.family(path),
+            family_id_of(path),
             photos.settings(path),
         ) else {
             return Ok(Vec::new());
         };
         let rendering = (scope != Scope::All).then_some(settings.rendering);
-        let camera = camera_settings(&metadata, rendering)?;
+        let camera = camera_settings(&metadata.record, rendering)?;
         baselines.push(match defaults {
             Some(defaults) => defaults.apply(family, &camera),
             None => camera,
@@ -172,10 +167,14 @@ fn reset_baselines(
 }
 
 /// The photos a preset made for `family` applies to.
-fn preset_targets(photos: &Runtime, paths: &[PathBuf], family: ProcessingFamily) -> Vec<PathBuf> {
+fn preset_targets(
+    family_id_of: FamilyIdOf<'_>,
+    paths: &[PathBuf],
+    family: ProcessingFamily,
+) -> Vec<PathBuf> {
     paths
         .iter()
-        .filter(|path| photos.family(path) == Some(family))
+        .filter(|path| family_id_of(path) == Some(family))
         .cloned()
         .collect()
 }

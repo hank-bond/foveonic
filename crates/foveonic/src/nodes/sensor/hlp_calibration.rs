@@ -3,10 +3,10 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::{Key, Shared},
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -110,6 +110,10 @@ impl Prepared {
             .join(self.lut.key())
             .join(self.gains.key())
     }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.lut.account(retained);
+        self.gains.account(retained);
+    }
 }
 pub(crate) struct Output {
     pub rgb: ReadGuard,
@@ -117,7 +121,7 @@ pub(crate) struct Output {
     pub scratch: ReadGuard,
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     rgb: &ReadGuard,
     blue: &ReadGuard,
     prepared: &Prepared,
@@ -137,7 +141,7 @@ pub(crate) fn apply(
         "Pre-color shading samples",
         u64::from(sw) * u64::from(sh) * 12,
     )?;
-    let params = gpu.uniform(&prepared.params);
+    let params = gpu.uniform(&prepared.params)?;
     let lut = gpu.upload("Sparse correction LUT", &prepared.lut)?;
     let gains = gpu.upload("Sparse shading gains", &prepared.gains)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

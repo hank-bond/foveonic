@@ -57,9 +57,17 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     let base = prepare_base(&engine, &source, &settings, &mut profile).unwrap();
     assert_eq!(base.description().layout, Layout::Rgb32Float);
     assert!(matches!(base.description().space, Space::LinearRgb(_)));
+    // A Merrill base stores its image frame, not the whole sensor, and shows
+    // the photograph from its place inside the frame.
+    let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+    let window = source.metadata.record.extent.window;
     assert_eq!(
         base.description().extent,
-        [source.metadata.width as u32, source.metadata.height as u32]
+        [frame[2] - frame[0], frame[3] - frame[1]]
+    );
+    assert_eq!(
+        base.view().crop,
+        std::array::from_fn(|edge| window[edge] - frame[edge % 2])
     );
     assert!(profile
         .host
@@ -248,6 +256,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
         std::fs::create_dir_all(&dir).unwrap();
         let model = source
             .metadata
+            .record
             .properties
             .get("CAMMODEL")
             .unwrap()
@@ -308,7 +317,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
                 .collect();
             assert_eq!(stored, expected, "packaging changed the uint16 samples");
             let mut photo_settings = settings.clone();
-            photo_settings.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
+            photo_settings.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
             let photo = engine
                 .render_artifacts(
                     &source,
@@ -432,7 +441,7 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
     if let Some(dir) = std::env::var_os("CLASSIC_DNG_DIR") {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let model = source.metadata.properties["CAMMODEL"].replace(' ', "-");
+        let model = source.metadata.record.properties["CAMMODEL"].replace(' ', "-");
         for (suffix, mut settings) in exports {
             let destination = dir.join(format!("{model}-{suffix}.dng"));
             write_source(
@@ -451,7 +460,7 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
             assert!(!exported
                 .windows(b"\"mono_noise\"".len())
                 .any(|w| w == b"\"mono_noise\""));
-            settings.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
+            settings.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
             let artifact = engine
                 .render_artifacts(&source, &settings, &["final"], &mut Profile::default())
                 .unwrap()

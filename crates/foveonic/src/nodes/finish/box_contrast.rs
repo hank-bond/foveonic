@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -53,6 +53,11 @@ impl Prepared {
             }),
         })
     }
+    /// Two passes one after the other, each a box of its radius. Samples
+    /// within a radius of the edge keep their source.
+    pub(crate) fn support(&self) -> u32 {
+        self.passes.iter().map(|pass| pass.shape[2]).sum()
+    }
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.passes[0].shape[0], self.passes[0].shape[1]]
     }
@@ -73,7 +78,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -87,7 +92,7 @@ pub(crate) fn apply(
     let mut result = None;
     for params in &prepared.passes {
         let source = result.as_ref().unwrap_or(input);
-        let uniform = gpu.uniform(params);
+        let uniform = gpu.uniform(params)?;
         let mut output = gpu.storage("Box local-contrast RGB", bytes * 3)?;
         let mut trace = gpu.trace(profile.mode.gpu(), 2);
         gpu.dispatch(

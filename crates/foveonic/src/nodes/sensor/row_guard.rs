@@ -4,7 +4,7 @@ use super::{calibration::Calibration, noise_model};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -182,13 +182,13 @@ impl Prepared {
         match &self.working {
             Some((_, calibration)) => key
                 .with(&calibration.params)
-                .slice(&calibration.grid_values),
+                .join(calibration.grid_values.key()),
             None => key,
         }
     }
 }
 
-fn workspace(gpu: &Gpu, label: &str, floats: u64) -> Result<ReadGuard> {
+fn workspace(gpu: &Context, label: &str, floats: u64) -> Result<ReadGuard> {
     gpu.storage(label, floats * FLOAT_BYTES)
 }
 
@@ -210,7 +210,7 @@ pub(crate) enum Inputs<'a> {
 /// Measurement always uses paired original/post-shield codes. Later calibrated
 /// repairs remain on the numerical input and cannot become row evidence.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     inputs: Inputs<'_>,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -231,7 +231,8 @@ pub(crate) fn apply(
             clipping,
         } => {
             if input.size() != bytes
-                || clipping.size() != bytes / LAYERS
+                || clipping.size()
+                    != super::highlight::clipping_bytes(u64::from(width) * u64::from(height))
                 || prepared.working.is_none()
             {
                 return Err("guarded row calibrated input geometry mismatch".into());
@@ -258,7 +259,7 @@ pub(crate) fn apply(
     let mut means = workspace(gpu, "Row field means", 2 * LAYERS)?;
     let mut output = gpu.storage("Guarded sensor layers", bytes)?;
     let weights = gpu.upload("Row Gaussian weights", &prepared.weights)?;
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), PASSES);
     let clipping = match &inputs {
         Inputs::Calibrated { clipping, .. } => Some(*clipping),
@@ -369,7 +370,7 @@ pub(crate) fn apply(
     );
     let mut final_params = prepared.params;
     final_params.mean_pass = 1;
-    let final_uniform = gpu.uniform(&final_params);
+    let final_uniform = gpu.uniform(&final_params)?;
     gpu.dispatch(
         Kernel::RowGuardMean,
         &mut [
@@ -400,7 +401,7 @@ pub(crate) fn apply(
         .as_ref()
         .map(|(_, c)| -> Result<_> {
             Ok((
-                gpu.uniform(&c.params),
+                gpu.uniform(&c.params)?,
                 gpu.upload("Row guard spatial calibration", &c.grid_values)?,
             ))
         })

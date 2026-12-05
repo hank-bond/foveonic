@@ -3,12 +3,21 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
     source::Result,
 };
+
+/// Dark pairs on even rows are judged over an 11x12 window (blue_despeckle.wgsl).
+pub(crate) const DARK_PAIR_SUPPORT: u32 = 6;
+/// Dark pairs start on even rows and columns.
+pub(crate) const DARK_PAIR_PHASE: u32 = 2;
+/// The general stage judges each sample against its 5x5 neighbourhood.
+pub(crate) const GENERAL_SUPPORT: u32 = 2;
+/// The neighbour-range stage reads the eight neighbours.
+pub(crate) const NEIGHBOR_RANGE_SUPPORT: u32 = 1;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Stage {
@@ -96,7 +105,7 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -111,7 +120,7 @@ pub(crate) fn apply(
     let mut status = gpu.upload("Unowned blue context", &[0u32])?;
     let mut params = prepared.params;
     params.shape[3] = u32::try_from(input.size() / 4)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::BlueDespeckle,

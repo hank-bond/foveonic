@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -14,7 +14,7 @@ use crate::{
 /// component to recover that gain without dividing by near-zero luminance or
 /// cancelling signed RGB values. A zero reference vector leaves the source alone.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &ReadGuard,
     before: &ReadGuard,
     after: &ReadGuard,
@@ -29,8 +29,8 @@ pub(crate) fn apply(
     {
         return Err("linear gain transfer requires matching RGB geometry".into());
     }
-    let mut output = gpu.storage("Baked linear brightness edits", bytes)?;
-    let params = gpu.uniform(&[extent[0], extent[1], 0, 0]);
+    let mut output = gpu.output_storage("Baked linear brightness edits", bytes)?;
+    let params = gpu.uniform(&[extent[0], extent[1], 0, 0])?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::TransferLinearGain,
@@ -54,7 +54,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn gain_transfer_preserves_signed_samples_and_handles_zero_luminance() {
-        let gpu = Gpu::new().unwrap();
+        let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
         let source = [
             [-5_f32, 10., 20.],
             [100., 200., 300.],

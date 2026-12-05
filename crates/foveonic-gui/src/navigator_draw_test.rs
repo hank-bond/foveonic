@@ -38,10 +38,14 @@ fn pixels(rs: &egui_wgpu::RenderState, texture: &wgpu::Texture) -> Vec<u8> {
             tx.send(result).unwrap();
         });
     rs.device
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     rx.recv().unwrap().unwrap();
-    let bytes = buffer.slice(..).get_mapped_range().to_vec();
+    let bytes = buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped")
+        .to_vec();
     buffer.unmap();
     bytes
 }
@@ -115,6 +119,7 @@ fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() 
                     upload(&output, [baseline, baseline + delta, baseline, 1.]);
                     viewport::prepare_preview(
                         &rs,
+                        &foveonic::priority::Gate::default(),
                         &output,
                         space,
                         &target,
@@ -144,6 +149,7 @@ fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() 
     upload(&input, [0.9; 4]);
     viewport::prepare_preview(
         &rs,
+        &foveonic::priority::Gate::default(),
         &output,
         Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
         &target,
@@ -154,6 +160,7 @@ fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() 
     assert!(displayed_pixel(&rs, &target)[0].abs_diff(137) <= 1);
     viewport::prepare_preview(
         &rs,
+        &foveonic::priority::Gate::default(),
         &input,
         Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
         &target,
@@ -207,6 +214,7 @@ fn romm_presentation_converts_and_clips_without_changing_float_source() {
         let before = pixels(&rs, &source);
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             Space::ToneMappedRgb(foveonic::image::ColorSpace::ProPhotoRgb),
             &target,
@@ -267,6 +275,7 @@ fn ordinary_navigator_drawing_cost() {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,
                 resolve_target: None,
+                depth_slice: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color {
                         r: 0.15,
@@ -284,6 +293,7 @@ fn ordinary_navigator_drawing_cost() {
     let space = Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb);
     viewport::prepare_preview(
         &rs,
+        &foveonic::priority::Gate::default(),
         &source,
         space,
         &tile,
@@ -292,7 +302,7 @@ fn ordinary_navigator_drawing_cost() {
         None,
     );
     rs.device
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     let id = rs.renderer.write().register_native_texture(
         &rs.device,
@@ -330,6 +340,7 @@ fn ordinary_navigator_drawing_cost() {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &view,
                         resolve_target: None,
+                        depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                             store: wgpu::StoreOp::Store,
@@ -345,6 +356,7 @@ fn ordinary_navigator_drawing_cost() {
     let draw_old = || {
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             space,
             &old_target,
@@ -379,7 +391,7 @@ fn ordinary_navigator_drawing_cost() {
             // Wait once for the batch so per-draw waits do not distort the cost of
             // ordinary drawing.
             rs.device
-                .poll(wgpu::PollType::Wait)
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             let elapsed = started.elapsed().as_secs_f64() * 1000. / 25.;
             if ordinary {
@@ -431,6 +443,7 @@ fn rotation_presentation_preserves_quarter_turn_pixel_locations() {
         );
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
             &target,

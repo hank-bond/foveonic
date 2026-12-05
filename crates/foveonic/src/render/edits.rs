@@ -1,41 +1,39 @@
 //! Shares scoped recipes, user defaults and camera-derived numeric editing values.
 
 use super::Settings;
-use crate::source::{Metadata, ProcessingFamily};
+use crate::source::{Metadata, MetadataSummary, ProcessingFamily};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Camera-relative photographic defaults. Optional source choices remain authored as As Shot.
 pub fn camera_settings(
-    metadata: &crate::source::Metadata,
+    record: &MetadataSummary,
     rendering: Option<super::Rendering>,
 ) -> crate::source::Result<Settings> {
-    let capabilities = super::ControlCapabilities::from_metadata(metadata)?;
+    let family = super::family(record.family);
     let mut settings = Settings {
         rendering: match rendering {
             Some(rendering) => rendering,
-            None => capabilities.default_rendering(metadata)?,
+            None => family.default_rendering(record)?,
         },
         ..Settings::default()
     };
-    capabilities.apply_capture_defaults(&mut settings, metadata)?;
+    family.apply_capture_defaults(&mut settings, record)?;
     Ok(settings)
 }
 
-/// Capture metadata is sufficient to initialize defaults without decoding image samples.
-pub fn camera_settings_from_properties(
-    properties: BTreeMap<String, String>,
+/// The camera's settings for a photograph with `edit` applied over them,
+/// fitted to its family and checked for valid values.
+pub fn fitted_settings(
+    record: &MetadataSummary,
+    edit: impl FnOnce(&mut Settings, ProcessingFamily),
 ) -> crate::source::Result<Settings> {
-    let metadata = crate::source::Metadata {
-        processing_version: None,
-        width: 0,
-        height: 0,
-        rotation: 0,
-        properties,
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
-    camera_settings(&metadata, None)
+    let family = super::family(record.family);
+    let mut settings = camera_settings(record, None)?;
+    edit(&mut settings, family.id());
+    family.normalize(&mut settings);
+    settings.validate_values()?;
+    Ok(settings)
 }
 
 /// Derive numeric control values and context-dependent reset values from camera metadata.
@@ -46,16 +44,17 @@ pub fn numeric_settings(
     settings: &Settings,
     metadata: &Metadata,
 ) -> crate::source::Result<(Settings, Settings)> {
-    let capabilities = super::ControlCapabilities::from_metadata(metadata)?;
-    let defaults = capabilities.editing_defaults(metadata, settings.rendering)?;
+    let family = super::family_of(metadata)?;
+    let defaults = family.editing_defaults(&metadata.record, settings.rendering)?;
     let mut reset = defaults.clone();
-    reset.reconstruction = Some(capabilities.editable_noise_controls_for_metadata(metadata, None)?);
+    let noise = family.default_noise_controls_for_metadata(metadata)?;
+    reset.reconstruction = Some(noise);
     let mut automatic = settings.clone();
     automatic.sharpening_enabled = true;
     automatic.sharpen_amount = None;
     reset.sharpen_amount = Some(automatic.effective_sharpen_amount(metadata)?);
     automatic.color_dq_gain = None;
-    if capabilities.color_dq_adjustable {
+    if family.color_dq_adjustable() {
         reset.color_dq_gain = Some(automatic.effective_color_dq_gain(metadata)?);
     }
     reset.highlight_threshold_ev = Some(0.);
@@ -63,15 +62,11 @@ pub fn numeric_settings(
     reset.monochrome_smoothness = Some(defaults.monochrome_smoothness.unwrap_or(0.5));
     reset.dehaze.shadow = None;
     let mut numeric = settings.clone();
-    if numeric.reconstruction.is_none() {
-        numeric.reconstruction = Some(
-            capabilities.editable_noise_controls_for_metadata(metadata, settings.reconstruction)?,
-        );
-    }
+    numeric.reconstruction.get_or_insert(noise);
     if numeric.sharpen_amount.is_none() {
         numeric.sharpen_amount = reset.sharpen_amount;
     }
-    if numeric.color_dq_gain.is_none() && capabilities.color_dq_adjustable {
+    if numeric.color_dq_gain.is_none() && family.color_dq_adjustable() {
         numeric.color_dq_gain = reset.color_dq_gain;
     }
     if numeric.highlight_threshold_ev.is_none() {
@@ -84,8 +79,7 @@ pub fn numeric_settings(
         numeric.monochrome_smoothness = Some(defaults.monochrome_smoothness.unwrap_or(0.5));
     }
     if settings.exposure_auto {
-        let capture =
-            crate::source::CaptureExposureCompensation::from_properties(&metadata.properties);
+        let capture = metadata.record.choices.exposure_compensation;
         numeric.exposure = settings
             .exposure_auto_compensation
             .inverse(capture)
@@ -128,31 +122,32 @@ pub enum Scope {
 }
 impl Scope {
     pub fn apply(self, source: &Settings, target: &mut Settings, family: ProcessingFamily) {
+        let noise_holds_speckles = super::family(family).noise_holds_speckles();
         match self {
             Self::All => {
                 let (quality, region, size, space, output) = (
-                    target.working_scale,
-                    target.preview_region,
-                    target.output_size,
-                    target.tiff_color_space,
-                    target.processing_sections,
+                    target.parameters.working_scale,
+                    target.parameters.preview_region,
+                    target.parameters.output_size,
+                    target.parameters.tiff_color_space,
+                    target.parameters.processing_sections,
                 );
-                let color_preview = target.color_range_preview;
-                let dehaze_estimate = target.dehaze_estimate;
-                let adaptive_limits = target.adaptive_tone_tuning;
+                let color_preview = target.parameters.color_range_preview;
+                let dehaze_estimate = target.parameters.dehaze_estimate;
+                let adaptive_limits = target.parameters.adaptive_tone_tuning;
                 let crop = target.crop;
                 let rotation = target.rotation;
                 *target = source.clone();
                 target.crop = crop;
                 target.rotation = rotation;
-                target.color_range_preview = color_preview;
-                target.dehaze_estimate = dehaze_estimate;
-                target.adaptive_tone_tuning = adaptive_limits;
-                target.working_scale = quality;
-                target.preview_region = region;
-                target.output_size = size;
-                target.tiff_color_space = space;
-                target.processing_sections = output;
+                target.parameters.color_range_preview = color_preview;
+                target.parameters.dehaze_estimate = dehaze_estimate;
+                target.parameters.adaptive_tone_tuning = adaptive_limits;
+                target.parameters.working_scale = quality;
+                target.parameters.preview_region = region;
+                target.parameters.output_size = size;
+                target.parameters.tiff_color_space = space;
+                target.parameters.processing_sections = output;
             }
             Self::Tool(Section::Mix) => target.monochrome.mix = source.monochrome.mix,
             Self::Tool(Section::WhiteBalance) => {
@@ -182,7 +177,7 @@ impl Scope {
                 target.photographic.color_editor = source.photographic.color_editor;
             }
             Self::Tool(Section::Noise) => {
-                if family == ProcessingFamily::Merrill {
+                if noise_holds_speckles {
                     merge_reconstruction(source, target, false);
                     target.merrill_noise_method = source.merrill_noise_method;
                     target.merrill_banding = source.merrill_banding;
@@ -212,7 +207,7 @@ impl Scope {
                 target.corrections_enabled = source.corrections_enabled;
                 target.dehaze = source.dehaze;
                 target.repair = source.repair;
-                if family != ProcessingFamily::Merrill {
+                if !noise_holds_speckles {
                     target.despeckle = source.despeckle;
                     target.row_correction = source.row_correction;
                 }
@@ -251,14 +246,7 @@ fn merge_reconstruction(source: &Settings, target: &mut Settings, detail: bool) 
 
 pub(super) fn snapshot(settings: &Settings) -> Settings {
     Settings {
-        dehaze_estimate: false,
-        working_scale: Default::default(),
-        preview_region: None,
-        color_range_preview: None,
-        adaptive_tone_tuning: Default::default(),
-        output_size: None,
-        tiff_color_space: None,
-        processing_sections: Default::default(),
+        parameters: Default::default(),
         ..settings.clone()
     }
 }
@@ -286,28 +274,11 @@ impl Defaults {
             .values()
             .all(|defaults| defaults.all.is_none() && defaults.tools.is_empty())
     }
-    pub fn for_metadata(
-        &self,
-        metadata: &crate::source::Metadata,
-    ) -> crate::source::Result<Settings> {
-        let capabilities = super::ControlCapabilities::from_metadata(metadata)?;
-        let mut settings = self.apply(capabilities.family, &camera_settings(metadata, None)?);
-        capabilities.normalize(&mut settings);
-        settings.validate_values()?;
-        Ok(settings)
-    }
-    pub fn from_properties(
-        &self,
-        properties: &BTreeMap<String, String>,
-    ) -> crate::source::Result<Settings> {
-        self.for_metadata(&crate::source::Metadata {
-            processing_version: None,
-            width: 0,
-            height: 0,
-            rotation: 0,
-            properties: properties.clone(),
-            matrices: Default::default(),
-            lists: Default::default(),
+    /// A photo's settings before any edit: the camera's recorded choices,
+    /// then this default recipe, fitted to the family.
+    pub fn for_record(&self, record: &MetadataSummary) -> crate::source::Result<Settings> {
+        fitted_settings(record, |settings, family| {
+            *settings = self.apply(family, settings);
         })
     }
     pub fn apply(&self, family: ProcessingFamily, camera: &Settings) -> Settings {

@@ -27,7 +27,11 @@ impl MemoryReservation {
     /// An upper estimate of the memory described: storage shared with other
     /// owners is counted in full.
     pub(super) fn bytes(&self) -> u64 {
-        let buffers: u64 = self.buffers.iter().map(|buffer| buffer.size()).sum();
+        let buffers: u64 = self
+            .buffers
+            .iter()
+            .map(|buffer| buffer.capacity() + buffer.owned_cpu_bytes() as u64)
+            .sum();
         let metadata: u64 = self
             .metadata
             .iter()
@@ -59,7 +63,8 @@ impl MemoryReservation {
         self.extend_shared(other);
         self.exclusive_bytes = self.exclusive_bytes.saturating_add(other.exclusive_bytes);
     }
-    pub fn add_image(&mut self, image: &crate::image::RenderedImage) {
+    pub fn add_image(&mut self, image: &(impl crate::image::Shown + ?Sized)) {
+        let image = crate::image::rendered(image);
         self.add_buffer(&image.buffer);
         self.add_metadata(&image.metadata);
     }
@@ -115,6 +120,8 @@ impl Engine {
         reservation: &MemoryReservation,
         account: impl FnOnce(&mut RetainedBytes),
     ) -> MemoryResources {
+        #[cfg(test)]
+        WALKS.with(|walks| walks.set(walks.get() + 1));
         let mut retained = RetainedBytes::default();
         let containers = working.account_memory(&mut retained);
         self.account_preparation(&mut retained);
@@ -144,7 +151,7 @@ impl Engine {
         let cpu_bytes = containers
             .saturating_add(retained.bytes() as u64)
             .saturating_add(buffer_owners);
-        let gpu_bytes = buffers.into_iter().map(|buffer| buffer.size()).sum();
+        let gpu_bytes = buffers.into_iter().map(|buffer| buffer.capacity()).sum();
         MemoryResources {
             cpu_bytes,
             gpu_bytes,
@@ -161,10 +168,12 @@ impl Engine {
         working.releasable_bytes() + self.cached_preparation_bytes() as u64
     }
 
-    /// Trim optional checkpoints, then preparation no retained photo
-    /// owns. Then drop whatever was used longest ago: one edit's restart inputs or a
-    /// whole working photo. Eviction-protected and guarded photos are never evicted. When they
-    /// alone exceed the target, the overage is reported instead of rebuilding them
+    /// Trim optional checkpoints on unprotected photos, then preparation no
+    /// retained photo owns, then whatever unprotected item was used longest ago
+    /// (one edit's restart inputs or a whole working photo). Optional checkpoints
+    /// on eviction-protected photos go only if the target is still exceeded.
+    /// Eviction-protected and guarded photos are never evicted. When they alone
+    /// exceed the target, the overage is reported instead of rebuilding them
     /// after every render.
     pub fn trim_memory(
         &self,
@@ -172,51 +181,81 @@ impl Engine {
         target_bytes: u64,
         reservation: &MemoryReservation,
     ) -> MemoryTrim {
-        self.trim_memory_with(working, target_bytes, reservation, |_| {})
+        self.release_memory(working, target_bytes, target_bytes, reservation)
     }
 
-    pub(super) fn trim_memory_with(
+    /// Trim as `trim_memory` does, down to `limit`, which admission sets
+    /// below the target to make room for running photos together. An
+    /// eviction-protected photo's finishing input goes only to meet the
+    /// target: its next finishing edit restarts there, which is worth more
+    /// than running wider.
+    pub fn release_memory(
         &self,
         working: &mut WorkingSet,
+        limit: u64,
         target_bytes: u64,
         reservation: &MemoryReservation,
-        account: impl Fn(&mut RetainedBytes),
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
-        let mut resources = self.memory_resources_with(working, reservation, &account);
-        while resources.total_bytes > target_bytes && working.trim_optional() {
-            resources = self.memory_resources_with(working, reservation, &account);
-        }
+        let mut resources = self.memory_resources(working, reservation);
+        // Spare and cached uploads are resident too. They only make later work
+        // cheaper, so whatever of them does not fit beside what is retained
+        // goes before anything retained. Admission does not count them,
+        // because the next render allocates out of them.
+        self.gpu
+            .trim_kept_for_reuse(limit.saturating_sub(resources.total_bytes));
+        self.trim_while(working, reservation, limit, &mut resources, |_, working| {
+            working.trim_optional_unprotected()
+        });
         let mut evicted_photos = Vec::new();
-        while resources.total_bytes > target_bytes {
-            let (retained, origins): (Vec<_>, Vec<_>) = working.retained_inputs().unzip();
-            if !self.trim_cold_preparation(&retained, &origins) {
-                match working.trim_least_recent() {
-                    None => break,
-                    Some(Trimmed::RestartInput) => {}
-                    Some(Trimmed::Photo(key)) => {
-                        crate::diagnostics::event(
-                            crate::diagnostics::Category::Cache,
-                            "cache.processing.evicted",
-                            |fields| {
-                                fields.u64("session", key.photo);
-                                fields.str(
-                                    "kind",
-                                    match key.resolution {
-                                        super::Resolution::Native => "native",
-                                        super::Resolution::Reduced => "reduced",
-                                    },
-                                );
-                                fields.str("reason", "memory_target");
-                                fields.u64("target_bytes", target_bytes);
-                            },
-                        );
-                        evicted_photos.push(key);
-                    }
+        self.trim_while(
+            working,
+            reservation,
+            limit,
+            &mut resources,
+            |engine, working| {
+                let (retained, origins): (Vec<_>, Vec<_>) = working.retained_inputs().unzip();
+                // Cold preparation frees at most all the preparation held.
+                let preparation = engine.cached_preparation_bytes() as u64;
+                if engine.trim_cold_preparation(&retained, &origins) {
+                    return Some(preparation);
                 }
-            }
-            resources = self.memory_resources_with(working, reservation, &account);
-        }
+                let (trimmed, freed) = working.trim_least_recent()?;
+                if let Trimmed::Photo(key) = trimmed {
+                    crate::diagnostics::event(
+                        crate::diagnostics::Category::Cache,
+                        "cache.processing.evicted",
+                        |fields| {
+                            fields.u64("session", key.photo);
+                            fields.str(
+                                "kind",
+                                match key.resolution {
+                                    super::Resolution::Native => "native",
+                                    super::Resolution::Reduced => "reduced",
+                                },
+                            );
+                            fields.str("reason", "memory_target");
+                            fields.u64("target_bytes", target_bytes);
+                        },
+                    );
+                    evicted_photos.push(key);
+                }
+                Some(freed)
+            },
+        );
+        self.trim_while(working, reservation, limit, &mut resources, |_, working| {
+            working.trim_optional_protected(false)
+        });
+        self.trim_while(
+            working,
+            reservation,
+            limit.max(target_bytes),
+            &mut resources,
+            |_, working| working.trim_optional_protected(true),
+        );
+        // Storage released above returns as spare.
+        self.gpu
+            .trim_kept_for_reuse(limit.saturating_sub(resources.total_bytes));
         crate::diagnostics::counter(
             crate::diagnostics::Category::Memory,
             "memory.retained_bytes",
@@ -253,6 +292,96 @@ impl Engine {
             evicted_photos,
         }
     }
+
+    /// Trim with `step` while memory exceeds `limit`, as [`bounded_trim`]
+    /// does. `resources` is the last walk, current again on return.
+    fn trim_while(
+        &self,
+        working: &mut WorkingSet,
+        reservation: &MemoryReservation,
+        limit: u64,
+        resources: &mut MemoryResources,
+        mut step: impl FnMut(&Self, &mut WorkingSet) -> Option<u64>,
+    ) {
+        #[cfg(test)]
+        let start = resources.total_bytes;
+        bounded_trim(
+            working,
+            resources,
+            limit,
+            |resources| resources.total_bytes,
+            |working| self.memory_resources(working, reservation),
+            |working| {
+                let freed = step(self, working)?;
+                #[cfg(test)]
+                PER_STEP.with(|steps| {
+                    if let Some(steps) = steps.borrow_mut().as_mut() {
+                        let before = steps.last().map_or(start, |step| step.after);
+                        let after = self.memory_resources(working, reservation).total_bytes;
+                        steps.push(Step {
+                            bound: freed,
+                            freed: before.saturating_sub(after),
+                            after,
+                        });
+                    }
+                });
+                Some(freed)
+            },
+        );
+    }
+}
+
+/// Take `step` while what `state` retains exceeds `limit`. A walk over
+/// everything retained costs far more than one step, so each step states an
+/// upper bound of what it freed and memory is walked again only once that
+/// bound could have met the limit, and when the steps run out. The trim stops
+/// where walking after every step would. `walked` is the last walk, whose
+/// total `total` reads; it is current again on return.
+pub(super) fn bounded_trim<S, W>(
+    state: &mut S,
+    walked: &mut W,
+    limit: u64,
+    total: impl Fn(&W) -> u64,
+    walk: impl Fn(&S) -> W,
+    mut step: impl FnMut(&mut S) -> Option<u64>,
+) {
+    // The least that can still be retained after the steps since the last walk.
+    let mut at_least = total(walked);
+    let mut stale = false;
+    while at_least > limit {
+        let Some(freed) = step(state) else {
+            break;
+        };
+        at_least = at_least.saturating_sub(freed);
+        stale = true;
+        if at_least <= limit {
+            *walked = walk(state);
+            at_least = total(walked);
+            stale = false;
+        }
+    }
+    if stale {
+        *walked = walk(state);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Memory walks on this thread, for tests that bound trimming's cost.
+    static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// When set, trimming also walks after every step to record it, without
+    /// changing what it decides, so tests can check bounds and the stop point.
+    static PER_STEP: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One trimming step: the bound it stated, what a walk shows it freed, and
+/// the total retained after it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    bound: u64,
+    freed: u64,
+    after: u64,
 }
 
 #[cfg(test)]

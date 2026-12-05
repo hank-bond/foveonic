@@ -84,6 +84,10 @@ fn multiply(a: [f64; 9], b: [f64; 9]) -> [f64; 9] {
     std::array::from_fn(|i| (0..3).map(|k| a[i / 3 * 3 + k] * b[k * 3 + i % 3]).sum())
 }
 
+/// How far around its pixel a pick averages: the 5x5 neighbourhood of
+/// white_balance_pick.wgsl.
+pub(crate) const PICK_REACH: u32 = 2;
+
 /// Patch sampling is numerical and independent of source metadata and presentation state.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -114,7 +118,7 @@ impl PickParams {
 }
 
 pub(crate) fn pick(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     params: PickParams,
 ) -> Result<Controls> {
@@ -122,7 +126,7 @@ pub(crate) fn pick(
         Binding::{Read, Write},
         Kernel,
     };
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("White balance patch", 16)?;
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
@@ -219,11 +223,7 @@ mod tests {
                 .unwrap(),
                 settings
             );
-            for family in [
-                crate::source::ProcessingFamily::Classic,
-                crate::source::ProcessingFamily::Merrill,
-                crate::source::ProcessingFamily::Quattro,
-            ] {
+            for family in crate::source::ProcessingFamily::ALL {
                 let mut target = crate::render::Settings::default();
                 crate::render::EditScope::Tool(crate::render::EditSection::WhiteBalance).apply(
                     &settings,

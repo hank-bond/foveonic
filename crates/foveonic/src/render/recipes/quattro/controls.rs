@@ -3,7 +3,7 @@
 use super::appearance;
 use crate::{
     render::{Rendering, Settings},
-    source::{Metadata, Result},
+    source::{CaptureAdjustments, Metadata, MetadataSummary, Result},
 };
 
 /// The native Smooth/Crisp value selects seven discrete restoration levels.
@@ -15,15 +15,19 @@ pub(super) fn smooth_crisp_level(value: f32) -> Result<u8> {
     Ok((f64::from(scaled) + 0.1) as u8)
 }
 
+const EXPOSURE_RANGE: [f32; 2] = [-2., 2.];
+const SHARPENING_RANGE: [f32; 2] = [-2., 2.];
+
 /// Validate the supported photographic and reconstruction controls.
 pub(in crate::render) fn validate_photographic(settings: &Settings) -> Result<()> {
     if let Some(controls) = settings.reconstruction {
         smooth_crisp_level(controls.detail)?;
     }
-    if !(-2. ..=2.).contains(&settings.exposure) {
+    if !(EXPOSURE_RANGE[0]..=EXPOSURE_RANGE[1]).contains(&settings.exposure) {
         return Err("Quattro exposure must be in -2..2 EV".into());
     }
-    if !settings.color_mode.is_empty() && !appearance::MODES.contains(&settings.color_mode.as_str())
+    if settings.color_mode != crate::render::AS_SHOT
+        && !appearance::MODES.contains(&settings.color_mode.as_str())
     {
         return Err("this Quattro color mode is not implemented".into());
     }
@@ -40,28 +44,24 @@ pub(in crate::render) fn validate_photographic(settings: &Settings) -> Result<()
 
 pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool {
     let mut supported = Settings::new(&settings.white_balance, "Standard");
-    // Transient UI requests participate in validation equality too. Dropping
-    // them would reject a supported photograph before it can render.
+    // How this render is done is the caller's, not an authored control, so
+    // every Quattro render takes it as given.
+    supported.parameters = settings.parameters.clone();
     supported.dehaze = settings.dehaze;
-    supported.dehaze_estimate = settings.dehaze_estimate;
-    supported.color_range_preview = settings.color_range_preview;
-    supported.adaptive_tone_tuning = settings.adaptive_tone_tuning;
     supported.exposure_auto = settings.exposure_auto;
     supported.exposure_auto_compensation = settings.exposure_auto_compensation;
     supported.prevent_color_clipping = settings.prevent_color_clipping;
-    if settings.color_mode.is_empty() || appearance::MODES.contains(&settings.color_mode.as_str()) {
+    if settings.color_mode == crate::render::AS_SHOT
+        || appearance::MODES.contains(&settings.color_mode.as_str())
+    {
         supported.color_mode.clone_from(&settings.color_mode);
     }
-    supported.processing_sections = settings.processing_sections;
     supported.white_balance_bias = settings.white_balance_bias;
-    if !settings.processing_sections.corrections {
+    if !settings.parameters.processing_sections.corrections {
         supported.repair = settings.repair;
         supported.despeckle = settings.despeckle;
         supported.highlight_restoration = settings.highlight_restoration;
     }
-    supported.working_scale = settings.working_scale;
-    supported.processing_quality = settings.processing_quality;
-    supported.preview_region = settings.preview_region;
     supported.rendering = settings.rendering;
     supported.monochrome.noise = settings.monochrome.noise;
     supported.monochrome.detail_enabled = settings.monochrome.detail_enabled;
@@ -72,12 +72,16 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
     supported.corrections_enabled = settings.corrections_enabled;
     supported.color_editor_enabled = settings.color_editor_enabled;
     supported.sharpening_enabled = settings.sharpening_enabled;
-    supported.exposure = settings.exposure.clamp(-2., 2.);
+    supported.exposure = settings
+        .exposure
+        .clamp(EXPOSURE_RANGE[0], EXPOSURE_RANGE[1]);
     supported.tone = settings.tone;
     supported.photographic = settings.photographic;
     supported.tonal_ranges = settings.tonal_ranges;
     supported.saturation = settings.saturation;
-    supported.sharpen_amount = settings.sharpen_amount.map(|v| v.clamp(-2., 2.));
+    supported.sharpen_amount = settings
+        .sharpen_amount
+        .map(|v| v.clamp(SHARPENING_RANGE[0], SHARPENING_RANGE[1]));
     supported.highlight_amount = settings.highlight_amount;
     supported.reconstruction = settings
         .reconstruction
@@ -89,8 +93,6 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
             detail_enabled: controls.detail_enabled,
             ..default_noise_controls()
         });
-    supported.tiff_color_space = settings.tiff_color_space;
-    supported.output_size = settings.output_size;
     supported.crop = settings.crop;
     supported.rotation = settings.rotation;
     if supported == *settings {
@@ -101,7 +103,7 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
 }
 
 /// Camera order is retained while incomplete mode routes stay unavailable.
-pub(in crate::render) fn color_mode_presets(metadata: &Metadata) -> Vec<&str> {
+fn color_mode_presets(metadata: &Metadata) -> Vec<&str> {
     metadata
         .color_mode_presets()
         .into_iter()
@@ -124,9 +126,9 @@ pub(in crate::render) fn default_noise_controls() -> crate::noise::Controls {
 
 /// Saved normalized controls take precedence over the file-loader fallbacks.
 pub(in crate::render) fn captured_noise_controls(
-    metadata: &Metadata,
+    record: &MetadataSummary,
 ) -> Result<crate::noise::Controls> {
-    let captured = metadata.capture_adjustments()?;
+    let captured = record.choices.adjustments()?;
     let baseline = default_noise_controls();
     let step = |value: Option<f32>, fallback: u32| -> Result<u32> {
         match value {
@@ -148,11 +150,47 @@ pub(in crate::render) fn captured_noise_controls(
     })
 }
 
-/// Resolve saved presets through this camera's actual metadata catalogue.
-pub(in crate::render) fn default_white_balance(metadata: &Metadata) -> Result<String> {
-    let Some(code) = metadata.capture_adjustments()?.white_balance else {
-        return metadata.recorded_white_balance();
+/// Quattro's part of a record. A choice saved in the file's header as a
+/// code replaces the one the camera recorded, and has no wording of its own.
+pub(super) fn describe(
+    properties: &std::collections::BTreeMap<String, String>,
+    calibration: &crate::source::Calibration,
+    window: crate::source::Recorded<[u32; 4]>,
+) -> crate::source::FamilyRecord {
+    use crate::source::{Choice, ProcessingFamily::Quattro};
+    let recorded = |key: &str| properties.get(key).map(String::as_str);
+    let adjustments =
+        CaptureAdjustments::from_properties(properties).map_err(|error| error.to_string());
+    let (white_balance, color_mode) = match &adjustments {
+        Ok(saved) => (
+            match saved.white_balance {
+                Some(code) => Choice::new(None, saved_white_balance(code, calibration)),
+                None => calibration.recorded_white_balance(Quattro, recorded("WB_DESC")),
+            },
+            match saved.color_mode {
+                Some(code) => Choice::new(None, saved_color_mode(code, calibration)),
+                None => calibration.recorded_color_mode(Quattro, recorded("CM_DESC")),
+            },
+        ),
+        Err(error) => (
+            Choice::new(recorded("WB_DESC"), Err(error.clone())),
+            Choice::new(recorded("CM_DESC"), Err(error.clone())),
+        ),
     };
+    crate::source::FamilyRecord {
+        window,
+        white_balance,
+        color_mode,
+        monochrome: recorded_monochrome(properties),
+        adjustments,
+    }
+}
+
+/// Resolve saved presets through this camera's actual metadata catalogue.
+fn saved_white_balance(
+    code: u16,
+    calibration: &crate::source::Calibration,
+) -> crate::source::Recorded<String> {
     let aliases: &[&str] = match code {
         1 => &["Auto"],
         2 => &["Sunlight", "Daylight"],
@@ -164,20 +202,20 @@ pub(in crate::render) fn default_white_balance(metadata: &Metadata) -> Result<St
         8 => &["Custom"],
         10 => &["AutoLSP"],
         11 => &["ColorTemp"],
-        _ => return Err(format!("unsupported saved Quattro white balance {code}").into()),
+        _ => return Err(format!("unsupported saved Quattro white balance {code}")),
     };
-    metadata
-        .white_balance_presets()
+    calibration
+        .white_balance_names(crate::source::ProcessingFamily::Quattro)
         .into_iter()
         .find(|name| aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)))
         .map(str::to_owned)
         .ok_or_else(|| "saved Quattro white balance is absent from camera calibration".into())
 }
 
-pub(in crate::render) fn default_color_mode(metadata: &Metadata) -> Result<String> {
-    let Some(code) = metadata.capture_adjustments()?.color_mode else {
-        return metadata.recorded_color_mode();
-    };
+fn saved_color_mode(
+    code: u16,
+    calibration: &crate::source::Calibration,
+) -> crate::source::Recorded<String> {
     let aliases: &[&str] = match code {
         3 => &["Standard"],
         4 => &["Vivid"],
@@ -190,22 +228,32 @@ pub(in crate::render) fn default_color_mode(metadata: &Metadata) -> Result<Strin
         11 => &["FCYellow", "FOVClassicYellow"],
         12 => &["Cinema"],
         13 => &["TealOrange"],
-        _ => return Err(format!("unsupported saved Quattro color mode {code}").into()),
+        _ => return Err(format!("unsupported saved Quattro color mode {code}")),
     };
-    metadata
-        .color_mode_presets()
+    calibration
+        .color_mode_names(crate::source::ProcessingFamily::Quattro)
         .into_iter()
         .find(|name| aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)))
         .map(str::to_owned)
         .ok_or_else(|| "saved Quattro color mode is absent from camera calibration".into())
 }
 
+/// Header mark interpretation belongs beside the family's saved adjustments.
+fn recorded_monochrome(
+    properties: &std::collections::BTreeMap<String, String>,
+) -> crate::source::Recorded<bool> {
+    let marks = properties
+        .get("X3F_MARK_BITS")
+        .map(|value| value.parse::<u32>())
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or(0);
+    Ok(marks & 2 != 0)
+}
+
 /// Initialize a new photo before explicit edits are applied.
-pub(in crate::render) fn apply_capture_defaults(
-    settings: &mut Settings,
-    metadata: &Metadata,
-) -> Result<()> {
-    let captured = metadata.capture_adjustments()?;
+fn apply_capture_defaults(settings: &mut Settings, record: &MetadataSummary) -> Result<()> {
+    let captured = record.choices.adjustments()?;
     let (exposure, contrast, shadows, highlights) = if settings.is_monochrome() {
         (
             captured.mono_exposure,
@@ -237,15 +285,8 @@ pub(in crate::render) fn apply_capture_defaults(
     settings.validate_values()
 }
 
-/// Header mark interpretation belongs beside the family's saved adjustments.
-pub(in crate::render) fn default_rendering(metadata: &Metadata) -> Result<Rendering> {
-    let marks = metadata
-        .properties
-        .get("X3F_MARK_BITS")
-        .map(|value| value.parse::<u32>())
-        .transpose()?
-        .unwrap_or(0);
-    Ok(if marks & 2 != 0 {
+fn default_rendering(record: &MetadataSummary) -> Result<Rendering> {
+    Ok(if record.choices.monochrome.clone()? {
         Rendering::Monochrome
     } else {
         Rendering::Color
@@ -253,58 +294,178 @@ pub(in crate::render) fn default_rendering(metadata: &Metadata) -> Result<Render
 }
 
 /// Resolve the values displayed and restored by the family's editing controls.
-pub(in crate::render) fn editing_defaults(
-    metadata: &Metadata,
-    rendering: Rendering,
-) -> Result<Settings> {
+fn editing_defaults(record: &MetadataSummary, rendering: Rendering) -> Result<Settings> {
     let mut defaults = Settings {
         rendering,
         ..Settings::default()
     };
-    apply_capture_defaults(&mut defaults, metadata)?;
-    let captured = metadata.capture_adjustments()?;
-    defaults.reconstruction = Some(captured_noise_controls(metadata)?);
+    apply_capture_defaults(&mut defaults, record)?;
+    let captured = record.choices.adjustments()?;
+    defaults.reconstruction = Some(captured_noise_controls(record)?);
     defaults.monochrome_smoothness = Some(captured.mono_smoothness.unwrap_or(0.5));
-    defaults.sharpen_amount = Some(defaults.effective_sharpen_amount(metadata)?);
+    // Fresh defaults leave the amount to the capture, so this is what they resolve to.
+    defaults.sharpen_amount = Some(default_sharpen_amount(&defaults, record)?);
     defaults.highlight_amount = Some(captured.highlight_correction.unwrap_or(1.));
     Ok(defaults)
-}
-
-/// Lightweight properties expose ordinary panels; full metadata validates the variant.
-pub(in crate::render) fn editing_available(
-    metadata: Option<&Metadata>,
-    camera_model: Option<&str>,
-) -> bool {
-    if let Some(metadata) = metadata {
-        return super::inspection::outputs(Some(metadata))
-            .iter()
-            .any(|output| output.name == "final");
-    }
-    camera_model.is_some_and(|model| {
-        matches!(
-            model.trim().to_ascii_uppercase().as_str(),
-            "SIGMA DP0 QUATTRO"
-                | "SIGMA DP1 QUATTRO"
-                | "SIGMA DP2 QUATTRO"
-                | "SIGMA DP3 QUATTRO"
-                | "SIGMA SD QUATTRO"
-                | "SD QUATTRO"
-                | "SIGMA SD QUATTRO H"
-                | "SD QUATTRO H"
-        )
-    })
 }
 
 /// Optional channel sharpening follows the saved color or monochrome adjustment.
 pub(in crate::render) fn default_sharpen_amount(
     settings: &Settings,
-    metadata: &Metadata,
+    record: &MetadataSummary,
 ) -> Result<f32> {
-    let captured = metadata.capture_adjustments()?;
+    let captured = record.choices.adjustments()?;
     Ok(if settings.is_monochrome() {
         captured.mono_sharpness
     } else {
         captured.sharpness
     }
     .unwrap_or(0.))
+}
+
+impl crate::render::Family for super::Quattro {
+    fn id(&self) -> crate::source::ProcessingFamily {
+        crate::source::ProcessingFamily::Quattro
+    }
+
+    fn name(&self) -> &'static str {
+        "Quattro"
+    }
+
+    fn uses_cap_calibration(&self) -> bool {
+        false
+    }
+
+    fn thumb_scale(&self) -> crate::render::Scale {
+        crate::render::Scale::new(8).expect("preview scales are powers of two")
+    }
+
+    fn exposure_range(&self) -> [f32; 2] {
+        EXPOSURE_RANGE
+    }
+
+    fn reference_sharpening_range(&self) -> [f32; 2] {
+        SHARPENING_RANGE
+    }
+
+    fn default_noise_controls(&self) -> crate::noise::Controls {
+        default_noise_controls()
+    }
+
+    fn default_noise_controls_for_metadata(
+        &self,
+        metadata: &Metadata,
+    ) -> Result<crate::noise::Controls> {
+        captured_noise_controls(&metadata.record)
+    }
+
+    fn default_rendering(&self, record: &MetadataSummary) -> Result<Rendering> {
+        default_rendering(record)
+    }
+
+    fn apply_capture_defaults(
+        &self,
+        settings: &mut Settings,
+        record: &MetadataSummary,
+    ) -> Result<()> {
+        apply_capture_defaults(settings, record)
+    }
+
+    fn editing_defaults(&self, record: &MetadataSummary, rendering: Rendering) -> Result<Settings> {
+        editing_defaults(record, rendering)
+    }
+
+    /// Full metadata checks the variant's geometry and processing version.
+    fn editing_available(&self, metadata: Option<&Metadata>) -> bool {
+        metadata.is_none_or(|metadata| {
+            super::inspection::outputs(Some(metadata))
+                .iter()
+                .any(|output| output.name == "final")
+        })
+    }
+
+    fn white_balance_active(&self, settings: &Settings) -> bool {
+        !settings.is_monochrome()
+    }
+
+    fn color_mode_active(&self, settings: &Settings) -> bool {
+        !settings.is_monochrome()
+    }
+
+    fn color_mode_presets<'a>(&self, metadata: &'a Metadata) -> Vec<&'a str> {
+        color_mode_presets(metadata)
+    }
+
+    fn highlights_active(&self, _settings: &Settings) -> bool {
+        false
+    }
+
+    fn color_dq_adjustable(&self) -> bool {
+        false
+    }
+
+    fn noise_adjustable(&self) -> bool {
+        true
+    }
+
+    fn noise_holds_speckles(&self) -> bool {
+        false
+    }
+
+    fn owns_field(&self, pointer: &str) -> bool {
+        pointer == "/monochrome_smoothness"
+    }
+
+    fn clear_own_controls(&self, settings: &mut Settings) -> bool {
+        let changed =
+            settings.highlight_amount.is_some() || settings.monochrome_smoothness.is_some();
+        settings.highlight_amount = None;
+        settings.monochrome_smoothness = None;
+        changed
+    }
+
+    /// Other families also keep sharpening unsigned, which only Quattro's control lets go negative.
+    fn reject_own_controls(&self, settings: &Settings) -> Result<()> {
+        if settings.monochrome_smoothness.is_some() {
+            return Err("monochrome Smooth/Crisp is unavailable for this camera family".into());
+        }
+        if settings.highlight_amount.is_some() {
+            return Err("this recipe uses its existing highlight threshold controls".into());
+        }
+        if settings.sharpen_amount.is_some_and(|value| value < 0.) {
+            return Err("sharpening amount must be nonnegative for this camera".into());
+        }
+        Ok(())
+    }
+
+    fn inspection_outputs(
+        &self,
+        _settings: &Settings,
+        metadata: Option<&Metadata>,
+    ) -> Vec<&'static str> {
+        super::inspection::outputs(metadata)
+            .into_iter()
+            .map(|output| output.name)
+            .collect()
+    }
+
+    fn inspection_comparison(
+        &self,
+        _settings: &Settings,
+        output: &str,
+        metadata: Option<&Metadata>,
+    ) -> Option<&'static str> {
+        super::inspection::comparison_input(metadata?, output)
+    }
+
+    fn normalize(&self, settings: &mut Settings) -> bool {
+        let others_changed = crate::render::family::clear_other_families(self.id(), settings);
+        normalize_photographic(settings) || others_changed
+    }
+
+    fn validate(&self, settings: &Settings) -> Result<()> {
+        crate::render::family::validate_shared(settings)?;
+        crate::render::family::reject_other_families(self.id(), settings)?;
+        validate_photographic(settings)
+    }
 }

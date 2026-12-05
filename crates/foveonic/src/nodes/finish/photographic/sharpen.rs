@@ -4,14 +4,23 @@ use super::{validate_geometry, Params, GAUSSIAN_SUPPORT_SIGMAS};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
 };
 
+fn blur_radius(p: &Params) -> u32 {
+    (GAUSSIAN_SUPPORT_SIGMAS * p.values[3]).ceil() as u32
+}
+
+/// The separable blur's radius, plus the 3x3 extrema clamp on the source.
+pub(crate) fn support(p: &Params) -> u32 {
+    blur_radius(p) + 1
+}
+
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &ReadGuard,
     mut p: Params,
     extent: [u32; 2],
@@ -21,11 +30,11 @@ pub(crate) fn apply(
     p.shape[..2].copy_from_slice(&extent);
     let count = u64::from(extent[0]) * u64::from(extent[1]);
     let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8)];
-    let mut output = gpu.storage("Universal sharpening", count * 12)?;
+    let mut output = gpu.output_storage("Universal sharpening", count * 12)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 4);
 
-    let mut signal = gpu.storage("Sharpen brightness", count * 4)?;
-    let uniform = gpu.uniform(&p);
+    let mut signal = gpu.output_storage("Sharpen brightness", count * 4)?;
+    let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
         Kernel::UniversalSharpExtract,
         &mut [
@@ -36,12 +45,12 @@ pub(crate) fn apply(
         groups,
         &mut trace,
     );
-    let mut horizontal = gpu.storage("Sharpen horizontal base", count * 4)?;
-    let mut base = gpu.storage("Sharpen base", count * 4)?;
+    let mut horizontal = gpu.output_storage("Sharpen horizontal base", count * 4)?;
+    let mut base = gpu.output_storage("Sharpen base", count * 4)?;
     let mut blur = p;
-    blur.shape[2] = (GAUSSIAN_SUPPORT_SIGMAS * p.values[3]).ceil() as u32;
+    blur.shape[2] = blur_radius(&p);
     blur.values[0] = p.values[3];
-    let uniform = gpu.uniform(&blur);
+    let uniform = gpu.uniform(&blur)?;
     gpu.dispatch(
         Kernel::UniversalSharpBlur,
         &mut [
@@ -53,7 +62,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     blur.shape[3] = 1;
-    let uniform = gpu.uniform(&blur);
+    let uniform = gpu.uniform(&blur)?;
     gpu.dispatch(
         Kernel::UniversalSharpBlur,
         &mut [
@@ -64,7 +73,7 @@ pub(crate) fn apply(
         groups,
         &mut trace,
     );
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
         Kernel::UniversalSharpen,
         &mut [

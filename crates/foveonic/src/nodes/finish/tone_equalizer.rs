@@ -7,7 +7,7 @@ use crate::{
     color_space::ColorSpace,
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -180,28 +180,6 @@ impl Guide {
         })
     }
 
-    pub(crate) fn required_input_bounds(self, bounds: [u32; 4]) -> Result<[u32; 4]> {
-        if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
-            return Err("invalid requested HDR bounds".into());
-        }
-        let margin = support();
-        let alignment = GUIDE_ALIGNMENT;
-        Ok([
-            bounds[0].saturating_sub(margin) / alignment * alignment,
-            bounds[1].saturating_sub(margin) / alignment * alignment,
-            bounds[2]
-                .saturating_add(margin)
-                .div_ceil(alignment)
-                .saturating_mul(alignment)
-                .min(self.shape[0]),
-            bounds[3]
-                .saturating_add(margin)
-                .div_ceil(alignment)
-                .saturating_mul(alignment)
-                .min(self.shape[1]),
-        ])
-    }
-
     pub(crate) fn storage_extent(self) -> [u32; 2] {
         [self.shape[2], self.shape[3]]
     }
@@ -297,7 +275,7 @@ impl GuideStorage {
 }
 
 pub(crate) fn build_guide(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: Guide,
     profile: &mut Profile,
@@ -307,17 +285,17 @@ pub(crate) fn build_guide(
         return Err("HDR mask input extent mismatch".into());
     }
     let storage = GuideStorage::new(guide);
-    let mut output = gpu.storage("Compact HDR brightness base", storage.mask)?;
+    let mut output = gpu.output_storage("Compact HDR brightness base", storage.mask)?;
     let fine_groups = [guide.shape[2].div_ceil(8), guide.shape[3].div_ceil(8)];
     let stages = guide.stages();
     let passes =
         2 + u32::from(storage.coarse_moments.is_some()) + PASSES_PER_SCALE * stages.len() as u32;
     let mut trace = gpu.trace(profile.mode.gpu(), passes);
-    let mut fine = gpu.storage("HDR original fine guide", storage.moments)?;
+    let mut fine = gpu.output_storage("HDR original fine guide", storage.moments)?;
     let coarse_guide = guide.at_scale(true, 8, 0, 0, false);
     let mut coarse = storage
         .coarse_moments
-        .map(|bytes| gpu.storage("HDR original coarse guide", bytes))
+        .map(|bytes| gpu.output_storage("HDR original coarse guide", bytes))
         .transpose()?;
     for (parameters, target) in [(guide, Some(&mut fine)), (coarse_guide, coarse.as_mut())] {
         let Some(target) = target else { continue };
@@ -325,7 +303,7 @@ pub(crate) fn build_guide(
             Kernel::ToneMaskReduce,
             &mut [
                 (0, Read(input)),
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (3, Write(target.write())),
                 (5, Write(output.write())),
             ],
@@ -336,8 +314,8 @@ pub(crate) fn build_guide(
             &mut trace,
         );
     }
-    let mut a = gpu.storage("HDR statistics and coefficients", storage.moments)?;
-    let mut b = gpu.storage("HDR horizontal means", storage.moments)?;
+    let mut a = gpu.output_storage("HDR statistics and coefficients", storage.moments)?;
+    let mut b = gpu.output_storage("HDR horizontal means", storage.moments)?;
     for (index, &(radius, residual_radius)) in stages.iter().enumerate() {
         let largest = index + 1 == stages.len();
         let reduced = radius / GUIDE_SCALE > COARSE_THRESHOLD;
@@ -354,7 +332,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskHorizontal,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(signal)),
                 (3, Write(b.write())),
             ],
@@ -364,7 +342,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskStatistics,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&b)),
                 (3, Write(a.write())),
                 (8, Read(signal)),
@@ -373,10 +351,15 @@ pub(crate) fn build_guide(
             &mut trace,
         );
         let residual = guide.at_scale(reduced, radius, residual_radius, 1, largest);
+        let coefficients = guide.at_scale(reduced, radius, residual_radius, 2, largest);
+        // `a` and `b` were taken without clearing and are larger than a
+        // coarse stage. Cells past its extent keep older values, which no pass
+        // reads because every pass of a stage covers the same extent. A unit
+        // test holds `at_scale` to that.
         gpu.dispatch(
             Kernel::ToneMaskHorizontal,
             &mut [
-                (1, Read(&gpu.uniform(&residual))),
+                (1, Read(&gpu.uniform(&residual)?)),
                 (2, Read(&a)),
                 (3, Write(b.write())),
             ],
@@ -386,18 +369,17 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskCoefficients,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&b)),
                 (3, Write(a.write())),
             ],
             groups,
             &mut trace,
         );
-        let coefficients = guide.at_scale(reduced, radius, residual_radius, 2, largest);
         gpu.dispatch(
             Kernel::ToneMaskHorizontal,
             &mut [
-                (1, Read(&gpu.uniform(&coefficients))),
+                (1, Read(&gpu.uniform(&coefficients)?)),
                 (2, Read(&a)),
                 (3, Write(b.write())),
             ],
@@ -407,7 +389,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskVertical,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&b)),
                 (3, Write(a.write())),
             ],
@@ -417,7 +399,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskUpdate,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&a)),
                 (5, Write(output.write())),
             ],
@@ -427,7 +409,7 @@ pub(crate) fn build_guide(
     }
     gpu.dispatch(
         Kernel::ToneMaskFinish,
-        &mut [(1, Read(&gpu.uniform(&guide))), (5, Write(output.write()))],
+        &mut [(1, Read(&gpu.uniform(&guide)?)), (5, Write(output.write()))],
         fine_groups,
         &mut trace,
     );
@@ -437,7 +419,7 @@ pub(crate) fn build_guide(
 
 /// Materialize the existing full-image scalar inspection without retaining it in edits.
 pub(crate) fn expand_mask(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: Guide,
     profile: &mut Profile,
@@ -447,7 +429,7 @@ pub(crate) fn expand_mask(
     if input.size() != u64::from(compact_width) * u64::from(compact_height) * 4 {
         return Err("brightness guide does not match its compact extent".into());
     }
-    let mut output = gpu.storage(
+    let mut output = gpu.output_storage(
         "Brightness mask inspection",
         u64::from(width) * u64::from(height) * 4,
     )?;
@@ -455,7 +437,7 @@ pub(crate) fn expand_mask(
     gpu.dispatch(
         Kernel::ToneMaskExpand,
         &mut [
-            (1, Read(&gpu.uniform(&guide))),
+            (1, Read(&gpu.uniform(&guide)?)),
             (4, Read(input)),
             (5, Write(output.write())),
         ],
@@ -530,7 +512,7 @@ pub(crate) struct Response {
 }
 
 pub(crate) fn apply_with_white(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mask: &ReadGuard,
     extent: [u32; 2],
@@ -576,12 +558,12 @@ pub(crate) fn apply_with_white(
         amounts: controls.amounts(),
         luma: luminance(space)?.map(|v| v * NOMINAL_WHITE / white),
         pivot: [pivot, sample as f32, 0., 0.],
-    });
-    let mut gains = gpu.storage(
+    })?;
+    let mut gains = gpu.output_storage(
         "HDR range gains",
         u64::from(half[0]) * u64::from(half[1]) * 4,
     )?;
-    let mut output = gpu.storage("HDR linear RGB", pixels * 12)?;
+    let mut output = gpu.output_storage("HDR linear RGB", pixels * 12)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         Kernel::ToneEqualizerGain,
@@ -590,7 +572,7 @@ pub(crate) fn apply_with_white(
             (4, Read(mask)),
             (6, Read(&uniform)),
             (10, Write(gains.write())),
-            (12, Read(&gpu.uniform(&sampling.unwrap_or_default()))),
+            (12, Read(&gpu.uniform(&sampling.unwrap_or_default())?)),
         ],
         [half[0].div_ceil(8), half[1].div_ceil(8)],
         &mut trace,

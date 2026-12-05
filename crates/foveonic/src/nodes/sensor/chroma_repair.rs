@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -223,8 +223,8 @@ fn inverse(a: [f64; 9]) -> Result<[f64; 9]> {
     Ok(inverse)
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
-    input: &ReadGuard,
+    gpu: &Context,
+    input: ReadGuard,
     mask: &ReadGuard,
     prepared: &Prepared,
     stage: Stage,
@@ -235,27 +235,26 @@ pub(crate) fn apply(
     if input.size() != cells * 12 || mask.size() != cells * 4 {
         return Err("chroma repair input geometry mismatch".into());
     }
-    let mut output = gpu.storage("Ordered chroma repair", input.size())?;
-    gpu.copy(input, output.write(), input.size());
     let stage_batches = &prepared.batches[match stage {
         Stage::Single => 0,
         Stage::General => 1,
     }];
     if stage_batches.is_empty() {
-        return Ok(output);
+        return Ok(input);
     }
+    let mut output = gpu.own_or_copy(input, "Ordered chroma repair")?;
     let records = gpu.upload("Chroma defect records", &prepared.records)?;
     let noise = gpu.upload("Chroma noise model", &prepared.noise)?;
     let matrix = gpu.upload("Chroma color projection", &prepared.transforms)?;
     let mut trace = gpu.trace(profile.mode.gpu(), stage_batches.len() as u32);
     for &[start, count] in stage_batches.iter() {
         let groups = count.div_ceil(64);
-        let groups_x = groups.min(gpu.device.limits().max_compute_workgroups_per_dimension);
+        let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
         let mut params = prepared.params;
         params.shape[2] = groups_x * 64;
         params.controls[2] = start;
         params.controls[3] = count;
-        let params = gpu.uniform(&params);
+        let params = gpu.uniform(&params)?;
         let mut bindings = vec![
             (0, Write(output.write())),
             (1, Read(mask)),

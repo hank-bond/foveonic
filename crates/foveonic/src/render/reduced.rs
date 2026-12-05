@@ -130,7 +130,7 @@ pub(super) fn unique_buffer_bytes<'a>(
             unique.push(buffer);
         }
     }
-    unique.into_iter().map(|buffer| buffer.size()).sum()
+    unique.into_iter().map(|buffer| buffer.capacity()).sum()
 }
 
 impl Engine {
@@ -193,6 +193,12 @@ impl Engine {
             )?;
             Ok(())
         })();
+        if prepared
+            .as_ref()
+            .is_err_and(|error| crate::gpu::work_failed(error.as_ref()))
+        {
+            cache.release_unproduced();
+        }
         let retained = cache.finish_sensor_data();
         self.release_native_preparation(&source.metadata);
         match prepared {
@@ -207,7 +213,7 @@ impl Engine {
                 metadata: source.metadata.clone(),
                 origin: source.origin().clone(),
                 owner: self.owner.clone(),
-                scale: settings.working_scale,
+                scale: settings.parameters.working_scale,
                 cache,
                 preparation,
                 last_settings: None,
@@ -283,6 +289,12 @@ impl Engine {
             )?;
             Ok(())
         })();
+        if prepared
+            .as_ref()
+            .is_err_and(|error| crate::gpu::work_failed(error.as_ref()))
+        {
+            session.cache.release_unproduced();
+        }
         let retained = session.cache.finish_sensor_data();
         self.release_native_preparation(&source.metadata);
         match prepared {
@@ -295,7 +307,7 @@ impl Engine {
             Ok(()) => {
                 session.metadata_bytes = source.metadata.retained_bytes();
                 session.metadata = source.metadata.clone();
-                session.scale = settings.working_scale;
+                session.scale = settings.parameters.working_scale;
                 Ok(Some(()))
             }
             Err(error) if error.downcast_ref::<Superseded>().is_some() => Ok(None),
@@ -377,15 +389,15 @@ impl Engine {
             profile,
             &mut execution,
         );
-        if result.is_ok() {
-            session
-                .cache
-                .commit(settings.preview_region.is_some(), None);
-        }
-        session.cache.finish();
+        super::driver::settle(
+            &mut session.cache,
+            &result,
+            settings.parameters.preview_region.is_some(),
+            None,
+        );
         match result {
             Ok(artifacts) => {
-                session.scale = settings.working_scale;
+                session.scale = settings.parameters.working_scale;
                 session.last_settings = Some(Box::new(settings.clone()));
                 Ok(PhotoRender::Rendered(artifacts))
             }

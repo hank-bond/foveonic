@@ -10,8 +10,8 @@ use foveonic::{
     inspection::Content,
     profile::{report, Mode, Profile},
     render::{
-        ControlCapabilities, Engine, NativePhoto, PhotoKey, PhotoRender, Purpose,
-        ReducedPreparation, Resolution, Scale, Settings, WorkingSet,
+        Engine, NativePhoto, PhotoKey, PhotoRender, Purpose, ReducedPreparation, Resolution, Scale,
+        Settings, WorkingSet,
     },
     source::{Result, Source},
 };
@@ -23,8 +23,21 @@ use std::{
     io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Instant,
 };
+use web_time::Instant;
+
+const SUPPORTED_EDITS: &[&str] = &[
+    "exposure",
+    "noise",
+    "luma-noise",
+    "shadows",
+    "highlights",
+    "saturation",
+    "clarity",
+    "sharpen",
+    "wb",
+    "dehaze",
+];
 
 struct Run {
     destination: PathBuf,
@@ -141,8 +154,8 @@ impl Run {
         if run.sources.iter().collect::<HashSet<_>>().len() != run.sources.len() {
             return Err("use distinct originals, not repeated paths to one photograph".into());
         }
-        if !["exposure", "noise"].contains(&run.edit.as_str()) {
-            return Err("edit must be exposure or noise".into());
+        if !SUPPORTED_EDITS.contains(&run.edit.as_str()) {
+            return Err(format!("edit must be one of: {}", SUPPORTED_EDITS.join(", ")).into());
         }
         if run.reduced && run.workers != 1 {
             return Err("shared reduced working-set measurements require one worker".into());
@@ -192,7 +205,8 @@ impl Session {
     }
     fn cached_preparation_bytes(&self) -> usize {
         match self {
-            Self::Native(s) => s.cached_preparation_bytes(),
+            // Native preparation belongs to the engine's store.
+            Self::Native(_) => 0,
             Self::Reduced { id, working, .. } => working
                 .lock()
                 .unwrap()
@@ -260,9 +274,10 @@ fn render(
     group: Instant,
 ) -> Result<serde_json::Value> {
     let _scope = diagnostics::scope_with(Category::Cpu, "editing.photo", |fields| {
-        fields
-            .str("source", &photo.source.to_string_lossy())
-            .u64("scale_divisor", settings.working_scale.divisor() as u64);
+        fields.str("source", &photo.source.to_string_lossy()).u64(
+            "scale_divisor",
+            settings.parameters.working_scale.divisor() as u64,
+        );
     });
     let began = Instant::now();
     let started_ms = group.elapsed().as_secs_f64() * 1000.;
@@ -363,18 +378,18 @@ fn render(
         }
     };
     let artifact = artifacts.pop().ok_or("missing final image")?;
-    let effective = artifact.settings.working_scale;
+    let effective = artifact.settings.parameters.working_scale;
     let Content::Image(image) = artifact.content else {
         return Err("image expected".into());
     };
-    let texture = photo.engine.view_texture(&image, None, &mut profile)?;
+    let texture = photo.engine.display_texture(&image, None, &mut profile)?;
     // This is the harness's completed-image boundary, also present in Off mode.
     // Concurrent device-wide waits can include another executor's queued work.
     profile.measure("complete display texture", || {
         photo
             .engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed")
     });
     let completed_ms = began.elapsed().as_secs_f64() * 1000.;
@@ -394,31 +409,113 @@ fn render(
     Ok(serde_json::json!({
         "source": photo.source, "execution":"session", "reduced_reloaded":reduced_reloaded, "started_ms":started_ms,
         "finished_ms":finished_ms, "completed_ms":completed_ms, "profile_started_ms":profile_started_ms,
-        "requested_scale_divisor":settings.working_scale.divisor(), "effective_scale_divisor":effective.divisor(), "extent":extent,
-        "settings":settings,"processing_quality":settings.processing_quality, "cache_before_bytes":cache_before,
+        "requested_scale_divisor":settings.parameters.working_scale.divisor(), "effective_scale_divisor":effective.divisor(), "extent":extent,
+        "settings":settings,"processing_quality":settings.parameters.processing_quality, "cache_before_bytes":cache_before,
         "cache_after_bytes":photo.session.cached_bytes(),
         "preparation_bytes":photo.session.cached_preparation_bytes(),
         "engine_preparation_bytes":photo.engine.cached_preparation_bytes(),
         "activity":photo.engine.gpu_activity().since(before), "profile":profile,
     }))
 }
+fn prepare_edit_base(base: &mut Settings, kind: &str) {
+    use foveonic::render::PhotographicMethod;
+    match kind {
+        "noise" => {
+            base.reconstruction
+                .get_or_insert_with(Default::default)
+                .chroma = 0;
+        }
+        "luma-noise" => {
+            base.reconstruction
+                .get_or_insert_with(Default::default)
+                .luminance = 0;
+        }
+        "shadows" | "highlights" | "clarity" => {
+            base.tone_enabled = true;
+            base.photographic.tone_method = PhotographicMethod::Universal;
+        }
+        "saturation" => {
+            base.photographic.saturation_method = PhotographicMethod::Universal;
+        }
+        "sharpen" => {
+            base.sharpening_enabled = true;
+            base.photographic.sharpening.method = PhotographicMethod::Universal;
+        }
+        "dehaze" if base.dehaze.amount == 0. => {
+            base.dehaze.amount = 10.;
+        }
+        _ => {}
+    }
+}
+
 fn edit(base: &Settings, kind: &str, index: usize, sweep: bool) -> Settings {
     let mut settings = base.clone();
-    if kind == "exposure" {
-        settings.exposure_auto = false;
-        settings.exposure += if sweep {
-            // Every round changes the response rather than revisiting two cached tables.
-            0.01 * (index + 1) as f32
+    let step = |amplitude: f32, sweep_step: f32| {
+        if sweep {
+            sweep_step * (index + 1) as f32
         } else if index.is_multiple_of(2) {
-            0.25
+            amplitude
         } else {
-            -0.25
-        };
-    } else {
-        settings
-            .reconstruction
-            .get_or_insert_with(Default::default)
-            .chroma = if index.is_multiple_of(2) { 1 } else { 2 };
+            -amplitude
+        }
+    };
+    match kind {
+        "exposure" => {
+            settings.exposure_auto = false;
+            settings.exposure = (settings.exposure + step(0.25, 0.01)).clamp(-4., 4.);
+        }
+        "noise" => {
+            settings
+                .reconstruction
+                .get_or_insert_with(Default::default)
+                .chroma = if index.is_multiple_of(2) { 1 } else { 2 };
+        }
+        "luma-noise" => {
+            settings
+                .reconstruction
+                .get_or_insert_with(Default::default)
+                .luminance = if index.is_multiple_of(2) { 1 } else { 2 };
+        }
+        "shadows" => {
+            settings.tonal_ranges.shadows =
+                (settings.tonal_ranges.shadows + step(0.25, 0.02)).clamp(-2., 2.);
+        }
+        "highlights" => {
+            settings.tonal_ranges.highlights =
+                (settings.tonal_ranges.highlights + step(0.25, 0.02)).clamp(-2., 2.);
+        }
+        "saturation" => {
+            settings.photographic.perceptual.saturation =
+                (settings.photographic.perceptual.saturation + step(0.15, 0.015)).clamp(-1., 1.);
+        }
+        "clarity" => {
+            settings.photographic.local_contrast =
+                (settings.photographic.local_contrast + step(0.15, 0.015)).clamp(-1., 1.);
+        }
+        "sharpen" => {
+            settings.sharpening_enabled = true;
+            settings.photographic.sharpening.amount = if sweep {
+                (0.2 + 0.02 * (index + 1) as f32).clamp(0., 2.)
+            } else if index.is_multiple_of(2) {
+                0.75
+            } else {
+                0.25
+            };
+        }
+        "wb" => {
+            settings.white_balance_bias.warmth =
+                (settings.white_balance_bias.warmth + step(0.15, 0.015)).clamp(-1., 1.);
+        }
+        "dehaze" => {
+            settings.dehaze.amount = if sweep {
+                (5. + 1.5 * (index + 1) as f32).clamp(0., 100.)
+            } else if index.is_multiple_of(2) {
+                35.
+            } else {
+                20.
+            };
+        }
+        _ => unreachable!("validated edit kind"),
     }
     settings
 }
@@ -472,36 +569,26 @@ fn main() -> Result<()> {
             let began = Instant::now();
             let source = Source::open(path)?;
             let load_ms = began.elapsed().as_secs_f64() * 1000.;
-            let capabilities = ControlCapabilities::from_metadata(&source.metadata)?;
-            let mut initial = if run.sidecars {
+            let family = foveonic::render::family_of(&source.metadata)?;
+            let initial = if run.sidecars {
                 foveonic::sidecar::load(path)?.settings().ok_or_else(|| {
                     format!("--sidecars requires a saved recipe for {}", path.display())
                 })?
             } else {
-                foveonic::render::camera_settings(&source.metadata, None)?
+                foveonic::render::camera_settings(&source.metadata.record, None)?
             };
-            if initial.white_balance.is_empty() {
-                initial.white_balance = capabilities.default_white_balance(&source.metadata)?;
-            }
-            if initial.color_mode.is_empty() {
-                initial.color_mode = capabilities.default_color_mode(&source.metadata)?;
-            }
-            let (mut base, paths, control_mode) = options::parse_settings_with_noise_defaults(
-                run.controls.iter().cloned(),
-                capabilities.default_noise_controls_for_metadata(&source.metadata)?,
+            let (mut base, paths, control_mode) = options::parse_settings(
+                &run.controls,
                 initial,
+                family.default_noise_controls_for_metadata(&source.metadata)?,
             )?;
-            base.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
+            base.parameters.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
             if !paths.is_empty() || control_mode != Mode::Off {
                 return Err("render options must contain only photographic controls. Select profiling with the runner's --mode".into());
             }
-            if run.edit == "noise" {
-                base.reconstruction
-                    .get_or_insert_with(Default::default)
-                    .chroma = 0;
-            }
-            base.working_scale = if run.thumb {
-                capabilities.thumb_scale()
+            prepare_edit_base(&mut base, &run.edit);
+            base.parameters.working_scale = if run.thumb {
+                family.thumb_scale()
             } else {
                 run.scale
             };
@@ -518,7 +605,7 @@ fn main() -> Result<()> {
             let photo_engine = if run.reduced {
                 engine.clone()
             } else {
-                Arc::new(engine.executor())
+                Arc::new(engine.executor(foveonic::priority::Priority::Viewport))
             };
             let session = if run.reduced {
                 match photo_engine.prepare_reduced_photo(
@@ -593,7 +680,7 @@ fn main() -> Result<()> {
                                 "editing.task.enqueued",
                                 false,
                                 "edit",
-                                photo.base.working_scale,
+                                photo.base.parameters.working_scale,
                             );
                         },
                     );
@@ -613,7 +700,7 @@ fn main() -> Result<()> {
                                     "editing.task.started",
                                     false,
                                     "edit",
-                                    photo.base.working_scale,
+                                    photo.base.parameters.working_scale,
                                 );
                                 let settings = edit(&photo.base, &run.edit, round, run.sweep);
                                 let rendered = render(photo, &settings, run.mode, began);
@@ -626,7 +713,7 @@ fn main() -> Result<()> {
                                     },
                                     true,
                                     "edit",
-                                    photo.base.working_scale,
+                                    photo.base.parameters.working_scale,
                                 );
                                 let mut result = rendered?;
                                 result["photo_index"] = index.into();
@@ -702,18 +789,18 @@ fn main() -> Result<()> {
                     "editing.task.enqueued",
                     false,
                     "verification",
-                    photo.base.working_scale,
+                    photo.base.parameters.working_scale,
                 );
                 task_flow(
                     &photo.source,
                     "editing.task.started",
                     false,
                     "verification",
-                    photo.base.working_scale,
+                    photo.base.parameters.working_scale,
                 );
                 let image = photo.image.as_ref().ok_or("missing linear image")?;
                 let bytes = photo.engine.readback_image(image)?;
-                let verifier = engine.executor();
+                let verifier = engine.executor(foveonic::priority::Priority::Viewport);
                 let settings = edit(&photo.base, &run.edit, run.repeats - 1, run.sweep);
                 let original = Source::open(&photo.source)?;
                 let fresh = verifier.render(&original, &settings, &mut Profile::default())?;
@@ -732,14 +819,14 @@ fn main() -> Result<()> {
                     &mut file,
                     "editing_verification",
                     run.mode,
-                    serde_json::json!({"source":photo.source,"scale_divisor":settings.working_scale.divisor(),"thumb_policy":run.thumb,"matches_fresh":true,"crc32":format!("{:08x}",crc32fast::hash(&bytes))}),
+                    serde_json::json!({"source":photo.source,"scale_divisor":settings.parameters.working_scale.divisor(),"thumb_policy":run.thumb,"matches_fresh":true,"crc32":format!("{:08x}",crc32fast::hash(&bytes))}),
                 )?;
                 task_flow(
                     &photo.source,
                     "editing.task.completed",
                     true,
                     "verification",
-                    photo.base.working_scale,
+                    photo.base.parameters.working_scale,
                 );
             }
         }
@@ -907,5 +994,35 @@ mod tests {
             .map(|i| edit(&base, "exposure", i, true).exposure.to_bits())
             .collect();
         assert_eq!(values.len(), 100);
+        for kind in SUPPORTED_EDITS {
+            let mut prepared = base.clone();
+            prepare_edit_base(&mut prepared, kind);
+            let a = edit(&prepared, kind, 0, false);
+            let b = edit(&prepared, kind, 1, false);
+            assert_ne!(a, b, "{kind} edit did not alternate");
+            match *kind {
+                "shadows" | "highlights" | "clarity" => {
+                    assert!(a.tone_enabled);
+                    assert_eq!(
+                        a.photographic.tone_method,
+                        foveonic::render::PhotographicMethod::Universal
+                    );
+                }
+                "saturation" => {
+                    assert!(a.universal_saturation());
+                }
+                "sharpen" => {
+                    assert!(a.sharpening_enabled);
+                    assert_eq!(
+                        a.photographic.sharpening.method,
+                        foveonic::render::PhotographicMethod::Universal
+                    );
+                }
+                "dehaze" => {
+                    assert!(a.dehaze_active() && b.dehaze_active());
+                }
+                _ => {}
+            }
+        }
     }
 }

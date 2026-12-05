@@ -9,7 +9,7 @@ fn complete_native_spatial_color_gains() {
         std::path::PathBuf::from(std::env::var_os("SPATIAL_COLOR_GAIN_REFERENCE").unwrap());
     let m: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for f in m["cases"].as_array().unwrap() {
         let floats = |k: &str| {
             let b = std::fs::read(directory.join(f[k].as_str().unwrap())).unwrap();

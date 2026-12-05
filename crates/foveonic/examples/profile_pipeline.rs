@@ -1,7 +1,10 @@
 //! Measures completed fresh processing with normal photographic controls, separate GPU diagnostics and optional exact goldens.
 
 #[path = "../src/options.rs"]
+#[allow(dead_code)]
 mod options;
+#[path = "profile_pipeline/replay.rs"]
+mod replay;
 #[path = "profile_pipeline/sample_difference.rs"]
 mod sample_difference;
 #[path = "profile_pipeline/verify_batch.rs"]
@@ -11,7 +14,22 @@ use foveonic::{
     render::Engine,
     source::Source,
 };
-use std::{ffi::OsString, hash::Hasher, path::PathBuf, time::Instant};
+use std::{ffi::OsString, hash::Hasher, path::PathBuf};
+use web_time::Instant;
+
+fn replay_request(
+    source: &std::path::Path,
+    output: &str,
+    settings: &foveonic::render::Settings,
+    image: &dyn foveonic::image::Shown,
+) -> replay::Request {
+    replay::Request {
+        source: source.into(),
+        output: output.into(),
+        settings: settings.clone(),
+        expected_grid: Some(replay::Grid::from(image)),
+    }
+}
 
 fn milliseconds(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.
@@ -119,21 +137,23 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let snapshot: profile::RenderSettingsSnapshot =
             serde_json::from_slice(&std::fs::read(path)?)?;
         let settings = snapshot.into_settings();
-        working_scale = settings.working_scale;
+        working_scale = settings.parameters.working_scale;
         (settings, Mode::Off)
     } else {
         let (mut settings, paths, mode) =
-            options::parse_settings_for_camera(controls.into_iter(), &source.metadata)?;
+            options::parse_settings_for_camera(&controls, &source.metadata)?;
         if thumb {
-            working_scale = foveonic::render::ControlCapabilities::from_metadata(&source.metadata)?
-                .thumb_scale();
+            working_scale = foveonic::render::family_of(&source.metadata)?.thumb_scale();
         }
-        settings.working_scale = working_scale;
+        settings.parameters.working_scale = working_scale;
         if !paths.is_empty() {
             return Err("unexpected extra input paths".into());
         }
         (settings, mode)
     };
+    if !render_only {
+        settings.validate_for_camera(&source.metadata)?;
+    }
     let engine = Engine::new()?;
     mode.check_gpu_features(engine.device().features())?;
     std::fs::create_dir(&output)?;
@@ -146,7 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         profile::report(
             "session",
             mode,
-            serde_json::json!({"frontend":"completed_processing","render_only":render_only,"scale_divisor":working_scale.divisor(),"family":source.metadata.processing_family().ok(),"source":input,"adapter":engine.adapter_name(),"settings":settings,"processing_quality":settings.processing_quality,"gpu_supported":engine.device().features().contains(wgpu::Features::TIMESTAMP_QUERY)})
+            serde_json::json!({"frontend":"completed_processing","render_only":render_only,"scale_divisor":working_scale.divisor(),"family":source.metadata.record.family,"source":input,"adapter":engine.adapter_name(),"settings":settings,"processing_quality":settings.parameters.processing_quality,"gpu_supported":engine.device().features().contains(wgpu::Features::TIMESTAMP_QUERY)})
         )
     );
     println!(
@@ -171,24 +191,18 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let mut profile = Profile::new(sample_mode);
         let before = engine.gpu_activity();
         let start = Instant::now();
-        let image = if render_only {
-            // Use the same named-output request path as interactive sessions.
-            // The convenience render API deliberately accepts whole photographs.
-            let artifact = engine
-                .render_artifacts(&source, &settings, &["final"], &mut profile)?
-                .pop()
-                .ok_or("missing final image")?;
-            let foveonic::inspection::Content::Image(image) = artifact.content else {
-                return Err("final output is not an image".into());
-            };
-            *image
-        } else {
-            engine.render(&source, &settings, &mut profile)?
-        };
+        // Use the same named-output request path as interactive sessions: a
+        // settings snapshot with a preview region renders a patch.
+        let content = engine
+            .render_artifacts(&source, &settings, &["final"], &mut profile)?
+            .pop()
+            .ok_or("missing final image")?
+            .content;
+        let image = content.shown().ok_or("final output is not an image")?;
         let render_call = milliseconds(start);
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         let completed = milliseconds(start);
         let activity = engine.gpu_activity().since(before);
@@ -197,27 +211,27 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             profile::report(
                 "processing",
                 sample_mode,
-                serde_json::json!({"source":input,"settings":settings,"processing_quality":settings.processing_quality,"effective_scale_divisor":image.settings().working_scale.divisor(),"output":"final","execution":"fresh","iteration":iteration,"cold":iteration==0,"render_call_ms":render_call,"completed_ms":completed,"profile":profile,"activity":activity})
+                serde_json::json!({"source":input,"settings":settings,"processing_quality":settings.parameters.processing_quality,"effective_scale_divisor":image.settings().parameters.working_scale.divisor(),"output":"final","execution":"fresh","iteration":iteration,"cold":iteration==0,"render_call_ms":render_call,"completed_ms":completed,"profile":profile,"activity":activity})
             )
         );
         // Regional previews are useful numerical outputs but cannot be exported
         // as authored whole photographs. Keep their measurements render-only.
-        if !render_only {
+        if let (false, foveonic::inspection::Content::Image(image)) = (render_only, &content) {
             let mut profile = Profile::new(sample_mode);
             let before = engine.gpu_activity();
             let start = Instant::now();
             let destination = output.join(format!("{stem}-{iteration}.tiff"));
-            engine.write_tiff(&image, &destination, &mut profile)?;
+            engine.write_tiff(image, &destination, &mut profile)?;
             engine
                 .device()
-                .poll(wgpu::PollType::Wait)
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             println!(
                 "{}",
                 profile::report(
                     "export",
                     sample_mode,
-                    serde_json::json!({"source":input,"settings":settings,"processing_quality":settings.processing_quality,"iteration":iteration,"destination":destination,"completed_ms":milliseconds(start),"profile":profile,"activity":engine.gpu_activity().since(before)})
+                    serde_json::json!({"source":input,"settings":settings,"processing_quality":settings.parameters.processing_quality,"iteration":iteration,"destination":destination,"completed_ms":milliseconds(start),"profile":profile,"activity":engine.gpu_activity().since(before)})
                 )
             );
         }
@@ -244,6 +258,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     "validation",
                     sample_mode,
                     serde_json::json!({"source":input,"digest":format!("{:016x}",hasher.finish()),
+                        "replay":replay_request(&input, "final", &settings, image),
                         "extent":image.description().extent,"layout":format!("{:?}",image.description().layout),
                         "space":format!("{:?}",image.description().space),"linear_white":image.description().linear_white,
                         "view_baked":image.description().view_baked,
@@ -282,7 +297,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 "capture",
                 Mode::Off,
                 serde_json::json!({
-                    "source": input, "settings": settings, "processing_quality": settings.processing_quality, "effective_scale_divisor": image.settings().working_scale.divisor(), "output": name, "file": path, "extent": description.extent,
+                    "replay":replay_request(&input, &name, &settings, &image),
+                    "source": input, "settings": settings, "processing_quality": settings.parameters.processing_quality, "effective_scale_divisor": image.settings().parameters.working_scale.divisor(), "output": name, "file": path, "extent": description.extent,
                     "dtype": "f32", "endianness": if cfg!(target_endian = "little") {"little"} else {"big"},
                     "layout": format!("{:?}", description.layout), "space": format!("{:?}", description.space),
                     "linear_white": description.linear_white, "view_crop": view.crop,

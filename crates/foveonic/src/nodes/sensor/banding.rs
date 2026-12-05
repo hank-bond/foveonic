@@ -60,17 +60,10 @@ impl Description {
         self.params.output = bounds;
         Ok(self)
     }
-    /// Patch evidence spans the active width. Keep a conservative vertical halo
-    /// for the largest complete patch contributing to any requested row.
-    pub(crate) fn required_input_bounds(&self, bounds: [u32; 4]) -> Result<[u32; 4]> {
-        self.clone().for_region(bounds)?;
-        let side = (151_u32.div_ceil(self.scale.divisor()) | 1).max(3);
-        Ok([
-            0,
-            bounds[1].saturating_sub(side),
-            self.params.source[0],
-            bounds[3].saturating_add(side).min(self.params.source[1]),
-        ])
+    /// Patch evidence spans the active width. Rows within the largest
+    /// complete patch side contribute to any requested row.
+    pub(crate) fn patch_side(&self) -> u32 {
+        (151_u32.div_ceil(self.scale.divisor()) | 1).max(3)
     }
     pub(crate) fn compact_bounds(&self) -> Option<[u32; 4]> {
         (self.params.output != [0, 0, self.params.source[0], self.params.source[1]])
@@ -164,10 +157,9 @@ fn matrices(side: u32, coefficients: u32) -> Result<(u32, Vec<f32>, Vec<f32>)> {
 }
 
 pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Result<Description> {
-    let area = super::calibration::rectangle(metadata, "ActiveImageArea")?;
-    if super::calibration::rectangle(metadata, "KeepImageArea")?
-        != [0, 0, metadata.width as u32, metadata.height as u32]
-    {
+    let area = metadata.record.extent.window;
+    let stored = metadata.record.extent.stored;
+    if super::areas::rectangle(metadata, stored, "KeepImageArea")? != [0, 0, stored[0], stored[1]] {
         return Err("row correction requires full-sensor keep geometry".into());
     }
     let iso = match metadata
@@ -182,7 +174,7 @@ pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Resu
         return Err("invalid row-correction gains".into());
     }
     let params = Params {
-        source: [metadata.width as u32, metadata.height as u32, 0, 0],
+        source: [metadata.width() as u32, metadata.height() as u32, 0, 0],
         area,
         values: [
             0.,
@@ -194,7 +186,7 @@ pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Resu
             0.,
             0.,
         ],
-        output: [0, 0, metadata.width as u32, metadata.height as u32],
+        output: [0, 0, metadata.width() as u32, metadata.height() as u32],
         gains: [
             calibration_gains[0],
             calibration_gains[1],
@@ -204,7 +196,7 @@ pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Resu
     };
     Ok(Description {
         params,
-        native_height: metadata.height as u32,
+        native_height: metadata.height() as u32,
         scale: crate::render::Scale::NATIVE,
         origin: [0; 2],
     })
@@ -232,7 +224,15 @@ fn materialize(description: &Description) -> Result<Prepared> {
         let first = patches.len() as u32;
         let (n, basis, inverse) = matrices(side, coefficients)?;
         let table = tables.len() as u32;
-        tables.extend(basis);
+        // The basis is stored column by column (x outer) like the fit weights. Residual lanes
+        // walk along rows, so upload it row by row to keep their reads adjacent.
+        let terms = n as usize;
+        for y in 0..side {
+            for x in 0..side {
+                let at = (x * side + y) as usize * terms;
+                tables.extend_from_slice(&basis[at..at + terms]);
+            }
+        }
         tables.extend(inverse);
         let columns = ((area[2] - area[0]) as f32 / side as f32).floor() as u32;
         let eighth = (area[3] - area[1]) / 8;
@@ -310,8 +310,9 @@ pub(crate) struct Output {
     pub image: Option<crate::gpu::ReadGuard>,
     pub rows: crate::gpu::ReadGuard,
 }
+
 pub(crate) fn apply(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     p: &Prepared,
     want_image: bool,
@@ -339,7 +340,7 @@ pub(crate) fn apply(
             rows: offsets,
         });
     }
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let patches = gpu.upload("Row patch traversal", &p.patches)?;
     let tables = gpu.upload("Geometric fitting basis and inverse", &p.tables)?;
     let mut coefficients = gpu.storage(
@@ -376,7 +377,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     for batch in p.batches.iter() {
-        let batch_uniform = gpu.uniform(batch);
+        let batch_uniform = gpu.uniform(batch)?;
         gpu.dispatch(
             Kernel::BandingResidual,
             &mut [
@@ -442,7 +443,7 @@ pub(crate) fn apply(
 }
 
 fn apply_rows(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     offsets: &crate::gpu::ReadGuard,
     params: &Params,
@@ -457,7 +458,7 @@ fn apply_rows(
         "Row conditioned layers",
         u64::from(extent[0]) * u64::from(extent[1]) * 12,
     )?;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     gpu.dispatch(
         Kernel::BandingApply,
         &mut [

@@ -42,14 +42,15 @@ pub struct CorrectionParams {
     pub polynomial: [[i32; 4]; 9],
 }
 
+#[derive(Clone)]
 pub struct Correction {
     pub params: CorrectionParams,
     /// Row-major Float32 gain knots, vertically interpolated on the host.
-    pub knots: Vec<f32>,
+    pub knots: crate::recipe::Shared<f32>,
 }
 impl Correction {
     pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.knots)
+        crate::recipe::Key::pod(&self.params).join(self.knots.key())
     }
 }
 
@@ -88,7 +89,7 @@ impl Transform {
 }
 
 pub(crate) fn apply_correction(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     prepared: &Correction,
     profile: &mut crate::profile::Profile,
@@ -110,7 +111,7 @@ pub(crate) fn apply_correction(
             "fixed-point correction input or gain-knot geometry does not match its contract".into(),
         );
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let knots = gpu.upload("Correction gain knots", &prepared.knots)?;
     let scaling = prepared.params.source[3] != 0;
     let extra = prepared.params.controls[1] & EXTRA_DRIFT != 0;
@@ -130,12 +131,12 @@ pub(crate) fn apply_correction(
     let row_estimation = prepared.params.controls[1] & ROW_OFFSETS != 0;
     let mut trace = gpu.trace(
         profile.mode.gpu(),
-        u32::from(scaling) + u32::from(extra) + u32::from(row_estimation) + 2,
+        u32::from(scaling) + u32::from(extra) + u32::from(row_estimation) + 3,
     );
     if extra {
         let mut measuring = prepared.params;
         measuring.controls[3] = 1;
-        let measuring = gpu.uniform(&measuring);
+        let measuring = gpu.uniform(&measuring)?;
         gpu.dispatch(
             Kernel::FixedPointStatistics,
             &mut [
@@ -179,7 +180,7 @@ pub(crate) fn apply_correction(
     if row_estimation {
         let mut measuring = prepared.params;
         measuring.controls[3] = 2;
-        let measuring = gpu.uniform(&measuring);
+        let measuring = gpu.uniform(&measuring)?;
         gpu.dispatch(
             Kernel::FixedPointStatistics,
             &mut [
@@ -191,6 +192,13 @@ pub(crate) fn apply_correction(
             &mut trace,
         );
     }
+    let mut segments = gpu.storage("Fixed-point column gain segments", u64::from(width) * 8)?;
+    gpu.dispatch(
+        Kernel::FixedPointSegments,
+        &mut [(3, Read(&uniform)), (6, Write(segments.write()))],
+        [1, 1],
+        &mut trace,
+    );
     gpu.dispatch(
         Kernel::FixedPointCorrection,
         &mut [
@@ -199,8 +207,9 @@ pub(crate) fn apply_correction(
             (2, Read(&knots)),
             (3, Read(&uniform)),
             (4, Write(output.write())),
+            (6, Read(&segments)),
         ],
-        [height.div_ceil(64), 1],
+        groups,
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;
@@ -208,7 +217,7 @@ pub(crate) fn apply_correction(
 }
 
 pub(crate) fn apply_transform(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     prepared: &Transform,
     profile: &mut crate::profile::Profile,
@@ -231,7 +240,7 @@ pub(crate) fn apply_transform(
             "fixed-point color input or lookup geometry does not match its contract".into(),
         );
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let tables = gpu.upload("Signed nonlinear channel tables", &prepared.tables)?;
     let mut output = gpu.storage(
         "Fixed-point working color",

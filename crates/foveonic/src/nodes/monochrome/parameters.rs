@@ -17,7 +17,7 @@ pub(crate) struct Parameters {
     pub filter: [f32; 4], // directional divisor, histogram divisor, column gate, speckle gate
     pub area: [u32; 4],
     pub detail: [f32; 4], // estimated ISO, signed-detail magnitude limit, working scale, noise variance ratio
-    pub spatial: [u32; 4], // histogram radius, column block height, reserved
+    pub spatial: [u32; 4], // histogram radius, column block height, despeckle edge, reserved
 }
 
 pub(crate) struct Prepared {
@@ -34,11 +34,14 @@ pub(crate) enum Stage {
     Expand,
 }
 impl Prepared {
+    /// The horizontal reach of the directional window.
+    pub(crate) fn directional_support(&self) -> u32 {
+        self.params.source[2] / 2
+    }
     pub(crate) fn new(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Self> {
         controls.validate()?;
         let iso = noise::monochrome_iso(metadata, wb)?;
-        let width = metadata.width as u32;
-        let height = metadata.height as u32;
+        let [width, height] = metadata.record.extent.stored;
         if width < 41 || height < 41 || !height.is_multiple_of(8) {
             return Err("unsupported monochrome working geometry".into());
         }
@@ -55,19 +58,7 @@ impl Prepared {
         let normalization = (1. / (2. * raw.into_iter().fold(f64::INFINITY, f64::min))) as f32;
         let mix = controls.mix.map(|v| v * normalization);
         let gain = noise::processing_gain(metadata)?.1;
-        let active = crate::nodes::sensor::calibration::rectangle(metadata, "ActiveImageArea")?;
-        let cols = metadata.fixed::<4>("DarkShieldColRange")?;
-        let area = [
-            cols[1] as u32 + 6,
-            active[1].saturating_sub(32),
-            (cols[2] as u32)
-                .checked_sub(8)
-                .ok_or("mono working right underflow")?,
-            (active[3] + 32).min(height),
-        ];
-        if area[0] >= area[2] || area[1] >= area[3] || area[2] > width || area[3] > height {
-            return Err("invalid mono working borders".into());
-        }
+        let area = crate::nodes::sensor::merrill_areas::frame(metadata)?;
         let column = controls.banding as usize;
         let directional = if iso < 800. {
             1.
@@ -99,7 +90,7 @@ impl Prepared {
                 ],
                 area,
                 detail: [iso, magnitude, 1., 1.],
-                spatial: [9, 40, 0, 0],
+                spatial: [9, 40, super::DESPECKLE_EDGE, 0],
             },
         })
     }

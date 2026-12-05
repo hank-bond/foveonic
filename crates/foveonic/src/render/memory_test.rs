@@ -11,15 +11,11 @@ use std::sync::Arc;
 
 #[test]
 fn merging_shared_snapshots_preserves_unique_metadata_and_excludes_exclusive_pools() {
-    let metadata = Arc::new(crate::source::Metadata {
-        width: 1,
-        height: 1,
-        rotation: 0,
-        processing_version: None,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [1, 1],
+        Default::default(),
+    ));
     let mut first = MemoryReservation::default();
     first.add_metadata(&metadata);
     first.exclusive_bytes = 123;
@@ -35,15 +31,11 @@ fn merging_shared_snapshots_preserves_unique_metadata_and_excludes_exclusive_poo
 
 #[test]
 fn decoded_source_reservations_deduplicate_by_allocation_not_origin() {
-    let metadata = Arc::new(crate::source::Metadata {
-        width: 1,
-        height: 1,
-        rotation: 0,
-        processing_version: None,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [1, 1],
+        Default::default(),
+    ));
     let make = || {
         Arc::new(Source {
             origin: Default::default(),
@@ -81,7 +73,7 @@ fn shared_reservations_and_processing_owners_are_counted_once() {
     let source = Arc::new(Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap());
     let engine = Engine::test_executor();
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
-    settings.working_scale = super::super::Scale::new(8).unwrap();
+    settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
     let mut native = NativePhoto::new(source.clone());
     let Content::Image(image) = engine
         .render_native_photo(
@@ -181,7 +173,7 @@ fn target_evicts_the_least_recent_photo_first() {
     let engine = Engine::test_executor();
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
-    settings.working_scale = super::super::Scale::new(8).unwrap();
+    settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
     let mut reduced = WorkingSet::new();
     for id in [1, 2] {
         let super::super::ReducedPreparation::Prepared(session) = engine
@@ -230,6 +222,107 @@ fn target_evicts_the_least_recent_photo_first() {
             .unwrap(),
         Some(super::super::PhotoRender::Rendered(_))
     ));
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
+    const MIB: u64 = 1 << 20;
+    // A fresh engine: tests that share one executor also share its spare.
+    let engine = Engine::new().unwrap();
+    let mut working = WorkingSet::new();
+    let job = engine.gpu.reuse_scope();
+    drop(
+        engine
+            .gpu
+            .test_context()
+            .storage("released by the job", 4 * MIB)
+            .unwrap(),
+    );
+    assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
+    let held = MemoryReservation {
+        exclusive_bytes: 10,
+        ..Default::default()
+    };
+    // Spare is resident, so the target has to hold it beside what is retained.
+    let total = engine.memory_resources(&working, &held).total_bytes + 4 * MIB;
+    engine.trim_memory(&mut working, total, &held);
+    assert_eq!(
+        engine.gpu.spare_bytes(),
+        4 * MIB,
+        "at the target, spare stays"
+    );
+    let trim = engine.trim_memory(&mut working, total - 1, &held);
+    assert_eq!(engine.gpu.spare_bytes(), 0);
+    assert_eq!(trim.over_target_bytes, 0);
+    drop(job);
+
+    // Same contract when idle (no active ReuseScope): warm idle spare stays
+    // within target and drops immediately when over target.
+    drop(
+        engine
+            .gpu
+            .test_context()
+            .output_storage("warm idle spare", 4 * MIB)
+            .unwrap(),
+    );
+    assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
+    engine.trim_memory(&mut working, total, &held);
+    assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
+    engine.trim_memory(&mut working, total - 1, &held);
+    assert_eq!(engine.gpu.spare_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
+    const MIB: u64 = 1 << 20;
+    let engine = Engine::new().unwrap();
+    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let mut settings = super::super::Settings::new("Sunlight", "Standard");
+    // Large enough that the photo's checkpoints are storage the recycler keeps.
+    settings.parameters.working_scale = super::super::Scale::new(2).unwrap();
+    let mut reduced = WorkingSet::new();
+    for id in [1, 2] {
+        let super::super::ReducedPreparation::Prepared(session) = engine
+            .prepare_reduced_photo(
+                Source::open(&path).unwrap(),
+                &settings,
+                || false,
+                &mut Profile::default(),
+            )
+            .unwrap()
+        else {
+            panic!("preparation")
+        };
+        reduced
+            .insert_reduced(id, session, &engine, Purpose::Edit)
+            .unwrap();
+    }
+    assert!(
+        reduced
+            .memory_buffers()
+            .any(|buffer| buffer.capacity() >= MIB),
+        "the fixture must hold storage large enough to recycle"
+    );
+    // Another photo's job is still running when memory is trimmed.
+    let running = engine.gpu.reuse_scope();
+    let reservation = MemoryReservation::default();
+    let target = reduced.most_recent_bytes() + MIB;
+    let trim = engine.trim_memory(&mut reduced, target, &reservation);
+    assert_eq!(
+        trim.evicted_photos,
+        vec![PhotoKey {
+            photo: 1,
+            resolution: Resolution::Reduced
+        }]
+    );
+    assert_eq!(
+        engine.gpu.spare_bytes(),
+        0,
+        "evicted storage must leave memory, not wait as spare"
+    );
+    drop(running);
 }
 
 #[test]
@@ -299,5 +392,403 @@ fn native_fine_edits_keep_their_restart_frontier_under_memory_pressure() {
                 engine.readback_image(&fresh).unwrap()
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn protected_photo_keeps_optional_checkpoints_until_unprotected_photos_leave() {
+    const CHECKPOINT_BYTES: usize = 4096;
+    let engine = Engine::test_executor();
+    let make_source = || {
+        Arc::new(Source {
+            origin: Default::default(),
+            metadata: Arc::new(crate::source::Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [1, 1],
+                Default::default(),
+            )),
+            pixels: vec![1., 2., 3.].into(),
+            storage: crate::source::SourceStorage::InterleavedRgb,
+            camf: vec![],
+            timings: vec![],
+        })
+    };
+    let mut working = WorkingSet::new();
+    let mut active = NativePhoto::new(make_source());
+    active.cache = crate::interactive::cache_tests::optional_entries(
+        &engine.gpu,
+        &engine.owner,
+        &["old", "newer"],
+        CHECKPOINT_BYTES,
+    );
+    let mut background = NativePhoto::new(make_source());
+    background.cache = crate::interactive::cache_tests::optional_entries(
+        &engine.gpu,
+        &engine.owner,
+        &["old"],
+        CHECKPOINT_BYTES,
+    );
+    working
+        .insert_native(1, active, &engine, Purpose::Edit)
+        .unwrap();
+    working
+        .insert_native(2, background, &engine, Purpose::View)
+        .unwrap();
+    let protected_key = PhotoKey {
+        photo: 1,
+        resolution: Resolution::Native,
+    };
+    let unprotected_key = PhotoKey {
+        photo: 2,
+        resolution: Resolution::Native,
+    };
+    working.set_eviction_protected([protected_key]);
+    let reservation = MemoryReservation::default();
+    let before = engine.memory_resources(&working, &reservation);
+
+    // 1. Pressure small enough to be absorbed by the unprotected photo's optional checkpoint
+    //    leaves both photos resident and the protected photo's optional checkpoints intact.
+    let target_after_unprotected_opt = before.total_bytes - CHECKPOINT_BYTES as u64;
+    let trim = engine.trim_memory(&mut working, target_after_unprotected_opt, &reservation);
+    assert!(trim.evicted_photos.is_empty());
+    assert_eq!(working.native(2).unwrap().cache.optional_bytes(), 0);
+    assert_eq!(
+        working.native(1).unwrap().cache.optional_bytes(),
+        2 * CHECKPOINT_BYTES as u64,
+        "protected photo keeps its optional checkpoints while unprotected optional checkpoints exist"
+    );
+
+    // 2. Deeper pressure evicts the unprotected photo before touching the protected photo's
+    //    optional checkpoints.
+    let after_first = engine.memory_resources(&working, &reservation);
+    let trim = engine.trim_memory(&mut working, after_first.total_bytes - 1, &reservation);
+    assert_eq!(trim.evicted_photos, vec![unprotected_key]);
+    assert!(!working.contains(unprotected_key));
+    assert_eq!(
+        working.native(1).unwrap().cache.optional_bytes(),
+        2 * CHECKPOINT_BYTES as u64,
+        "unprotected photo must leave before protected photo loses optional checkpoints"
+    );
+
+    // 3. A guarded, eviction-protected photo keeps its optional checkpoints even at
+    //    target 0; once idle, protected optional checkpoints trim as a last resort.
+    let guard = working.guard(protected_key).unwrap();
+    let trim = engine.trim_memory(&mut working, 0, &reservation);
+    assert!(trim.evicted_photos.is_empty());
+    assert!(trim.over_target_bytes > 0);
+    assert_eq!(
+        working.native(1).unwrap().cache.optional_bytes(),
+        2 * CHECKPOINT_BYTES as u64,
+        "guarded protected photo must keep its optional checkpoints while executing"
+    );
+    drop(guard);
+
+    let trim = engine.trim_memory(&mut working, 0, &reservation);
+    assert!(trim.evicted_photos.is_empty());
+    assert!(trim.over_target_bytes > 0);
+    assert!(working.contains(protected_key));
+    assert_eq!(working.native(1).unwrap().cache.optional_bytes(), 0);
+}
+
+/// After browsing, what is retained usually sits within the spare's size of
+/// the target. Trimming then frees only the bytes over the target, oldest
+/// first, so the next render still reuses storage.
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn trimming_frees_only_the_spare_over_the_target() {
+    const BUFFER: u64 = 8 << 20;
+    let engine = Engine::new().unwrap();
+    let mut working = WorkingSet::new();
+    let reservation = MemoryReservation::default();
+    let retained = engine.memory_resources(&working, &reservation).total_bytes;
+    {
+        let _job = engine.gpu.reuse_scope();
+        let buffers: Vec<_> = (0..4)
+            .map(|_| {
+                engine
+                    .gpu
+                    .test_context()
+                    .output_storage("released by the job", BUFFER)
+                    .unwrap()
+            })
+            .collect();
+        drop(buffers);
+    }
+    assert_eq!(engine.gpu.spare_bytes(), 4 * BUFFER);
+    // Room for two and a half of the four spare buffers.
+    let target = retained + 2 * BUFFER + BUFFER / 2;
+    let trim = engine.trim_memory(&mut working, target, &reservation);
+    assert_eq!(trim.over_target_bytes, 0);
+    assert_eq!(engine.gpu.spare_bytes(), 2 * BUFFER);
+    let reused = engine.gpu.activity().reused_bytes;
+    drop(
+        engine
+            .gpu
+            .test_context()
+            .output_storage("next render", BUFFER)
+            .unwrap(),
+    );
+    assert_eq!(engine.gpu.activity().reused_bytes, reused + BUFFER);
+}
+
+/// Photos each holding a patch and a whole image from several edits, so a
+/// trim has many optional versions, restart inputs and photos to release.
+fn edited_photos(engine: &Engine, photos: u64) -> WorkingSet {
+    let mut working = WorkingSet::new();
+    let base = super::super::driver::tests::settings();
+    for photo in 1..=photos {
+        let source = super::super::driver::tests::fixture();
+        working
+            .insert_native(
+                photo,
+                NativePhoto::new(source.clone()),
+                engine,
+                Purpose::Edit,
+            )
+            .unwrap();
+        let super::super::ReducedPreparation::Prepared(session) = engine
+            .prepare_reduced_photo(source, &base, || false, &mut Profile::default())
+            .unwrap()
+        else {
+            panic!("preparation")
+        };
+        working
+            .insert_reduced(photo, session, engine, Purpose::Edit)
+            .unwrap();
+        for chroma in 0..3 {
+            let mut whole = base.clone();
+            whole.exposure = chroma as f32 * 0.1;
+            whole.reconstruction.as_mut().unwrap().chroma = chroma;
+            let mut patch = whole.clone();
+            patch.parameters.working_scale = super::super::Scale::NATIVE;
+            patch.parameters.preview_region = Some([600, 600, 1200, 900]);
+            engine
+                .render_native(
+                    &mut working,
+                    photo,
+                    &patch,
+                    &["final"],
+                    Purpose::Edit,
+                    || false,
+                    &mut Profile::default(),
+                    |_| {},
+                )
+                .unwrap();
+            working
+                .render_reduced(
+                    engine,
+                    photo,
+                    &whole,
+                    Purpose::Edit,
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap();
+        }
+    }
+    working
+}
+
+/// The owner's traces showed trims of 100-700 ms on the render thread: every
+/// step walked everything retained again. A trim walks memory a few times,
+/// however many steps it takes, and still stops at the limit.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_trim_walks_memory_a_few_times_however_many_steps_it_takes() {
+    let engine = Engine::new().unwrap();
+    let mut working = edited_photos(&engine, 4);
+    let empty = MemoryReservation::default();
+    let before = engine.memory_resources(&working, &empty).total_bytes;
+    let buffers = working.memory_buffers().count();
+    let limit = before / 3;
+    let walks = WALKS.with(|walks| walks.get());
+    let trim = engine.trim_memory(&mut working, limit, &empty);
+    let walked = WALKS.with(|walks| walks.get()) - walks;
+    let released = buffers - working.memory_buffers().count();
+    assert!(trim.resources.total_bytes <= limit);
+    assert_eq!(
+        trim.resources,
+        engine.memory_resources(&working, &empty),
+        "the trim reports what is retained"
+    );
+    // Walking after every step took a walk per released buffer and more.
+    // Steps near the limit still walk when their bound exceeds what they
+    // free, as a restart input whose storage is shared does.
+    assert!(released > 20, "the trim took many steps: {released}");
+    assert!(
+        walked * 2 < released as u64,
+        "{walked} walks for {released} released buffers"
+    );
+}
+
+/// Trim to `limit`, recording what each step stated and freed.
+fn observed_trim(engine: &Engine, working: &mut WorkingSet, limit: u64) -> (u64, Vec<super::Step>) {
+    super::PER_STEP.with(|steps| *steps.borrow_mut() = Some(Vec::new()));
+    let trim = engine.trim_memory(working, limit, &MemoryReservation::default());
+    let steps = super::PER_STEP.with(|steps| steps.borrow_mut().take().unwrap());
+    (trim.resources.total_bytes, steps)
+}
+
+/// A trim walks memory again only once the bounds its steps state could
+/// have met the limit. A bound below what its step frees lets the trim take
+/// one step more than walking after every step would: a restart input or a
+/// photo that should have stayed.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn every_trim_step_states_at_least_what_it_frees_and_the_trim_stops_where_walking_each_step_would()
+{
+    for share in [3, 2] {
+        let engine = Engine::new().unwrap();
+        let mut working = edited_photos(&engine, 3);
+        let start = engine
+            .memory_resources(&working, &MemoryReservation::default())
+            .total_bytes;
+        let limit = start / share;
+        let (total, steps) = observed_trim(&engine, &mut working, limit);
+        assert!(steps.len() > 10, "{} steps", steps.len());
+        for step in &steps {
+            assert!(step.bound >= step.freed, "{step:?}");
+        }
+        let (last, earlier) = steps.split_last().unwrap();
+        assert!(
+            earlier.iter().all(|step| step.after > limit),
+            "a step before the last already met the limit"
+        );
+        assert_eq!(total, last.after);
+        assert!(total <= limit);
+    }
+}
+
+/// A cached image's reservation bounds what dropping it frees, which the
+/// scheduler subtracts before walking memory again.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_reservation_bounds_what_releasing_it_frees() {
+    let engine = Engine::test_executor();
+    let working = WorkingSet::new();
+    let mut reservation = MemoryReservation::default();
+    let buffer = engine
+        .gpu
+        .test_context()
+        .upload("cached image", &[1_f32; 64])
+        .unwrap();
+    reservation.add_buffer(&buffer);
+    let empty = MemoryReservation::default();
+    let freed = engine.memory_resources(&working, &reservation).total_bytes
+        - engine.memory_resources(&working, &empty).total_bytes;
+    assert!(
+        reservation.bytes() >= freed,
+        "{} < {freed}",
+        reservation.bytes()
+    );
+}
+
+/// The process's physical footprint and its peak so far. On macOS it counts
+/// Metal memory, so it covers both the CPU and GPU sides of the target.
+#[cfg(target_os = "macos")]
+fn footprint() -> (u64, u64) {
+    // SAFETY: the buffer is a zeroed rusage_info_v4, which this flavor fills.
+    unsafe {
+        let mut info: libc::rusage_info_v4 = std::mem::zeroed();
+        let read = libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            (&mut info as *mut libc::rusage_info_v4).cast(),
+        );
+        assert_eq!(read, 0, "proc_pid_rusage");
+        (info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint)
+    }
+}
+
+/// What the engine counts against the target matches what the process holds
+/// once trimming has settled, to within [`UNCOUNTED_ALLOWANCE`]. Native photos
+/// are edited in turn past a 3 GiB target, so trimming evicts. The peak during
+/// a render is printed: it is a measurement, not a limit.
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR; run alone, since it reads the process footprint"]
+fn counted_memory_matches_the_process_footprint() {
+    const GIB: f64 = (1u64 << 30) as f64;
+    const TARGET: u64 = 3 << 30;
+    /// Metal gives freed memory back a little after its buffers are released.
+    const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+    /// Footprint the engine may hold beyond what it counts: allocator and
+    /// driver bookkeeping. Measured 0.00-0.17 GiB on an M1 Pro.
+    const UNCOUNTED_ALLOWANCE: u64 = 256 << 20;
+    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let photos = [
+        "blue-parking-sign.x3f",
+        "glossy-leaves-and-buds.x3f",
+        "merrill-hazy-coast.x3f",
+        "rocks-and-tree-shadows.x3f",
+        "sunlit-metal-latch.x3f",
+        "turquoise-still-life.x3f",
+    ];
+    let engine = Engine::new().unwrap();
+    let mut working = WorkingSet::new();
+    let mut settings = super::super::Settings::new("Sunlight", "Standard");
+    settings.sharpen_amount = Some(0.75);
+    let mut images = Vec::new();
+    let mut baseline = None;
+    for (index, name) in photos.iter().enumerate() {
+        let photo = index as u64 + 1;
+        let source = Arc::new(Source::open(directory.join(name)).unwrap());
+        working
+            .insert_native(photo, NativePhoto::new(source), &engine, Purpose::Edit)
+            .unwrap();
+        let key = PhotoKey {
+            photo,
+            resolution: Resolution::Native,
+        };
+        working.set_eviction_protected([key]);
+        let Some(super::super::PhotoRender::Rendered(mut artifacts)) =
+            super::super::driver::render_working_photo(
+                &engine,
+                &mut working,
+                key,
+                &settings,
+                &["final"],
+                Purpose::Edit,
+                &|| false,
+                &mut Profile::default(),
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("render")
+        };
+        let Content::Image(image) = artifacts.remove(0).content else {
+            panic!("image")
+        };
+        images.push(image);
+        let mut reservation = MemoryReservation::default();
+        for image in &images {
+            reservation.add_image(image);
+        }
+        let trim = engine.trim_memory(&mut working, TARGET, &reservation);
+        let counted = trim.resources.total_bytes + engine.gpu.kept_for_reuse_bytes();
+        engine.gpu.wait_for_submitted_work().unwrap();
+        crate::platform::thread::sleep(SETTLE);
+        let (now, peak) = footprint();
+        // The device, its pipelines and the code are not the engine's to
+        // count. Measure from the footprint after the first render less what
+        // that render counted.
+        let base = *baseline.get_or_insert(now.saturating_sub(counted));
+        let held = now.saturating_sub(base);
+        eprintln!(
+            "{name}: counted {:.2} GiB (spare and uploads {:.2}), held {:.2}, peak {:.2}, evicted {:?}",
+            counted as f64 / GIB,
+            engine.gpu.kept_for_reuse_bytes() as f64 / GIB,
+            held as f64 / GIB,
+            peak.saturating_sub(base) as f64 / GIB,
+            trim.evicted_photos,
+        );
+        assert!(
+            held <= counted + UNCOUNTED_ALLOWANCE,
+            "{name}: the process holds {:.2} GiB, but {:.2} GiB is counted",
+            held as f64 / GIB,
+            counted as f64 / GIB
+        );
     }
 }

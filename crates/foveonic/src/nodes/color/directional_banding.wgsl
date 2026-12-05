@@ -54,7 +54,9 @@ fn reflect_coordinate(value: i32, first: u32, last: u32) -> u32 {
     let length = i32(last-first)-1;
     let period = 2*length;
     let shifted = value-i32(first);
-    let wrapped = ((shifted%period)+period)%period;
+    // Mirroring is symmetric, so fold the sign away first. Signed % of a
+    // negative value is undefined on Vulkan and gave wrong edge reads there.
+    let wrapped = i32(u32(abs(shifted))%u32(period));
     return first+u32(min(wrapped, period-wrapped));
 }
 

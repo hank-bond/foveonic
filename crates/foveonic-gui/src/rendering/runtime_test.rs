@@ -9,6 +9,8 @@ use foveonic::render::ProcessingQuality;
 use foveonic::render::Settings;
 use std::{path::PathBuf, time::Duration};
 
+const SLOTS: usize = crate::rendering::REPLY_SLOTS;
+
 struct Rig {
     _sources: super::super::source_loader::Handle,
     handle: Handle,
@@ -21,7 +23,7 @@ impl Rig {
     fn new() -> Self {
         let slot = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let progress = crate::progress::Tracker::default();
-        let (results, input) = crate::channels::bounded(2);
+        let (results, input) = crate::channels::bounded(SLOTS);
         let cache = Arc::new(Cache::new());
         let (sources, loader, _) =
             super::super::source_loader::start(cache.clone(), progress.clone(), slot.clone());
@@ -83,7 +85,7 @@ fn wait(mut ready: impl FnMut() -> bool) {
             Instant::now() < deadline,
             "coordinator failed to make progress"
         );
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -175,18 +177,19 @@ fn handled_results_settle_siblings_and_cannot_settle_a_newer_request() {
 fn work_stays_busy_until_the_ui_receives_every_finished_image() {
     let rig = Rig::new();
     rig.requests(
-        (0..3)
+        (0..SLOTS as u64 + 1)
             .map(|i| request(&format!("{i}.x3f"), i + 1, 0.))
             .collect(),
     );
     for task in rig.tasks() {
         rig.results.send(result(&task)).unwrap();
     }
-    // Two images fill the UI queue and the coordinator holds the third.
+    // The UI queue fills and the coordinator holds one more image.
     wait(|| rig.updates.is_full() && rig.tasks().is_empty());
     assert!(rig.handle.busy());
-    rig.receive();
-    rig.receive();
+    for _ in 0..SLOTS {
+        rig.receive();
+    }
     assert!(rig.handle.busy());
     rig.receive();
     // The coordinator republishes idle just after the hand-off.
@@ -196,20 +199,22 @@ fn work_stays_busy_until_the_ui_receives_every_finished_image() {
 #[test]
 fn full_ui_queue_does_not_prevent_new_intent_or_shutdown() {
     let rig = Rig::new();
+    // Enough results to fill the UI queue, the coordinator's hand and one more.
+    let photos = SLOTS as u64 + 6;
     rig.requests(
-        (0..8)
+        (0..photos)
             .map(|i| request(&format!("{i}.x3f"), i + 1, 0.))
             .collect(),
     );
     let tasks = rig.tasks();
-    for task in &tasks[..4] {
+    for task in &tasks[..SLOTS + 2] {
         rig.results.send(result(task)).unwrap();
     }
     wait(|| rig.updates.is_full() && rig.tasks().len() <= 5);
     rig.requests(
-        (0..8)
+        (0..photos)
             .map(|i| match i {
-                0 => request("0.x3f", 20, 2.),
+                0 => request("0.x3f", 1000, 2.),
                 _ => request(&format!("{i}.x3f"), i + 1, 0.),
             })
             .collect(),
@@ -218,7 +223,7 @@ fn full_ui_queue_does_not_prevent_new_intent_or_shutdown() {
     assert!(rig
         .tasks()
         .iter()
-        .any(|task| task.request.id == RequestId(20)));
+        .any(|task| task.request.id == RequestId(1000)));
     rig.handle.clear(true);
     rig.applied();
     assert!(rig.tasks().is_empty());
@@ -229,7 +234,9 @@ fn full_ui_queue_does_not_prevent_new_intent_or_shutdown() {
     });
     let slot = rig.slot.clone();
     drop(rig);
-    wait(|| slot.0.lock().unwrap().stop);
+    // Dropping waited for the coordinator, which released what it held.
+    assert!(slot.0.lock().unwrap().stop);
+    assert_eq!(Arc::strong_count(&slot), 1);
 }
 
 #[test]
@@ -262,40 +269,11 @@ fn ui_uses_its_snapshot_while_the_coordinator_is_publishing() {
     drop(locked);
 }
 
-#[test]
-fn idle_preparation_mode_changes_replace_the_config_while_identical_values_coalesce() {
-    let rig = Rig::new();
-    let sidecars = crate::sidecars::Session::new(
-        eframe::egui::Context::default(),
-        false,
-        Arc::new(Cache::new()),
-    );
-    let mut config = PreparationConfig {
-        processing_quality: ProcessingQuality::Quality,
-        recipes: sidecars.cached_recipes(&[]),
-        calibration: None,
-    };
-    rig.handle.preparation(config.clone());
-    rig.applied();
-    let original = rig.slot.0.lock().unwrap().preparation.clone().unwrap();
-    assert_eq!(original.processing_quality, ProcessingQuality::Quality);
-    let sequence = rig.handle.sequence.get();
-    rig.handle.preparation(config.clone());
-    assert_eq!(rig.handle.sequence.get(), sequence);
-    config.processing_quality = ProcessingQuality::Speed;
-    assert!(original.as_ref() != &config);
-    rig.handle.preparation(config);
-    rig.applied();
-    let changed = rig.slot.0.lock().unwrap().preparation.clone().unwrap();
-    assert_eq!(changed.processing_quality, ProcessingQuality::Speed);
-    assert!(!Arc::ptr_eq(&original, &changed));
-}
-
 fn planned_patch(path: &str) -> Planned {
     let mut patch = request(path, 2, 0.);
     patch.detail = true;
     patch.preview_scale = foveonic::render::Scale::NATIVE;
-    patch.settings.preview_region = Some([32, 32, 160, 160]);
+    patch.settings.parameters.preview_region = Some([32, 32, 160, 160]);
     Planned {
         request: patch,
         speculative: false,

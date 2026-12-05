@@ -40,6 +40,7 @@ fn admission_value(gpu: &crate::gpu::Gpu, bytes: usize) -> Value {
     Value {
         view_baked: false,
         buffer: gpu
+            .test_context()
             .upload("Cache admission fixture", &vec![0_u32; bytes / 4])
             .unwrap(),
         description: None,
@@ -78,6 +79,35 @@ fn existing_version_admission_keeps_its_original_buffer() {
     assert_eq!(cache.entries[0].used, 1);
 }
 
+#[test]
+#[ignore = "requires GPU"]
+fn checkpoint_in_a_larger_recycled_buffer_counts_and_frees_what_it_holds() {
+    const MIB: u64 = 1 << 20;
+    // A fresh device: executors of the shared test device also share its spare.
+    let gpu = crate::gpu::Gpu::new().unwrap();
+    let _job = gpu.reuse_scope();
+    drop(gpu.test_context().storage("released", 3 * MIB).unwrap());
+    let buffer = gpu.test_context().storage("checkpoint", 2 * MIB).unwrap();
+    assert_eq!((buffer.size(), buffer.capacity()), (2 * MIB, 3 * MIB));
+    let value = Value {
+        view_baked: false,
+        buffer,
+        description: None,
+        working_scale: crate::render::Scale::NATIVE,
+        view: None,
+    };
+    let mut cache = admission_cache();
+    retain_admission_value(&mut cache, "old", &value, 1);
+    drop(value);
+    // The budget must see the memory the checkpoint keeps resident.
+    assert_eq!(cache.bytes(), 3 * MIB);
+    assert_eq!(cache.optional_bytes(), 3 * MIB);
+    assert!(cache.trim_optional(true).is_some());
+    assert_eq!(cache.bytes(), 0);
+    gpu.drop_spare();
+    assert_eq!(gpu.spare_bytes(), 0);
+}
+
 /// A cache holding these restart inputs of one edit, stamped with its use.
 pub(crate) fn restart_inputs(gpu: &crate::gpu::Gpu, names: &[&str], edit_use: u64) -> Cache {
     let mut cache = admission_cache();
@@ -92,19 +122,37 @@ pub(crate) fn restart_inputs(gpu: &crate::gpu::Gpu, names: &[&str], edit_use: u6
     cache
 }
 
+/// A cache holding optional (non-sensor, non-restart) entries of the given byte size.
+pub(crate) fn optional_entries(
+    gpu: &crate::gpu::Gpu,
+    owner: &Arc<()>,
+    names: &[&str],
+    bytes: usize,
+) -> Cache {
+    let mut cache = admission_cache();
+    cache.owner = Some(owner.clone());
+    for name in names {
+        retain_admission_value(&mut cache, name, &admission_value(gpu, bytes), 1);
+    }
+    cache
+}
+
 #[test]
 #[ignore = "requires GPU"]
 fn restart_inputs_are_not_optional_and_carry_their_edits_use() {
     let gpu = crate::gpu::Gpu::test_executor();
     let mut cache = restart_inputs(&gpu, &["old", "newer"], 5);
 
-    assert!(!cache.trim_optional(), "restart inputs are not optional");
+    assert!(
+        !cache.trim_optional(true).is_some(),
+        "restart inputs are not optional"
+    );
     assert_eq!(cache.restart_use(), Some(5));
-    assert!(cache.drop_restart_input());
+    assert!(cache.drop_restart_input().is_some());
     assert_eq!(cache.restart_use(), Some(5));
-    assert!(cache.drop_restart_input());
+    assert!(cache.drop_restart_input().is_some());
     assert_eq!(cache.restart_use(), None);
-    assert!(!cache.drop_restart_input());
+    assert!(!cache.drop_restart_input().is_some());
 }
 
 #[test]
@@ -136,8 +184,11 @@ fn each_image_keeps_one_version_and_its_own_restart_stages() {
     cache.commit(false, None);
     assert!(cache.is_restart_input(old) && cache.is_restart_input(newer));
     assert!(!cache.is_restart_input(higher));
-    assert!(cache.trim_optional(), "the stage no edit restarts from");
-    assert!(!cache.trim_optional());
+    assert!(
+        cache.trim_optional(true).is_some(),
+        "the stage no edit restarts from"
+    );
+    assert!(!cache.trim_optional(true).is_some());
     assert!(held(&cache, old) && held(&cache, newer) && !held(&cache, higher));
 
     // A new version of a stage stays beside the old one only until every
@@ -222,6 +273,7 @@ fn pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs() {
             view: None,
             description: None,
             buffer: gpu
+                .test_context()
                 .upload(
                     "immutable sensor data",
                     &vec![1_f32; width as usize * 16 * 3],
@@ -233,12 +285,12 @@ fn pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs() {
     }
     assert_eq!(cache.entries.len(), 2);
     assert!(
-        cache.trim_optional(),
+        cache.trim_optional(true).is_some(),
         "previous grid is optional under pressure"
     );
     assert_eq!(cache.entries.len(), 1);
     assert!(
-        !cache.trim_optional(),
+        !cache.trim_optional(true).is_some(),
         "the latest committed sensor data is protected"
     );
     let (graph, source, sensor, target) = source_graph("new-scope", 15);
@@ -353,6 +405,7 @@ fn sensor_data_matches_across_scopes_and_is_invalidated_by_upstream_parameters()
     let value = Value {
         view_baked: false,
         buffer: gpu
+            .test_context()
             .upload("Prepared sensor data", &[100_f32; 16 * 16 * 3])
             .unwrap(),
         description: None,
@@ -362,6 +415,7 @@ fn sensor_data_matches_across_scopes_and_is_invalidated_by_upstream_parameters()
     let native = Value {
         view_baked: false,
         buffer: gpu
+            .test_context()
             .upload("Temporary native", &[5_f32; 16 * 16 * 3])
             .unwrap(),
         description: None,
@@ -472,6 +526,7 @@ fn optional_frontier_history_recovers_an_older_geometry_without_a_quality_label(
         let value = Value {
             view_baked: false,
             buffer: gpu
+                .test_context()
                 .upload(
                     "Historical input",
                     &vec![width as f32; width as usize * 16 * 3],

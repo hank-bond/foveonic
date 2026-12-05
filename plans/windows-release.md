@@ -1,5 +1,5 @@
 ---
-summary: "Build and validate a Windows x64 test archive for the current release branch."
+summary: "Build and validate a Windows x64 test archive from a release branch."
 ---
 
 # Windows release test
@@ -66,3 +66,15 @@ The release workflow already ran GUI unit tests, but packaged `--help` checks re
 The broadened GPU run observed Vulkan in the old headless defaults and DX12/DXC in the packaged GUI. A hosted Windows workspace run instead selected DX12/FXC and rejected an existing shader during compilation. The shared platform descriptor now aligns Windows headless processing and tests with the shipped configuration. The common setup verifies the same pinned compiler archive and stages both DLLs beside application and test executables. Windows CI prepares that dependency before workspace tests and reuses its verified archive when packaging.
 
 The first revised draft CI run passed macOS workspace/Python checks but caught an unused reader method after cache recency moved to a separate write handle. The method was removed, retaining the cursor-position test. Windows failed the default-FXC path described above. Neither failure uploaded a revised release archive. Final CI and exact packaged desktop checks remain pending.
+
+## Python suites on Windows
+
+- [ ] Make the profiling and scripts suites pass on Windows, run them in the Windows CI job again, and update the note in [test environment setup](../docs/testing-coverage.md#test-environment-setup).
+
+The Windows CI job gained the three Python suites, which had never run on Windows. They were taken out of that job before the 0.10.0 draft. On the RTX 3090 Windows test machine (Python 3.11) at `2a32f4d`, the artwork suite passed. `scripts/profiling` had 9 failures and 18 errors in 342 tests, and `scripts` had 1 failure and 11 errors in 50 tests. The causes, by kind:
+
+- **POSIX-only tools.** The correctness cohort uses `os.killpg` and `os.getpgid`, and `wide.py` imports `resource`, so `test_correctness_cohort`, `test_wide` and `test_wide_stress` cannot run. They need a platform skip or a Windows design.
+- **Test fakes run as scripts.** `test_render_fingerprints` and `test_render_matrix` execute generated shebang scripts, which Windows rejects (WinError 193). Four further `test_render_matrix` checks fail for an untraced reason.
+- **POSIX path literals.** `test_native`, `test_rust_test_inventory`, `test_scenarios` and `test_setup_tests` compare `str(Path(...))` with forward-slash strings. `test_watch_workloads` supplies a `ps` listing, but Windows reads `tasklist`.
+- **Mocked `subprocess` reaches `platform`.** On Windows, `platform.uname()` runs a subprocess, so the mocks in `test_setup_tests` and `test_verify_gui_release` receive its call and break it.
+- **Text encoding.** Fixed after 0.10.0: `color_field_report.py` wrote and read its HTML and JSON with the default code page, which failed on Windows for U+2212; it now uses UTF-8 throughout.

@@ -1,70 +1,68 @@
-//! Services completion notifications while parking the caller outside wgpu's device locks.
+//! Paces polling for GPU completions and waits for buffer mappings while parking the caller outside wgpu's device locks.
 
 use crate::platform::sync::mpsc;
+use crate::priority::Gate;
 use crate::source::Result;
+use web_time::{Duration, Instant};
 
 // A render waits many times, once per tick, so a coarse interval adds up.
-#[cfg(not(target_arch = "wasm32"))]
-const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_micros(100);
+// Keep 100 us polling for fast interactive passes (< 2 ms), then back off
+// gently on long GPU waits so polling does not hammer wgpu device locks.
+// The interval is a sleep, not a timed channel wait: Windows rounds timed
+// parking up to its 15.6 ms timer tick, while sleep uses a high-resolution
+// timer. Callbacks run inside `poll`, so waking on the channel gains little.
+const FAST_POLL_INTERVAL: Duration = Duration::from_micros(100);
+const MEDIUM_POLL_INTERVAL: Duration = Duration::from_micros(250);
+const SLOW_POLL_INTERVAL: Duration = Duration::from_micros(500);
+const LONG_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const FAST_WINDOW: Duration = Duration::from_millis(2);
+const MEDIUM_WINDOW: Duration = Duration::from_millis(8);
+const SLOW_WINDOW: Duration = Duration::from_millis(20);
 
-/// The callback captures work submitted before registration, including any UI
-/// submission that raced with it. Submissions after registration do not extend it.
-pub(super) fn submitted(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<()> {
-    wait(device, marker(device, queue), || Ok(()))
+pub(super) fn poll_interval(elapsed: Duration) -> Duration {
+    if elapsed < FAST_WINDOW {
+        FAST_POLL_INTERVAL
+    } else if elapsed < MEDIUM_WINDOW {
+        MEDIUM_POLL_INTERVAL
+    } else if elapsed < SLOW_WINDOW {
+        SLOW_POLL_INTERVAL
+    } else {
+        LONG_POLL_INTERVAL
+    }
 }
 
-/// Signals once the work submitted so far has finished.
-pub(super) fn marker(device: &wgpu::Device, queue: &wgpu::Queue) -> mpsc::Receiver<()> {
-    let (sender, receiver) = mpsc::channel();
-    // wgpu 25's browser backend has no submitted-work notification. Mapping a
-    // buffer written by one more queued copy resolves after the same work.
-    #[cfg(target_arch = "wasm32")]
-    {
-        const MARKER_BYTES: u64 = 4;
-        let buffer = |usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Completion marker"),
-                size: MARKER_BYTES,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
-        let source = buffer(wgpu::BufferUsages::COPY_SRC);
-        let target = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&source, 0, &target, 0, MARKER_BYTES);
-        queue.submit([encoder.finish()]);
-        // wgpu 25 does not destroy a browser buffer on drop, so the pending
-        // map survives these handles going out of scope.
-        target.slice(..).map_async(wgpu::MapMode::Read, move |_| {
-            let _ = sender.send(());
-        });
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = device;
-        queue.on_submitted_work_done(move || {
-            let _ = sender.send(());
-        });
-    }
-    receiver
-}
-
-/// The caller supplies its existing interruption policy. Submitted-stage waits
-/// drain fully before cancellation, while speculative readback may be interrupted.
+/// Waits for a buffer mapping. The caller supplies its interruption policy:
+/// speculative readback may be interrupted. wgpu keeps a mapping callback
+/// pending once the device is lost, so the wait fails then.
 pub(super) fn wait<T>(
     device: &wgpu::Device,
     receiver: mpsc::Receiver<T>,
+    gate: &Gate,
+    tier: crate::priority::Priority,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<T> {
+    let mut started = Instant::now();
     loop {
         check()?;
+        if gate.device_lost() {
+            return Err(super::failure(
+                "device-lost",
+                "the GPU device was lost".into(),
+                serde_json::Value::Null,
+            ));
+        }
+        if gate.before_gpu_step(tier) {
+            // Time held for a display motion does not count toward GPU backoff.
+            started = Instant::now();
+        }
         device.poll(wgpu::PollType::Poll).map_err(|error| {
             super::failure("poll-completion", error.into(), serde_json::Value::Null)
         })?;
-        match receive(&receiver) {
+        match receiver.try_recv() {
             Ok(value) => return Ok(value),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::TryRecvError::Empty) => {
+                crate::platform::thread::sleep(poll_interval(started.elapsed()))
+            }
             Err(error) => {
                 return Err(super::failure(
                     "completion-channel",
@@ -74,23 +72,6 @@ pub(super) fn wait<T>(
             }
         }
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn receive<T>(receiver: &mpsc::Receiver<T>) -> std::result::Result<T, mpsc::RecvTimeoutError> {
-    receiver.recv_timeout(POLL_INTERVAL)
-}
-/// A browser delivers GPU callbacks only from its event loop, so the wait
-/// suspends this call stack for one turn instead of parking a thread.
-#[cfg(target_arch = "wasm32")]
-fn receive<T>(receiver: &mpsc::Receiver<T>) -> std::result::Result<T, mpsc::RecvTimeoutError> {
-    receiver.try_recv().map_err(|error| match error {
-        mpsc::TryRecvError::Empty => {
-            event_loop_turn();
-            mpsc::RecvTimeoutError::Timeout
-        }
-        mpsc::TryRecvError::Disconnected => mpsc::RecvTimeoutError::Disconnected,
-    })
 }
 
 /// Wait for a GPU future on the calling thread.
@@ -114,6 +95,23 @@ pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
 #[cfg(target_arch = "wasm32")]
 fn event_loop_turn() {
     crate::cooperative::yield_turn()
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+
+    #[test]
+    fn poll_interval_keeps_fast_cadence_then_backs_off_gently() {
+        assert_eq!(poll_interval(Duration::ZERO), FAST_POLL_INTERVAL);
+        assert_eq!(poll_interval(Duration::from_millis(1)), FAST_POLL_INTERVAL);
+        assert_eq!(
+            poll_interval(Duration::from_millis(2)),
+            MEDIUM_POLL_INTERVAL
+        );
+        assert_eq!(poll_interval(Duration::from_millis(8)), SLOW_POLL_INTERVAL);
+        assert_eq!(poll_interval(Duration::from_millis(20)), LONG_POLL_INTERVAL);
+    }
 }
 
 #[cfg(test)]

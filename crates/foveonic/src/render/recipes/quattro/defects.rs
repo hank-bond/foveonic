@@ -3,7 +3,8 @@
 use crate::{
     nodes::sensor::chroma_repair::Prepared,
     profile::Profile,
-    render::Engine,
+    recipe::Key,
+    render::{Engine, Keep},
     source::{MatrixEncoding, Metadata, Result},
 };
 use std::sync::Arc;
@@ -40,7 +41,7 @@ pub(super) fn prepare(
     metadata: &Arc<Metadata>,
     profile: &mut Profile,
 ) -> Result<Arc<Prepared>> {
-    engine.prepare_chroma_repair(metadata, || {
+    engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
         profile.measure("prepare ordered chroma repair", || records(metadata))
     })
 }
@@ -285,13 +286,13 @@ mod tests {
             dimensions: vec![values.len()],
             values,
         };
-        let mut metadata = Metadata {
-            width: 5888,
-            height: 3672,
-            rotation: 0,
+        let mut metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            Default::default(),
+        )
+        .calibrated(crate::source::Calibration {
             processing_version: Some([3, 1, 2, 0]),
-            properties: Default::default(),
-            lists: Default::default(),
             matrices: [
                 ("AutoWBGain".into(), matrix(vec![2., 1., 3.])),
                 (
@@ -301,13 +302,19 @@ mod tests {
                 ("CaptureISO".into(), matrix(vec![125.])),
             ]
             .into(),
-        };
+            ..Default::default()
+        });
         let actual = preprocessing_matrix(&metadata).unwrap();
         let original = metadata.fixed::<9>("AutoCCMatrix").unwrap();
         for i in 0..9 {
             assert_eq!(actual[i], [2., 1., 3.][i % 3] * (original[i] * 1.25));
         }
-        metadata.matrices.get_mut("CaptureISO").unwrap().values[0] = f64::NAN;
+        metadata
+            .calibration
+            .matrices
+            .get_mut("CaptureISO")
+            .unwrap()
+            .values[0] = f64::NAN;
         assert!(preprocessing_matrix(&metadata).is_err());
     }
     #[test]
@@ -330,6 +337,7 @@ mod tests {
         };
         let gpu = crate::gpu::Gpu::new().unwrap();
         let input = gpu
+            .test_context()
             .upload("Native RGB cluster input", &read("rgb-clusters-input.f32"))
             .unwrap();
         let mask = std::fs::read(directory.join("rgb-clusters-mask.u8"))
@@ -337,11 +345,14 @@ mod tests {
             .into_iter()
             .map(u32::from)
             .collect::<Vec<_>>();
-        let mask = gpu.upload("Native cluster mask", &mask).unwrap();
+        let mask = gpu
+            .test_context()
+            .upload("Native cluster mask", &mask)
+            .unwrap();
         let start = web_time::Instant::now();
         let output = crate::nodes::sensor::chroma_clusters::apply(
-            &gpu,
-            &input,
+            &gpu.test_context(),
+            input.clone(),
             &mask,
             &prepared,
             &mut Default::default(),
@@ -394,7 +405,7 @@ mod tests {
         for bytes in actual[records.len() * 6..].as_chunks::<6>().0 {
             let row = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
             let column = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
-            assert!(row >= m.height / 2 || column >= m.width / 2);
+            assert!(row >= m.height() / 2 || column >= m.width() / 2);
         }
         let severity = severity(m).unwrap();
         assert_eq!(severity.image, 1);

@@ -55,18 +55,6 @@ impl Field {
             Self::Shutter => "Shutter speed",
         }
     }
-    fn property(self) -> Option<&'static str> {
-        match self {
-            Self::Date => Some("TIME"),
-            Self::Camera => Some("CAMMODEL"),
-            Self::Lens => Some("LENSMODEL"),
-            Self::Iso => Some("ISO"),
-            Self::FocalLength => Some("FLENGTH"),
-            Self::Aperture => Some("APERTURE"),
-            Self::Shutter => Some("SHUTTER"),
-            _ => None,
-        }
-    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -77,7 +65,8 @@ pub struct Sort {
 
 #[derive(Clone, Debug, Default)]
 pub struct Entry {
-    pub summary: foveonic::source::MetadataSummary,
+    /// Absent until the photo's metadata is read, and when it cannot be read.
+    pub summary: Option<foveonic::source::MetadataSummary>,
     pub bytes: Option<u64>,
     /// The thumbnail's shape, which large rows are laid out to.
     pub extent: Option<[u32; 2]>,
@@ -85,7 +74,7 @@ pub struct Entry {
 }
 impl Entry {
     pub fn new(
-        summary: foveonic::source::MetadataSummary,
+        summary: Option<foveonic::source::MetadataSummary>,
         bytes: Option<u64>,
         rating: Rating,
     ) -> Self {
@@ -99,16 +88,14 @@ impl Entry {
     pub(super) fn number(&self, field: Field) -> Option<f64> {
         let value = match field {
             Field::Rating => f64::from(self.rating.stars()),
-            Field::Width => f64::from(self.summary.extent?[0]),
-            Field::Height => f64::from(self.summary.extent?[1]),
+            Field::Width => f64::from(self.summary.as_ref()?.extent.shown()[0]),
+            Field::Height => f64::from(self.summary.as_ref()?.extent.shown()[1]),
             Field::FileSize => self.bytes? as f64,
-            _ => self
-                .summary
-                .properties
-                .get(field.property()?)?
-                .trim()
-                .parse()
-                .ok()?,
+            Field::Iso => f64::from(self.summary.as_ref()?.capture.iso?),
+            Field::FocalLength => self.summary.as_ref()?.capture.focal_length?,
+            Field::Aperture => self.summary.as_ref()?.capture.f_number?,
+            Field::Shutter => self.summary.as_ref()?.capture.exposure_seconds?,
+            Field::Name | Field::Date | Field::Camera | Field::Lens => return None,
         };
         value.is_finite().then_some(value)
     }
@@ -198,12 +185,15 @@ pub fn sort(files: &mut [PathBuf], entries: &HashMap<PathBuf, Entry>, sort: Sort
                 sort.reverse,
                 |a, b| a.cmp(&b),
             )
-        } else if matches!(field, Field::Camera | Field::Lens) {
+        } else if matches!(field, Field::Date | Field::Camera | Field::Lens) {
+            // EXIF dates sort chronologically as text.
             let text = |entry: Option<&Entry>| {
-                entry
-                    .and_then(|e| e.summary.properties.get(field.property().unwrap()))
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
+                let capture = &entry?.summary.as_ref()?.capture;
+                match field {
+                    Field::Date => capture.taken.clone(),
+                    Field::Camera => capture.model.as_ref().map(|s| s.to_lowercase()),
+                    _ => capture.lens.as_ref().map(|s| s.to_lowercase()),
+                }
             };
             optional(text(left), text(right), sort.reverse, |a, b| a.cmp(&b))
         } else {

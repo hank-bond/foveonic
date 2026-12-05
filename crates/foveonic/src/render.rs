@@ -2,7 +2,7 @@
 
 use crate::gpu::Gpu;
 use crate::graph::{Graph, Operation};
-use crate::image::{Description, ImageTexture, Layout, RenderedImage, Space};
+use crate::image::{Description, ImageTexture, Layout, RenderedImage, Shown, Space};
 use crate::inspection::Artifact;
 pub use crate::interactive::NativePhoto;
 use crate::interactive::{Execution, Superseded};
@@ -15,16 +15,17 @@ use web_time::Instant;
 pub(crate) mod allocation;
 mod artifacts;
 mod banding_controls;
-mod capabilities;
 #[path = "dng/gpu.rs"]
 mod dng_gpu;
 mod driver;
 pub use driver::{RenderExecution, RenderExecutionStart, Tick};
 mod edits;
 pub(crate) mod execute;
+mod family;
 mod image_cache;
 mod memory;
 mod preparation;
+pub(crate) use preparation::{Keep, Preparation};
 mod quality;
 mod queue;
 mod recipes;
@@ -44,10 +45,75 @@ pub use scale::Scale;
 pub(crate) use scale::WorkingGrid;
 pub use scheduler::{Host, Interruption, Job, Outcome, Render, Scheduler, Start};
 pub use working_set::{PhotoInUse, PhotoKey, Purpose, Resolution, WorkingSet};
-/// Camera-active oriented dimensions, independent of authored crop, preview quality or output size.
-pub fn native_extent(metadata: &crate::source::Metadata) -> crate::source::Result<[u32; 2]> {
-    recipes::native_extent(metadata)
+
+/// Finished photograph samples on the CPU, ready for an encoder or a display.
+pub struct EncodedImage {
+    /// Little-endian RGB16 with one padding component per pixel, rows top to bottom.
+    pub samples: Vec<u8>,
+    pub color_space: TiffColorSpace,
+    /// Width and height in pixels.
+    pub extent: [u32; 2],
 }
+impl EncodedImage {
+    pub const BYTES_PER_PIXEL: usize = 8;
+
+    /// Pack linear-light pixels on the CPU, as for embedded camera previews.
+    pub fn from_linear(image: &image::Rgb32FImage, color_space: TiffColorSpace) -> Self {
+        let samples: Vec<u8> = image
+            .pixels()
+            .flat_map(|pixel| {
+                let [r, g, b] = pixel
+                    .0
+                    .map(|v| crate::preview::encode_sample(color_space, v));
+                [r, g, b, 0]
+            })
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        debug_assert_eq!(
+            samples.len(),
+            image.width() as usize * image.height() as usize * Self::BYTES_PER_PIXEL
+        );
+        Self {
+            samples,
+            color_space,
+            extent: [image.width(), image.height()],
+        }
+    }
+}
+
+/// A camera family's part of a photograph's record.
+pub(crate) fn describe(
+    family: crate::source::ProcessingFamily,
+    properties: &std::collections::BTreeMap<String, String>,
+    calibration: &crate::source::Calibration,
+    stored: [u32; 2],
+) -> crate::source::FamilyRecord {
+    recipes::family_recipe(family).describe(properties, calibration, stored)
+}
+
+/// Read a photograph's summary without loading its sensor samples, so capture
+/// details appear while those are still loading. Calibration is decoded for the
+/// photograph's window and then dropped.
+pub fn read_summary(
+    path: impl AsRef<std::path::Path>,
+) -> crate::source::Result<crate::source::MetadataSummary> {
+    let path = path.as_ref();
+    let _scope = crate::diagnostics::scope_with(
+        crate::diagnostics::Category::Io,
+        "source.summary",
+        |fields| {
+            fields.str("source", &path.to_string_lossy());
+        },
+    );
+    crate::input_error::read(path, || {
+        let file = crate::platform::files::open(path)?;
+        let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-metadata", path);
+        let metadata = crate::x3f::capture::read_metadata(&mut file)?;
+        file.complete();
+        Ok(metadata.record)
+    })
+}
+
 pub use crate::nodes::finish::base_response::{
     BaseResponse, Limits as AdaptiveToneLimits, Tuning as AdaptiveToneTuning,
 };
@@ -58,11 +124,11 @@ pub use speckle_controls::{MerrillSpeckleControls, MerrillSpeckleMethod};
 pub use banding_controls::{
     BandingAxisControls, BandingBand, MerrillBandingControls, MerrillBandingMethod,
 };
-pub use capabilities::ControlCapabilities;
 pub use edits::{
-    camera_settings, camera_settings_from_properties, numeric_settings, Defaults as RecipeDefaults,
+    camera_settings, fitted_settings, numeric_settings, Defaults as RecipeDefaults,
     Scope as EditScope, Section as EditSection,
 };
+pub use family::{adjusts_field, family, family_of, option_label, white_balance_options, Family};
 
 pub use crate::nodes::finish::advanced_color::{
     Controls as AdvancedColorControls, Range as AdvancedColorRange,
@@ -75,8 +141,9 @@ use recipes::Recipe;
 pub use settings::{
     AutoExposureCompensation, ColorEditorControls, ColorFieldApproach, ColorFieldControls,
     DehazeControls, HighlightMode, MerrillNoiseMethod, MonochromeControls, PerceptualControls,
-    PhotographicControls, PhotographicMethod, ProcessingSections, Rendering, RepairThreshold,
-    Settings, TiffColorSpace, TonalRanges, ToneControls, UniversalSharpening, WhiteBalanceBias,
+    PhotographicControls, PhotographicMethod, ProcessingSections, RenderParameters, Rendering,
+    RepairThreshold, Settings, TiffColorSpace, TonalRanges, ToneControls, UniversalSharpening,
+    WhiteBalanceBias, AS_SHOT,
 };
 
 /// A completed working-photo render or a request to recover missing reduced-photo inputs.
@@ -111,10 +178,16 @@ pub struct Engine {
     calibration_resources: Option<Arc<recipes::quattro::resources::ResourceDirectory>>,
 }
 
+#[derive(Clone, Copy)]
+enum ViewPrecision {
+    Full,
+    Half,
+}
+
 #[cfg(test)]
 impl Engine {
-    pub(crate) fn test_gpu(&self) -> &Gpu {
-        &self.gpu
+    pub(crate) fn test_gpu(&self) -> crate::gpu::Context<'_> {
+        self.gpu.test_context()
     }
 
     // Selected artifact tests share device/kernel resources, with fresh
@@ -125,7 +198,7 @@ impl Engine {
             Self::from_gpu(Gpu::test_executor())
                 .expect("artifact test engine initialization failed")
         })
-        .executor()
+        .executor(crate::priority::Priority::Viewport)
     }
 }
 
@@ -204,14 +277,17 @@ impl Engine {
         self.calibration_resources = Some(Arc::new(
             recipes::quattro::resources::ResourceDirectory::new(directory.as_ref())?,
         ));
+        // Stored preparations may have been built from the previous maps.
+        self.clear_preparation();
         Ok(self)
     }
 
     /// Share compiled kernels and the ordered device queue with an independent executor.
     /// Per-photo calibration estimates and retained render histories stay separate.
-    pub fn executor(&self) -> Self {
+    /// An executor for work of `tier`.
+    pub fn executor(&self, tier: crate::priority::Priority) -> Self {
         Self {
-            gpu: self.gpu.executor(),
+            gpu: self.gpu.executor(tier),
             noise_calibration: self.noise_calibration.clone(),
             owner: Arc::new(()),
             calibration_statistics: Default::default(),
@@ -243,6 +319,7 @@ impl Engine {
     ) -> Result<&crate::nodes::sensor::noise_model::Model> {
         if let Some(calibration) = &self.noise_calibration {
             let iso = metadata
+                .record
                 .properties
                 .get("ISO")
                 .and_then(|v| v.parse::<u32>().ok())
@@ -265,10 +342,28 @@ impl Engine {
     pub fn queue(&self) -> &wgpu::Queue {
         &self.gpu.queue
     }
+    /// The priority order this engine's device follows.
+    pub fn priority(&self) -> Arc<crate::priority::Gate> {
+        self.gpu.priority()
+    }
     /// Wait off the UI thread for previously submitted work, allowing other
     /// threads to keep submitting through the shared device.
     pub fn wait_for_submitted_work(&self) -> Result<()> {
         self.gpu.wait_for_submitted_work()
+    }
+    /// Resident storage the device keeps only to make later work cheaper:
+    /// spare buffers and cached read-only uploads, shared by every executor.
+    pub fn reuse_storage_bytes(&self) -> u64 {
+        self.gpu.kept_for_reuse_bytes()
+    }
+    /// Free all of that storage. For when no photo is open, so nothing would reuse it.
+    pub fn release_reuse_storage(&self) {
+        self.gpu.trim_kept_for_reuse(0);
+    }
+    /// Report the GPU memory the engine holds, by owner, from now until the
+    /// window is dropped. It covers every executor on the device.
+    pub fn gpu_memory_window(&self) -> crate::gpu_memory::MemoryWindow {
+        self.gpu.memory_window()
     }
     /// Cumulative engine-owned submissions/transfers/allocations, excluding other queue users.
     pub fn gpu_activity(&self) -> crate::profile::GpuActivity {
@@ -276,7 +371,8 @@ impl Engine {
     }
     /// Read stored samples for diagnostics, not for CPU photo processing.
     /// This transfer counts as engine activity, so keep it outside render timings.
-    pub fn readback_image(&self, image: &RenderedImage) -> Result<Vec<u8>> {
+    pub fn readback_image(&self, image: &(impl Shown + ?Sized)) -> Result<Vec<u8>> {
+        let image = crate::image::rendered(image);
         self.check_owner(image)?;
         self.gpu.readback(&image.buffer)
     }
@@ -285,9 +381,10 @@ impl Engine {
     /// Only selection weights and wheel coordinates leave the GPU.
     pub fn pick_color_range(
         &self,
-        guide: &RenderedImage,
+        guide: &(impl Shown + ?Sized),
         uv: [f32; 2],
     ) -> Result<ColorRangeSample> {
+        let guide = crate::image::rendered(guide);
         self.check_owner(guide)?;
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("color pick must be inside the photograph".into());
@@ -299,14 +396,14 @@ impl Engine {
         let pixel = guide.pixel_at_uv(uv)?;
         let white = guide.description().linear_white as f32;
         crate::nodes::finish::color_editor::pick(
-            &self.gpu,
+            &self.gpu.context(crate::gpu::Owner::Picks),
             guide.buffer(),
             crate::nodes::finish::color_editor::PickParams::new(
                 guide.description().extent,
                 space,
                 white,
                 pixel,
-                view.crop,
+                view.pick_bounds(guide.description().extent),
             ),
         )
     }
@@ -314,9 +411,10 @@ impl Engine {
     /// Pick a neutral patch before shared edits. Only a small XYZ statistic leaves the GPU.
     pub fn pick_white_balance(
         &self,
-        image: &RenderedImage,
+        image: &(impl Shown + ?Sized),
         uv: [f32; 2],
     ) -> Result<WhiteBalanceBias> {
+        let image = crate::image::rendered(image);
         self.check_owner(image)?;
         use crate::nodes::finish::white_balance::{self, PickParams};
         let crate::image::Space::LinearRgb(space) = image.description().space else {
@@ -324,21 +422,22 @@ impl Engine {
         };
         let view = image.view();
         white_balance::pick(
-            &self.gpu,
+            &self.gpu.context(crate::gpu::Owner::Picks),
             image.buffer(),
             PickParams::new(
                 image.description().extent,
                 space,
                 image.description().linear_white as f32,
                 image.pixel_at_uv(uv)?,
-                view.crop,
+                view.pick_bounds(image.description().extent),
             ),
         )
     }
 
     /// Estimate a shadow tone from an uncorrected linear image patch in oriented view coordinates.
     /// The returned color is normalized linear sRGB. Only this small result leaves the GPU.
-    pub fn pick_haze_color(&self, image: &RenderedImage, uv: [f32; 2]) -> Result<[f32; 3]> {
+    pub fn pick_haze_color(&self, image: &(impl Shown + ?Sized), uv: [f32; 2]) -> Result<[f32; 3]> {
+        let image = crate::image::rendered(image);
         self.check_owner(image)?;
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("haze pick must be inside the photograph".into());
@@ -356,10 +455,10 @@ impl Engine {
             image.description().linear_white as f32,
             image.settings.is_monochrome(),
             pixel,
-            view.crop,
+            view.pick_bounds(image.description().extent),
         );
         let result = crate::nodes::finish::dehaze::estimate(
-            &self.gpu,
+            &self.gpu.context(crate::gpu::Owner::Picks),
             image.buffer(),
             params,
             &mut Profile::default(),
@@ -376,10 +475,11 @@ impl Engine {
     /// Right and bottom bounds are excluded. Only counts and weights leave the GPU.
     pub fn scopes(
         &self,
-        image: &RenderedImage,
+        image: &(impl Shown + ?Sized),
         region: Option<crate::scopes::Region>,
         profile: &mut Profile,
     ) -> Result<crate::scopes::Scopes> {
+        let image = crate::image::rendered(image);
         profile.mode.check_gpu_features(self.device().features())?;
         self.check_owner(image)?;
         if !matches!(
@@ -388,7 +488,12 @@ impl Engine {
         ) {
             return Err("scope analysis requires floating image storage".into());
         }
-        crate::scopes::analyze(&self.gpu, image, region, profile)
+        crate::scopes::analyze(
+            &self.gpu.context(crate::gpu::Owner::Scopes),
+            image,
+            region,
+            profile,
+        )
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -409,9 +514,24 @@ impl Engine {
             .pop()
             .ok_or("missing final image")?;
         let crate::inspection::Content::Image(image) = artifact.content else {
-            return Err("final output is not an image".into());
+            return Err("final output is not a whole image".into());
         };
         Ok(*image)
+    }
+
+    /// The samples of a whole render or a patch, for tests that compare them.
+    #[cfg(test)]
+    pub(crate) fn render_samples(
+        &self,
+        source: &Source,
+        settings: &Settings,
+        profile: &mut Profile,
+    ) -> Result<RenderedImage> {
+        settings.validate_for_camera(&source.metadata)?;
+        self.render_artifacts(source, settings, &["final"], profile)?
+            .pop()
+            .and_then(|artifact| artifact.content.into_image())
+            .ok_or_else(|| "final output is not an image".into())
     }
 
     /// Request outputs by name so graph positions can change without changing callers.
@@ -528,12 +648,8 @@ impl Engine {
             &mut execution,
         );
         profile.measure("finish session cache", || {
-            if result.is_ok() {
-                session
-                    .cache
-                    .commit(settings.preview_region.is_some(), None);
-            }
-            session.cache.finish()
+            let detail = settings.parameters.preview_region.is_some();
+            driver::settle(&mut session.cache, &result, detail, None);
         });
         match result {
             Ok(artifacts) => Ok(Some(artifacts)),
@@ -589,12 +705,43 @@ impl Engine {
         options: crate::output::EncodingOptions,
         profile: &mut Profile,
     ) -> Result<[u32; 2]> {
-        options.validate(format)?;
-        profile.mode.check_gpu_features(self.device().features())?;
-        self.check_owner(image)?;
         if path.exists() {
             return Err("output file already exists".into());
         }
+        let encoded = self.encode(image, options.native_jxl(format), profile)?;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        crate::output::write(
+            std::io::BufWriter::new(file),
+            &encoded,
+            format,
+            options,
+            &image.metadata,
+            profile,
+        )?;
+        Ok(encoded.extent)
+    }
+
+    /// Returns the oriented, cropped photograph in its destination color space.
+    pub fn encode_image(
+        &self,
+        image: &RenderedImage,
+        profile: &mut Profile,
+    ) -> Result<EncodedImage> {
+        self.encode(image, false, profile)
+    }
+
+    /// Native JXL stores pure-gamma ProPhoto samples instead of the usual transfer.
+    fn encode(
+        &self,
+        image: &RenderedImage,
+        native_jxl: bool,
+        profile: &mut Profile,
+    ) -> Result<EncodedImage> {
+        profile.mode.check_gpu_features(self.device().features())?;
+        self.check_owner(image)?;
         let mut params = image.params();
         let Space::ToneMappedRgb(space) = image.description.space else {
             return Err("photographic export requires tone-mapped RGB".into());
@@ -607,12 +754,16 @@ impl Engine {
             &[],
         )?;
         // The camera's output preference is independent of working primaries.
-        let destination = image.settings.tiff_color_space.unwrap_or_else(|| {
-            crate::image::ColorSpace::from_metadata(&image.metadata)
-                .unwrap_or(crate::image::ColorSpace::Srgb)
-                .into()
-        });
-        params.output[2] = destination.encoding_code(options.native_jxl(format));
+        let destination = image
+            .settings
+            .parameters
+            .tiff_color_space
+            .unwrap_or_else(|| {
+                crate::image::ColorSpace::from_metadata(&image.metadata)
+                    .unwrap_or(crate::image::ColorSpace::Srgb)
+                    .into()
+            });
+        params.output[2] = destination.encoding_code(native_jxl);
         // Neutral mono has the same white in every destination. Avoid adding
         // rounding differences between its otherwise equal channels.
         params.output[3] = u32::from(
@@ -626,24 +777,24 @@ impl Engine {
             },
             &[input],
         )?;
-        let file = graph.add(
-            Operation::WriteImage {
-                format,
-                options,
-                path: path.to_owned(),
-                params,
-                space: destination,
-            },
-            &[encoded],
-        )?;
-        self.run_graph(
-            Input::Rendered(image),
-            &graph,
-            &[file],
-            profile,
-            &mut Execution::default(),
-        )?;
-        Ok(image.view().extent)
+        let value = self
+            .run_graph(
+                Input::Rendered(image),
+                &graph,
+                &[encoded],
+                profile,
+                &mut Execution::default(),
+            )?
+            .pop()
+            .ok_or("missing encoded image")?;
+        let samples = profile.measure("readback wait and copy", || {
+            self.gpu.readback(&value.buffer)
+        })?;
+        Ok(EncodedImage {
+            samples,
+            color_space: destination,
+            extent: [params.output[0], params.output[1]],
+        })
     }
 
     /// Materializes the logical view as an RGBA32Float texture on GPU.
@@ -652,10 +803,55 @@ impl Engine {
     /// Colors stay in the working space so the presenter can apply display conversion.
     pub fn view_texture(
         &self,
-        image: &RenderedImage,
+        image: &(impl Shown + ?Sized),
         extent: Option<[u32; 2]>,
         profile: &mut Profile,
     ) -> Result<ImageTexture> {
+        self.make_view_texture(
+            crate::image::rendered(image),
+            extent,
+            ViewPrecision::Full,
+            profile,
+        )
+    }
+
+    /// The same view in half floats, with half the memory, for a photograph
+    /// shown on its own. That is enough for display, but not for inspection
+    /// layouts, whose codes reach 65535, or Difference pairs, which amplify
+    /// differences up to 1024 times.
+    pub fn display_texture(
+        &self,
+        image: &(impl Shown + ?Sized),
+        extent: Option<[u32; 2]>,
+        profile: &mut Profile,
+    ) -> Result<ImageTexture> {
+        self.make_view_texture(
+            crate::image::rendered(image),
+            extent,
+            ViewPrecision::Half,
+            profile,
+        )
+    }
+
+    fn make_view_texture(
+        &self,
+        image: &RenderedImage,
+        extent: Option<[u32; 2]>,
+        precision: ViewPrecision,
+        profile: &mut Profile,
+    ) -> Result<ImageTexture> {
+        let (layout, format, kernel) = match precision {
+            ViewPrecision::Full => (
+                Layout::Rgba32FloatTexture,
+                wgpu::TextureFormat::Rgba32Float,
+                crate::gpu::Kernel::View,
+            ),
+            ViewPrecision::Half => (
+                Layout::Rgba16FloatTexture,
+                wgpu::TextureFormat::Rgba16Float,
+                crate::gpu::Kernel::ViewHalf,
+            ),
+        };
         profile.mode.check_gpu_features(self.device().features())?;
         self.check_owner(image)?;
         if !matches!(
@@ -665,8 +861,14 @@ impl Engine {
             return Err("texture preparation requires floating image storage".into());
         }
         let mut params = image.params();
+        let mut view = image.view();
         if let Some(size) = extent {
+            // A patch's place in the whole view is at the whole view's scale.
+            if view.sampling.is_some() && size != view.extent {
+                return Err("a patch is shown at its own size".into());
+            }
             params.output[..2].copy_from_slice(&size);
+            view.extent = size;
         }
         let size = [params.output[0], params.output[1]];
         self.check_extent(size)?;
@@ -677,29 +879,43 @@ impl Engine {
             return Err("view exceeds GPU texture dimensions".into());
         }
         let start = Instant::now();
-        let texture = self.device().create_texture(&wgpu::TextureDescriptor {
-            label: Some("Floating image view"),
-            size: wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
+        let bytes = u64::from(size[0])
+            * u64::from(size[1])
+            * u64::from(
+                format
+                    .block_copy_size(None)
+                    .expect("view formats are uncompressed"),
+            );
+        let texture = self.gpu.display_texture(
+            &wgpu::TextureDescriptor {
+                label: Some("Floating image view"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+            bytes,
+        )?;
         let mut trace = self.gpu.trace(profile.mode.gpu(), 1);
         self.gpu.view(
             &image.buffer,
             &params,
-            &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            &view.sampling_uniform(),
+            &texture
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            kernel,
             &mut trace,
-        );
+        )?;
         profile.record("submit view texture", start);
         self.gpu.finish_trace(&trace, profile)?;
         Ok(ImageTexture {
@@ -708,7 +924,7 @@ impl Engine {
                 linear_white: image.description.linear_white,
                 view_baked: true,
                 extent: size,
-                layout: Layout::Rgba32FloatTexture,
+                layout,
                 space: image.description.space,
             },
         })
@@ -775,31 +991,10 @@ pub(crate) fn estimated_white_balance(
     recipes::estimated_white_balance(engine, source, settings, profile)
 }
 
-pub(crate) fn classic_inspection_outputs(
-    metadata: &crate::source::Metadata,
-    settings: &Settings,
-) -> Vec<&'static str> {
-    recipes::classic::inspection_outputs(metadata, settings)
-}
-pub(crate) fn classic_inspection_comparison(
-    metadata: &crate::source::Metadata,
-    settings: &Settings,
-    output: &str,
-) -> Option<&'static str> {
-    recipes::classic::inspection_comparison(metadata, settings, output)
-}
-
 pub(crate) fn quattro_inspection_outputs(
     metadata: Option<&crate::source::Metadata>,
 ) -> Vec<crate::inspection::ImageOutput> {
     recipes::quattro::outputs(metadata)
-}
-
-pub(crate) fn quattro_inspection_comparison(
-    metadata: &crate::source::Metadata,
-    output: &str,
-) -> Option<&'static str> {
-    recipes::quattro::comparison_input(metadata, output)
 }
 
 #[cfg(test)]

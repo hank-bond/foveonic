@@ -205,7 +205,7 @@ pub(crate) fn outputs(metadata: Option<&Metadata>) -> Vec<ImageOutput> {
                 name: "phase-detection.blue",
                 channels: Channels::Scalar,
             });
-            if metadata.scalar("CaptureAperture").is_ok_and(|v| v < 6.) {
+            if super::calibration_aperture(metadata).is_ok_and(|v| v < 6.) {
                 outputs.push(ImageOutput {
                     name: "blue-pattern.blue",
                     channels: Channels::Scalar,
@@ -263,7 +263,7 @@ fn has_shading(metadata: &Metadata) -> bool {
     metadata.lists.contains_key("ColorShadingGainRatio")
 }
 
-pub(crate) fn comparison_input(metadata: &Metadata, output: &str) -> Option<&'static str> {
+pub(super) fn comparison_input(metadata: &Metadata, output: &str) -> Option<&'static str> {
     if metadata.is_quattro_low() {
         match output {
             "blue-channel.codes" => return Some("extraction.blue"),
@@ -273,7 +273,7 @@ pub(crate) fn comparison_input(metadata: &Metadata, output: &str) -> Option<&'st
     }
     let is_sd = super::calibration::is_ordinary_sd(metadata) || super::tiger::supported(metadata);
     let blue = if is_sd {
-        if metadata.scalar("CaptureAperture").is_ok_and(|v| v < 6.) {
+        if super::calibration_aperture(metadata).is_ok_and(|v| v < 6.) {
             "blue-pattern.blue"
         } else {
             "phase-detection.blue"
@@ -344,13 +344,13 @@ mod tests {
                 ("sensor.blue", Channels::Scalar)
             ]
         );
-        let mut metadata = Metadata {
-            width: 5888,
-            height: 3672,
-            rotation: 0,
+        let mut metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            Default::default(),
+        )
+        .calibrated(crate::source::Calibration {
             processing_version: Some([3, 1, 2, 0]),
-            properties: Default::default(),
-            lists: Default::default(),
             matrices: [(
                 "CAMERAID".into(),
                 Matrix {
@@ -361,7 +361,8 @@ mod tests {
                 },
             )]
             .into(),
-        };
+            ..Default::default()
+        });
         let full = outputs(Some(&metadata));
         assert_eq!(
             full.iter().map(|o| o.name).collect::<Vec<_>>(),
@@ -384,9 +385,9 @@ mod tests {
                 }
             );
         }
-        metadata.matrices.remove("CAMERAID");
+        metadata.calibration.matrices.remove("CAMERAID");
         assert_eq!(outputs(Some(&metadata)).len(), 4);
-        metadata.processing_version = Some([4, 0, 1, 0]);
+        metadata.calibration.processing_version = Some([4, 0, 1, 0]);
         assert_eq!(outputs(Some(&metadata)).len(), 2);
     }
 }

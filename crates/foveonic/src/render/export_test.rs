@@ -1,7 +1,7 @@
-//! Checks destination color encoding, shadow preservation and automatic/manual sharpening equivalence.
+//! Checks destination color encoding, shadow preservation, automatic/manual sharpening equivalence and that only whole renders reach exports.
 
 use super::*;
-use crate::{image::ColorSpace, inspection::Content};
+use crate::image::ColorSpace;
 
 struct Directory(std::path::PathBuf);
 impl Directory {
@@ -35,7 +35,11 @@ fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
         })
         .collect();
     let mut image = RenderedImage {
-        buffer: engine.gpu.upload("Rotation ramp", &pixels).unwrap(),
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("Rotation ramp", &pixels)
+            .unwrap(),
         description: Description {
             linear_white: 4095,
             view_baked: false,
@@ -44,19 +48,16 @@ fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
             space: Space::ToneMappedRgb(ColorSpace::Srgb),
         },
         view: crate::image::View {
+            sampling: None,
             crop: [0, 0, 32, 24],
             rotation: 0,
             extent: [32, 24],
         },
-        metadata: Arc::new(crate::source::Metadata {
-            processing_version: None,
-            width: 32,
-            height: 24,
-            rotation: 0,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        }),
+        metadata: Arc::new(crate::source::Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [32, 24],
+            Default::default(),
+        )),
         settings: Settings::new("Sunlight", "Standard"),
         dehaze_basis: None,
         owner: engine.owner.clone(),
@@ -151,7 +152,11 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
     let directory = Directory::new();
     let pixels: Vec<f32> = (0..8 * 6 * 3).map(|i| (i + 1) as f32 / 160.).collect();
     let mut image = RenderedImage {
-        buffer: engine.gpu.upload("Crop fixture", &pixels).unwrap(),
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("Crop fixture", &pixels)
+            .unwrap(),
         description: Description {
             linear_white: 4095,
             view_baked: false,
@@ -160,19 +165,16 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
             space: Space::ToneMappedRgb(ColorSpace::Srgb),
         },
         view: crate::image::View {
+            sampling: None,
             crop: [1, 1, 7, 5],
             rotation: 0,
             extent: [6, 4],
         },
-        metadata: Arc::new(crate::source::Metadata {
-            processing_version: None,
-            width: 8,
-            height: 6,
-            rotation: 0,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        }),
+        metadata: Arc::new(crate::source::Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [8, 6],
+            Default::default(),
+        )),
         settings: Settings::new("Sunlight", "Standard"),
         dehaze_basis: None,
         owner: engine.owner.clone(),
@@ -215,10 +217,10 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
                 .extent,
             [r - l, b - t]
         );
-        image.settings.output_size = Some([12, 8]);
+        image.settings.parameters.output_size = Some([12, 8]);
         assert_eq!(read(&image, &format!("resized-{rotation}.tiff")).0, (12, 8));
         assert_eq!(image.without_crop().settings.crop, Default::default());
-        image.settings.output_size = None;
+        image.settings.parameters.output_size = None;
         assert_eq!(
             engine.readback_image(&image).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&pixels)
@@ -244,15 +246,11 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
         [0.1, 0.3, 0.7],
     ]
     .concat();
-    let metadata = Arc::new(crate::source::Metadata {
-        processing_version: None,
-        width: 10,
-        height: 1,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [10, 1],
+        Default::default(),
+    ));
     let encode = |value: f64, destination| {
         let value = value.clamp(0., 1.);
         let encoded = match destination {
@@ -270,7 +268,11 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
         ColorSpace::ProPhotoRgb,
     ] {
         let mut image = RenderedImage {
-            buffer: engine.gpu.upload("Destination fixture", &pixels).unwrap(),
+            buffer: engine
+                .gpu
+                .test_context()
+                .upload("Destination fixture", &pixels)
+                .unwrap(),
             description: Description {
                 linear_white: 4095,
                 view_baked: false,
@@ -279,6 +281,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
                 space: Space::ToneMappedRgb(source),
             },
             view: crate::image::View {
+                sampling: None,
                 crop: [0, 0, 10, 1],
                 rotation: 0,
                 extent: [10, 1],
@@ -307,7 +310,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
         .into_iter()
         .enumerate()
         {
-            image.settings.tiff_color_space = destination;
+            image.settings.parameters.tiff_color_space = destination;
             let resolved = destination.unwrap_or(TiffColorSpace::Srgb);
             let path = directory.0.join(format!("{source:?}-{index}.tiff"));
             engine
@@ -367,7 +370,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
         image.view.crop = [0, 0, 6, 1];
         image.view.extent = [6, 1];
         for destination in TiffColorSpace::ALL {
-            image.settings.tiff_color_space = Some(destination);
+            image.settings.parameters.tiff_color_space = Some(destination);
             let path = directory
                 .0
                 .join(format!("mono-{source:?}-{destination:?}.tiff"));
@@ -396,6 +399,7 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
     let image = RenderedImage {
         buffer: engine
             .gpu
+            .test_context()
             .upload("Zero sharpening fixture", &pixels)
             .unwrap(),
         description: Description {
@@ -406,19 +410,16 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
             space: Space::LinearRgb(ColorSpace::Srgb),
         },
         view: crate::image::View {
+            sampling: None,
             crop: [0, 0, 5, 5],
             rotation: 0,
             extent: [5, 5],
         },
-        metadata: Arc::new(crate::source::Metadata {
-            processing_version: None,
-            width: 5,
-            height: 5,
-            rotation: 0,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        }),
+        metadata: Arc::new(crate::source::Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [5, 5],
+            Default::default(),
+        )),
         settings: Settings::new("Sunlight", "Standard"),
         dehaze_basis: None,
         owner: engine.owner.clone(),
@@ -497,14 +498,12 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(image) = artifact.content else {
-            panic!("expected image");
-        };
+        let image = Box::new(artifact.content.into_image().expect("image"));
         *image
     };
     for route in 0..3 {
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.output_size = Some([64, 96]);
+        settings.parameters.output_size = Some([64, 96]);
         settings.sharpen_amount = None;
         if route == 1 {
             settings.reconstruction = Some(Default::default());
@@ -531,15 +530,15 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
                 "Auto/manual differ route {route} preset {choice}"
             );
             drop(matched);
-            settings.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
+            settings.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
             let export_choice = render(&mut session, &settings);
             assert!(
                 engine.readback_image(&export_choice).unwrap() == before,
                 "TIFF setting changed working pixels"
             );
             assert_eq!(
-                export_choice.settings().tiff_color_space,
-                settings.tiff_color_space
+                export_choice.settings().parameters.tiff_color_space,
+                settings.parameters.tiff_color_space
             );
             drop(export_choice);
             let fresh = engine
@@ -567,7 +566,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
                 .effective_sharpen_amount(&session.source.metadata)
                 .unwrap(),
         );
-        manual.tiff_color_space = Some(TiffColorSpace::Srgb);
+        manual.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
         let matched = engine
             .render_dng_base(&session.source, &manual, &mut Profile::default())
             .unwrap();
@@ -584,24 +583,21 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
     use crate::output::{EncodingOptions, Format};
     let engine = Engine::test_executor();
     let directory = Directory::new();
-    let metadata = Arc::new(crate::source::Metadata {
-        processing_version: None,
-        width: 64,
-        height: 64,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [64, 64],
+        Default::default(),
+    ));
     for (i, linear) in [1. / 4096., 1. / 1024., 1. / 512., 1. / 256., 0.18_f32]
         .into_iter()
         .enumerate()
     {
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
+        settings.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
         let image = RenderedImage {
             buffer: engine
                 .gpu
+                .test_context()
                 .upload("ProPhoto shadow", &vec![linear; 64 * 64 * 3])
                 .unwrap(),
             description: Description {
@@ -612,6 +608,7 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
                 space: Space::ToneMappedRgb(ColorSpace::ProPhotoRgb),
             },
             view: crate::image::View {
+                sampling: None,
                 crop: [0, 0, 64, 64],
                 rotation: 0,
                 extent: [64, 64],
@@ -671,15 +668,11 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
             (0..32).flat_map(move |x| [(x % 2) as f32, (y % 2) as f32, ((x + y) % 2) as f32])
         })
         .collect();
-    let metadata = Arc::new(crate::source::Metadata {
-        processing_version: None,
-        width: 32,
-        height: 24,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [32, 24],
+        Default::default(),
+    ));
     for camera_rotation in [0, 90, 180, 270] {
         let camera = if camera_rotation % 180 == 0 {
             [32, 24]
@@ -687,9 +680,14 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
             [24, 32]
         };
         let mut whole = RenderedImage {
-            buffer: engine.gpu.upload("Rotation whole", &pixels).unwrap(),
+            buffer: engine
+                .gpu
+                .test_context()
+                .upload("Rotation whole", &pixels)
+                .unwrap(),
             description: Description::new([32, 24], Space::ToneMappedRgb(ColorSpace::Srgb)),
             view: crate::image::View {
+                sampling: None,
                 crop: [0, 0, 32, 24],
                 rotation: camera_rotation,
                 extent: camera,
@@ -730,25 +728,37 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                     270 => [32 - b, l, 32 - t, r],
                     _ => [l, t, r, b],
                 };
-                let storage = [pr - pl + 4, pb - pt + 6];
-                let mut data = vec![0.; (storage[0] * storage[1] * 3) as usize];
-                for y in pt..pb {
-                    for x in pl..pr {
-                        let src = ((y * 32 + x) * 3) as usize;
-                        let dst = (((y - pt + 3) * storage[0] + x - pl + 2) * 3) as usize;
-                        data[dst..dst + 3].copy_from_slice(&pixels[src..src + 3]);
-                    }
+                // The patch stores its camera rectangle and a margin of the
+                // whole image, and keeps the whole view's sampling.
+                let [sl, st] = [pl.saturating_sub(2), pt.saturating_sub(3)];
+                let [sr, sb] = [(pr + 2).min(32), (pb + 3).min(24)];
+                let storage = [sr - sl, sb - st];
+                let mut data = Vec::new();
+                for y in st..sb {
+                    data.extend_from_slice(
+                        &pixels[((y * 32 + sl) * 3) as usize..((y * 32 + sr) * 3) as usize],
+                    );
                 }
                 let mut detail = whole.clone();
-                detail.buffer = engine.gpu.upload("Rotation region", &data).unwrap();
+                detail.buffer = engine
+                    .gpu
+                    .test_context()
+                    .upload("Rotation region", &data)
+                    .unwrap();
                 detail.description =
                     Description::new(storage, Space::ToneMappedRgb(ColorSpace::Srgb));
                 detail.view = crate::image::View {
-                    crop: [2, 3, pr - pl + 2, pb - pt + 3],
+                    sampling: Some(crate::image::Sampling {
+                        crop: [0, 0, 32, 24],
+                        extent: camera,
+                        offset: [0; 2],
+                        origin: [sl, st],
+                    }),
+                    crop: [pl - sl, pt - st, pr - sl, pb - st],
                     rotation: camera_rotation,
                     extent: [r - l, b - t],
                 };
-                detail.settings.preview_region = Some(rect);
+                detail.settings.parameters.preview_region = Some(rect);
                 detail.regional = Some(region);
                 let read = |image: &RenderedImage| {
                     let extent = image.view().extent;
@@ -809,5 +819,58 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                 }
             }
         }
+    }
+}
+
+/// A render of a rectangle is a patch, its own type, for every camera
+/// family that renders rectangles: it can be shown but never reaches an
+/// export, which takes a whole render. Classic renders the whole frame for a
+/// rectangle, and that stays a whole image.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn every_family_renders_a_rectangle_as_a_patch() {
+    use crate::inspection::Content;
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let engine = Engine::test_executor();
+    for (name, rectangles) in [
+        ("blue-parking-sign.x3f", true),
+        ("dp2-quattro.x3f", true),
+        ("sd14.x3f", false),
+    ] {
+        let source = std::sync::Arc::new(Source::open(root.join(name)).unwrap());
+        let mut settings = Settings::new("Sunlight", "Standard");
+        crate::render::family_of(&source.metadata)
+            .unwrap()
+            .normalize(&mut settings);
+        let mut session = NativePhoto::new(source.clone());
+        for region in [None, Some([64, 48, 320, 240])] {
+            settings.parameters.preview_region = region;
+            assert_eq!(
+                settings.regional_preview_available(&source.metadata),
+                rectangles,
+                "{name}"
+            );
+            let artifacts = engine
+                .render_native_photo(
+                    &mut session,
+                    &settings,
+                    &["final"],
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap()
+                .unwrap();
+            let patch = matches!(artifacts[0].content, Content::Patch(_));
+            assert_eq!(patch, rectangles && region.is_some(), "{name}, {region:?}");
+            assert!(artifacts[0].content.shown().is_some(), "{name}");
+        }
+        // The whole-render entry point never returns a patch.
+        assert_eq!(
+            engine
+                .render(&source, &settings, &mut Profile::default())
+                .is_err(),
+            rectangles,
+            "{name}"
+        );
     }
 }

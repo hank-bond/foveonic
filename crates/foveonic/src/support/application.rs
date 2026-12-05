@@ -73,6 +73,19 @@ impl Application {
     }
 }
 
+/// The version people report, with the commit that tells test builds apart when known.
+pub fn version_label() -> String {
+    label(env!("CARGO_PKG_VERSION"), env!("FOVEONIC_BUILD_COMMIT"))
+}
+
+fn label(version: &str, commit: &str) -> String {
+    if commit.is_empty() {
+        version.to_owned()
+    } else {
+        format!("{version} ({commit})")
+    }
+}
+
 pub fn build_identity() -> Value {
     json!({"version":env!("CARGO_PKG_VERSION"),"revision":env!("FOVEONIC_BUILD_REVISION"),
         "dirty":env!("FOVEONIC_BUILD_DIRTY"),"target":env!("FOVEONIC_BUILD_TARGET"),"profile":env!("FOVEONIC_BUILD_PROFILE")})
@@ -103,5 +116,14 @@ pub fn default_directory(app: &str) -> PathBuf {
             })
             .join(app)
             .join("logs"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_label_shows_a_known_commit_beside_the_version() {
+        assert_eq!(super::label("0.10.0", "1a2b3c4"), "0.10.0 (1a2b3c4)");
+        assert_eq!(super::label("0.10.0", ""), "0.10.0");
     }
 }

@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -31,6 +31,8 @@ fn pair(value: f64) -> [f32; 2] {
 
 // Spatial correction grows away from the optical center. The hue pass only
 // activates near the outside of that weight range.
+/// Each sample reads the horizontal neighbour on the side of the frame's centre.
+pub(crate) const SUPPORT: u32 = 1;
 const SPATIAL_DISTANCE_SQUARED_SCALE: f64 = 1_000_000.;
 const MAX_SPATIAL_WEIGHT: f32 = 0.2;
 const HUE_WEIGHT_START: f32 = 0.120_000_005;
@@ -114,7 +116,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -130,7 +132,7 @@ pub(crate) fn apply(
         let mut output = gpu.storage("Spatial fringe pass", input.size())?;
         let mut params = prepared.params;
         params.shape[2] = pass;
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
             Kernel::PurpleFringe,
             &mut [

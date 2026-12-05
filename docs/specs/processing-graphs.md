@@ -43,7 +43,7 @@ Execution may begin with straightforward dependency-order scheduling. Add cachin
 
 ### Resumable execution
 
-A job steps through its graph. Traversal owns its state between steps while borrowing the prepared graph, immutable input context, working photo and profile for each step. Every render uses this one execution path, whether it runs alone or with other jobs in a tick. Execution must preserve output samples and geometry, dependency selection, retained-input validity, cancellation checks, progress, scratch retirement and diagnostics at every width.
+A job steps through its graph. Traversal owns its state between steps while borrowing the prepared graph, immutable input context, working photo and profile for each step. Every render uses this one execution path, whether it runs alone or with other jobs in a tick. Execution must preserve output samples and geometry, dependency selection, retained-input validity, cancellation checks, progress, storage release and diagnostics at every width.
 
 An execution error is terminal. A successful job stores its results in its working photo when it finishes. Pausing between steps must not store an incomplete recipe. Diagnostic context and priority checks must remain scoped to the step performing the work.
 

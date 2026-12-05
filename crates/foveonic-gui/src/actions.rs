@@ -165,16 +165,17 @@ impl App {
                     Ok(copied) => {
                         let paths = self.browser.processing_selection(self.selected.as_deref());
                         let count = paths.len();
-                        changed |= self.multi_edit.replace(&paths, &copied, &mut self.sidecars);
+                        changed |= self.multi_edit.replace(
+                            &paths,
+                            &copied,
+                            &|path| self.browser.family(path),
+                            &mut self.sidecars,
+                        );
                         for path in &paths {
                             self.previews.invalidate_path(path);
                         }
                         if let Some(settings) = self.selected_settings().cloned() {
-                            let family = self
-                                .selected
-                                .as_deref()
-                                .and_then(|path| self.browser.metadata_summary(path))
-                                .and_then(|summary| summary.family);
+                            let family = self.selected_family();
                             let metadata = self.selected_metadata();
                             inspect::normalize(
                                 &settings,
@@ -210,12 +211,12 @@ mod tests {
         let mut source = Settings::new("Shade", "Vivid");
         source.exposure = 0.7;
         source.tone_enabled = false;
-        source.working_scale = foveonic::render::Scale::new(2).unwrap();
-        source.preview_region = Some([10, 20, 100, 200]);
+        source.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
+        source.parameters.preview_region = Some([10, 20, 100, 200]);
         let encoded = String::from_utf8(sidecar::encode(&source).unwrap()).unwrap();
         let copied = clipboard_settings(&encoded).unwrap();
-        source.working_scale = foveonic::render::Scale::NATIVE;
-        source.preview_region = None;
+        source.parameters.working_scale = foveonic::render::Scale::NATIVE;
+        source.parameters.preview_region = None;
         assert_eq!(copied, source);
         assert!(clipboard_settings("ordinary clipboard text").is_err());
         assert!(

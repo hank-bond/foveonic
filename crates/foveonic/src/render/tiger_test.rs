@@ -1,7 +1,7 @@
 //! Checks Tiger's complete recipe, channel masks, supported looks and immutable session results.
 
 use super::*;
-use crate::{inspection::Content, source::Source};
+use crate::source::Source;
 use std::hash::{Hash, Hasher};
 
 fn fingerprint(bytes: &[u8]) -> u64 {
@@ -14,10 +14,10 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 #[ignore = "requires GPU and TIGER_X3F original"]
 fn original_tiger_modes_masks_and_retained_results() {
     let source = Source::open(std::env::var_os("TIGER_X3F").unwrap()).unwrap();
-    let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    assert!(capabilities.editing_available(Some(&source.metadata), None));
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    assert!(family.editing_available(Some(&source.metadata)));
     assert!(recipes::quattro::fast_available(&source.metadata));
-    let modes: Vec<String> = capabilities
+    let modes: Vec<String> = family
         .color_mode_presets(&source.metadata)
         .into_iter()
         .map(str::to_owned)
@@ -27,7 +27,7 @@ fn original_tiger_modes_masks_and_retained_results() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([600, 400]);
+    settings.parameters.output_size = Some([600, 400]);
     let results = engine
         .render_native_photo(
             &mut session,
@@ -38,14 +38,10 @@ fn original_tiger_modes_masks_and_retained_results() {
         )
         .unwrap()
         .unwrap();
-    let Content::Image(retained) = &results[0].content else {
-        panic!("expected photograph")
-    };
+    let retained = results[0].content.image().expect("image");
     assert_eq!(retained.view().extent, [600, 400]);
     let original = engine.readback_image(retained).unwrap();
-    let Content::Image(mask) = &results[1].content else {
-        panic!("expected channel mask")
-    };
+    let mask = results[1].content.image().expect("image");
     assert_eq!(mask.description().extent, [3328, 2240]);
     assert_eq!(mask.view().crop, [0, 0, 3328, 2240]);
     assert_eq!(mask.view().extent, [3328, 2240]);
@@ -72,9 +68,7 @@ fn original_tiger_modes_masks_and_retained_results() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(image) = image.content else {
-            panic!("expected photograph")
-        };
+        let image = Box::new(image.content.into_image().expect("image"));
         let bytes = engine.readback_image(&image).unwrap();
         assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
             .iter()
@@ -103,9 +97,7 @@ fn session_image(
         .unwrap()
         .pop()
         .unwrap();
-    let Content::Image(image) = artifact.content else {
-        panic!("expected photograph")
-    };
+    let image = Box::new(artifact.content.into_image().expect("image"));
     *image
 }
 
@@ -115,7 +107,10 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
     let engine = Engine::test_executor();
     for rotation in [0, 90] {
         let mut source = Source::open(std::env::var_os("TIGER_X3F").unwrap()).unwrap();
-        Arc::make_mut(&mut source.metadata).rotation = rotation;
+        Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = rotation;
         let source_hash = fingerprint(bytemuck::cast_slice(source.samples().as_ref()));
         let mut session = NativePhoto::new(source);
         let mut settings = Settings::new(
@@ -137,7 +132,7 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
         assert_eq!(engine.readback_image(&warm_native).unwrap(), expected);
         drop(warm_native);
 
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         let started = Instant::now();
         let fast = session_image(&engine, &mut session, &settings, &mut Profile::default());
         let fast_bytes = engine.readback_image(&fast).unwrap();
@@ -162,7 +157,8 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
             chroma: 1,
             luminance: 4,
             detail: 0.25,
-            ..recipes::quattro::default_noise_controls()
+            ..crate::render::family(crate::source::ProcessingFamily::Quattro)
+                .default_noise_controls()
         });
         let cached = session_image(&engine, &mut session, &edited, &mut Profile::default());
         let fresh = engine
@@ -194,10 +190,10 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
             }),
             "native highlight restoration was not retained before detail"
         );
-        settings.working_scale = Scale::NATIVE;
+        settings.parameters.working_scale = Scale::NATIVE;
         let tiles = [[0, 0], [width / 2, height / 2], [width - 480, height - 320]];
         for (index, [x, y]) in tiles.into_iter().enumerate() {
-            settings.preview_region = Some([x, y, x + 480, y + 320]);
+            settings.parameters.preview_region = Some([x, y, x + 480, y + 320]);
             let started = Instant::now();
             let mut profile = Profile::new(crate::profile::Mode::Wall);
             let tile = session_image(&engine, &mut session, &settings, &mut profile);
@@ -214,10 +210,14 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
             }
             let bytes = engine.readback_image(&tile).unwrap();
             assert_eq!(tile.view().extent, [480, 320]);
-            for (row, actual) in bytes.as_chunks::<{ 480 * 12 }>().0.iter().enumerate() {
+            // The patch is stored on its planned rectangle and shows its crop of it.
+            let [left, top, ..] = tile.view().crop.map(|v| v as usize);
+            let stored = tile.description().extent[0] as usize;
+            for row in 0..320 {
+                let at = ((top + row) * stored + left) * 12;
                 let start = (((y as usize + row) * width as usize + x as usize) * 3) * 4;
                 assert_eq!(
-                    actual,
+                    &bytes[at..at + 480 * 12],
                     &expected[start..start + 480 * 12],
                     "Tiger regional Full differs at {x},{y}, rotation {rotation}"
                 );
@@ -227,13 +227,14 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
                 started.elapsed()
             );
         }
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         let before = engine.gpu_activity();
         let mut profile = Profile::new(crate::profile::Mode::Wall);
         let completed = session_image(&engine, &mut session, &settings, &mut profile);
         let activity = engine.gpu_activity().since(before);
         assert!(
-            activity.upload_bytes < session.source().samples().len() as u64 * 4,
+            activity.upload_bytes
+                < crate::gpu::sensor_upload_bytes(&session.source().pixels).unwrap(),
             "continuation uploaded original again"
         );
         for stage in [

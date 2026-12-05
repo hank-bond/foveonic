@@ -10,7 +10,7 @@ import unittest
 
 from file_hash import digest
 from rust_test_inventory import (MANIFEST, command_plan, compiler_artifacts, discover,
-                                 ignored_names, input_hashes, reconcile,
+                                 ignored_names, input_hashes, library_path, reconcile, stripe,
                                  validate_inventory, verify_inputs)
 
 
@@ -47,6 +47,8 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(list(result), ['core'])
         extra = {'kind': 'bin', 'target': 'ordinary', 'ignored': []}
         self.assertEqual(reconcile(manifest(), [*discovered(), extra]), result)
+        for platform in ['macos', 'windows', 'linux']:
+            self.assertEqual(reconcile(manifest(), discovered(), platform), result)
 
     def test_unknown_missing_and_duplicate_discovery_fail(self):
         for mutation in ['unknown', 'missing_required', 'missing_excluded', 'duplicate', 'target', 'missing_target']:
@@ -60,8 +62,29 @@ class InventoryTests(unittest.TestCase):
                 else: rows = []
                 with self.assertRaises(ValueError): reconcile(manifest(), rows)
 
+    def test_tests_of_another_platform_are_neither_expected_nor_planned(self):
+        document = manifest()
+        document['groups'][1]['platforms'] = ['macos']
+        document['excluded'][0]['platforms'] = ['macos']
+        fixtures = {'standard': {'directory': '/owned/all'},
+                    'merrill_high_only': {'directory': '/owned/merrill'}}
+        self.assertEqual(len(command_plan(document, discovered(), fixtures, {}, 'macos')['commands']), 3)
+        linux = discovered()
+        linux[0]['ignored'] = ['source::decode', 'render::exact']
+        plan = command_plan(document, linux, fixtures, {}, 'linux')
+        self.assertEqual([c['group'] for c in plan['commands']], ['originals'])
+        self.assertEqual(plan['other_platform_groups'], ['sdk'])
+        self.assertEqual(plan['counts']['required'], 2)
+        # A test the platform compiles but the inventory gives to another is unclassified.
+        with self.assertRaises(ValueError): reconcile(document, discovered(), 'linux')
+        with self.assertRaises(ValueError): reconcile(document, linux, 'solaris')
+        for platforms in [[], ['macos', 'macos'], ['darwin'], 'macos']:
+            with self.subTest(platforms=platforms):
+                document['groups'][1]['platforms'] = platforms
+                with self.assertRaises(ValueError): validate_inventory(document)
+
     def test_classification_cannot_hide_duplicates_or_dependencies(self):
-        for mutation in ['group', 'test', 'excluded_required', 'reason', 'requirements', 'suite', 'environment']:
+        for mutation in ['group', 'test', 'excluded_required', 'reason', 'requirements', 'suite', 'environment', 'gate']:
             with self.subTest(mutation=mutation):
                 document = manifest()
                 if mutation == 'group': document['groups'].append(copy.deepcopy(document['groups'][0]))
@@ -69,6 +92,7 @@ class InventoryTests(unittest.TestCase):
                 elif mutation == 'excluded_required': document['excluded'][0]['test'] = 'source::decode'
                 elif mutation in ('reason', 'requirements'): document['excluded'][0][mutation] = ''
                 elif mutation == 'suite': document['groups'][0]['suite'] = 'unknown'
+                elif mutation == 'gate': document['groups'][0]['change_gate'] = 'yes'
                 else: document['environments']['original']['SOURCE'] = {'file': 'unknown.x3f'}
                 with self.assertRaises(ValueError): validate_inventory(document)
 
@@ -119,9 +143,20 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(first['argv'], ['/owned/core-tests', 'source::decode', 'render::exact', '--ignored', '--exact', '--test-threads=1'])
         self.assertEqual(first['environment'], {'SOURCE': '/owned/all/a.x3f', 'FIXTURES': '/owned/merrill'})
         self.assertEqual(first['unset_environment'], ['FOVEONIC_DUMP', 'OPTIONAL_OUTPUT', 'PRIVATE_REFERENCE'])
+        self.assertEqual(first['library_path'], ['/owned'])
         self.assertTrue(all(c['serial_per_adapter'] for c in plan['commands']))
         self.assertEqual([c['tests'] for c in plan['commands'][1:]], [['sdk::one'], ['sdk::two']])
         self.assertEqual(plan['excluded'][0]['requirements'], 'STUDY_INPUT')
+        self.assertEqual([c['change_gate'] for c in plan['commands']], [False, False, False])
+        document = manifest(); document['groups'][0]['change_gate'] = True
+        gated = command_plan(document, discovered(), fixtures)
+        self.assertEqual([c['change_gate'] for c in gated['commands']], [True, False, False])
+
+    def test_library_path_matches_cargo_for_both_executable_layouts(self):
+        profile = Path('/target/release')
+        expected = [str(profile / 'deps'), str(profile)]
+        self.assertEqual(library_path(profile / 'build/core/hash/out/core-hash.exe'), expected)
+        self.assertEqual(library_path(profile / 'deps/core-hash.exe'), expected)
 
     def test_literal_variants_replace_inherited_controls_after_environment_removal(self):
         document = manifest()
@@ -139,6 +174,21 @@ class InventoryTests(unittest.TestCase):
                 document['environments']['original']['FOVEONIC_SAMPLE_CONTROL'] = {'value': value}
                 with self.assertRaises(ValueError):
                     validate_inventory(document)
+
+    def test_library_built_for_linking_is_one_lib_test_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'tests'; exe.write_bytes(b'tests')
+            end = {'reason': 'build-finished', 'success': True}
+            for kind, expected in [(['staticlib', 'rlib'], 'lib'), (['lib', 'bin'], None)]:
+                artifact = {'reason': 'compiler-artifact', 'profile': {'test': True},
+                            'package_id': 'preview', 'target': {'name': 'preview', 'kind': kind},
+                            'executable': str(exe)}
+                text = '\n'.join(map(json.dumps, [artifact, end]))
+                with self.subTest(kind=kind):
+                    if expected is None:
+                        with self.assertRaises(ValueError): compiler_artifacts(text)
+                    else:
+                        self.assertEqual(compiler_artifacts(text)[0]['kind'], expected)
 
     def test_truncated_or_merged_compiler_builds_cannot_establish_discovery(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -199,7 +249,7 @@ class InventoryTests(unittest.TestCase):
                             {'standard': {'directory': '/owned/all'},
                              'merrill_high_only': {'directory': '/owned/merrill'}},
                             {'WHITE_BALANCE_SCALES': '64', 'SMALL_PREVIEW_SCALES': '64',
-                             'SMALL_PREVIEW_CASE': 'neutral', 'PATH': '/runtime/dxc'})
+                             'SMALL_PREVIEW_CASE': 'neutral', 'PATH': '/runtime/dxc'}, 'macos')
         for command in plan['commands']:
             self.assertTrue({'WHITE_BALANCE_SCALES', 'SMALL_PREVIEW_SCALES', 'SMALL_PREVIEW_CASE'}
                             <= set(command['unset_environment']))
@@ -210,14 +260,34 @@ class InventoryTests(unittest.TestCase):
 
     def test_maintained_inventory_keeps_release_selection_and_corrected_variants(self):
         document = json.loads(MANIFEST.read_text()); validate_inventory(document)
-        self.assertEqual(sum(len(g['tests']) for g in document['groups']), 502)
-        self.assertEqual(len(document['excluded']), 151)
-        self.assertEqual(len(document['input_sets']['standard']), 27)
+        self.assertEqual(sum(len(g['tests']) for g in document['groups']), 609)
+        self.assertEqual(len(document['excluded']), 153)
+        self.assertEqual(len(document['input_sets']['standard']), 23)
         groups = {name: g for g in document['groups'] for name in g['tests']}
         self.assertEqual(groups['source::tests::decode_original_merrill_files']['environment'], 'merrill_high_only')
         for suffix in ['classic_calibration_inspection_defers_color_selection', 'calibration_preparation_defers_color_metadata']:
-            self.assertEqual(next(g for n, g in groups.items() if n.endswith('::' + suffix))['environment'], 'classic_dp2')
+            self.assertEqual(next(g for n, g in groups.items() if n.endswith('::' + suffix))['environment'], 'classic_dp')
         self.assertEqual(sum(len(g['tests']) for g in document['groups'] if g['resource'] == 'gpu_sdk'), 5)
+        # These tests compile only on macOS. Elsewhere planning must not expect them.
+        for name in ['display::tests::a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks',
+                     'previews::tests::generating_a_preview_never_races_a_surface_reconfiguration',
+                     'render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged',
+                     'gpu::scheduling_tests::a_readback_whose_copy_failed_fails']:
+            self.assertEqual(groups[name]['platforms'], ['macos'])
+
+    def test_stripes_split_a_group_every_nth_test_across_its_commands(self):
+        commands = [{'group': 'g', 'resource': 'gpu', 'tests': tests, 'argv': ['test-binary', *tests, '--ignored']}
+                    for tests in (['a', 'b', 'c'], ['d'], ['e', 'f'])]
+        stripes = [stripe(commands, f'{index}/2') for index in range(2)]
+        self.assertEqual([[c['tests'] for c in part] for part in stripes], [[['a', 'c'], ['e']], [['b'], ['d'], ['f']]])
+        self.assertEqual(stripes[0][0]['argv'], ['test-binary', 'a', 'c', '--ignored', '--exact', '--test-threads=1'])
+        # Together the stripes cover every test exactly once.
+        self.assertEqual(sorted(t for part in stripes for c in part for t in c['tests']), list('abcdef'))
+        # A stripe can leave a command with no test, which is dropped.
+        self.assertEqual([c['tests'] for c in stripe(commands, '3/4')], [['d']])
+        for wrong in ('2/2', '1', 'a/b', '-1/2'):
+            with self.assertRaises(ValueError):
+                stripe(commands, wrong)
 
 if __name__ == '__main__':
     unittest.main()

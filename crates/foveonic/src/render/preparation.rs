@@ -1,75 +1,172 @@
-//! Reuses bounded immutable metadata preparation independently of decoded sensor ownership.
+//! Reuses bounded preparation per photograph, keyed by its other inputs, independently of decoded sensor ownership.
 
 use super::Engine;
 use crate::{
     nodes::{
-        color::color_mode,
-        finish::tone,
-        sensor::{chroma_repair, highlight, ordered_blue_repair},
+        color::{log_reconstruction, weighted_white_balance},
+        finish::{code_crop, code_response, signed_response},
+        sensor::{
+            calibration, camera_repair, chroma_clusters, chroma_repair, column_gain, fppd,
+            highlight, hlp_calibration, luma_cluster, ordered_blue_repair, phase_gain,
+        },
     },
     recipe::{Key, RetainedBytes, Shared},
     source::{Metadata, Result},
 };
 use std::sync::{Arc, Weak};
 
-const TONES_PER_SOURCE: usize = 2;
-// Eight photos can each retain their Adaptive basis and adjusted response.
-const TONE_CAPACITY: usize = 16;
-const REPAIR_SOURCES: usize = 8;
-pub(super) const REPAIR_BYTES: usize = 64 * 1024 * 1024;
+// The current and previous value while a control is dragged. A Merrill tone
+// table is 256 KiB and a Quattro response 768 KiB.
+const RECENT_PER_PHOTO: usize = 2;
+const PREPARED_SOURCES: usize = 8;
 
-struct Tone {
-    metadata: Weak<Metadata>,
-    key: Key,
-    table: Shared<f32>,
+/// How long the cache keeps a preparation for its photograph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keep {
+    /// Depends only on the photograph. Kept while the photograph is recent.
+    ForPhoto,
+    /// Depends on settings too, so edits keep making new ones. Each
+    /// photograph keeps its `RECENT_PER_PHOTO` most recently used of each type.
+    Recent,
 }
-struct Clipping {
-    metadata: Weak<Metadata>,
-    grid: Option<super::WorkingGrid>,
-    flags: Shared<u32>,
+/// A preparation built from a photograph's immutable metadata and the inputs
+/// its key names, so repeated edits share it.
+pub(crate) trait Preparation: Send + Sync + 'static {
+    /// Adds payloads held beyond the value itself. Fixed-size values have none.
+    fn account(&self, _retained: &mut RetainedBytes) {}
 }
-enum Repair {
-    Blue(Arc<ordered_blue_repair::Prepared>),
-    Chroma(Arc<chroma_repair::Prepared>),
-}
-impl Repair {
+/// A preparation some photographs do not have.
+impl<T: Preparation> Preparation for Option<T> {
     fn account(&self, retained: &mut RetainedBytes) {
-        match self {
-            Self::Blue(prepared) => {
-                if retained.owner(
-                    prepared.clone(),
-                    std::mem::size_of::<ordered_blue_repair::Prepared>(),
-                ) {
-                    prepared.account(retained);
-                }
-            }
-            Self::Chroma(prepared) => {
-                if retained.owner(
-                    prepared.clone(),
-                    std::mem::size_of::<chroma_repair::Prepared>(),
-                ) {
-                    prepared.account(retained);
-                }
-            }
+        if let Some(prepared) = self {
+            prepared.account(retained);
         }
     }
 }
-struct RepairEntry {
-    metadata: Weak<Metadata>,
-    prepared: Repair,
-    bytes: usize,
+impl Preparation for code_response::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        code_response::Prepared::account(self, retained);
+    }
 }
+impl<T: bytemuck::Pod + Send + Sync + 'static> Preparation for Shared<T> {
+    fn account(&self, retained: &mut RetainedBytes) {
+        Shared::account(self, retained);
+    }
+}
+impl Preparation for ordered_blue_repair::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        ordered_blue_repair::Prepared::account(self, retained);
+    }
+}
+impl Preparation for chroma_repair::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        chroma_repair::Prepared::account(self, retained);
+    }
+}
+impl Preparation for chroma_clusters::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        chroma_clusters::Prepared::account(self, retained);
+    }
+}
+impl Preparation for luma_cluster::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        luma_cluster::Prepared::account(self, retained);
+    }
+}
+impl Preparation for hlp_calibration::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        hlp_calibration::Prepared::account(self, retained);
+    }
+}
+impl Preparation for signed_response::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        signed_response::Prepared::account(self, retained);
+    }
+}
+impl Preparation for log_reconstruction::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        log_reconstruction::Prepared::account(self, retained);
+    }
+}
+impl Preparation for weighted_white_balance::Prepared {}
+impl Preparation for column_gain::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        column_gain::Prepared::account(self, retained);
+    }
+}
+impl Preparation for phase_gain::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        phase_gain::Prepared::account(self, retained);
+    }
+}
+impl Preparation for camera_repair::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        camera_repair::Prepared::account(self, retained);
+    }
+}
+impl Preparation for calibration::Calibration {
+    fn account(&self, retained: &mut RetainedBytes) {
+        self.grid_values.account(retained);
+    }
+}
+impl Preparation for code_crop::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        code_crop::Prepared::account(self, retained);
+    }
+}
+impl Preparation for fppd::Prepared {
+    fn account(&self, retained: &mut RetainedBytes) {
+        fppd::Prepared::account(self, retained);
+    }
+}
+
+/// A cached preparation of any type, with the accounting for that type.
+struct Stored {
+    prepared: Arc<dyn std::any::Any + Send + Sync>,
+    account: fn(&Arc<dyn std::any::Any + Send + Sync>, &mut RetainedBytes),
+}
+impl Stored {
+    fn new<T: Preparation>(prepared: Arc<T>) -> Self {
+        Self {
+            prepared,
+            account: |prepared, retained| {
+                let prepared = prepared.clone().downcast::<T>().expect("stored type");
+                if retained.owner(prepared.clone(), std::mem::size_of::<T>()) {
+                    prepared.account(retained);
+                }
+            },
+        }
+    }
+    fn get<T: Preparation>(&self) -> Option<Arc<T>> {
+        self.prepared.clone().downcast().ok()
+    }
+    fn holds<T: Preparation>(&self) -> bool {
+        self.prepared.is::<T>()
+    }
+    fn account(&self, retained: &mut RetainedBytes) {
+        (self.account)(&self.prepared, retained);
+    }
+}
+struct Entry {
+    metadata: Weak<Metadata>,
+    key: Key,
+    keep: Keep,
+    prepared: Stored,
+}
+
 fn same_metadata(previous: &Weak<Metadata>, metadata: &Arc<Metadata>) -> bool {
     previous
         .upgrade()
         .is_some_and(|old| Arc::ptr_eq(&old, metadata))
 }
 
+/// Holds no byte budget of its own. It counts against the working-set target,
+/// whose trim drops preparation no retained photograph owns. With a separate
+/// byte cap, photographs edited together evict each other's constants on every
+/// value.
 #[derive(Default)]
 pub(super) struct Cache {
-    tones: Vec<Tone>,
-    clipping: Option<Clipping>,
-    repairs: Vec<RepairEntry>,
+    prepared: Vec<Entry>,
 }
 impl Cache {
     fn trim_cold(&mut self, retained: &[&Arc<Metadata>]) -> bool {
@@ -78,123 +175,105 @@ impl Cache {
                 .iter()
                 .any(|current| same_metadata(metadata, current))
         };
-        if let Some(index) = self.tones.iter().position(|entry| cold(&entry.metadata)) {
-            self.tones.remove(index);
-            if self.tones.is_empty() {
-                self.tones.shrink_to_fit();
-            }
-            return true;
-        }
-        if self
-            .clipping
-            .as_ref()
-            .is_some_and(|entry| cold(&entry.metadata))
-        {
-            self.clipping = None;
-            return true;
-        }
-        if let Some(index) = self.repairs.iter().position(|entry| cold(&entry.metadata)) {
-            self.repairs.remove(index);
-            if self.repairs.is_empty() {
-                self.repairs.shrink_to_fit();
+        if let Some(index) = self.prepared.iter().position(|entry| cold(&entry.metadata)) {
+            self.prepared.remove(index);
+            if self.prepared.is_empty() {
+                self.prepared.shrink_to_fit();
             }
             return true;
         }
         false
     }
-    /// Metadata is immutable; the numerical stage is the only additional input.
-    /// Neither the cache nor these preparations retain decoded sensor storage.
-    fn blue_repair(
+    /// The stored preparation of this type and key for the photograph, marked
+    /// most recently used. A photo constant can first be stored by an edit
+    /// that happened to ask for the same inputs, so asking with
+    /// `Keep::ForPhoto` promotes it.
+    fn find<T: Preparation>(
         &mut self,
         metadata: &Arc<Metadata>,
-        stage: ordered_blue_repair::Stage,
-        build: impl FnOnce() -> Result<ordered_blue_repair::Prepared>,
-    ) -> Result<Arc<ordered_blue_repair::Prepared>> {
-        self.repairs
+        key: &Key,
+        keep: Keep,
+    ) -> Option<Arc<T>> {
+        self.prepared
             .retain(|entry| entry.metadata.strong_count() > 0);
-        if let Some(index) = self.repairs.iter().position(|entry| {
-            same_metadata(&entry.metadata, metadata)
-                && matches!(&entry.prepared, Repair::Blue(prepared) if prepared.stage() == stage)
-        }) {
-            let entry = self.repairs.remove(index);
-            let Repair::Blue(prepared) = &entry.prepared else {
-                unreachable!()
-            };
-            let prepared = prepared.clone();
-            self.repairs.push(entry);
-            return Ok(prepared);
+        let (index, prepared) = self
+            .prepared
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| {
+                (same_metadata(&entry.metadata, metadata) && entry.key == *key)
+                    .then(|| entry.prepared.get::<T>())
+                    .flatten()
+                    .map(|prepared| (index, prepared))
+            })?;
+        // The most recently used preparation is the last to be trimmed.
+        let mut entry = self.prepared.remove(index);
+        if keep == Keep::ForPhoto {
+            entry.keep = Keep::ForPhoto;
         }
-        let prepared = Arc::new(build()?);
-        self.insert_repair(metadata, Repair::Blue(prepared.clone()));
-        Ok(prepared)
+        self.prepared.push(entry);
+        Some(prepared)
     }
-    fn chroma_repair(
-        &mut self,
-        metadata: &Arc<Metadata>,
-        build: impl FnOnce() -> Result<chroma_repair::Prepared>,
-    ) -> Result<Arc<chroma_repair::Prepared>> {
-        self.repairs
-            .retain(|entry| entry.metadata.strong_count() > 0);
-        if let Some(index) = self.repairs.iter().position(|entry| {
-            same_metadata(&entry.metadata, metadata) && matches!(&entry.prepared, Repair::Chroma(_))
-        }) {
-            let entry = self.repairs.remove(index);
-            let Repair::Chroma(prepared) = &entry.prepared else {
-                unreachable!()
-            };
-            let prepared = prepared.clone();
-            self.repairs.push(entry);
-            return Ok(prepared);
-        }
-        let prepared = Arc::new(build()?);
-        self.insert_repair(metadata, Repair::Chroma(prepared.clone()));
-        Ok(prepared)
+    /// Drops the photograph's stored preparations of this type, under one key
+    /// or under every key.
+    fn release<T: Preparation>(&mut self, metadata: &Arc<Metadata>, key: Option<&Key>) {
+        self.prepared.retain(|entry| {
+            !(same_metadata(&entry.metadata, metadata)
+                && key.is_none_or(|key| entry.key == *key)
+                && entry.prepared.holds::<T>())
+        });
     }
     fn account(&self, retained: &mut RetainedBytes) {
-        retained.add_bytes(self.tones.capacity() * size_of::<Tone>());
-        for entry in &self.tones {
+        retained.add_bytes(self.prepared.capacity() * std::mem::size_of::<Entry>());
+        for entry in &self.prepared {
             entry.key.account(retained);
-            entry.table.account(retained);
-        }
-        if let Some(entry) = &self.clipping {
-            entry.flags.account(retained);
-        }
-        retained.add_bytes(self.repairs.capacity() * std::mem::size_of::<RepairEntry>());
-        for entry in &self.repairs {
             entry.prepared.account(retained);
         }
     }
-    fn insert_repair(&mut self, metadata: &Arc<Metadata>, prepared: Repair) {
-        let mut retained = RetainedBytes::default();
-        prepared.account(&mut retained);
-        self.repairs.push(RepairEntry {
-            metadata: Arc::downgrade(metadata),
-            prepared,
-            bytes: retained.bytes(),
-        });
-        // Keep every lazily consumed stage of the current photo together. An
-        // unusually large catalogue can exceed the target alone; retaining that
-        // explicitly accounted bundle avoids rebuilding it on every edit.
-        loop {
-            let bytes: usize = self.repairs.iter().map(|entry| entry.bytes).sum();
-            let mut sources = Vec::new();
-            for entry in &self.repairs {
-                if !sources.contains(&entry.metadata.as_ptr()) {
-                    sources.push(entry.metadata.as_ptr());
-                }
-            }
-            if bytes <= REPAIR_BYTES && sources.len() <= REPAIR_SOURCES {
-                break;
-            }
-            let Some(index) = self
-                .repairs
-                .iter()
-                .position(|entry| !same_metadata(&entry.metadata, metadata))
-            else {
-                break;
-            };
-            self.repairs.remove(index);
+    /// Stores a built preparation, or returns the one another render stored
+    /// for the same inputs while this one was building.
+    fn insert<T: Preparation>(
+        &mut self,
+        metadata: &Arc<Metadata>,
+        key: Key,
+        keep: Keep,
+        prepared: T,
+    ) -> Arc<T> {
+        if let Some(stored) = self.find(metadata, &key, keep) {
+            return stored;
         }
+        let prepared = Arc::new(prepared);
+        if keep == Keep::Recent {
+            let recent = |entry: &Entry| {
+                entry.keep == Keep::Recent
+                    && entry.prepared.holds::<T>()
+                    && same_metadata(&entry.metadata, metadata)
+            };
+            if self.prepared.iter().filter(|entry| recent(entry)).count() == RECENT_PER_PHOTO {
+                // Entries are in order of last use.
+                let oldest = self.prepared.iter().position(recent).expect("counted");
+                self.prepared.remove(oldest);
+            }
+        }
+        self.prepared.push(Entry {
+            metadata: Arc::downgrade(metadata),
+            key,
+            keep,
+            prepared: Stored::new(prepared.clone()),
+        });
+        // Photographs from the most to the least recently used.
+        let mut sources = Vec::new();
+        for entry in self.prepared.iter().rev() {
+            if !sources.contains(&entry.metadata.as_ptr()) {
+                sources.push(entry.metadata.as_ptr());
+            }
+        }
+        // A photograph leaves whole. Its entries need not be the oldest ones.
+        for cold in sources.drain(PREPARED_SOURCES.min(sources.len())..) {
+            self.prepared
+                .retain(|entry| entry.metadata.as_ptr() != cold);
+        }
+        prepared
     }
     #[cfg(test)]
     fn bytes(&self) -> usize {
@@ -220,26 +299,29 @@ impl Engine {
         }
         self.trim_cold_source_preparation(origins)
     }
-    pub(crate) fn prepare_blue_repair(
+    /// The preparation of this type and key for the photograph, built when
+    /// absent. Metadata is immutable, so the key names every other input.
+    /// Neither the cache nor a preparation retains decoded sensor storage.
+    pub(crate) fn prepared<T: Preparation>(
         &self,
         metadata: &Arc<Metadata>,
-        stage: ordered_blue_repair::Stage,
-        build: impl FnOnce() -> Result<ordered_blue_repair::Prepared>,
-    ) -> Result<Arc<ordered_blue_repair::Prepared>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .blue_repair(metadata, stage, build)
-    }
-    pub(crate) fn prepare_chroma_repair(
-        &self,
-        metadata: &Arc<Metadata>,
-        build: impl FnOnce() -> Result<chroma_repair::Prepared>,
-    ) -> Result<Arc<chroma_repair::Prepared>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .chroma_repair(metadata, build)
+        key: Key,
+        keep: Keep,
+        build: impl FnOnce() -> Result<T>,
+    ) -> Result<Arc<T>> {
+        let cache = || {
+            self.preparation
+                .lock()
+                .map_err(|_| "metadata preparation cache poisoned")
+        };
+        if let Some(prepared) = cache()?.find(metadata, &key, keep) {
+            return Ok(prepared);
+        }
+        // Builds run unlocked so one photograph's preparation does not hold up
+        // another's. Two renders may rarely build the same thing, and the
+        // first to finish is kept.
+        let prepared = build()?;
+        Ok(cache()?.insert(metadata, key, keep, prepared))
     }
     /// Adds cached payloads to a shared inventory of engine and session ownership.
     pub(crate) fn account_preparation(&self, retained: &mut RetainedBytes) {
@@ -268,140 +350,32 @@ impl Engine {
             .expect("calibration statistics cache") = Vec::new();
     }
 
-    /// Reduced sensor data does not need the full sensor's clipping map.
-    /// The caller must also release upstream graph keys to release their readers.
+    /// Reduced sensor data needs neither the full sensor's clipping map nor
+    /// camera repair, which runs before reduction. The caller must also release
+    /// upstream graph keys to release their readers.
     pub fn release_native_preparation(&self, metadata: &Arc<Metadata>) {
         let mut cache = self.preparation.lock().expect("metadata preparation cache");
-        if cache
-            .clipping
-            .as_ref()
-            .is_some_and(|entry| same_metadata(&entry.metadata, metadata) && entry.grid.is_none())
-        {
-            cache.clipping = None;
-        }
+        cache.release::<Shared<u32>>(metadata, Some(&highlight::clipping_key(None)));
+        cache.release::<camera_repair::Prepared>(metadata, None);
     }
 
-    pub(crate) fn prepare_tone(
-        &self,
-        metadata: &Arc<Metadata>,
-        mode: &color_mode::Settings,
-        controls: tone::Controls,
-        monochrome: bool,
-    ) -> Result<Shared<f32>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .tone(metadata, mode, controls, monochrome)
-    }
-
+    /// The photograph's clipping flags on the native sensor or a working grid.
+    /// A photograph keeps its two most recently used grids, as the only recent
+    /// `Shared<u32>` preparation.
     pub(crate) fn clipping_flags(
         &self,
         metadata: &Arc<Metadata>,
         grid: Option<super::WorkingGrid>,
     ) -> Result<Shared<u32>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .clipping_flags(metadata, grid)
+        let key = highlight::clipping_key(grid);
+        let flags: Arc<Shared<u32>> = self.prepared(metadata, key, Keep::Recent, || {
+            Ok(highlight::clipping(metadata, grid)?.into())
+        })?;
+        Ok((*flags).clone())
     }
 
     pub(crate) fn materialize_highlights(
         &self,
-        metadata: &Arc<Metadata>,
-        description: &highlight::Prepared,
-    ) -> Result<Arc<highlight::Prepared>> {
-        self.preparation
-            .lock()
-            .map_err(|_| "metadata preparation cache poisoned")?
-            .materialize_highlights(metadata, description)
-    }
-}
-
-impl Cache {
-    fn tone(
-        &mut self,
-        metadata: &Arc<Metadata>,
-        mode: &color_mode::Settings,
-        controls: tone::Controls,
-        monochrome: bool,
-    ) -> Result<Shared<f32>> {
-        let key = Key::pod(&[controls.contrast, controls.shadows, controls.highlights])
-            .with(&u32::from(monochrome))
-            .with(&if monochrome { 0 } else { mode.tone_index })
-            .with(&if monochrome { 0. } else { mode.contrast });
-        self.tones
-            .retain(|entry| entry.metadata.strong_count() != 0);
-        if let Some(index) = self
-            .tones
-            .iter()
-            .position(|entry| same_metadata(&entry.metadata, metadata) && entry.key == key)
-        {
-            let entry = self.tones.remove(index);
-            let value = entry.table.clone();
-            self.tones.push(entry);
-            return Ok(value);
-        }
-        let table: Shared<f32> = if monochrome {
-            tone::prepare_monochrome(metadata, controls)?
-        } else {
-            tone::prepare(metadata, mode, controls)?
-        }
-        .into();
-        if self
-            .tones
-            .iter()
-            .filter(|entry| same_metadata(&entry.metadata, metadata))
-            .count()
-            == TONES_PER_SOURCE
-        {
-            let index = self
-                .tones
-                .iter()
-                .position(|entry| same_metadata(&entry.metadata, metadata))
-                .unwrap();
-            self.tones.remove(index);
-        }
-        if self.tones.len() == TONE_CAPACITY {
-            self.tones.remove(0);
-        }
-        self.tones.push(Tone {
-            metadata: Arc::downgrade(metadata),
-            key,
-            table: table.clone(),
-        });
-        Ok(table)
-    }
-
-    #[cfg(test)]
-    fn highlights(
-        &mut self,
-        metadata: &Arc<Metadata>,
-        threshold: Option<f32>,
-    ) -> Result<Arc<highlight::Prepared>> {
-        self.materialize_highlights(metadata, &highlight::deferred(metadata, threshold)?)
-    }
-
-    fn clipping_flags(
-        &mut self,
-        metadata: &Arc<Metadata>,
-        grid: Option<super::WorkingGrid>,
-    ) -> Result<Shared<u32>> {
-        if let Some(entry) = self.clipping.as_ref().filter(|entry| {
-            same_metadata(&entry.metadata, metadata)
-                && highlight::clipping_key(entry.grid) == highlight::clipping_key(grid)
-        }) {
-            return Ok(entry.flags.clone());
-        }
-        let flags: Shared<u32> = highlight::clipping(metadata, grid)?.into();
-        self.clipping = Some(Clipping {
-            metadata: Arc::downgrade(metadata),
-            grid,
-            flags: flags.clone(),
-        });
-        Ok(flags)
-    }
-    fn materialize_highlights(
-        &mut self,
         metadata: &Arc<Metadata>,
         description: &highlight::Prepared,
     ) -> Result<Arc<highlight::Prepared>> {

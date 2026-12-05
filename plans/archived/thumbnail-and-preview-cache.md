@@ -5,7 +5,7 @@ status: archived
 
 # Refresh browser previews
 
-Requirements: [editing sidecars](../../docs/specs/editing-sidecars.md), [decode cache](../../docs/specs/decode-cache.md), and [browser previews](../../docs/specs/browser-previews.md).
+Requirements: [editing sidecars](../../docs/specs/editing-sidecars.md), [decode cache](../../docs/specs/disk-cache.md), and [browser previews](../../docs/specs/browser-previews.md).
 
 - [x] Move recipes into the visible `foveonic` child directory and migrate adjacent recipes on save.
 - [x] Add bounded larger embedded and rendered previews to the existing temporary cache budget.

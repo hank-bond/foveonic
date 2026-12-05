@@ -1,7 +1,8 @@
 //! Observes actual input bytes through ordinary readers without additional file access.
 
 use super::{capture_id, event_in_capture, scope_with, Category, Scope};
-use std::{io, path::Path, time::Instant};
+use std::{io, path::Path};
+use web_time::Instant;
 
 struct Observation {
     capture: u64,

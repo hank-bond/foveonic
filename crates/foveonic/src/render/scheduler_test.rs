@@ -13,6 +13,10 @@ struct TestJob {
     purpose: Purpose,
     exclusive: bool,
     rank: usize,
+    /// A whole image, which waits behind a patch short of room.
+    whole: bool,
+    /// The host completes the job itself without rendering.
+    finishes: bool,
 }
 
 impl Job for TestJob {
@@ -32,6 +36,9 @@ impl Job for TestJob {
     fn photo(&self) -> Option<&Path> {
         Some(&self.photo)
     }
+    fn waits_behind(&self, ahead: &Self) -> bool {
+        self.whole && !ahead.whole
+    }
 }
 
 #[derive(Default)]
@@ -39,8 +46,30 @@ struct RecordingHost {
     /// Each start attempt with whether the job would run alone.
     starts: Vec<(&'static str, bool)>,
     rendered: Vec<&'static str>,
+    cancelled: Vec<&'static str>,
     yielded: Vec<&'static str>,
     waiting: Option<&'static str>,
+    cancel: Option<&'static str>,
+    /// Record failed jobs instead of failing the test.
+    failed: Option<Vec<(&'static str, String)>>,
+    /// Unfinished GPU submissions when each job was delivered.
+    unfinished_at_delivery: Vec<usize>,
+    /// Added to every render's exposure, so a second round reruns only the
+    /// finishing stages.
+    exposure: f32,
+    /// Renders started from now whose GPU submission `failing_submission`
+    /// (the second if zero) the device reports failed, as when macOS aborts
+    /// a command buffer.
+    #[cfg(target_os = "macos")]
+    failing_starts: u32,
+    #[cfg(target_os = "macos")]
+    failing_submission: u64,
+    /// The job whose first start arms the device's next submission with a
+    /// kernel long enough for the driver to abort its command buffer. That
+    /// submission is the job's own when it steps first in its tick.
+    stalling: Option<&'static str>,
+    /// What each delivered job's image held, when recorded.
+    delivered: Option<Vec<(&'static str, Vec<u8>)>>,
 }
 
 impl Host<TestJob> for RecordingHost {
@@ -49,7 +78,7 @@ impl Host<TestJob> for RecordingHost {
     }
     fn start(
         &mut self,
-        _: &mut Engine,
+        engine: &mut Engine,
         _: &mut WorkingSet,
         job: &mut TestJob,
         alone: bool,
@@ -58,11 +87,28 @@ impl Host<TestJob> for RecordingHost {
         if self.waiting == Some(job.target) {
             return Start::Waiting;
         }
+        if job.finishes {
+            return Start::Finished;
+        }
         if job.loads && !alone {
             return Start::Deferred;
         }
+        #[cfg(target_os = "macos")]
+        if self.failing_starts > 0 {
+            self.failing_starts -= 1;
+            engine.gpu.fail_submission(if self.failing_submission == 0 {
+                2
+            } else {
+                self.failing_submission
+            });
+        }
+        if self.stalling == Some(job.target) {
+            self.stalling = None;
+            engine.gpu.stall_next_submission(STALL_ITERATIONS);
+        }
         let mut settings = settings();
-        settings.preview_region = Some([0, 0, 64, 64]);
+        settings.parameters.preview_region = Some([0, 0, 64, 64]);
+        settings.exposure += self.exposure;
         Start::Render(Box::new(Render {
             key: job.key,
             settings,
@@ -70,20 +116,34 @@ impl Host<TestJob> for RecordingHost {
             profile: Profile::default(),
         }))
     }
-    fn interruption(&self, _: &TestJob) -> Interruption {
-        Interruption::Continue
+    fn interruption(&self, job: &TestJob) -> Interruption {
+        if self.cancel == Some(job.target) {
+            Interruption::Cancel
+        } else {
+            Interruption::Continue
+        }
     }
     fn progress(&self, _: &TestJob, _: RenderProgress) {}
     fn yielded(&mut self, job: &TestJob) {
         self.yielded.push(job.target);
     }
-    fn finish(&mut self, _: &mut Engine, job: TestJob, outcome: Outcome) {
-        assert!(
-            matches!(outcome, Outcome::Rendered(_)),
-            "{} failed",
-            job.target
-        );
-        self.rendered.push(job.target);
+    fn finish(&mut self, engine: &mut Engine, job: TestJob, outcome: Outcome) {
+        self.unfinished_at_delivery
+            .push(engine.gpu.unfinished_submissions());
+        match (outcome, &mut self.failed) {
+            (Outcome::Rendered(artifacts), _) => {
+                if let Some(delivered) = &mut self.delivered {
+                    let shown = artifacts[0].content.shown().expect("a shown image");
+                    delivered.push((job.target, engine.readback_image(shown).unwrap()));
+                }
+                self.rendered.push(job.target);
+            }
+            (Outcome::Cancelled, _) if self.cancel == Some(job.target) => {
+                self.cancelled.push(job.target);
+            }
+            (Outcome::Failed(error), Some(failed)) => failed.push((job.target, error.to_string())),
+            _ => panic!("{} failed", job.target),
+        }
     }
     fn retained(&mut self) -> MemoryReservation {
         MemoryReservation::default()
@@ -113,6 +173,8 @@ fn job(target: &'static str, photo: u64, loads: bool) -> TestJob {
         purpose: Purpose::Edit,
         exclusive: false,
         rank: 0,
+        whole: false,
+        finishes: false,
     }
 }
 
@@ -330,6 +392,40 @@ fn admission_keeps_cache_that_could_not_make_room() {
     while scheduler.tick(&mut host) {}
 }
 
+/// During a drag over photos that take turns, a job that does not fit beside
+/// the running one is tried again only when memory changes: after a job
+/// finishes, or when the target grows. The app restates an unchanged target
+/// after every delivered frame. Each restatement used to begin and abandon the
+/// waiting jobs again, building their graphs and draining the GPU every tick;
+/// six DP3 Merrill tiles abandoned 793 admissions in one owner capture.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_drag_that_takes_turns_retries_a_job_only_when_memory_changes() {
+    let needed = needed_by_two_edits();
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.set_target(needed / 2);
+    for _ in 0..4 {
+        // Every frame of the drag resubmits both photos' edits and restates
+        // the unchanged target.
+        scheduler.submit(job("first", 1, false));
+        scheduler.submit(job("second", 2, false));
+        for _ in 0..3 {
+            scheduler.set_target(needed / 2);
+            scheduler.tick(&mut host);
+            assert!(scheduler.admitted().count() <= 1, "the photos took turns");
+        }
+    }
+    while scheduler.tick(&mut host) {}
+    assert!(!host.rendered.is_empty());
+    assert!(
+        scheduler.abandoned() <= host.rendered.len() as u64,
+        "{} admissions abandoned for {} finished jobs",
+        scheduler.abandoned(),
+        host.rendered.len()
+    );
+}
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn newer_job_for_a_running_target_waits_behind_queued_targets() {
@@ -379,4 +475,536 @@ fn speculative_peer_never_drops_cached_images() {
             assert_eq!(cached, CACHED_BYTES);
         }
     }
+}
+
+/// Jobs that finish in the same tick wait once between them, and each is
+/// delivered only after its work has retired. Delivering the final image
+/// submits nothing, so nothing is unfinished at delivery.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    while scheduler.tick(&mut host) {}
+    host = RecordingHost {
+        exposure: 0.5,
+        ..Default::default()
+    };
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    while host.rendered.is_empty() {
+        let waits = scheduler.engine().gpu.waits();
+        assert!(scheduler.tick(&mut host));
+        if !host.rendered.is_empty() {
+            assert_eq!(scheduler.engine().gpu.waits() - waits, 1);
+        }
+    }
+    assert_eq!(host.rendered, ["first", "second"]);
+    assert_eq!(host.unfinished_at_delivery, [0, 0]);
+}
+
+/// From a cold start, when no operation's cost is known yet, every tick
+/// still waits for submitted work at most once: nothing waits after a
+/// submission to time it.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_cold_tick_waits_at_most_once() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    let mut ticks = 0;
+    loop {
+        let waits = scheduler.engine().gpu.waits();
+        let more = scheduler.tick(&mut host);
+        assert!(scheduler.engine().gpu.waits() - waits <= 1, "tick {ticks}");
+        ticks += 1;
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(host.rendered.len(), 2);
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn multi_job_tick_keeps_work_in_flight_and_settles_on_retirement() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+
+    let mut observed_in_flight = false;
+    while scheduler.tick(&mut host) {
+        if admitted(&scheduler) == ["first", "second"]
+            && scheduler.engine().gpu.has_unfinished_work()
+        {
+            observed_in_flight = true;
+            // Cancelling one peer while multi-job work is in flight must settle
+            // retired work cleanly and let the surviving peer finish.
+            host.cancel = Some("second");
+            break;
+        }
+    }
+    assert!(
+        observed_in_flight,
+        "ongoing multi-job ticks must leave GPU work in flight rather than draining every step"
+    );
+
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(host.cancelled, ["second"]);
+    assert_eq!(admitted(&scheduler), ["first"]);
+    while scheduler.tick(&mut host) {}
+    assert!(!scheduler.engine().gpu.has_unfinished_work());
+    assert_eq!(host.rendered, ["first"]);
+}
+
+fn fail_allocations(scheduler: &mut Scheduler<TestJob>, count: u32) {
+    let (engine, _) = scheduler.engine_and_working();
+    engine
+        .gpu
+        .failing_allocations
+        .store(count, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
+    for (shortages, rendered) in [(1, true), (2, false)] {
+        // The photo is not eviction-protected: the retry must still find it.
+        let mut scheduler = scheduler();
+        let mut host = RecordingHost {
+            failed: Some(Vec::new()),
+            ..Default::default()
+        };
+        fail_allocations(&mut scheduler, shortages);
+        scheduler.submit(job("short", 1, false));
+        while scheduler.tick(&mut host) {}
+        assert!(scheduler.is_idle());
+        assert_eq!(host.starts, [("short", true), ("short", true)]);
+        if rendered {
+            assert_eq!(host.rendered, ["short"]);
+        } else {
+            let failed = host.failed.unwrap();
+            assert_eq!(failed.len(), 1);
+            assert!(failed[0].1.contains("not enough GPU memory"), "{failed:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_retried_after_a_gpu_memory_shortage_runs_alone() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(admitted(&scheduler), ["first", "second"]);
+    fail_allocations(&mut scheduler, 1);
+    while scheduler.tick(&mut host) {
+        if admitted(&scheduler).len() > 1 {
+            assert!(host.starts.len() == 2, "a retried job joined another");
+        }
+    }
+    assert!(scheduler.is_idle());
+    assert_eq!(host.rendered.len(), 2);
+    let (retried, alone) = *host.starts.last().unwrap();
+    assert_eq!(host.starts.len(), 3);
+    assert!(alone, "{retried} retried beside another job");
+}
+
+/// A submission that does not run to completion, as when macOS aborts a
+/// command buffer under GPU contention, does not deliver what the storage
+/// held before. The job runs once more, alone, and is delivered. If that
+/// fails too, the job fails, and the photo keeps none of the stages either
+/// attempt stored.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[cfg(target_os = "macos")]
+fn a_job_whose_gpu_work_failed_runs_once_more_and_keeps_none_of_its_stages() {
+    for failing_starts in [1, 2] {
+        let mut scheduler = scheduler();
+        let stages = |scheduler: &Scheduler<TestJob>| {
+            scheduler
+                .working
+                .native(1)
+                .unwrap()
+                .checkpoints()
+                .entries
+                .len()
+        };
+        let before = stages(&scheduler);
+        let mut host = RecordingHost {
+            failed: Some(Vec::new()),
+            failing_starts,
+            ..Default::default()
+        };
+        scheduler.submit(job("edit", 1, false));
+        while scheduler.tick(&mut host) {}
+        assert!(scheduler.is_idle());
+        assert_eq!(host.starts, [("edit", true), ("edit", true)]);
+        let failed = host.failed.take().unwrap();
+        if failing_starts == 1 {
+            assert_eq!(host.rendered, ["edit"]);
+            assert!(stages(&scheduler) > before);
+        } else {
+            assert!(host.rendered.is_empty());
+            assert_eq!(failed.len(), 1);
+            assert!(
+                failed[0].1.contains("did not run to completion"),
+                "{failed:?}"
+            );
+            assert_eq!(stages(&scheduler), before);
+        }
+    }
+}
+
+/// What a photo's stored stages hold, read back from the GPU.
+#[cfg(target_os = "macos")]
+fn stored_bytes(scheduler: &Scheduler<TestJob>, photo: u64) -> Vec<Vec<u8>> {
+    let gpu = &scheduler.engine().gpu;
+    let photo = scheduler.working.native(photo).unwrap();
+    photo
+        .cache
+        .buffers()
+        .map(|buffer| gpu.readback(buffer).unwrap())
+        .collect()
+}
+
+/// A failed render releases only the stages it stored. That is safe only if
+/// it cannot have written into a stage stored before: GPU writes need sole
+/// ownership, which a stored stage never gives, so an edit whose work fails
+/// leaves every earlier stage holding exactly what it held.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[cfg(target_os = "macos")]
+fn a_failed_edit_leaves_earlier_stages_unchanged() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    let stored = stored_bytes(&scheduler, 1);
+    assert!(!stored.is_empty());
+    // Both attempts fail at their first submission.
+    let mut host = RecordingHost {
+        failed: Some(Vec::new()),
+        exposure: 0.5,
+        failing_starts: 2,
+        failing_submission: 1,
+        ..Default::default()
+    };
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.failed.unwrap().len(), 1);
+    assert_eq!(stored_bytes(&scheduler, 1), stored);
+}
+
+/// One photo serves one job at a time, so two jobs for it never share stages
+/// a failed one stored. With the first job's work failing, both are still
+/// delivered, one after the other.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[cfg(target_os = "macos")]
+fn jobs_for_one_photo_take_turns_when_one_fails() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost {
+        failing_starts: 1,
+        ..Default::default()
+    };
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 1, false));
+    while scheduler.tick(&mut host) {
+        assert!(
+            admitted(&scheduler).len() <= 1,
+            "{:?}",
+            admitted(&scheduler)
+        );
+    }
+    assert_eq!(host.starts.len(), 3);
+    let mut rendered = host.rendered.clone();
+    rendered.sort();
+    assert_eq!(rendered, ["first", "second"]);
+}
+
+/// Iterations per invocation of the stalling kernel. On an M1 Pro a quarter
+/// of this runs for 8 s; the driver aborts this many after 7 to 16 s.
+const STALL_ITERATIONS: u32 = 1 << 26;
+
+/// Two viewport jobs run together on two photos, and the driver aborts a
+/// real command buffer of the first: its first submission also runs a
+/// kernel that outlasts the GPU's watchdog. Only that job fails; it runs once
+/// more and both deliver exactly what they deliver when nothing fails, and
+/// both photos keep the stages they keep then. On an M1 Pro the driver
+/// aborted the stall when this test ran in a process of its own, and let it
+/// finish when it ran after the GPU failure tests; then the test fails at
+/// its first check instead of proving nothing.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example; stalls the GPU for seconds"]
+#[cfg(target_os = "macos")]
+fn a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more() {
+    let run = |stalling| {
+        let mut scheduler = scheduler();
+        let mut host = RecordingHost {
+            stalling,
+            failed: Some(Vec::new()),
+            delivered: Some(Vec::new()),
+            ..Default::default()
+        };
+        scheduler.submit(job("aborted", 1, false));
+        scheduler.submit(job("beside", 2, false));
+        while scheduler.tick(&mut host) {}
+        assert!(scheduler.is_idle());
+        let stored = [stored_bytes(&scheduler, 1), stored_bytes(&scheduler, 2)];
+        let mut delivered = host.delivered.take().unwrap();
+        delivered.sort();
+        assert_eq!(host.failed.take().unwrap(), []);
+        let failures = scheduler.engine().gpu.priority().failed_command_buffers();
+        (host.starts, failures, delivered, stored)
+    };
+    let (clean_starts, clean_failures, clean, clean_stored) = run(None);
+    assert_eq!(clean_starts, [("aborted", true), ("beside", false)]);
+    assert_eq!(clean_failures, 0);
+    let (starts, failures, delivered, stored) = run(Some("aborted"));
+    assert_eq!(
+        failures, 1,
+        "the driver did not abort the stalled command buffer"
+    );
+    assert_eq!(
+        starts,
+        [("aborted", true), ("beside", false), ("aborted", true)]
+    );
+    // Compared without assert_eq!, which would print every sample.
+    assert!(delivered == clean, "a delivered image differs");
+    assert!(stored == clean_stored, "a stored stage differs");
+}
+
+/// Bytes of a photo's finishing inputs that are optional checkpoints: where
+/// camera stages end and every finishing edit, such as exposure, restarts.
+fn finishing_input_bytes(working: &WorkingSet, photo: u64) -> u64 {
+    working
+        .native(photo)
+        .unwrap()
+        .checkpoints()
+        .entries
+        .iter()
+        .filter(|entry| entry.primary && !entry.restart && !entry.sensor_data)
+        .map(|entry| entry.byte_len)
+        .sum()
+}
+
+/// Bytes of a photo's other optional checkpoints.
+fn other_optional_bytes(working: &WorkingSet, photo: u64) -> u64 {
+    working
+        .native(photo)
+        .unwrap()
+        .checkpoints()
+        .entries
+        .iter()
+        .filter(|entry| !entry.primary && !entry.restart && !entry.sensor_data)
+        .map(|entry| entry.byte_len)
+        .sum()
+}
+
+/// After a noise edit, an editing photo's finishing input is an optional
+/// checkpoint. Admission releasing cache to run photos together must not
+/// drop it while it fits the target, so the next exposure edit restarts
+/// there instead of rerunning the camera chain. Another editing photo's
+/// other optional stages, here the noise stages after its exposure edit,
+/// are ordinary cache that admission releases. Only a trim to the target
+/// drops the finishing input, and then the exposure edit reruns the stages
+/// after the noise edit's restart inputs and still matches a fresh render.
+/// Memory stays within the target either way; only the order of release
+/// changes.
+/// Render an edit of a working photo outside the queue, as the photo's
+/// earlier edits did.
+fn render(
+    scheduler: &mut Scheduler<TestJob>,
+    photo: u64,
+    settings: &Settings,
+) -> (Box<crate::image::RenderedImage>, Profile) {
+    let (engine, working) = scheduler.engine_and_working();
+    let mut profile = Profile::new(crate::profile::Mode::Wall);
+    let Some(crate::render::PhotoRender::Rendered(mut artifacts)) =
+        crate::render::driver::render_working_photo(
+            engine,
+            working,
+            PhotoKey {
+                photo,
+                resolution: Resolution::Native,
+            },
+            settings,
+            &["final"],
+            Purpose::Edit,
+            &|| false,
+            &mut profile,
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("render")
+    };
+    let crate::inspection::Content::Image(image) = artifacts.remove(0).content else {
+        panic!("image")
+    };
+    (image, profile)
+}
+
+/// Settings before and after a noise edit, so the finishing input is an
+/// optional checkpoint.
+fn noise_edits() -> (Settings, Settings) {
+    let mut initial = settings();
+    initial.reconstruction = Some(Default::default());
+    let mut noise_edited = initial.clone();
+    noise_edited.reconstruction.as_mut().unwrap().texture.fine = 0.1;
+    (initial, noise_edited)
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() {
+    let key = |photo| PhotoKey {
+        photo,
+        resolution: Resolution::Native,
+    };
+    let (initial, noise_edited) = noise_edits();
+    let mut exposed = noise_edited.clone();
+    exposed.exposure = 0.5;
+    let mut executed = Vec::new();
+    for room in [true, false] {
+        let mut scheduler = scheduler();
+        scheduler.set_eviction_protected([key(1), key(2)]);
+        for photo in [1, 2] {
+            render(&mut scheduler, photo, &initial);
+            render(&mut scheduler, photo, &noise_edited);
+        }
+        render(&mut scheduler, 2, &exposed);
+        let held = |scheduler: &Scheduler<TestJob>| {
+            scheduler
+                .engine()
+                .memory_resources(&scheduler.working, &MemoryReservation::default())
+                .total_bytes
+        };
+        let total = held(&scheduler);
+        let finishing: u64 = [1, 2]
+            .map(|photo| finishing_input_bytes(&scheduler.working, photo))
+            .iter()
+            .sum();
+        let other = other_optional_bytes(&scheduler.working, 2);
+        assert!(finishing > 0 && other > 0, "{finishing} {other}");
+        let limit = total - finishing - other;
+        // Admission wants room below what is held; the target has room or not.
+        scheduler.set_target(if room { total } else { limit });
+        scheduler.release_cache(&MemoryReservation::default(), limit);
+        assert_eq!(other_optional_bytes(&scheduler.working, 2), 0);
+        let kept: u64 = [1, 2]
+            .map(|photo| finishing_input_bytes(&scheduler.working, photo))
+            .iter()
+            .sum();
+        eprintln!(
+            "room {room}: finishing inputs {finishing} bytes, kept {kept}, other {other}, held {} of {total}",
+            held(&scheduler)
+        );
+        assert_eq!(kept, if room { finishing } else { 0 });
+        let (image, profile) = render(&mut scheduler, 1, &exposed);
+        executed.push(profile.nodes.iter().filter(|node| node.executed).count());
+        let engine = scheduler.engine();
+        let source = &scheduler.working.native(1).unwrap().source;
+        let fresh = engine
+            .render(source, &exposed, &mut Profile::default())
+            .unwrap();
+        assert_eq!(
+            engine.readback_image(&image).unwrap(),
+            engine.readback_image(&fresh).unwrap()
+        );
+    }
+    eprintln!("exposure edit executed nodes with room, without: {executed:?}");
+    assert!(
+        executed[0] < executed[1],
+        "the kept finishing input saved no work: {executed:?}"
+    );
+}
+
+/// A job that runs out of GPU memory retries alone after every cache the
+/// running jobs do not hold is released, editing photos' optional stages
+/// included: the device is short, and the target does not describe it.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn running_out_of_gpu_memory_releases_editing_photos_optional_stages() {
+    let mut scheduler = scheduler();
+    scheduler.set_eviction_protected([1, 2].map(|photo| PhotoKey {
+        photo,
+        resolution: Resolution::Native,
+    }));
+    let (initial, noise_edited) = noise_edits();
+    render(&mut scheduler, 2, &initial);
+    render(&mut scheduler, 2, &noise_edited);
+    assert!(finishing_input_bytes(&scheduler.working, 2) > 0);
+    let mut host = RecordingHost::default();
+    fail_allocations(&mut scheduler, 1);
+    scheduler.submit(job("short", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["short"]);
+    assert_eq!(
+        finishing_input_bytes(&scheduler.working, 2),
+        0,
+        "the retry kept another editing photo's optional stage"
+    );
+}
+
+/// A Speculative job runs only when its result fits free memory. One that
+/// did not, with nothing admitted, waits for room no admitted job will free,
+/// so it must hold nothing back: whole images and idle preparation behind it
+/// still run.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_lone_speculative_job_short_of_free_memory_holds_nothing_back() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.set_target(1);
+    scheduler.submit(TestJob {
+        purpose: Purpose::Speculative,
+        ..job("patch", 1, false)
+    });
+    scheduler.submit(TestJob {
+        purpose: Purpose::Speculative,
+        rank: 1,
+        whole: true,
+        finishes: true,
+        ..job("whole", 2, false)
+    });
+    while scheduler.tick(&mut host) {}
+    assert_eq!(
+        scheduler.abandoned(),
+        1,
+        "the patch did not fit free memory"
+    );
+    assert!(host.starts.iter().any(|(target, _)| *target == "whole"));
+}
+
+/// Viewport work rests after a tick that stepped it. A viewport job that
+/// waits, as for its original, steps nothing and arms no rest, so it does
+/// not hold run-ahead work for as long as it waits.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn only_a_viewport_tick_that_steps_arms_the_viewport_rest() {
+    let mut scheduler = scheduler();
+    let gate = scheduler.engine().priority();
+    let rests = || gate.gpu_held_until(Priority::Speculative).is_some();
+    let mut host = RecordingHost {
+        waiting: Some("waits"),
+        ..Default::default()
+    };
+    scheduler.submit(job("waits", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert!(
+        !rests(),
+        "a viewport tick that stepped nothing armed the rest"
+    );
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["edit"]);
+    assert!(rests());
 }

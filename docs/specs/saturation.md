@@ -37,7 +37,7 @@ The CLI selects `--saturation-method reference|universal` independently of `--to
 
 ## Shared clipping protection
 
-Universal global/tonal saturation and Basic/Advanced Color Range must use one shared perceptual saturation operation and boundary policy. Keep their existing selection masks and processing order. Selected ranges supply weighted amounts to the same operation rather than directly multiplying chroma. Advanced saturation must use the same pre-exposure code-white coordinates as the other saturation paths.
+Universal global/tonal saturation and Basic/Advanced Color Range must use one shared perceptual saturation operation and boundary policy. Keep their existing selection masks and processing order. Selected ranges supply weighted amounts to the same operation rather than directly multiplying chroma. Advanced saturation must use the same pre-exposure code-white coordinates as the other saturation paths. Find the gamut boundary to float precision, so a color already on the edge is not pulled inward when division rounding lifts its gain one float step above one.
 
 Offer one saved **Prevent saturation clipping** checkbox in the Editing hamburger menu, on by default. It governs Reference, Universal global/tonal and Basic/Advanced Color Range saturation across Classic, Merrill and Quattro. Editing presets/defaults/reset own this shared policy. Saturation and Color Range presets/reset must not change it. Missing data defaults to on without a migration or sidecar rewrite. Carry it through frozen settings, previews, CLI and TIFF/DNG export. Neutral edits must remain an exact bypass regardless of this choice.
 

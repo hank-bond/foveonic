@@ -1,34 +1,26 @@
 //! Checks encoded precision, color profiles, compression tags and rejected output requests.
 
 use super::*;
+use crate::render::TiffColorSpace;
 use std::io::Cursor;
 
 #[path = "../../tests/common/capture_exif.rs"]
 mod exif_checks;
 
 fn metadata() -> crate::source::Metadata {
-    crate::source::Metadata {
-        width: 17,
-        height: 9,
-        rotation: 0,
-        processing_version: None,
-        properties: [
+    crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [17, 9],
+        [
             ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
             ("ISO".into(), "200".into()),
             ("SHUTTER".into(), "0.01".into()),
         ]
         .into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    }
+    )
 }
-fn fixture() -> (EncodeParams, Vec<u8>, Vec<u16>) {
-    let params = EncodeParams {
-        mapping: [[0.; 4]; 2],
-        source: [17, 9, 0, 0],
-        crop: [0, 0, 17, 9],
-        output: [17, 9, 0, 0],
-    };
+fn fixture() -> ([u32; 2], Vec<u8>, Vec<u16>) {
+    let extent = [17, 9];
     let rgb: Vec<u16> = (0..17 * 9 * 3)
         .map(|i| [0, 1, 128, 257, 32768, 64000, 65535][i % 7])
         .collect();
@@ -38,16 +30,18 @@ fn fixture() -> (EncodeParams, Vec<u8>, Vec<u16>) {
         .iter()
         .flat_map(|p| [p[0], p[1], p[2], 0].into_iter().flat_map(u16::to_le_bytes))
         .collect();
-    (params, packed, rgb)
+    (extent, packed, rgb)
 }
 fn encoded(format: Format, options: EncodingOptions, space: TiffColorSpace) -> Vec<u8> {
-    let (params, bytes, _) = fixture();
+    let (extent, bytes, _) = fixture();
     let mut writer = Cursor::new(Vec::new());
     write(
         &mut writer,
-        &bytes,
-        &params,
-        space,
+        &EncodedImage {
+            samples: bytes.clone(),
+            color_space: space,
+            extent,
+        },
         format,
         options,
         &metadata(),
@@ -107,19 +101,16 @@ fn uncompressed_tiff_strips_match_whole_image_encoding() {
                 .flat_map(u16::to_le_bytes)
         })
         .collect();
-    let params = EncodeParams {
-        mapping: [[0.; 4]; 2],
-        source: [width, height, 0, 0],
-        crop: [0, 0, width, height],
-        output: [width, height, 0, 0],
-    };
+    let extent = [width, height];
     let space = TiffColorSpace::Srgb;
     let mut actual = Cursor::new(Vec::new());
     write(
         &mut actual,
-        &packed,
-        &params,
-        space,
+        &EncodedImage {
+            samples: packed.clone(),
+            color_space: space,
+            extent,
+        },
         Format::Tiff,
         Default::default(),
         &metadata(),
@@ -204,18 +195,15 @@ fn png_rgb16_stream_preserves_rows_and_propagates_writer_errors() {
                 .flat_map(u16::to_le_bytes)
         })
         .collect();
-    let params = EncodeParams {
-        mapping: [[0.; 4]; 2],
-        source: [width, height, 0, 0],
-        crop: [0, 0, width, height],
-        output: [width, height, 0, 0],
-    };
+    let extent = [width, height];
     let mut output = Cursor::new(Vec::new());
     write(
         &mut output,
-        &packed,
-        &params,
-        TiffColorSpace::AdobeRgb,
+        &EncodedImage {
+            samples: packed.clone(),
+            color_space: TiffColorSpace::AdobeRgb,
+            extent,
+        },
         Format::Png,
         Default::default(),
         &metadata(),
@@ -279,9 +267,11 @@ fn png_rgb16_stream_preserves_rows_and_propagates_writer_errors() {
         };
         let error = write(
             &mut writer,
-            &packed,
-            &params,
-            TiffColorSpace::AdobeRgb,
+            &EncodedImage {
+                samples: packed.clone(),
+                color_space: TiffColorSpace::AdobeRgb,
+                extent,
+            },
             Format::Png,
             Default::default(),
             &metadata(),
@@ -297,9 +287,11 @@ fn png_rgb16_stream_preserves_rows_and_propagates_writer_errors() {
     };
     let error = write(
         &mut writer,
-        &packed,
-        &params,
-        TiffColorSpace::AdobeRgb,
+        &EncodedImage {
+            samples: packed.clone(),
+            color_space: TiffColorSpace::AdobeRgb,
+            extent,
+        },
         Format::Png,
         Default::default(),
         &metadata(),
@@ -311,21 +303,18 @@ fn png_rgb16_stream_preserves_rows_and_propagates_writer_errors() {
 
 #[test]
 fn png_rgb8_quantizes_every_u16_value() {
-    let params = EncodeParams {
-        mapping: [[0.; 4]; 2],
-        source: [256, 256, 0, 0],
-        crop: [0, 0, 256, 256],
-        output: [256, 256, 0, 0],
-    };
+    let extent = [256, 256];
     let packed: Vec<u8> = (0..=u16::MAX)
         .flat_map(|v| [v, v, v, 0].into_iter().flat_map(u16::to_le_bytes))
         .collect();
     let mut writer = Cursor::new(Vec::new());
     write(
         &mut writer,
-        &packed,
-        &params,
-        TiffColorSpace::Srgb,
+        &EncodedImage {
+            samples: packed.clone(),
+            color_space: TiffColorSpace::Srgb,
+            extent,
+        },
         Format::Png,
         EncodingOptions {
             png_depth: BitDepth::Eight,
@@ -525,7 +514,7 @@ fn jxl_lossy_is_readable_and_retains_the_destination_profile() {
 
 #[test]
 fn invalid_options_and_dimensions_do_not_write_output() {
-    let (params, bytes, _) = fixture();
+    let (extent, bytes, _) = fixture();
     for (format, options, packed) in [
         (Format::Dng, EncodingOptions::default(), bytes.as_slice()),
         (
@@ -553,9 +542,11 @@ fn invalid_options_and_dimensions_do_not_write_output() {
         let mut writer = Cursor::new(Vec::new());
         assert!(write(
             &mut writer,
-            packed,
-            &params,
-            TiffColorSpace::Srgb,
+            &EncodedImage {
+                samples: packed.to_vec(),
+                color_space: TiffColorSpace::Srgb,
+                extent,
+            },
             format,
             options,
             &metadata(),
@@ -576,18 +567,15 @@ fn lossy_jxl_preserves_wide_rgb_values_and_native_destination_metadata() {
             .take(64 * 64 * 4)
             .flat_map(u16::to_le_bytes)
             .collect();
-        let params = EncodeParams {
-            mapping: [[0.; 4]; 2],
-            source: [64, 64, 0, 0],
-            crop: [0, 0, 64, 64],
-            output: [64, 64, space.encoding_code(true), 0],
-        };
+        let extent = [64, 64];
         let mut writer = Cursor::new(Vec::new());
         write(
             &mut writer,
-            &bytes,
-            &params,
-            space,
+            &EncodedImage {
+                samples: bytes.clone(),
+                color_space: space,
+                extent,
+            },
             Format::Jxl,
             EncodingOptions {
                 jxl_lossless: false,
@@ -691,12 +679,15 @@ fn metadata_with_embedded_tags() -> crate::source::Metadata {
         },
     ];
     let mut m = metadata();
-    m.properties.insert(
+    m.record.properties.insert(
         "EXIF_CAPTURE_TAGS".into(),
         serde_json::to_string(&tags).unwrap(),
     );
-    m.properties.insert("TIME".into(), "1790791918".into());
-    m.properties
+    m.record
+        .properties
+        .insert("TIME".into(), "1790791918".into());
+    m.record
+        .properties
         .insert("ARTIST".into(), "A Photographer".into());
     m
 }
@@ -765,13 +756,15 @@ fn check_capture_tiff(bytes: &[u8], embedded: bool) {
 }
 
 fn encode_capture(format: Format) -> Vec<u8> {
-    let (params, bytes, _) = fixture();
+    let (extent, bytes, _) = fixture();
     let mut writer = Cursor::new(Vec::new());
     write(
         &mut writer,
-        &bytes,
-        &params,
-        TiffColorSpace::Srgb,
+        &EncodedImage {
+            samples: bytes.clone(),
+            color_space: TiffColorSpace::Srgb,
+            extent,
+        },
         format,
         EncodingOptions::default(),
         &metadata_with_embedded_tags(),
@@ -833,17 +826,19 @@ fn jpeg_rejects_oversized_exif_without_writing_a_corrupt_segment() {
             value
         },
     };
-    metadata.properties.insert(
+    metadata.record.properties.insert(
         "EXIF_CAPTURE_TAGS".into(),
         serde_json::to_string(&[entry]).unwrap(),
     );
-    let (params, pixels, _) = fixture();
+    let (extent, pixels, _) = fixture();
     let mut output = Cursor::new(Vec::new());
     assert!(write(
         &mut output,
-        &pixels,
-        &params,
-        TiffColorSpace::Srgb,
+        &EncodedImage {
+            samples: pixels.clone(),
+            color_space: TiffColorSpace::Srgb,
+            extent,
+        },
         Format::Jpeg,
         EncodingOptions::default(),
         &metadata,
@@ -856,19 +851,21 @@ fn jpeg_rejects_oversized_exif_without_writing_a_corrupt_segment() {
 #[test]
 fn x3f_embedded_capture_reaches_every_photographic_encoder() {
     use image::ImageDecoder;
-    let original = crate::decode_cache::tests::small_x3f_with_exif();
-    let properties = crate::x3f::capture::read_for_export(&mut Cursor::new(original)).unwrap();
+    let original = crate::disk_cache::tests::small_x3f_with_exif();
+    let properties = crate::x3f::capture::read_with_embedded(&mut Cursor::new(original)).unwrap();
     assert!(properties.contains_key("EXIF_CAPTURE_TAGS"));
     let mut metadata = metadata();
-    metadata.properties = properties;
+    metadata.record.properties = properties;
     for format in [Format::Tiff, Format::Jpeg, Format::Png, Format::Jxl] {
-        let (params, packed, _) = fixture();
+        let (extent, packed, _) = fixture();
         let mut file = Cursor::new(Vec::new());
         write(
             &mut file,
-            &packed,
-            &params,
-            TiffColorSpace::Srgb,
+            &EncodedImage {
+                samples: packed.clone(),
+                color_space: TiffColorSpace::Srgb,
+                extent,
+            },
             format,
             EncodingOptions::default(),
             &metadata,

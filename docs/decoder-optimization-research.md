@@ -38,7 +38,7 @@ The initial paired-prefix experiment decodes two differences when both fit twelv
 
 The compatible pair path loses its initial speed advantage. Five-repeat single-to-paired medians were 132.682 to 148.818 ms for the parking sign, 139.412 to 136.574 ms for the desk, 39.956 to 41.218 ms for DP1s and 284.025 to 304.741 ms for DP0 Quattro. With the required bounds decision and pair dispatch, the candidate regresses three of four inputs while adding table storage. The candidate is rejected and removed from production. The checked single-difference lookup remains selected.
 
-Classic format-6 rows have real directory boundaries and reset all channel predictors. The completed production path writes disjoint chunks of the existing output allocation. The measurements below used at most four foreground workers with inherited scheduling context. The current [CPU-capacity policy](./specs/decode-cache.md) shares one host-sized processing pool between active and speculative decoding. No nested worker group is created per speculative photo. The photo admission turn releases after every chunk is queued. Every chunk joins before errors are collected in row order, preserving the earliest damaged row's technical cause.
+Classic format-6 rows have real directory boundaries and reset all channel predictors. The completed production path writes disjoint chunks of the existing output allocation. The measurements below used at most four foreground workers with inherited scheduling context. The current [CPU-capacity policy](./specs/disk-cache.md) runs every decode on one host-sized processing pool in FIFO order, with no worker group per photo. Every chunk joins before errors are collected in row order, preserving the earliest damaged row's technical cause.
 
 Five interleaved repeats on the final executable preserve every sample and measure complete source opening:
 
@@ -65,7 +65,7 @@ Run the maintained comparison serially with explicit local originals:
 ```sh
 DECODER_RESEARCH_FILES=path/to/merrill.x3f:path/to/classic.x3f:path/to/quattro.x3f \
   cargo test --offline --release -p foveonic --lib \
-  x3f::huffman::lookup_tests::profile_fused_original_loading \
+  x3f::huffman::lookup_tests::profile_original_loading \
   -- --ignored --exact --nocapture --test-threads=1
 ```
 

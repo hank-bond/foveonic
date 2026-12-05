@@ -6,12 +6,11 @@ use crate::rendering::request::RenderRequest;
 use crate::rendering::request::RequestId;
 use crate::{
     editor::Rendition,
-    export::resolve_camera_settings,
     rendering::matching::{same_calibration_snapshot, same_pixel_settings},
 };
 use foveonic::render::ProcessingQuality;
 use foveonic::{
-    decode_cache::Cache as DecodeCache,
+    disk_cache::Cache as DecodeCache,
     image::{ImageTexture, RenderedImage},
     inspection::{Artifact, Content},
     render::{Scale, Settings},
@@ -83,8 +82,8 @@ impl Snapshot {
     pub fn from_frame(frame: &super::RenderResult, request: &RenderRequest) -> Option<Self> {
         if request.detail
             || request.comparison
-            || frame.artifact.settings.preview_region.is_some()
-            || frame.artifact.settings.output_size.is_some()
+            || frame.artifact.settings.parameters.preview_region.is_some()
+            || frame.artifact.settings.parameters.output_size.is_some()
         {
             return None;
         }
@@ -158,24 +157,23 @@ impl Presentation {
         {
             return None;
         }
-        let mut settings = request.settings.clone();
-        resolve_camera_settings(&mut settings, &whole.images[0].metadata);
+        let settings = &request.settings;
         let changed = whole.framing != request.framing_preview
             || whole.settings.crop != settings.crop
             || whole.settings.rotation != settings.rotation;
         if !changed
             && !request
                 .accepts_scale(
-                    whole.images[0].image.settings().working_scale,
+                    whole.images[0].image.settings().parameters.working_scale,
                     &whole.images[0].metadata,
                 )
                 .ok()?
-            && same_pixel_settings(&whole.settings, &settings)
+            && same_pixel_settings(&whole.settings, settings)
         {
             return None;
         }
-        (request.settings.preview_region.is_none()
-            && request.settings.output_size.is_none()
+        (request.settings.parameters.preview_region.is_none()
+            && request.settings.parameters.output_size.is_none()
             && whole.path == request.path
             && whole.root == request.output
             && whole.rendition == request.rendition
@@ -186,7 +184,7 @@ impl Presentation {
                 || whole.framing != request.framing_preview
                 || whole.settings.crop != request.settings.crop
                 || whole.settings.rotation != request.settings.rotation))
-            .then_some(whole.images[0].image.settings().working_scale)
+            .then_some(whole.images[0].image.settings().parameters.working_scale)
     }
     pub fn prepare(
         &self,
@@ -196,8 +194,8 @@ impl Presentation {
         let Some(whole) = &self.whole else {
             return Ok(None);
         };
-        if request.settings.preview_region.is_some()
-            || request.settings.output_size.is_some()
+        if request.settings.parameters.preview_region.is_some()
+            || request.settings.parameters.output_size.is_some()
             || whole.path != request.path
             || whole.root != request.output
             || whole.rendition != request.rendition
@@ -213,9 +211,8 @@ impl Presentation {
         {
             return Ok(None);
         }
-        let mut settings = request.settings.clone();
-        resolve_camera_settings(&mut settings, &whole.images[0].metadata);
-        if !same_pixel_settings(&whole.settings, &settings) {
+        let settings = &request.settings;
+        if !same_pixel_settings(&whole.settings, settings) {
             return Ok(None);
         }
         let changed = whole.framing != request.framing_preview
@@ -225,7 +222,7 @@ impl Presentation {
         // Composition must retain the already rendered grid.
         if (request.detail || !changed)
             && !request.accepts_scale(
-                whole.images[0].image.settings().working_scale,
+                whole.images[0].image.settings().parameters.working_scale,
                 &whole.images[0].metadata,
             )?
         {
@@ -244,11 +241,11 @@ impl Presentation {
         Ok(Some(Prepared {
             metadata: whole.images[0].metadata.clone(),
             origin: whole.identity.clone(),
-            working_scale: whole.images[0].image.settings().working_scale,
+            working_scale: whole.images[0].image.settings().parameters.working_scale,
             artifacts: whole
                 .images
                 .iter()
-                .map(|image| image.compose(&settings))
+                .map(|image| image.compose(settings))
                 .collect::<Result<_>>()?,
             display,
         }))
@@ -266,8 +263,8 @@ impl Presentation {
             || artifacts.is_empty()
             || artifacts.len() > 2
             || artifacts.iter().any(|artifact| {
-                artifact.settings.preview_region.is_some()
-                    || artifact.settings.output_size.is_some()
+                artifact.settings.parameters.preview_region.is_some()
+                    || artifact.settings.parameters.output_size.is_some()
                     || !matches!(artifact.content, Content::Image(_))
             })
         {
@@ -338,12 +335,15 @@ mod tests {
             path: path.to_owned(),
             id: RequestId(revision),
             settings: Settings {
-                processing_quality: policy,
+                parameters: foveonic::render::RenderParameters {
+                    processing_quality: policy,
+                    ..settings.parameters.clone()
+                },
                 ..settings.clone()
             },
             preview_scale: pass,
             processing_quality: policy,
-            detail: settings.preview_region.is_some(),
+            detail: settings.parameters.preview_region.is_some(),
             framing_preview: framing,
             calibration: None,
             rendition: Default::default(),
@@ -388,7 +388,7 @@ mod tests {
             entry["sha256"].as_str().unwrap()
         );
         let engine = Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
         let request = request(
             &path,
@@ -429,7 +429,7 @@ mod tests {
     }
     fn pixels(engine: &Engine, image: &ImageTexture) -> Vec<u8> {
         let texture = image.texture();
-        let bytes = texture.width() * 16;
+        let bytes = texture.width() * texture.format().block_copy_size(None).unwrap();
         let row = bytes.div_ceil(256) * 256;
         let buffer = engine.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("Composition comparison"),
@@ -459,10 +459,10 @@ mod tests {
             });
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         receiver.recv().unwrap().unwrap();
-        let data = buffer.slice(..).get_mapped_range();
+        let data = buffer.slice(..).get_mapped_range().expect("mapped");
         let result = data
             .chunks(row as usize)
             .flat_map(|row| row[..bytes as usize].iter().copied())
@@ -478,9 +478,9 @@ mod tests {
         settings: &Settings,
     ) {
         let mut settings = settings.clone();
-        settings.working_scale = frame.artifact.settings.working_scale;
-        settings.processing_quality = frame.processing_quality();
-        settings.preview_region = None;
+        settings.parameters.working_scale = frame.artifact.settings.parameters.working_scale;
+        settings.parameters.processing_quality = frame.processing_quality();
+        settings.parameters.preview_region = None;
         let fresh = engine
             .render(
                 &Source::open(path).unwrap(),
@@ -493,8 +493,9 @@ mod tests {
         } else {
             fresh
         };
+        // A fresh final photograph is shown alone, at display precision.
         let expected = engine
-            .view_texture(&image, None, &mut Profile::default())
+            .display_texture(&image, None, &mut Profile::default())
             .unwrap();
         assert_eq!(frame.texture.description(), expected.description());
         assert_eq!(pixels(engine, &frame.texture), pixels(engine, &expected));
@@ -504,7 +505,7 @@ mod tests {
     fn smart_resolution_upgrades_cannot_reuse_coarser_unchanged_pixels() {
         let path = PathBuf::from(std::env::var_os("MERRILL_X3F").unwrap());
         let engine = Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
         let settings = Settings::new("Sunlight", "Standard");
         for (index, quality) in [
@@ -526,7 +527,7 @@ mod tests {
                 false,
             ));
             let frame = receive(&worker, revision);
-            assert_eq!(frame.artifact.settings.working_scale, quality);
+            assert_eq!(frame.artifact.settings.parameters.working_scale, quality);
             assert!(dispatches(&worker, revision) > 0);
             matches_fresh(&verifier, &frame, &path, &settings);
         }
@@ -536,7 +537,7 @@ mod tests {
     fn whole_detail_stays_native_after_reduced_composition_changes() {
         let path = PathBuf::from(std::env::var_os("MERRILL_X3F").unwrap());
         let engine = Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
         let mut settings = Settings::new("Sunlight", "Standard");
         worker.submit(request(
@@ -548,7 +549,7 @@ mod tests {
             false,
         ));
         let base = receive(&worker, 1);
-        assert!(base.artifact.settings.working_scale.is_reduced());
+        assert!(base.artifact.settings.parameters.working_scale.is_reduced());
         settings.crop.bounds = [0.1, 0.1, 0.9, 0.9];
         settings.rotation.turns = 1;
         let mut detail = request(
@@ -564,8 +565,11 @@ mod tests {
         let frame = receive(&worker, 2);
         assert!(frame.request.detail);
         assert!(!frame.is_photographic());
-        assert_eq!(frame.artifact.settings.working_scale, Scale::NATIVE);
-        assert_eq!(frame.artifact.settings.preview_region, None);
+        assert_eq!(
+            frame.artifact.settings.parameters.working_scale,
+            Scale::NATIVE
+        );
+        assert_eq!(frame.artifact.settings.parameters.preview_region, None);
         assert!(dispatches(&worker, 2) > 0);
         matches_fresh(&verifier, &frame, &path, &settings);
         worker.submit(request(
@@ -578,7 +582,10 @@ mod tests {
         ));
         let main = receive(&worker, 3);
         assert!(!main.request.detail);
-        assert_eq!(main.artifact.settings.working_scale, Scale::new(8).unwrap());
+        assert_eq!(
+            main.artifact.settings.parameters.working_scale,
+            Scale::new(8).unwrap()
+        );
         matches_fresh(&verifier, &main, &path, &settings);
     }
 
@@ -588,7 +595,7 @@ mod tests {
         let path = PathBuf::from(std::env::var_os("MERRILL_X3F").unwrap());
         for policy in [ProcessingQuality::Speed, ProcessingQuality::Quality] {
             let engine = Engine::new().unwrap();
-            let verifier = engine.executor();
+            let verifier = engine.executor(foveonic::priority::Priority::Viewport);
             let worker = TestWorker::new(engine, egui::Context::default());
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.reconstruction = Some(Default::default());
@@ -605,7 +612,7 @@ mod tests {
                 false,
             ));
             let base = receive(&worker, 1);
-            let quality = base.artifact.settings.working_scale;
+            let quality = base.artifact.settings.parameters.working_scale;
             assert_eq!(
                 quality,
                 if policy == ProcessingQuality::Speed {
@@ -617,20 +624,20 @@ mod tests {
             let baseline_loads = worker.checks.source_loads.load(Ordering::Relaxed);
             if policy == ProcessingQuality::Quality {
                 let mut region = settings.clone();
-                region.preview_region = Some([100, 100, 400, 500]);
+                region.parameters.preview_region = Some([100, 100, 400, 500]);
                 worker.submit(request(&path, 2, Scale::NATIVE, policy, &region, false));
                 let tile = receive(&worker, 2);
-                assert!(tile.artifact.settings.preview_region.is_some());
+                assert!(tile.artifact.settings.parameters.preview_region.is_some());
             }
             let loads = worker.checks.source_loads.load(Ordering::Relaxed);
             println!("framing reuse setup {policy:?}: baseline source loads={baseline_loads}, after native setup={loads}");
             worker.submit(request(&path, 3, Scale::NATIVE, policy, &settings, true));
             let plane = receive(&worker, 3);
             assert_eq!(
-                plane.artifact.settings.working_scale, quality,
+                plane.artifact.settings.parameters.working_scale, quality,
                 "a regional Full tile cannot become the whole plane"
             );
-            assert!(plane.artifact.settings.preview_region.is_none());
+            assert!(plane.artifact.settings.parameters.preview_region.is_none());
             assert_eq!(dispatches(&worker, 3), 0);
             settings.crop.bounds = [0.1, 0.15, 0.9, 0.85];
             settings.rotation = foveonic::rotation::Rotation {
@@ -647,25 +654,37 @@ mod tests {
             // Commit at the displayed grid before explicitly asking for native pixels.
             worker.submit(request(&path, 5, quality, policy, &settings, false));
             let committed = receive(&worker, 5);
-            assert_eq!(committed.artifact.settings.working_scale, quality);
+            assert_eq!(
+                committed.artifact.settings.parameters.working_scale,
+                quality
+            );
             assert_eq!(dispatches(&worker, 5), 0);
             assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), loads);
             matches_fresh(&verifier, &committed, &path, &settings);
             // A deliberate zoom asks for a new Full pass despite unchanged controls.
             worker.submit(request(&path, 6, Scale::NATIVE, policy, &settings, false));
             let full = receive(&worker, 6);
-            assert_eq!(full.artifact.settings.working_scale, Scale::NATIVE);
+            assert_eq!(
+                full.artifact.settings.parameters.working_scale,
+                Scale::NATIVE
+            );
             assert!(dispatches(&worker, 6) > 0);
             matches_fresh(&verifier, &full, &path, &settings);
             let full_loads = worker.checks.source_loads.load(Ordering::Relaxed);
             worker.submit(request(&path, 7, Scale::NATIVE, policy, &settings, true));
             let full_plane = receive(&worker, 7);
-            assert_eq!(full_plane.artifact.settings.working_scale, Scale::NATIVE);
+            assert_eq!(
+                full_plane.artifact.settings.parameters.working_scale,
+                Scale::NATIVE
+            );
             assert_eq!(dispatches(&worker, 7), 0);
             settings.rotation.degrees = -4.;
             worker.submit(request(&path, 8, Scale::NATIVE, policy, &settings, false));
             let full_composed = receive(&worker, 8);
-            assert_eq!(full_composed.artifact.settings.working_scale, Scale::NATIVE);
+            assert_eq!(
+                full_composed.artifact.settings.parameters.working_scale,
+                Scale::NATIVE
+            );
             assert_eq!(dispatches(&worker, 8), 0);
             assert_eq!(
                 worker.checks.source_loads.load(Ordering::Relaxed),
@@ -690,7 +709,11 @@ mod tests {
             true,
         ));
         assert_eq!(
-            receive(&worker, 1).artifact.settings.working_scale,
+            receive(&worker, 1)
+                .artifact
+                .settings
+                .parameters
+                .working_scale,
             Scale::new(8).unwrap()
         );
         worker.submit(request(
@@ -702,7 +725,11 @@ mod tests {
             true,
         ));
         assert_eq!(
-            receive(&worker, 2).artifact.settings.working_scale,
+            receive(&worker, 2)
+                .artifact
+                .settings
+                .parameters
+                .working_scale,
             Scale::NATIVE
         );
         assert!(dispatches(&worker, 2) > 0);
@@ -717,7 +744,7 @@ mod tests {
             (Scale::NATIVE, ProcessingQuality::Quality, true),
         ] {
             let engine = Engine::new().unwrap();
-            let verifier = engine.executor();
+            let verifier = engine.executor(foveonic::priority::Priority::Viewport);
             let worker = TestWorker::new(engine, egui::Context::default());
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.reconstruction = Some(Default::default());
@@ -730,7 +757,7 @@ mod tests {
                 initially_framing,
             ));
             let base = receive(&worker, 1);
-            let quality = base.artifact.settings.working_scale;
+            let quality = base.artifact.settings.parameters.working_scale;
             let loads = worker.checks.source_loads.load(Ordering::Relaxed);
             settings.exposure = 0.5;
             worker.submit(request(
@@ -754,7 +781,7 @@ mod tests {
             let frame = receive(&worker, 3);
             assert_eq!(frame.artifact.settings.exposure, 0.5);
             assert_eq!(
-                frame.artifact.settings.working_scale, quality,
+                frame.artifact.settings.parameters.working_scale, quality,
                 "composition must retain the working grid of pending pixel edits"
             );
             assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), loads);
@@ -779,7 +806,10 @@ mod tests {
                 true,
             ));
             let changed = receive(&worker, 4);
-            assert_eq!(changed.artifact.settings.working_scale, Scale::NATIVE);
+            assert_eq!(
+                changed.artifact.settings.parameters.working_scale,
+                Scale::NATIVE
+            );
             let quality_dispatches = dispatches(&worker, 4);
             if policy == ProcessingQuality::Speed {
                 assert!(
@@ -803,7 +833,7 @@ mod tests {
         let path = directory.path().join("photo.x3f");
         std::fs::copy(fixtures.join("blue-parking-sign.x3f"), &path).unwrap();
         let engine = Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
@@ -876,7 +906,10 @@ mod completed_sampling_tests {
             id: RequestId(1),
             path: path.clone(),
             settings: Settings {
-                processing_quality: ProcessingQuality::Speed,
+                parameters: foveonic::render::RenderParameters {
+                    processing_quality: ProcessingQuality::Speed,
+                    ..Default::default()
+                },
                 ..Settings::new("Sunlight", "Standard")
             },
             preview_scale: Scale::new(4).unwrap(),
@@ -933,7 +966,7 @@ mod completed_sampling_tests {
             let mut next = coarser.clone();
             next.preview_scale = scale;
             next.processing_quality = policy;
-            next.settings.processing_quality = policy;
+            next.settings.parameters.processing_quality = policy;
             next.settings.exposure = exposure;
             let (_, task) = seeded(next, frame.origin.clone());
             let mut presenter = Presentation::default();
@@ -964,7 +997,7 @@ mod completed_sampling_tests {
             .result
             .unwrap_rendered();
         assert_eq!(
-            retained.artifact.settings.working_scale,
+            retained.artifact.settings.parameters.working_scale,
             Scale::new(4).unwrap()
         );
         assert!(Arc::ptr_eq(&retained.texture, &frame.texture));

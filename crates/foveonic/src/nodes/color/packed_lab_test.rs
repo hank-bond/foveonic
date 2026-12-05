@@ -8,7 +8,7 @@ fn complete_native_callbacks() {
     let root = std::path::PathBuf::from(std::env::var("PACKED_LAB_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = std::array::from_fn(|i| case["extent"][i].as_u64().unwrap() as u32);
@@ -25,7 +25,7 @@ fn complete_native_callbacks() {
             .unwrap();
         let result = apply(
             &gpu,
-            &source,
+            source.clone(),
             &Prepared::new(extent, direction, matrix).unwrap(),
             &mut Profile::default(),
         )

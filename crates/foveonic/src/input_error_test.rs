@@ -43,7 +43,7 @@ fn all_original_readers_report_truncation_and_distinguish_unknown_versions() {
         |p| crate::source::Source::open(p).map(|_| ()),
         |p| crate::preview::read(p).map(|_| ()),
         |p| crate::preview::read_full(p).map(|_| ()),
-        |p| crate::source::read_capture_properties(p).map(|_| ()),
+        |p| crate::render::read_summary(p).map(|_| ()),
     ];
     for data in [
         b"FOV".to_vec(),

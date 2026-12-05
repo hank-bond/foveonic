@@ -6,11 +6,13 @@
 
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
 };
 
+/// Extrema repair checks each sample's eight sensor-code neighbours.
+pub(crate) const SENSOR_CODE_REACH: u32 = 1;
 const BANKS: u32 = 8;
 const BLOCK: u32 = 256;
 const CAPACITY: u32 = 624_999;
@@ -32,6 +34,11 @@ pub(crate) struct Prepared {
 impl Prepared {
     pub(crate) fn needs_sensor_codes(&self) -> bool {
         self.params.detector[0] == 1
+    }
+
+    /// The largest ring radius the detector reads.
+    pub(crate) fn max_radius(&self) -> u32 {
+        self.params.detector[1]
     }
 
     /// Keep detector support and noise thresholds in the supplied image's units.
@@ -180,19 +187,20 @@ pub(crate) fn prepare(
         adjustment = std::array::from_fn(|c| m.values[c] as f32 as f64);
     }
     adjustment = adjustment.map(|v| v * f64::from(noise_scale));
-    let active = super::calibration::rectangle(metadata, "ActiveImageArea")?;
-    let keep = super::calibration::rectangle(metadata, "KeepImageArea")?;
-    if keep != [0, 0, metadata.width as u32, metadata.height as u32] {
+    let active = metadata.record.extent.window;
+    let stored = metadata.record.extent.stored;
+    let keep = super::areas::rectangle(metadata, stored, "KeepImageArea")?;
+    if keep != [0, 0, stored[0], stored[1]] {
         return Err("despeckle requires full-sensor keep geometry".into());
     }
     Ok(Prepared {
-        params: parameters(metadata.width as u32, metadata.height as u32, active)?,
+        params: parameters(stored[0], stored[1], active)?,
         tables: tables(gains, adjustment)?,
     })
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     original: Option<&crate::gpu::ReadGuard>,
     prepared: &Prepared,
@@ -209,7 +217,7 @@ pub(crate) fn apply(
         if original.size() != input.size() {
             return Err("compact despeckle inputs must share a working extent".into());
         }
-        let uniform = gpu.uniform(&p);
+        let uniform = gpu.uniform(&p)?;
         let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
         let mut trace = gpu.trace(profile.mode.gpu(), 1);
         gpu.dispatch(
@@ -240,7 +248,7 @@ pub(crate) fn apply(
         "Ordered speckle records",
         u64::from(p.source[3]) * u64::from(BANKS) * 8,
     )?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 7 + 2 * PARALLEL_ROUNDS);
     gpu.dispatch(

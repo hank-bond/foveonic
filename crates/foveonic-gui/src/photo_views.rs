@@ -73,11 +73,20 @@ impl PhotoViews {
             view.detach_layout();
         }
     }
+
+    pub fn take_interacted(&mut self) -> bool {
+        let mut moved = self.empty.take_interacted();
+        for view in self.photos.values_mut() {
+            moved |= view.take_interacted();
+        }
+        moved
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     use eframe::egui;
 
     pub(super) fn draw(
@@ -111,54 +120,57 @@ mod tests {
         modifiers: egui::Modifiers,
     ) -> Vec<crate::viewport_selection::Request> {
         let mut requests = Vec::new();
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800., 400.),
-                )),
-                time: Some(time),
-                modifiers,
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let selecting = crate::photo_tools::selects_photos(ctx)
-                        && !ui.input(|input| input.key_down(egui::Key::Space));
-                    let width = ui.available_width() / paths.len() as f32;
-                    for (index, path) in paths.iter().enumerate() {
-                        let rect = egui::Rect::from_min_size(
-                            ui.min_rect().min + egui::vec2(width * index as f32, 0.),
-                            egui::vec2(width, ui.available_height()),
-                        );
-                        let mut child =
-                            ui.new_child(egui::UiBuilder::new().id_salt(index).max_rect(rect));
-                        let view = views.view_mut(Some(path));
-                        view.editing = crate::photo_tools::takes_pointer(ctx);
-                        view.group_target =
-                            targets.len() > 1 && targets.iter().any(|target| target == *path);
-                        view.show_preview(
-                            &mut child,
-                            (egui::TextureId::User(index as u64), egui::vec2(200., 150.)),
-                            [1600, 1200],
-                            Default::default(),
-                        );
-                        if let Some(gesture) = view.response().and_then(|response| {
-                            crate::photo_tools::selection_gesture(
-                                &response,
-                                view.selection_eligible(selecting),
-                            )
-                        }) {
-                            requests.push(crate::viewport_selection::Request {
-                                path: path.to_path_buf(),
-                                gesture,
-                            });
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 400.),
+                    )),
+                    time: Some(time),
+                    events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                        .chain(events)
+                        .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let selecting = crate::photo_tools::selects_photos(ctx)
+                            && !ui.input(|input| input.key_down(egui::Key::Space));
+                        let width = ui.available_width() / paths.len() as f32;
+                        for (index, path) in paths.iter().enumerate() {
+                            let rect = egui::Rect::from_min_size(
+                                ui.min_rect().min + egui::vec2(width * index as f32, 0.),
+                                egui::vec2(width, ui.available_height()),
+                            );
+                            let mut child =
+                                ui.new_child(egui::UiBuilder::new().id_salt(index).max_rect(rect));
+                            let view = views.view_mut(Some(path));
+                            view.editing = crate::photo_tools::takes_pointer(ctx);
+                            view.group_target =
+                                targets.len() > 1 && targets.iter().any(|target| target == *path);
+                            view.show_preview(
+                                &mut child,
+                                (egui::TextureId::User(index as u64), egui::vec2(200., 150.)),
+                                [1600, 1200],
+                                Default::default(),
+                            );
+                            if let Some(gesture) = view.response().and_then(|response| {
+                                crate::photo_tools::selection_gesture(
+                                    &response,
+                                    view.selection_eligible(selecting),
+                                )
+                            }) {
+                                requests.push(crate::viewport_selection::Request {
+                                    path: path.to_path_buf(),
+                                    gesture,
+                                });
+                            }
                         }
-                    }
-                });
-            },
-        );
+                    });
+                },
+            )
+            .discard_textures();
         views.apply_group_input(
             targets,
             &paths

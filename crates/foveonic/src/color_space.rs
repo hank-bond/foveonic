@@ -2,7 +2,7 @@
 
 use crate::source::{Metadata, Result};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u32)]
 pub enum ColorSpace {
     Srgb,
@@ -11,12 +11,21 @@ pub enum ColorSpace {
 }
 
 impl ColorSpace {
-    pub fn from_metadata(metadata: &Metadata) -> Result<Self> {
-        match metadata.properties.get("COLORSPACE").map(String::as_str) {
+    /// The color space a camera's own output was set to, as its file records it.
+    pub(crate) fn recorded(
+        properties: &std::collections::BTreeMap<String, String>,
+    ) -> crate::source::Choice<Self> {
+        let recorded = properties.get("COLORSPACE").map(String::as_str);
+        let value = match recorded {
             Some("sRGB") => Ok(Self::Srgb),
             Some("AdobeRGB") => Ok(Self::AdobeRgb),
-            _ => Err("unsupported camera color space".into()),
-        }
+            _ => Err("unsupported camera color space".to_owned()),
+        };
+        crate::source::Choice::new(recorded, value)
+    }
+
+    pub fn from_metadata(metadata: &Metadata) -> Result<Self> {
+        metadata.record.choices.color_space.value().copied()
     }
 }
 
@@ -102,7 +111,7 @@ impl TiffColorSpace {
         }
     }
 
-    pub(crate) fn profile(self) -> &'static [u8] {
+    pub fn profile(self) -> &'static [u8] {
         match self {
             Self::Srgb => include_bytes!("../assets/srgb-v4.icc"),
             Self::AdobeRgb => include_bytes!("../assets/adobe-rgb-1998-compat.icc"),

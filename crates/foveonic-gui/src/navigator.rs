@@ -7,8 +7,8 @@ use foveonic::platform::sync::mpsc;
 use foveonic::platform::sync::Condvar;
 use foveonic::platform::sync::Mutex;
 use foveonic::{
-    decode_cache::Cache,
     diagnostics as trace,
+    disk_cache::Cache,
     priority::{self, Priority},
 };
 use std::path::PathBuf;
@@ -124,6 +124,7 @@ pub struct Navigator {
     displayed: Option<(Tile, egui::TextureId)>,
     staging: crate::display_image::Staging,
     resource_revision: u64,
+    worker: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Navigator {
     pub fn new(rs: egui_wgpu::RenderState, context: egui::Context, cache: Arc<Cache>) -> Self {
@@ -187,6 +188,7 @@ impl Navigator {
                 let memory = worker_staging.track(crate::memory::texture_bytes(&texture));
                 viewport::prepare_preview(
                     &gpu,
+                    worker_cache.priority(),
                     job.source.texture(),
                     job.key.space,
                     &texture,
@@ -249,7 +251,7 @@ impl Navigator {
             }
             context.request_repaint();
         });
-        spawned.expect("start navigator thread");
+        let worker = spawned.expect("start navigator thread");
         Self {
             cache,
             rs,
@@ -260,6 +262,7 @@ impl Navigator {
             displayed: None,
             staging,
             resource_revision: 0,
+            worker: Some(worker),
         }
     }
     pub fn clear(&mut self) {
@@ -464,6 +467,17 @@ impl Drop for Navigator {
         self.clear();
         self.pending.0.lock().unwrap().stop = true;
         self.pending.1.notify_one();
+        // The worker's handle to the display renderer can be its last, so it
+        // can drop GPU objects after `main` returns and the driver unloads.
+        // Wait for it. Dropping the receiver releases a worker blocked on
+        // sending, and `clear` cancels one waiting for its turn.
+        drop(std::mem::replace(
+            &mut self.replies,
+            mpsc::sync_channel(0).1,
+        ));
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 fn tile_extent(extent: [u32; 2]) -> [u32; 2] {
@@ -502,15 +516,11 @@ mod tests {
         let a = Key {
             revision: 1,
             rotation: None,
-            source: SourceId(Arc::new(foveonic::source::Metadata {
-                processing_version: None,
-                width: 3136,
-                height: 4704,
-                rotation: 0,
-                properties: Default::default(),
-                lists: Default::default(),
-                matrices: Default::default(),
-            })),
+            source: SourceId(Arc::new(foveonic::source::Metadata::synthetic(
+                foveonic::source::ProcessingFamily::Merrill,
+                [3136, 4704],
+                Default::default(),
+            ))),
             path: "one.x3f".into(),
             root: "final".into(),
             mapping: viewport::Mapping::normal(-1),

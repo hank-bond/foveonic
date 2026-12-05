@@ -45,7 +45,7 @@ fn complete_original_sharpen_matches_native() {
         true,
     )
     .unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu
         .upload(
             "Original RGB sharpening input",
@@ -93,7 +93,7 @@ fn proportional_limits_and_overflow_match_independent_equations() {
             .map(|v| f32::from_le_bytes(*v))
             .collect()
     };
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu
         .upload("Sharpen limit fixtures", &read("input.f32"))
         .unwrap();

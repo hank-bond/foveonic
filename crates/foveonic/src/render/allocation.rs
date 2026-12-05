@@ -40,7 +40,7 @@ pub(crate) struct NodeCost {
 }
 
 /// The most new memory the remaining nodes need beyond what is allocated now.
-/// Released inputs stay allocated as scratch and later outputs reuse them before
+/// Released inputs can stay allocated as spare, and later outputs reuse them before
 /// allocating more. Each node's temporaries add while it runs.
 /// Processing tiles pad outputs with overscan the per-node sizes do not model.
 /// Measured native Quattro regions exceed the unpadded peak by about 3%.
@@ -120,16 +120,20 @@ pub(super) fn estimate(
                 change: false,
             },
         ),
-        (Operation::TiledColor { params, .. }, [true, false]) => {
-            reconstruction::color_allocation(*params)
-        }
-        (Operation::TiledColorDq { params, table, .. }, [true, false]) => {
-            reconstruction::color_dq_allocation(*params, table)
-        }
-        (Operation::ProjectColorTiles { params, .. }, [true]) => {
-            reconstruction::project_color_allocation(*params)
-        }
+        (Operation::Color { .. }, [true]) => GpuAllocation::new(
+            image_bytes(operation.extent(input_extent?), 3)?,
+            uploaded_bytes::<crate::nodes::sensor::calibration::ColorUniform>(1)?,
+        ),
+        (Operation::ColorDq { table, .. }, [true]) => GpuAllocation::new(
+            image_bytes(input_extent?, 3)?,
+            uploaded_bytes::<[u32; 4]>(1)?
+                .checked_add(uploaded_bytes::<i32>(table.values.len())?)?,
+        ),
+        (Operation::StitchLayers { params }, [true]) => reconstruction::stitch_allocation(*params),
         (Operation::ResampleRgb { params, .. }, [true]) => resize::allocation(params),
+        (Operation::AdaptiveToneFit { curve, .. }, [true]) => {
+            crate::nodes::finish::adaptive_tone::fit_allocation(curve.len())
+        }
         (Operation::Tone { curve, .. }, [true]) => {
             super::execute::tone_allocation(input_extent?, curve.len())
         }

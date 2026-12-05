@@ -27,7 +27,7 @@ LABELS = {
     'half-donation': 'Half color donation',
     'local-ratios': 'No donated color · local ratios',
 }
-PR_REGIONS = json.loads(Path(__file__).with_name('color_field_pr_regions.json').read_text())
+PR_REGIONS = json.loads(Path(__file__).with_name('color_field_pr_regions.json').read_text(encoding='utf-8'))
 
 
 def region_boxes(scene, dimensions):
@@ -133,7 +133,7 @@ def stage_preview(source, scene, variant):
             image.load()
             if not image.info.get('icc_profile'):
                 raise ValueError(f'Preview lost its color profile: {name}')
-    with metadata.open('x') as file:
+    with metadata.open('x', encoding='utf-8') as file:
         json.dump(result, file, indent=2)
         file.write('\n')
     source.unlink()
@@ -146,7 +146,7 @@ def build(directory, corpus, supplements=(), baseline=None, roi_supplements=(), 
     if baseline is not None:
         sources.append((baseline, True))
     for source, initial_prototype in sources:
-        loaded = [json.loads(line) for line in (source / 'measurements.jsonl').read_text().splitlines()]
+        loaded = [json.loads(line) for line in (source / 'measurements.jsonl').read_text(encoding='utf-8').splitlines()]
         binary = source / 'renderer'
         sessions.append(dict(directory=source.name, context=loaded[0], renderer_sha256=sha256(binary) if binary.exists() else None))
         for record in loaded:
@@ -168,7 +168,7 @@ def build(directory, corpus, supplements=(), baseline=None, roi_supplements=(), 
         records.extend(loaded)
     summary = summarize(records)
     manifest_path = corpus.parent / 'manifest.json'
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {'images': []}
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.exists() else {'images': []}
     originals = {Path(i['filename']).stem: i for i in manifest['images']}
     scenes = {}
     for (scene, variant), stats in sorted(summary.items()):
@@ -182,7 +182,7 @@ def build(directory, corpus, supplements=(), baseline=None, roi_supplements=(), 
             metadata = source / scene / f'{original_variant}-assets.json'
             if not metadata.exists():
                 continue
-            preview = json.loads(metadata.read_text())
+            preview = json.loads(metadata.read_text(encoding='utf-8'))
             # Old staged records keep their original crops as evidence. Reframe
             # from their lossless native-profile pixels without a GPU rerender.
             native = assets / preview['native_profile']
@@ -212,10 +212,10 @@ def build(directory, corpus, supplements=(), baseline=None, roi_supplements=(), 
         labels[key] = key
     if not scenes:
         raise ValueError('No successful comparison assets')
-    data = dict(session=records[0], sessions=sessions, scenes=scenes, labels=labels, errors=errors, crop_registration=PR_REGIONS['registration'], findings=json.loads(findings.read_text()) if findings else {})
-    (directory / 'report-data.json').write_text(json.dumps(data, indent=2) + '\n')
+    data = dict(session=records[0], sessions=sessions, scenes=scenes, labels=labels, errors=errors, crop_registration=PR_REGIONS['registration'], findings=json.loads(findings.read_text(encoding='utf-8')) if findings else {})
+    (directory / 'report-data.json').write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
     payload = json.dumps(data).replace('</', '<\\/')
-    (directory / 'index.html').write_text(PAGE.replace('__DATA__', payload))
+    (directory / 'index.html').write_text(PAGE.replace('__DATA__', payload), encoding='utf-8')
     print(directory / 'index.html')
 
 

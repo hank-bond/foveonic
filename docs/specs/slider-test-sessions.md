@@ -1,5 +1,5 @@
 ---
-summary: "Native slider correctness checks may reuse an application session while preserving independent case inputs and image assertions."
+summary: "Native correctness checks reuse an application session unless they depend on how the app starts or stops, while preserving independent case inputs and image assertions."
 kind: reference
 status: accepted
 implementation: conforming
@@ -7,15 +7,17 @@ implementation: conforming
 
 # Slider test sessions
 
-The owner approved trying session reuse to reduce repeated application startup in the native slider matrix. The initial implementation is an explicit correctness-testing option. Fresh-launch checks remain available for comparison and for behavior that depends on process startup or exit.
+The owner approved session reuse to reduce repeated application startup. Native correctness checks must reuse an application session by default. A check must start a new application only when it depends on how the app starts or stops: startup and first-render timing, first-run or upgrade behavior, shutdown, or a clean memory baseline. The acceptance catalog must declare that need, with its reason, on the job. Native session support currently covers slider cases. Smoke and scenario jobs keep one launch each, which the owner deferred changing in the [session reuse plan](../../plans/slider-session-reuse.md#reuse-by-default).
 
 Each declared case must retain its source identities, photographic recipes, control pointer, gesture, theme, processing quality, deadline, observations and image comparisons. Reusing a session must restore the case's declared starting state and wait for the corresponding photographs to settle before driving the control. A preceding case's edits, selection or pending work must not satisfy the next case's checks.
 
 Cases must keep separate evidence directories and terminal results. A failed or missing case must prevent a successful group result. Interruption must stop the owned application and retain completed and incomplete evidence without turning either into a pass.
 
-The first implementation should group slider cases by fixture, theme and processing quality. It must preserve the existing independent expected edits and fresh-render image comparisons. A representative pilot must compare reused sessions with separate launches before the release sweep uses session reuse.
+When a reused group fails, each failed case the session reached must run again in its own launch, and the report must keep both outcomes. A case that passes alone identifies state carried between cases, which is a real defect. These diagnostic reruns are not retries: they never turn a failed run into a pass.
 
-Session reuse is a correctness workload. Its timings must not be compared with fresh-launch latency baselines. The owner approved bounded concurrent correctness groups to reduce release wall time. Performance remains exclusive on a quiet host. Startup, shutdown, recovery, restart persistence and explicitly cold-process checks must retain their required process boundaries.
+Slider cases are grouped by fixture, theme and processing quality. Grouping must preserve the existing independent expected edits and fresh-render image comparisons.
+
+Session reuse is a correctness workload. Its timings must not be compared with fresh-launch latency baselines. The owner approved bounded concurrent correctness groups to reduce release wall time. Performance remains exclusive on a quiet host.
 
 Concurrent groups must preserve the same complete case set and assertions as serial execution. Each group must own separate preferences, staged sidecars, cache namespace and evidence. Declare all expected identities before launch. Missing, duplicate, failed, guarded, aborted and unrun cases must remain distinguishable and must prevent a complete passing result. The coordinator alone combines results after checking native/session/image evidence and declared source, recipe, binary and renderer identities.
 

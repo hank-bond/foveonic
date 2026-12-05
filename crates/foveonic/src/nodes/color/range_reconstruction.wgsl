@@ -245,7 +245,7 @@ fn edge_guide(@builtin(global_invocation_id) id: vec3<u32>) {
         let two = 2.*(1.-1./(1.+exp(-max(u * u + d * d, left * left + right * right))));
         g = fma(1.-two, two, one * two);
     }
-    dst[4u * i] = g;
+    dst[i] = g;
 }
 
 @compute @workgroup_size(8, 8)
@@ -269,7 +269,7 @@ fn mean_line(line: u32, vertical: bool) {
     var pop = 0.;
     for (var k = i32(length)-1; k >= 0; k--) {
         let i = select(line * w + u32(k), u32(k) * w + line, vertical);
-        let d = p.guide.x * other[4u * i];
+        let d = p.guide.x * other[i];
         accum = rgb(i, 4u) + d * accum;
         pop = 1.+d * pop;
         dst[4u * i] = accum.r;
@@ -281,7 +281,7 @@ fn mean_line(line: u32, vertical: bool) {
     pop = 0.;
     for (var k = 0u; k<length; k++) {
         let i = select(line * w + k, k * w + line, vertical);
-        let d = p.guide.x * other[4u * i];
+        let d = p.guide.x * other[i];
         let v = rgb(i, 4u);
         accum = v + d * accum;
         pop = 1.+d * pop;
@@ -332,11 +332,11 @@ fn expand(@builtin(global_invocation_id) id: vec3<u32>) {
 fn luminance(@builtin(global_invocation_id) id: vec3<u32>) {
     if (full(id)) {
         let i = id.y * p.shape.x + id.x;
-        dst[4u * i] = luma(rgb(i, 3u));
+        dst[i] = luma(rgb(i, 3u));
     }
 }
 
-// Mono planes store weighted signed camera codes in the first of four lanes.
+// Mono planes store weighted signed camera codes as tightly packed scalars.
 // Each pass reads immutable neighbors, giving deterministic GPU diffusion.
 fn diffuse(id: vec3<u32>, constant: bool) {
     if (!full(id)) {
@@ -345,17 +345,17 @@ fn diffuse(id: vec3<u32>, constant: bool) {
     let w = p.shape.x;
     let h = p.shape.y;
     let i = id.y * w + id.x;
-    let center = src[4u * i];
+    let center = src[i];
     let sigma = select(p.residual.x + p.residual.y * center, p.residual.z, constant);
     let inverse = 1./max(sigma * sigma, 1e-12);
     var update = 0.;
     let offsets = array<vec2<i32>, 4>(vec2(0, 1), vec2(0, -1), vec2(1, 0), vec2(-1, 0));
     for (var k = 0u; k<4u; k++) {
         let pos = vec2<i32>(id.xy) + offsets[k];
-        let delta = src[4u * index(pos.x, pos.y, w, h)]-center;
+        let delta = src[index(pos.x, pos.y, w, h)]-center;
         update += delta / (1.+delta * delta * inverse);
     }
-    dst[4u * i] = fma(p.guide.w, update, center);
+    dst[i] = fma(p.guide.w, update, center);
 }
 
 @compute @workgroup_size(8, 8)
@@ -378,11 +378,11 @@ fn extrema(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             if (x != 0 || y != 0) {
-                maximum = max(maximum, src[4u * index(i32(id.x) + x, i32(id.y) + y, p.shape.x, p.shape.y)]);
+                maximum = max(maximum, src[index(i32(id.x) + x, i32(id.y) + y, p.shape.x, p.shape.y)]);
             }
         }
     }
-    dst[4u * i] = min(src[4u * i], maximum);
+    dst[i] = min(src[i], maximum);
 }
 
 fn lookup(c: u32, value: i32) -> i32 {
@@ -402,7 +402,7 @@ fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = rgb(i, 4u);
     var ratio = 1.;
     if (p.channel_noise.w != 0.) {
-        ratio = (p.weights.w + other[4u * i]) / (p.weights.w + max(0., luma(v)));
+        ratio = (p.weights.w + other[i]) / (p.weights.w + max(0., luma(v)));
     }
     let neutral_black = (black[0] + 2.*black[1] + black[2]) * .25;
     let corrected = v-(vec3(black[0], black[1], black[2])-vec3(neutral_black));

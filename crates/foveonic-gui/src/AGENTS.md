@@ -37,7 +37,7 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 
 - **[actions.rs](./actions.rs)** Applies workspace commands through browser selection and the existing per-photo editing session.
 - **[activity.rs](./activity.rs)** Presents retained launch logs and copy controls while keeping one acknowledged toolbar status.
-- **[application_settings.rs](./application_settings.rs)** Configures display, editing targets, retained memory and background disk reuse independently of photographic edits.
+- **[application_settings.rs](./application_settings.rs)** Configures display, editing targets, retained memory, background disk reuse and Finder previews independently of photographic edits.
 - **[automation.rs](./automation.rs)** Observes real controls for opt-in scripted application checks.
 - **[batch.rs](./batch.rs)** Runs frozen processing batches, source scans and destination probes off-thread while yielding to interactive rendering; import-history matching never waits for rendering.
 - **[channels.rs](./channels.rs)** Spike: crossbeam channels whose blocking calls give way to other tasks in a browser.
@@ -47,9 +47,10 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[crop_tool.rs](./crop_tool.rs)** Owns crop gestures and aspect options within the shared photograph-tool lifecycle.
 - **[diagnostics.rs](./diagnostics.rs)** Controls bounded manual and scripted captures through the shared background recorder.
 - **[dialogs.rs](./dialogs.rs)** Asks for folders and files through native dialogs, or through the page in a browser.
-- **[display.rs](./display.rs)** Declares the window's display encoding and tags its native Metal layer for host color matching.
+- **[display.rs](./display.rs)** Declares the window's display encoding and checks that its native Metal layer presents in the matching color space.
 - **[display_image.rs](./display_image.rs)** Uploads bounded linear-light photographic previews without clipping them to sRGB.
-- **[export.rs](./export.rs)** Shares camera-choice resolution and Quality photographic and DNG exports between interactive and batch workers.
+- **[display_motion.rs](./display_motion.rs)** Tracks which kinds of display motion are in force and when each rests.
+- **[export.rs](./export.rs)** Shares Quality photographic and DNG exports between interactive and batch workers.
 - **[folder_loader.rs](./folder_loader.rs)** Discovers folder snapshots away from the UI and publishes only the newest request.
 - **[framing.rs](./framing.rs)** Shares the rotated editing plane, crop frame, exterior shading and dimensions across framing tools.
 - **[help.rs](./help.rs)** Explains editing controls, inspection stages, scopes, and navigator gestures in photographic language.
@@ -69,8 +70,8 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[navigator.rs](./navigator.rs)** Keeps navigator previews small and lets the main image reach the screen first.
 - **[photo_tools.rs](./photo_tools.rs)** Owns photograph-tool selection, cancellation and pointer routing, and composes the toolbar.
 - **[photo_views.rs](./photo_views.rs)** Retains per-photo viewing geometry and shares Shift viewing changes across editing targets.
-- **[preferences.rs](./preferences.rs)** Persists workspace, display, cache and per-mode processing preferences separately from image edits.
-- **[preview_image.rs](./preview_image.rs)** Prepares oriented display thumbnails and larger previews away from the UI thread.
+- **[preferences.rs](./preferences.rs)** Owns the application settings and their file: workspace, display, cache, processing choices, presets and family defaults.
+- **[preview_image.rs](./preview_image.rs)** Prepares display thumbnails and larger previews from upright images away from the UI thread.
 - **[previews.rs](./previews.rs)** Retains edited GPU previews immediately and persists bounded photographic previews after foreground work yields.
 - **[processing.rs](./processing.rs)** Remembers per-mode output choices and edits them independently of photographic recipes.
 - **[progress.rs](./progress.rs)** Shows request-to-image time and discrete completed loading and rendering stages.

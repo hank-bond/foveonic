@@ -80,6 +80,7 @@ const HISTOGRAM_ROWS = 16u;
 var<workgroup> local_counts: array<atomic<u32>, 3 * HISTOGRAM_BINS>;
 @group(0) @binding(9) var<storage,read_write> brightness_counts: array<atomic<u32>>;
 
+// Each lane owns one bin for clearing and flushing and reads one column.
 @compute @workgroup_size(HISTOGRAM_BINS)
 fn dehaze_brightness_histogram(@builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32) {
@@ -265,35 +266,50 @@ fn dehaze_merge() {
 
 // Quality Auto selection. The boundary bin deliberately averages
 // finer dark-score, intensity and index ranks instead of choosing exact top K.
-@compute @workgroup_size(1)
-fn dehaze_tail_partition(@builtin(workgroup_id) group: vec3<u32>) {
+// Every partition total is an integer count or a two-word sum with a counted
+// carry, so lanes can add into workgroup atomics in any order and match a
+// serial pass exactly.
+// One lane per bin, so each lane also writes its bin back.
+const TAIL_BINS: u32 = 256u;
+const TAIL_LANES: u32 = TAIL_BINS;
+// Per score bin: RGB sums, count, RGB carries.
+const TAIL_BIN_WORDS: u32 = 7u;
+var<workgroup> tail_histogram: array<atomic<u32>, 3u*TAIL_BINS>;
+var<workgroup> tail_bins: array<atomic<u32>, TAIL_BINS*TAIL_BIN_WORDS>;
+@compute @workgroup_size(TAIL_LANES)
+fn dehaze_tail_partition(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let part=group.x; let base=part*512u; let hbase=part*256u;
-    for(var b=0u;b<256u;b++) {
-        partial_heap[base+2u*b]=vec4(0u);
-        partial_heap[base+2u*b+1u]=vec4(0u);
-        partial_hist[hbase+b]=vec4(0u);
-    }
+    for(var i=lane;i<3u*TAIL_BINS;i+=TAIL_LANES) { atomicStore(&tail_histogram[i],0u); }
+    for(var i=lane;i<TAIL_BINS*TAIL_BIN_WORDS;i+=TAIL_LANES) { atomicStore(&tail_bins[i],0u); }
+    workgroupBarrier();
     let n=p.shape.z*p.shape.w;
     // This equals floor(n*part/count) without overflowing n*part.
     let quotient=n/p.partitions.x; let remainder=n%p.partitions.x;
     let start=quotient*part+remainder*part/p.partitions.x;
     let end=quotient*(part+1u)+remainder*(part+1u)/p.partitions.x;
     let radius=p.selection.x;
-    for(var index=start;index<end;index++) {
+    for(var index=start+lane;index<end;index+=TAIL_LANES) {
         let x=index%p.shape.z; let y=index/p.shape.z;
         let rgb=pixels[index];
-        partial_hist[hbase+(rgb.x>>8u)].x++;
-        partial_hist[hbase+(rgb.y>>8u)].y++;
-        partial_hist[hbase+(rgb.z>>8u)].z++;
+        atomicAdd(&tail_histogram[(rgb.x>>8u)*3u],1u);
+        atomicAdd(&tail_histogram[(rgb.y>>8u)*3u+1u],1u);
+        atomicAdd(&tail_histogram[(rgb.z>>8u)*3u+2u],1u);
         if x<radius || y<radius || x+radius>=p.shape.z || y+radius>=p.shape.w { continue; }
         let score=dark[index];
         if score==0u || rgb.w>p.selection.y { continue; }
-        let bin=base+2u*(score>>8u);
-        let previous=partial_heap[bin];
-        let sum=previous.xyz+rgb.xyz;
-        partial_heap[bin]=vec4(sum,previous.w+1u);
-        partial_heap[bin+1u]+=vec4(select(vec3(0u),vec3(1u),sum<previous.xyz),0u);
+        let bin=(score>>8u)*TAIL_BIN_WORDS;
+        for(var c=0u;c<3u;c++) {
+            let previous=atomicAdd(&tail_bins[bin+c],rgb[c]);
+            if previous+rgb[c]<previous { atomicAdd(&tail_bins[bin+4u+c],1u); }
+        }
+        atomicAdd(&tail_bins[bin+3u],1u);
     }
+    workgroupBarrier();
+    let b=lane;
+    partial_hist[hbase+b]=vec4(atomicLoad(&tail_histogram[b*3u]),atomicLoad(&tail_histogram[b*3u+1u]),atomicLoad(&tail_histogram[b*3u+2u]),0u);
+    let bin=b*TAIL_BIN_WORDS;
+    partial_heap[base+2u*b]=vec4(atomicLoad(&tail_bins[bin]),atomicLoad(&tail_bins[bin+1u]),atomicLoad(&tail_bins[bin+2u]),atomicLoad(&tail_bins[bin+3u]));
+    partial_heap[base+2u*b+1u]=vec4(atomicLoad(&tail_bins[bin+4u]),atomicLoad(&tail_bins[bin+5u]),atomicLoad(&tail_bins[bin+6u]),0u);
 }
 @compute @workgroup_size(1)
 fn dehaze_tail_merge() {

@@ -45,8 +45,8 @@ pub(super) enum Encoding {
 
 impl Encoding {
     pub fn camera(properties: &BTreeMap<String, String>) -> Self {
-        match properties.get("COLORSPACE").map(String::as_str) {
-            Some("AdobeRGB") => Self::AdobeRgb,
+        match ColorSpace::recorded(properties).value {
+            Ok(ColorSpace::AdobeRgb) => Self::AdobeRgb,
             _ => Self::Srgb,
         }
     }

@@ -48,9 +48,7 @@ fn white_balance_patch_samples_linear_input_and_rejects_invalid_samples() {
             &mut Profile::default(),
         )
         .unwrap();
-    let crate::inspection::Content::Image(mut guide) = artifacts.remove(0).content else {
-        panic!("linear guide");
-    };
+    let mut guide = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     let original = engine.readback_image(&guide).unwrap();
     let retained = guide.clone();
     guide.description.extent = [12, 10];
@@ -67,6 +65,7 @@ fn white_balance_patch_samples_linear_input_and_rejects_invalid_samples() {
         let pixels: Vec<_> = (0..120).flat_map(|_| rgb.map(|v| v * white)).collect();
         guide.buffer = engine
             .gpu
+            .test_context()
             .upload("white balance test patch", &pixels)
             .unwrap();
         for rotation in [0, 90, 180, 270] {
@@ -112,9 +111,7 @@ fn bright_neutral_patches_above_nominal_white_remain_sampleable() {
                 &mut Profile::default(),
             )
             .unwrap();
-        let crate::inspection::Content::Image(guide) = artifacts.remove(0).content else {
-            panic!("linear guide");
-        };
+        let guide = Box::new(artifacts.remove(0).content.into_image().expect("image"));
         let bytes = engine.readback_image(&guide).unwrap();
         let pixels: &[[f32; 3]] = bytemuck::cast_slice(&bytes);
         let view = guide.view();
@@ -203,7 +200,7 @@ fn recovery_threshold_edits_match_fresh_outputs_and_keep_retained_images() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(Source::open(dir.join("sunlit-red-flower.x3f")).unwrap());
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([313, 470]);
+    settings.parameters.output_size = Some([313, 470]);
     for reconstruction in [false, true] {
         settings.reconstruction = reconstruction.then(Default::default);
         settings.highlight_threshold_ev = None;
@@ -272,10 +269,65 @@ fn session_image_profiled(
         .render_native_photo(session, settings, &["final"], || false, profile)
         .unwrap()
         .unwrap();
-    match artifacts.pop().unwrap().content {
-        crate::inspection::Content::Image(image) => *image,
-        _ => panic!("image expected"),
-    }
+    artifacts
+        .pop()
+        .unwrap()
+        .content
+        .into_image()
+        .expect("image expected")
+}
+
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn a_repair_copies_its_input_only_for_an_owner_the_profile_names() {
+    use crate::profile::{CopyReason, Mode};
+    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let engine = Engine::test_executor();
+    let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.parameters.working_scale = crate::render::Scale::new(4).unwrap();
+    // Nothing else holds the calibrated sensor in a one-off render.
+    let mut profile = Profile::new(Mode::Wall);
+    let fresh = engine.render(&source, &settings, &mut profile).unwrap();
+    assert!(
+        profile.copies.is_empty(),
+        "a one-off render repairs in place: {:?}",
+        profile.copies
+    );
+    // Asking for the calibrated sensor as an output gives it a second owner.
+    let mut session = NativePhoto::new(source);
+    let mut profile = Profile::new(Mode::Wall);
+    let mut artifacts = engine
+        .render_native_photo(
+            &mut session,
+            &settings,
+            &["calibration.layers", "final"],
+            || false,
+            &mut profile,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(
+            profile.copies.as_slice(),
+            [copy] if copy.reason == CopyReason::Requested && copy.bytes > 0
+        ),
+        "the requested output forces one named copy: {:?}",
+        profile.copies
+    );
+    let cached = Box::new(
+        artifacts
+            .pop()
+            .unwrap()
+            .content
+            .into_image()
+            .expect("image"),
+    );
+    assert_same_pixels(
+        "copied repair",
+        &engine.gpu.readback(&cached.buffer).unwrap(),
+        &engine.gpu.readback(&fresh.buffer).unwrap(),
+    );
 }
 
 #[test]
@@ -335,11 +387,13 @@ fn active_inputs_match_fresh_outputs_and_keep_retained_images_immutable() {
         settings.tone.highlights = -0.2;
         settings.saturation = 1.2;
         settings.sharpen_amount = Some(0.75);
-        settings.output_size = Some(if session.metadata().rotation % 180 == 90 {
-            [800, 1200]
-        } else {
-            [1200, 800]
-        });
+        settings.parameters.output_size = Some(
+            if session.metadata().record.extent.orientation % 180 == 90 {
+                [800, 1200]
+            } else {
+                [1200, 800]
+            },
+        );
         let retained = session_image(&engine, &mut session, &settings);
         let before = engine.gpu.readback(&retained.buffer).unwrap();
         let fresh = engine
@@ -602,7 +656,8 @@ fn sessions_bind_inputs_to_engine_and_selective_roots() {
         .unwrap()
         .unwrap();
     assert_eq!(artifacts[0].name, "sensor.layers");
-    assert_eq!(second.gpu_activity().since(before).dispatches, 0);
+    // Uploading the sensor layers widens their 16-bit codes in one dispatch.
+    assert_eq!(second.gpu_activity().since(before).dispatches, 1);
     let mut changed = settings.clone();
     changed.reconstruction = Some(Default::default());
     let before = second.gpu_activity();
@@ -642,27 +697,25 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
     let region = Some([width / 4, height / 4, width / 2, height / 2]);
     // Smart initializes Fast, a native detail tile, and then whole Full. Each
     // subsequent exposure edit must reuse both native finishing boundaries.
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     session_image(&engine, &mut session, &settings);
-    settings.working_scale = Scale::NATIVE;
-    settings.preview_region = region;
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = region;
     session_image(&engine, &mut session, &settings);
-    settings.preview_region = None;
+    settings.parameters.preview_region = None;
     session_image(&engine, &mut session, &settings);
     for (exposure, rect) in [(0.5, region), (0.5, None), (0.75, region), (0.75, None)] {
         settings.exposure = exposure;
-        settings.preview_region = rect;
+        settings.parameters.preview_region = rect;
         let mut profile = Profile::new(crate::profile::Mode::Gpu);
         let results = engine
             .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
             .unwrap()
             .unwrap();
-        let crate::inspection::Content::Image(cached) = &results[0].content else {
-            panic!("expected image")
-        };
+        let cached = results[0].content.image().expect("image");
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         assert_eq!(
             profile.gpu.len(),
@@ -672,7 +725,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
         );
         let actual = engine.readback_image(cached).unwrap();
         let fresh = engine
-            .render(&session.source, &settings, &mut Profile::default())
+            .render_samples(&session.source, &settings, &mut Profile::default())
             .unwrap();
         assert_same_pixels(
             "first/repeated exposure cached/fresh",
@@ -684,7 +737,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
     // A cancelled reconstruction edit in one grid must not poison either
     // grid's generations. Resuming both must use the new noise settings.
     settings.reconstruction.as_mut().unwrap().chroma = 4;
-    settings.preview_region = region;
+    settings.parameters.preview_region = region;
     let before = engine.gpu_activity();
     assert!(engine
         .render_native_photo(
@@ -697,10 +750,10 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
         .unwrap()
         .is_none());
     for rect in [region, None] {
-        settings.preview_region = rect;
+        settings.parameters.preview_region = rect;
         let cached = session_image(&engine, &mut session, &settings);
         let fresh = engine
-            .render(&session.source, &settings, &mut Profile::default())
+            .render_samples(&session.source, &settings, &mut Profile::default())
             .unwrap();
         assert_same_pixels(
             "resumed noise edit across Smart grids",
@@ -762,12 +815,10 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
             .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
             .unwrap()
             .unwrap();
-        let crate::inspection::Content::Image(cached) = result.pop().unwrap().content else {
-            panic!("expected image")
-        };
+        let cached = Box::new(result.pop().unwrap().content.into_image().expect("image"));
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         assert!(!profile.host.iter().any(|p| matches!(
             p.stage,
@@ -796,18 +847,21 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
         .unwrap()
         .unwrap();
     assert_eq!(artifacts.len(), names.len());
-    assert!(!mask_profile
-        .host
-        .iter()
-        .any(|p| p.stage == "submit tiled camera color"));
+    assert!(!mask_profile.host.iter().any(|p| p.stage == "submit color"));
     for artifact in artifacts {
-        let crate::inspection::Content::Image(image) = artifact.content else {
-            panic!("expected band image")
-        };
+        let image = Box::new(artifact.content.into_image().expect("image"));
         assert_eq!(image.description.space, crate::image::Space::LuminanceRatio);
+        // Reconstruction's outputs lie on the image frame and show the
+        // photograph from its place inside it.
+        let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+        let window = source.metadata.record.extent.window;
         assert_eq!(
             image.description.extent,
-            [source.metadata.width as u32, source.metadata.height as u32]
+            [frame[2] - frame[0], frame[3] - frame[1]]
+        );
+        assert_eq!(
+            image.view().crop,
+            std::array::from_fn(|edge| window[edge] - frame[edge % 2])
         );
         let bytes = engine.readback_image(&image).unwrap();
         assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
@@ -835,8 +889,11 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
 
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
-fn repair_preparation_session_matches_fresh_and_preserves_ownership() {
-    use crate::nodes::sensor::repair::Threshold;
+fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
+    use crate::{
+        nodes::sensor::{camera_repair, repair::Threshold},
+        render::Keep,
+    };
     let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let source = Arc::new(Source::open(dir.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
@@ -852,14 +909,19 @@ fn repair_preparation_session_matches_fresh_and_preserves_ownership() {
         )
         .unwrap()
         .unwrap();
-    assert_eq!(session.cached_preparation_bytes(), 0);
     drop(early);
     let retained = session_image(&engine, &mut session, &settings);
     let retained_pixels = engine.readback_image(&retained).unwrap();
-    assert!(
-        session.cached_preparation_bytes() > 0
-            && session.cached_preparation_bytes() <= 4 * 1024 * 1024
-    );
+    // The camera threshold's repair is the store's, not the session's.
+    engine
+        .prepared::<camera_repair::Prepared>(
+            &source.metadata,
+            camera_repair::key(Threshold::Camera),
+            Keep::Recent,
+            || panic!("the render stored its repair"),
+        )
+        .unwrap();
+    assert_eq!(session.resources().preparation_bytes, 0);
     for threshold in [
         Some(Threshold::Camera),
         Some(Threshold::Manual(0)),
@@ -877,7 +939,6 @@ fn repair_preparation_session_matches_fresh_and_preserves_ownership() {
             &engine.readback_image(&cached).unwrap(),
             &engine.readback_image(&fresh).unwrap(),
         );
-        assert!(session.cached_preparation_bytes() <= 4 * 1024 * 1024);
     }
     assert_same_pixels(
         "retained before edits",
@@ -887,7 +948,6 @@ fn repair_preparation_session_matches_fresh_and_preserves_ownership() {
 
     let other = Arc::new(Source::open(dir.join("turquoise-still-life.x3f")).unwrap());
     let mut other_session = NativePhoto::new(other.clone());
-    assert_eq!(other_session.cached_preparation_bytes(), 0);
     let cached = session_image(&engine, &mut other_session, &settings);
     let fresh = engine
         .render(&other, &settings, &mut Profile::default())
@@ -898,23 +958,6 @@ fn repair_preparation_session_matches_fresh_and_preserves_ownership() {
         &engine.readback_image(&fresh).unwrap(),
     );
     drop((cached, fresh, other_session));
-
-    let mut cancelled_session = NativePhoto::new(source.clone());
-    let checks = Cell::new(0);
-    let cancel = || {
-        checks.set(checks.get() + 1);
-        checks.get() > 1
-    };
-    let mut execution = crate::interactive::Execution {
-        cache: Some(&mut cancelled_session.cache),
-        cancel: Some(&cancel),
-        ..Default::default()
-    };
-    assert!(execution
-        .prepare_repair(&source.metadata, Threshold::Camera)
-        .is_err());
-    drop(execution);
-    assert_eq!(cancelled_session.cached_preparation_bytes(), 0);
 
     let second = Engine::test_executor();
     let rerender = session_image(&second, &mut session, &settings);
@@ -931,4 +974,116 @@ fn repair_preparation_session_matches_fresh_and_preserves_ownership() {
         &engine.readback_image(&retained).unwrap(),
         &retained_pixels,
     );
+}
+
+/// One original of each family.
+const FAMILY_ORIGINALS: [&str; 3] = ["blue-parking-sign", "dp1", "dp2-quattro"];
+
+/// An edit that reaches the tone equalizer, sharpening, local contrast,
+/// dehaze, adaptive tone and the resize, shifted by `exposure`.
+fn edited_for_display(source: &Source, exposure: f32) -> Settings {
+    let record = &source.metadata.record;
+    crate::render::fitted_settings(record, |settings, _| {
+        settings.exposure = exposure;
+        settings.tone.contrast = 0.25;
+        settings.tone.shadows = 0.1;
+        settings.tone.highlights = -0.2;
+        settings.saturation = 1.2;
+        settings.tonal_ranges.shadows = 0.5;
+        settings.tonal_ranges.highlights = -0.3;
+        settings.photographic.base_response = crate::render::BaseResponse::Natural;
+        settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+        settings.photographic.local_contrast = 0.5;
+        settings.photographic.sharpening.amount = 0.6;
+        settings.dehaze.amount = 0.4;
+        settings.dehaze.shadow = Some([0.3; 3]);
+        settings.parameters.output_size = Some(if record.extent.orientation % 180 == 90 {
+            [800, 1200]
+        } else {
+            [1200, 800]
+        });
+    })
+    .unwrap()
+}
+
+/// Outputs that every pixel is written to are taken from the pool without
+/// being cleared. A render that reuses storage another render left full must
+/// equal one whose storage is all new.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn a_render_on_reused_storage_matches_one_on_new_storage() {
+    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    for name in FAMILY_ORIGINALS {
+        let source = Source::open(dir.join(format!("{name}.x3f"))).unwrap();
+        let settings = edited_for_display(&source, 0.4);
+        let render = |engine: &Engine, settings: &Settings| {
+            let image = engine
+                .render(&source, settings, &mut Profile::default())
+                .unwrap();
+            engine.readback_image(&image).unwrap()
+        };
+        let expected = render(&Engine::new().unwrap(), &settings);
+        let engine = Engine::new().unwrap();
+        // Another edit of the same photo leaves storage of the same sizes
+        // holding a different image.
+        render(&engine, &edited_for_display(&source, -1.5));
+        let reused = engine.gpu.activity().reused_bytes;
+        let actual = render(&engine, &settings);
+        assert!(
+            engine.gpu.activity().reused_bytes > reused,
+            "{name} reused no storage"
+        );
+        assert_same_pixels(name, &actual, &expected);
+    }
+}
+
+/// The most shader invocations one submission may make for each stored
+/// sample of the photo. The largest today widens the sensor codes: one
+/// invocation for each of a sample's three layers, rounded up to whole
+/// workgroups. So a submission is at most one operation over every layer of
+/// the photo, never several operations queued together. This bounds the work
+/// a frame can queue behind. It does not bound time, and one such submission
+/// is far more than a slice of a frame.
+const MOST_INVOCATIONS_PER_STORED_SAMPLE_IN_ONE_SUBMISSION: u64 = 4;
+
+/// Kernels an edited render of any family dispatches. Seeing them shows the
+/// observation recorded the render.
+const EXPECTED_KERNELS: [&str; 4] = [
+    "widen sensor codes",
+    "photographic tone",
+    "apply Dehaze",
+    "local apply",
+];
+
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn one_submission_is_at_most_one_operation_over_the_photo() {
+    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    for name in FAMILY_ORIGINALS {
+        let engine = Engine::new().unwrap();
+        let source = Source::open(dir.join(format!("{name}.x3f"))).unwrap();
+        engine
+            .render(
+                &source,
+                &edited_for_display(&source, 0.4),
+                &mut Profile::default(),
+            )
+            .unwrap();
+        let observed = engine.gpu.observed();
+        let kernels = observed.kernels();
+        for expected in EXPECTED_KERNELS {
+            assert!(
+                kernels.contains(expected),
+                "{name} did not record {expected}"
+            );
+        }
+        let [width, height] = source.metadata.record.extent.stored;
+        let samples = u64::from(width) * u64::from(height);
+        let largest = observed.largest_submission();
+        assert!(largest.invocations > 0, "{name} recorded no submission");
+        assert!(
+            largest.invocations <= MOST_INVOCATIONS_PER_STORED_SAMPLE_IN_ONE_SUBMISSION * samples,
+            "{name}: {largest:?} over {samples} stored samples"
+        );
+    }
 }

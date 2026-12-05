@@ -1,11 +1,10 @@
 //! Checks support-log retention, process isolation, reports and failure fallback.
 
 use super::*;
+use crate::platform::thread;
 use serde_json::json;
-use std::{
-    fs, thread,
-    time::{Duration, Instant},
-};
+use std::fs;
+use web_time::{Duration, Instant};
 
 fn config(dir: &std::path::Path) -> Config {
     Config {
@@ -28,24 +27,24 @@ fn settings_snapshot_preserves_transient_inputs_without_changing_sidecars() {
     use crate::render::{ProcessingQuality, Scale, Settings};
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.exposure = -0.75;
-    settings.dehaze_estimate = true;
-    settings.processing_sections.noise = false;
-    settings.working_scale = Scale::new(8).unwrap();
-    settings.processing_quality = ProcessingQuality::Speed;
-    settings.preview_region = Some([1, 2, 30, 40]);
-    settings.color_range_preview = Some(2);
-    settings.adaptive_tone_tuning.natural.blacks = 0.2;
+    settings.parameters.dehaze_estimate = true;
+    settings.parameters.processing_sections.noise = false;
+    settings.parameters.working_scale = Scale::new(8).unwrap();
+    settings.parameters.processing_quality = ProcessingQuality::Speed;
+    settings.parameters.preview_region = Some([1, 2, 30, 40]);
+    settings.parameters.color_range_preview = Some(2);
+    settings.parameters.adaptive_tone_tuning.natural.blacks = 0.2;
     let before = settings.clone();
     let authored = serde_json::to_value(&settings).unwrap();
     let snapshot = settings_snapshot(&settings);
     let transient = json!({
         "dehaze_estimate":true,
-        "processing_sections":settings.processing_sections,
+        "processing_sections":settings.parameters.processing_sections,
         "working_scale":8,
         "processing_quality":"speed",
         "preview_region":[1,2,30,40],
         "color_range_preview":2,
-        "adaptive_tone_tuning":settings.adaptive_tone_tuning,
+        "adaptive_tone_tuning":settings.parameters.adaptive_tone_tuning,
     });
     for (key, value) in transient.as_object().unwrap() {
         assert!(authored.get(key).is_none(), "sidecar contains {key}");
@@ -60,11 +59,11 @@ fn settings_snapshot_preserves_transient_inputs_without_changing_sidecars() {
     assert_eq!(settings, before);
     assert_eq!(serde_json::to_value(&settings).unwrap(), authored);
     settings.exposure = 1.;
-    settings.processing_quality = ProcessingQuality::Quality;
-    settings.working_scale = Scale::NATIVE;
-    settings.preview_region = None;
-    settings.processing_sections.noise = true;
-    settings.adaptive_tone_tuning.natural.blacks = 0.4;
+    settings.parameters.processing_quality = ProcessingQuality::Quality;
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = None;
+    settings.parameters.processing_sections.noise = true;
+    settings.parameters.adaptive_tone_tuning.natural.blacks = 0.4;
     assert_eq!(snapshot, expected);
 }
 
@@ -72,16 +71,19 @@ fn settings_snapshot_preserves_transient_inputs_without_changing_sidecars() {
 fn requested_and_effective_export_snapshots_keep_distinct_frozen_policies() {
     use crate::render::{ProcessingQuality, Scale, Settings};
     let requested = Settings {
-        working_scale: Scale::new(8).unwrap(),
-        processing_quality: ProcessingQuality::Speed,
-        preview_region: Some([10, 20, 30, 40]),
-        color_range_preview: Some(1),
-        dehaze_estimate: true,
+        parameters: crate::render::RenderParameters {
+            working_scale: Scale::new(8).unwrap(),
+            processing_quality: ProcessingQuality::Speed,
+            preview_region: Some([10, 20, 30, 40]),
+            color_range_preview: Some(1),
+            dehaze_estimate: true,
+            ..Default::default()
+        },
         exposure: 0.75,
         ..Default::default()
     };
     let mut effective = requested.for_export();
-    effective.processing_sections.noise = false;
+    effective.parameters.processing_sections.noise = false;
     effective.white_balance = "Sunlight".into();
     let context = json!({"requested":settings_snapshot(&requested),"effective":settings_snapshot(&effective)});
     assert_eq!(context["requested"]["working_scale"], 8);
@@ -101,7 +103,7 @@ fn requested_and_effective_export_snapshots_keep_distinct_frozen_policies() {
     assert_eq!(context["effective"]["processing_sections"]["noise"], false);
     assert_eq!(context["effective"]["white_balance"], "Sunlight");
     effective.exposure = -1.;
-    effective.processing_sections.noise = true;
+    effective.parameters.processing_sections.noise = true;
     assert_eq!(context["effective"]["exposure"], 0.75);
     assert_eq!(context["effective"]["processing_sections"]["noise"], false);
 }

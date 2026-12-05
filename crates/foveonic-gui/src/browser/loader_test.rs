@@ -3,6 +3,11 @@
 use super::*;
 use std::time::Duration;
 
+/// How long a wait lasts before it counts as hung. These waits check order
+/// and progress, not speed: background loads run at lowered OS priority,
+/// which a busy machine can starve for seconds.
+const HANG: Duration = Duration::from_secs(30);
+
 fn request(index: usize) -> Request {
     Request {
         path: format!("missing-{index}.x3f").into(),
@@ -51,14 +56,14 @@ fn stopping_with_full_image_replies_releases_priority_before_background_join() {
     );
     worker.replace((0..REPLY_CAPACITY + 4).map(request).collect(), &[]);
     for _ in 0..=REPLY_CAPACITY {
-        loads.recv_timeout(Duration::from_secs(2)).unwrap();
+        loads.recv_timeout(HANG).unwrap();
     }
     let (finished, done) = mpsc::channel();
-    let background = std::thread::spawn(move || {
+    let background = foveonic::platform::thread::spawn(move || {
         cache.background(|| finished.send(()).unwrap());
     });
     worker.stop();
-    done.recv_timeout(Duration::from_secs(2))
+    done.recv_timeout(HANG)
         .expect("background shutdown must not wait for a full image mailbox to drain");
     background.join().unwrap();
     drop(rx);
@@ -83,11 +88,11 @@ fn queued_folder_replacement_discards_old_work_and_late_results() {
         },
     );
     worker.replace(vec![request(1), request(2)], &[]);
-    entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    entered.recv_timeout(HANG).unwrap();
     worker.replace(vec![request(8), request(9)], &[request(9).path]);
     advance.send(()).unwrap();
-    let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    let second = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let first = rx.recv_timeout(HANG).unwrap();
+    let second = rx.recv_timeout(HANG).unwrap();
     assert_eq!(first.path, request(9).path);
     assert_eq!(second.path, request(8).path);
     assert!(first.image.is_err() && second.image.is_err());
@@ -118,15 +123,15 @@ fn a_slow_large_preview_cannot_hold_up_the_thumbnail_worker() {
         },
     );
     large.request(request(100));
-    entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    entered.recv_timeout(HANG).unwrap();
     small.replace((0..8).map(request).collect(), &[request(6).path]);
     for index in [6, 0, 1, 2, 3, 4, 5, 7] {
-        let reply = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let reply = rx.recv_timeout(HANG).unwrap();
         assert_eq!(reply.path, request(index).path);
         assert!(reply.kind == Kind::Thumbnail);
     }
     advance.send(()).unwrap();
-    assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().kind == Kind::Preview);
+    assert!(rx.recv_timeout(HANG).unwrap().kind == Kind::Preview);
 }
 
 #[test]
@@ -159,7 +164,7 @@ fn preview_misses_are_quiet_and_thumbnail_read_failures_keep_support_details() {
     });
     let missing = directory.path().join("missing.x3f");
     let enabled = Arc::new(Cache::new());
-    enabled.configure(foveonic::decode_cache::Settings::default());
+    enabled.configure(foveonic::disk_cache::Settings::default());
     let disabled = Arc::new(Cache::new());
     for cache in [None, Some(enabled), Some(disabled)] {
         let (tx, rx) = mpsc::sync_channel(REPLY_CAPACITY);
@@ -168,7 +173,7 @@ fn preview_misses_are_quiet_and_thumbnail_read_failures_keep_support_details() {
             path: missing.clone(),
             version: 1,
         });
-        let reply = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let reply = rx.recv_timeout(HANG).unwrap();
         assert!(matches!(reply.image, Ok(None)));
         assert!(reply.memory.is_none());
         worker.stop();
@@ -183,11 +188,7 @@ fn preview_misses_are_quiet_and_thumbnail_read_failures_keep_support_details() {
             path: path.clone(),
             version: 1,
         });
-        assert!(rx
-            .recv_timeout(Duration::from_secs(3))
-            .unwrap()
-            .image
-            .is_err());
+        assert!(rx.recv_timeout(HANG).unwrap().image.is_err());
         worker.stop();
     }
     assert_eq!(
@@ -217,4 +218,32 @@ fn preview_misses_are_quiet_and_thumbnail_read_failures_keep_support_details() {
         .unwrap()
         .iter()
         .any(|cause| cause["io_kind"] == "NotFound" && cause["os_code"].is_number()));
+}
+
+/// In the owner's trace a larger preview of a browser item on screen waited
+/// 3.9 s and 5.9 s at the Speculative tier, behind thumbnail and export work.
+/// It is read at the Thumbnail tier: viewport demand holds it, and lower
+/// tiers do not.
+#[test]
+fn a_larger_preview_waits_for_viewport_demand_but_not_for_lower_tiers() {
+    let cache = Arc::new(Cache::new());
+    let (tx, rx) = mpsc::sync_channel(REPLY_CAPACITY);
+    let worker = Worker::start_with(
+        Kind::Preview,
+        Some(cache.clone()),
+        egui::Context::default(),
+        tx,
+        |_| Err("fixture".into()),
+    );
+    let lower = [Priority::Thumbnail, Priority::Summary, Priority::Export]
+        .map(|priority| cache.priority().demand(priority));
+    worker.request(request(1));
+    assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+    let viewport = cache.priority().demand(Priority::Viewport);
+    worker.request(request(2));
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    drop(viewport);
+    assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+    drop(lower);
+    worker.stop();
 }

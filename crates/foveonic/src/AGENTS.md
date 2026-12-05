@@ -14,9 +14,9 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 
 ### Directories
 
-- **[decode_cache/](./decode_cache/AGENTS.md)** The decoded-source cache groups temporary bundles, shared disk eviction and bounded background prefetch.
+- **[disk_cache/](./disk_cache/AGENTS.md)** The disk cache groups selection records and display previews, shared disk eviction and bounded background read-ahead.
 - **[dng/](./dng/AGENTS.md)** DNG export owns camera-coordinate storage, ordered presentation composition, and uncompressed TIFF-based packaging.
-- **[gpu/](./gpu/AGENTS.md)** GPU internals register node shaders and protect storage ownership and scratch reuse.
+- **[gpu/](./gpu/AGENTS.md)** GPU internals register node shaders and protect storage ownership and recycling.
 - **[graph/](./graph/AGENTS.md)** Graph operations define supported node parameters, typed ports, cache keys, and named output dependencies.
 - **[nodes/](./nodes/AGENTS.md)** Processing nodes group sensor corrections, color and monochrome reconstruction, and finishing with their shaders and tests.
 - **[noise_calibration/](./noise_calibration/AGENTS.md)** Cap calibration separates capture review, GPU reductions, statistical fitting and validated user profile storage.
@@ -27,11 +27,12 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 
 ### Source files
 
+- **[capture_facts.rs](./capture_facts.rs)** Resolves a photograph's capture details once, for EXIF export, the app's readout and Spotlight.
 - **[capture_metadata.rs](./capture_metadata.rs)** Translates source capture details into shared EXIF directories for all exports.
 - **[color_space.rs](./color_space.rs)** Defines RGB primaries, camera color-space selection, output colorants, and transfer functions.
 - **[cooperative.rs](./cooperative.rs)** Spike: runs spawned threads as cooperative tasks on a browser's single thread.
 - **[crop.rs](./crop.rs)** Composes saved oriented crop coordinates with camera framing and final output sizing.
-- **[decode_pool.rs](./decode_pool.rs)** Runs independent processing CPU work on one host-sized pool with decode-specific FIFO admission.
+- **[decode_pool.rs](./decode_pool.rs)** Runs X3F decoding and other independent CPU work on one host-sized pool.
 - **[diagnostics.rs](./diagnostics.rs)** Records bounded application traces through Perfetto with shared clocks and scalar correlation.
 - **[diagnostics_capture.rs](./diagnostics_capture.rs)** Owns Perfetto sessions on one control thread and saves bounded captures outside the frontend.
 - **[diagnostics_disabled.rs](./diagnostics_disabled.rs)** Keeps diagnostic call sites compiling on browser builds, which record no traces.
@@ -42,7 +43,8 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[importing.rs](./importing.rs)** Copies originals, publishes complete outputs, and stores destination import and hidden decisions.
 - **[input_error.rs](./input_error.rs)** Adds actionable file-read messages while retaining typed damage evidence and technical causes.
 - **[inspection.rs](./inspection.rs)** Describes named inspection artifacts and preserves the configuration behind each result.
-- **[interactive.rs](./interactive.rs)** Reuses active-edit GPU inputs and bounded repair preparation while preserving earlier images.
+- **[interactive.rs](./interactive.rs)** Reuses active-edit GPU inputs while preserving earlier images.
+- **[json_file.rs](./json_file.rs)** Reads whole JSON files within a size limit and replaces them atomically.
 - **[lib.rs](./lib.rs)** Shares X3F decoding and GPU photo processing between photographic and DNG exports.
 - **[main.rs](./main.rs)** Inspects supported X3Fs and exports photographs or linear DNG through shared rendering settings.
 - **[options.rs](./options.rs)** Shares photographic CLI option parsing between conversion and the completed-processing profiler.
@@ -52,13 +54,14 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[preview.rs](./preview.rs)** Decodes embedded bitmap and JPEG previews while retaining their declared colors at RGB16 precision.
 - **[preview_color.rs](./preview_color.rs)** Preserves embedded display colors from camera metadata and JPEG profiles in declared RGB16 spaces.
 - **[preview_pixels.rs](./preview_pixels.rs)** Resizes bounded preview samples in linear light while retaining their declared RGB primaries.
-- **[priority.rs](./priority.rs)** Orders all work in one set of tiers and lets lower tiers yield to higher-tier demand across threads.
+- **[priority.rs](./priority.rs)** Orders all work in one set of tiers, lets lower tiers yield to higher-tier demand across threads, and holds GPU work below a display motion.
 - **[profile.rs](./profile.rs)** Collects render timings, activity counts and replayable diagnostic settings.
 - **[recipe.rs](./recipe.rs)** Keeps compact parameter fingerprints with shared immutable payloads and exact collision checks.
 - **[render.rs](./render.rs)** Shares GPU engine entry points for photographic rendering, inspection, display, and export.
 - **[review.rs](./review.rs)** Persists independent star ratings in a bounded per-folder review file without touching editing recipes.
 - **[rotation.rs](./rotation.rs)** Composes saved quarter turns and fine rotation with an interior photographic crop.
 - **[scopes.rs](./scopes.rs)** Builds histograms and smooth waveform traces from GPU image regions.
+- **[shared_settings.rs](./shared_settings.rs)** Defines the application settings the app saves and the macOS Finder extensions read: presets, family defaults and preview choices.
 - **[sidecar.rs](./sidecar.rs)** Keeps bounded editing recipes in a visible source-folder subdirectory with atomic replacement.
 - **[source.rs](./source.rs)** Owns original sensor storage layouts and typed camera metadata.
 

@@ -6,8 +6,8 @@ use crate::gpu::Binding::{Read, Write};
 mod tests;
 
 use crate::{
-    gpu::{Gpu, Kernel},
-    nodes::{color::color_dq::Table, finish::resample, sensor::calibration::ColorParams},
+    gpu::{Context, Kernel},
+    nodes::finish::resample,
     noise::Parameters,
     profile::Profile,
     source::Result,
@@ -41,32 +41,33 @@ fn bands(params: Parameters) -> u32 {
 /// Run a kernel over the atlas one band of rows at a time. `dispatch` gets
 /// each band's parameters and its groups for a workgroup `across` by eight.
 fn in_bands(
-    gpu: &Gpu,
+    gpu: &Context,
     params: Parameters,
     across: u32,
     mut dispatch: impl FnMut(&crate::gpu::ReadGuard, [u32; 2]),
-) {
+) -> Result<()> {
     let [width, height] = params.atlas_extent();
     for first in (0..height).step_by(BAND_ROWS as usize) {
         let mut band = params;
         band.sampling[2] = first;
         let rows = BAND_ROWS.min(height - first);
         dispatch(
-            &gpu.uniform(&band),
+            &gpu.uniform(&band)?,
             [width.div_ceil(across), rows.div_ceil(8)],
         );
     }
+    Ok(())
 }
 /// Filter the atlas into `filtered`.
 fn filter_bilateral(
-    gpu: &Gpu,
+    gpu: &Context,
     params: Parameters,
     raw: &crate::gpu::ReadGuard,
     filtered: &mut crate::gpu::ReadGuard,
     tables: &crate::gpu::ReadGuard,
     radii: &crate::gpu::ReadGuard,
     trace: &mut crate::gpu::GpuTrace,
-) {
+) -> Result<()> {
     in_bands(gpu, params, 32, |band, groups| {
         gpu.dispatch(
             Kernel::NoiseBilateral,
@@ -80,16 +81,22 @@ fn filter_bilateral(
             groups,
             trace,
         );
-    });
+    })?;
+    Ok(())
 }
 
-/// Whole-frame contracts use checked geometry before calling the ordinary
-/// atlas helpers, whose products assume validated camera parameters.
+/// Contracts for renders that keep every tile use checked geometry before
+/// calling the ordinary atlas helpers, whose products assume validated
+/// camera parameters. The rectangle projected from the tiles may be smaller
+/// than the sensor, as a whole render's image frame is.
 pub(crate) fn whole_atlas_extent(params: Parameters) -> Option<[u32; 2]> {
     if params.source.contains(&0)
         || params.tile[..2].contains(&0)
         || params.window != [0, 0, params.source[2], params.source[3]]
-        || params.region != [0, 0, params.source[0], params.source[1]]
+        || params.region[0] >= params.region[2]
+        || params.region[1] >= params.region[3]
+        || params.region[2] > params.source[0]
+        || params.region[3] > params.source[1]
     {
         return None;
     }
@@ -97,19 +104,19 @@ pub(crate) fn whole_atlas_extent(params: Parameters) -> Option<[u32; 2]> {
     Some([params.tile[0], params.tile[1].checked_mul(count)?])
 }
 
-pub(crate) fn project_color_allocation(
+pub(crate) fn stitch_allocation(
     params: Parameters,
 ) -> Option<crate::render::allocation::GpuAllocation> {
     use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
     whole_atlas_extent(params)?;
     GpuAllocation::new(
-        image_bytes([params.source[0], params.source[1]], 3)?,
+        image_bytes(params.output_extent(), 3)?,
         uploaded_bytes::<Parameters>(1)?,
     )
 }
 
 pub(crate) fn project(
-    gpu: &Gpu,
+    gpu: &Context,
     tiles: &crate::gpu::ReadGuard,
     mut params: Parameters,
     components: u32,
@@ -119,9 +126,9 @@ pub(crate) fn project(
         * u64::from(params.output_extent()[1])
         * u64::from(components)
         * 4;
-    let mut output = gpu.storage("Projected processing tiles", size)?;
+    let mut output = gpu.output_storage("Projected processing tiles", size)?;
     params.weights[3] = components as f32;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::NoiseStitch,
@@ -151,14 +158,14 @@ pub(crate) struct GlobalContext {
     pub edges: crate::gpu::ReadGuard,
 }
 pub(crate) fn raw_tiles(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: Parameters,
     profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
     p.validate_input(input.size())?;
     let mut raw = gpu.storage("Noise input tiles", p.atlas_pixels() * 12)?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::NoiseTile,
@@ -174,7 +181,7 @@ pub(crate) fn raw_tiles(
     Ok(raw)
 }
 fn global_tiles(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     mut p: Parameters,
     components: u32,
@@ -185,7 +192,7 @@ fn global_tiles(
         "Global reduced context tiles",
         p.atlas_pixels() * u64::from(components) * 4,
     )?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     let mut bindings = if components == 1 {
         vec![
@@ -215,13 +222,13 @@ fn global_tiles(
     Ok(out)
 }
 pub(crate) fn pattern_seed(
-    gpu: &Gpu,
+    gpu: &Context,
     edges: &crate::gpu::ReadGuard,
     p: Parameters,
     profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
     let mut out = gpu.storage("Native transposed pattern seed", p.atlas_pixels() * 4)?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::NoisePatternSeed,
@@ -237,7 +244,7 @@ pub(crate) fn pattern_seed(
     Ok(out)
 }
 pub(crate) fn base(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: Parameters,
     keep_edges: bool,
@@ -307,7 +314,7 @@ pub(crate) fn base(
 /// The low-scale branch filters the reduced whole sensor before tile extraction.
 /// Keep this immutable context independent of the requested tile window.
 pub(crate) fn global_context(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: Parameters,
     profile: &mut Profile,
@@ -341,7 +348,7 @@ pub(crate) fn context_extent(p: Parameters) -> [u32; 2] {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn base_from_context(
-    gpu: &Gpu,
+    gpu: &Context,
     context: &crate::gpu::ReadGuard,
     context_edges: &crate::gpu::ReadGuard,
     p: Parameters,
@@ -386,7 +393,7 @@ pub(crate) fn base_from_context(
 }
 
 fn filter(
-    gpu: &Gpu,
+    gpu: &Context,
     raw: crate::gpu::ReadGuard,
     params: Parameters,
     need_tiles: bool,
@@ -405,7 +412,7 @@ fn filter(
     )?;
     let mut radii = gpu.storage("Adaptive noise radii", block_mean.size())?;
     let tables = gpu.upload("Reference noise lookup tables", &tables(params))?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 8 + bands(params));
     if params.geometry[3] == 0 {
         gpu.dispatch(
@@ -437,7 +444,7 @@ fn filter(
         &tables,
         &radii,
         &mut trace,
-    );
+    )?;
     // Median values are reused across neighboring gradients, then this buffer
     // is fully overwritten by the horizontal directional-mean pass.
     let mut horizontal = gpu.storage("Cross-median / directional-mean workspace", n * 12)?;
@@ -488,7 +495,7 @@ fn filter(
     let mut transposed = params;
     transposed.tile.swap(0, 1);
     transposed.diffusion[3] = 1.;
-    let transposed_uniform = gpu.uniform(&transposed);
+    let transposed_uniform = gpu.uniform(&transposed)?;
     gpu.dispatch(
         Kernel::NoiseMean,
         &mut [
@@ -514,7 +521,7 @@ fn filter(
     );
     let mut vertical = params;
     vertical.diffusion[3] = 1.;
-    let uniform = gpu.uniform(&vertical);
+    let uniform = gpu.uniform(&vertical)?;
     gpu.dispatch(
         Kernel::NoiseMean,
         &mut [
@@ -536,7 +543,7 @@ fn filter(
 }
 
 pub(crate) fn column(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     params: Parameters,
     profile: &mut Profile,
@@ -557,7 +564,7 @@ pub(crate) fn column(
         "Column block deltas",
         u64::from(params.tile[0]) * u64::from(blocks) * u64::from(params.tile_count()) * 12,
     )?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let table = gpu.upload("Column bilateral lookup", &tables(params)[..2048])?;
     let mut trace = gpu.trace(profile.mode.gpu(), 3 + bands(params));
     gpu.dispatch(
@@ -582,7 +589,7 @@ pub(crate) fn column(
             groups,
             &mut trace,
         );
-    });
+    })?;
     gpu.dispatch(
         Kernel::ColumnDeltas,
         &mut [
@@ -610,7 +617,7 @@ pub(crate) fn column(
 }
 
 pub(crate) fn ratio(
-    gpu: &Gpu,
+    gpu: &Context,
     raw: &crate::gpu::ReadGuard,
     base: &crate::gpu::ReadGuard,
     params: Parameters,
@@ -619,7 +626,7 @@ pub(crate) fn ratio(
     let n = params.atlas_pixels();
     let mut a = gpu.storage("Conditioned luminance A", n * 4)?;
     let mut b = gpu.storage("Conditioned luminance B", n * 4)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 5);
     gpu.dispatch(
         Kernel::NoiseLuminance,
@@ -635,7 +642,7 @@ pub(crate) fn ratio(
     );
     let mut fixed = params;
     fixed.diffusion[3] = 1.;
-    let fixed_uniform = gpu.uniform(&fixed);
+    let fixed_uniform = gpu.uniform(&fixed)?;
     gpu.dispatch(
         Kernel::NoiseDiffuse,
         &mut [
@@ -665,76 +672,4 @@ pub(crate) fn ratio(
     );
     gpu.finish_trace(&trace, profile)?;
     Ok(a)
-}
-
-pub(crate) fn color_allocation(
-    params: Parameters,
-) -> Option<crate::render::allocation::GpuAllocation> {
-    use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
-    GpuAllocation::new(
-        image_bytes(whole_atlas_extent(params)?, 3)?,
-        uploaded_bytes::<ColorParams>(1)?,
-    )
-}
-
-pub(crate) fn color(
-    gpu: &Gpu,
-    input: &crate::gpu::ReadGuard,
-    mut color: ColorParams,
-    params: Parameters,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    color.source[..2].copy_from_slice(&params.atlas_extent());
-    let uniform = gpu.uniform(&color);
-    let mut output = gpu.storage("Camera-color processing tiles", params.atlas_pixels() * 12)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::Color,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        groups(params),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
-}
-pub(crate) fn color_dq_allocation(
-    params: Parameters,
-    table: &Table,
-) -> Option<crate::render::allocation::GpuAllocation> {
-    use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
-    GpuAllocation::new(
-        image_bytes(whole_atlas_extent(params)?, 3)?,
-        uploaded_bytes::<[u32; 4]>(1)?.checked_add(uploaded_bytes::<i32>(table.values.len())?)?,
-    )
-}
-
-pub(crate) fn color_dq(
-    gpu: &Gpu,
-    input: &crate::gpu::ReadGuard,
-    table: &Table,
-    params: Parameters,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    let [w, h] = params.atlas_extent();
-    let uniform = gpu.uniform(&[w, h, table.period, 0]);
-    let lookup = gpu.upload("Processing-tile ColorDQ", &table.values)?;
-    let mut output = gpu.storage("ColorDQ processing tiles", params.atlas_pixels() * 12)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ColorDq,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&lookup)),
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-        ],
-        groups(params),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
 }

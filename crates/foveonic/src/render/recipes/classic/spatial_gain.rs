@@ -16,7 +16,8 @@ fn scalar(m: &Metadata, name: &str, fallback: f64) -> Result<f64> {
     m.matrix(name).map_or(Ok(fallback), |_| m.scalar(name))
 }
 fn property(m: &Metadata, name: &str, fallback: f64) -> f64 {
-    m.properties
+    m.record
+        .properties
         .get(name)
         .and_then(|v| v.parse().ok())
         .unwrap_or(fallback)
@@ -48,6 +49,7 @@ pub(super) fn nearest(m: &Metadata, wb: &str, ratio: f64) -> Result<Option<Strin
         return Ok(None);
     };
     let model = m
+        .record
         .properties
         .get("CAMMODEL")
         .map_or("", String::as_str)
@@ -108,18 +110,13 @@ fn original_auto_selects_overcast_grid() {
 #[test]
 fn cached_selection_compares_gain_weighted_matrices() {
     use crate::source::{Matrix, MatrixEncoding};
-    use std::collections::BTreeMap;
-    let mut m = Metadata {
-        processing_version: None,
-        width: 32,
-        height: 32,
-        rotation: 0,
-        properties: BTreeMap::new(),
-        matrices: BTreeMap::new(),
-        lists: BTreeMap::new(),
-    };
+    let mut m = Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [32, 32],
+        Default::default(),
+    );
     let mut insert = |name: String, values: Vec<f64>| {
-        m.matrices.insert(
+        m.calibration.matrices.insert(
             name,
             Matrix {
                 encoding: MatrixEncoding::Float32,
@@ -150,6 +147,10 @@ fn cached_selection_compares_gain_weighted_matrices() {
         Some("SpatialGain_Overcast")
     );
     assert_eq!(nearest(&m, "Sunlight", 1.).unwrap(), None);
-    m.matrices.get_mut("CCMatrix_Flag").unwrap().values[0] = 0.;
+    m.calibration
+        .matrices
+        .get_mut("CCMatrix_Flag")
+        .unwrap()
+        .values[0] = 0.;
     assert_eq!(nearest(&m, "Auto", 1.).unwrap(), None);
 }

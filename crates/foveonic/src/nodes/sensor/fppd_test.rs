@@ -8,7 +8,7 @@ fn rejects_unowned_patch_context() {
 #[test]
 #[ignore = "requires a GPU"]
 fn sparse_chroma_and_all_paired_luma_branches() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let p = Prepared::new(
         [19, 17],
         [2, 3, 8, 8],
@@ -205,7 +205,7 @@ fn original_camera_diagonal_ties_match_native_wrapper() {
     let root = std::path::PathBuf::from(std::env::var_os("FPPD_REAL_SITES").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let bytes = std::fs::read(root.join(format!("{name}-input.bin"))).unwrap();

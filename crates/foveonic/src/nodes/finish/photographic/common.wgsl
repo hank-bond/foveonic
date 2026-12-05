@@ -12,10 +12,6 @@ const EPSILON: f32 = 0.000001;
 fn valid(id: vec3<u32>) -> bool {
     return all(id.xy < p.shape.xy);
 }
-fn index(point: vec2<i32>) -> u32 {
-    let q = vec2<u32>(clamp(point, vec2<i32>(0), vec2<i32>(p.shape.xy) - 1));
-    return q.y * p.shape.x + q.x;
-}
 fn rgb(i: u32) -> vec3<f32> {
     let n = i * 3u;
     return vec3(source[n], source[n + 1u], source[n + 2u]);

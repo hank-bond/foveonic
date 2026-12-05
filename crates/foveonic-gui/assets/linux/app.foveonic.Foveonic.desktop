@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Foveonic
+GenericName=Photo Editor
+Comment=Edit and export Sigma X3F photographs
+Exec=foveonic-gui %f
+Icon=app.foveonic.Foveonic
+Terminal=false
+Categories=Graphics;Photography;
+MimeType=image/x-sigma-x3f;
+Keywords=raw;x3f;sigma;foveon;photo;
+StartupWMClass=app.foveonic.Foveonic

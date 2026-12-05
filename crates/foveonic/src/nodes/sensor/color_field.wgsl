@@ -20,9 +20,11 @@
 @group(0) @binding(22) var<storage,read> repaired:array<f32>;
 @group(0) @binding(19) var<storage,read_write> row_blocks:array<u32>;
 @group(0) @binding(21) var<storage,read> original_clipping:array<u32>;
+// `clipping_flags` and `clipping_word` come from the layout in highlight.rs.
+fn clipped_at(pixel: u32) -> u32 { return clipping_flags(original_clipping[clipping_word(pixel)], pixel); }
 fn clipped_reliability(p:u32,q:vec3<u32>)->vec3<u32> {
     if params.white.w==0.0{return q;}
-    let f=original_clipping[p];
+    let f=clipped_at(p);
     return vec3(select(q.x,0u,(f&4u)!=0u),select(q.y,0u,(f&2u)!=0u),select(q.z,0u,(f&1u)!=0u));
 }
 struct CompactParams { size:vec4<u32> }; // extent, counter slot, reserved, reserved
@@ -122,7 +124,7 @@ fn source_severe(xy:vec2<i32>)->bool {
     let b=vec3(black[0],black[1],black[2]);
     let raw=(vec3(original[p],original[p+1u],original[p+2u])-b)/(params.white.xyz-b);
     var severe=u32(raw.x>=0.97)|(u32(raw.y>=0.97)<<1u)|(u32(raw.z>=0.97)<<2u);
-    if params.white.w!=0.0 {let f=original_clipping[p/3u];severe|=((f&4u)>>2u)|(f&2u)|((f&1u)<<2u);}
+    if params.white.w!=0.0 {let f=clipped_at(p/3u);severe|=((f&4u)>>2u)|(f&2u)|((f&1u)<<2u);}
     return countOneBits(severe)>=2u;
 }
 fn boundary_influence(xy:vec2<u32>)->f32 {

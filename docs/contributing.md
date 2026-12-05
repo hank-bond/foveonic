@@ -17,6 +17,12 @@ read_when: "Read before writing documentation or source summaries."
 
 Create additional document categories when work needs them. Give each fact one home and link instead of duplicating it. Keep documentation lean, plain, and grounded in actual discussions and work. User-facing copy uses camera names such as **Quattro H**. **Tiger** is an internal architecture name for code and developer documentation.
 
+### Where planning lives
+
+- Local notes under `.local/`, which are untracked, hold everything leading up to a change: exploration, release sequencing and version targets, conversation scratch, and handoffs between sessions and agents.
+- The repository holds what has landed or been decided, recorded in the same change. Requirements go in `docs/specs/`. A plan in `plans/` holds its decisions, progress, discoveries and remaining steps. Plans are named by topic, never by version.
+- Release information lives with the release: its changelog section and the GitHub release description. The repository keeps no per-release plans.
+
 ## Keep documentation portable
 
 Use repository-relative paths or clearly marked placeholders in examples, not personal absolute paths or private checkout locations. Historical evidence references must point to checked-in files or public sources. Summarize findings and limitations instead of citing machine-only captures, logs, scripts, or binaries. Directory conventions and reproducible command examples may use ignored cache and output paths.
@@ -61,6 +67,8 @@ The Rust tool generates index blocks between `<!-- INDEX:START -->` and `<!-- IN
 
 Run from the repository root. Check tools and prepare photographic inputs using [test environment setup](./testing-coverage.md#test-environment-setup).
 
+On every change, run the [change gate](./testing-coverage.md#change-gate) on a macOS GPU host. It runs the Python suites below and, in release mode, the workspace tests and the renderer example's tests. It adds the structural GPU groups and the core native journeys. Formatting, Clippy and documentation checks remain separate commands.
+
 Use one test harness thread for workspace and required ignored checks. Selected core numerical and artifact checks share device/kernel setup with fresh executors; initialization, diagnostics and lifecycle checks keep fresh devices. These fixtures do not establish cold-start or latency results. Tests that exercise concurrency still create their own threads. Dedicated parallel diagnostic controls keep their existing scheduling. Debug GUI test workers use the same 8 MiB stack budget as CI; keep that override scoped to the test command. Packaged application checks use their normal stack, and the release smoke verifier removes this override.
 
 ```sh
@@ -75,7 +83,7 @@ cargo run --offline -p docs-index -- --root "$PWD" --check
 .local/test-python/bin/python -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-The explicit renderer-example command runs nineteen checks that ordinary workspace tests do not run. Keep it alongside the workspace and required ignored-test commands.
+The explicit renderer-example command covers render options, replay requests, sample comparisons and independent verification. Keep it alongside the workspace and required ignored-test commands.
 
 Documentation checks cover metadata, titles, relative file links and stale indexes. Review prose and requirement meaning separately. Artwork tests need Python. Ordinary app builds do not.
 

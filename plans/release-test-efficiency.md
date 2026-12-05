@@ -94,7 +94,7 @@ python3 scripts/profiling/behavioral.py \
   --cases scripts/profiling/slider_cases.json \
   --fixture classic-high --fixture quattro-high \
   --case exposure-mixed --case exposure-scrub --theme dark \
-  --reuse-session --compare-images path/to/profile_pipeline \
+  --compare-images path/to/profile_pipeline \
   --workers 4 --memory-budget-mb 12288 \
   --directory .local/slider-worker-pilot
 ```

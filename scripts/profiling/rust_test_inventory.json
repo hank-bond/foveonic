@@ -18,21 +18,22 @@
       "target": "capture_export",
       "kind": "test",
       "id": "capture_export"
+    },
+    {
+      "target": "quicklook_preview",
+      "kind": "test",
+      "id": "quicklook_preview"
     }
   ],
   "input_sets": {
     "standard": [
       "blue-parking-sign.x3f",
       "dp0-quattro.x3f",
-      "dp1-quattro-pblog.x3f",
       "dp1.x3f",
       "dp1s.x3f",
-      "dp2-dpreview.x3f",
       "dp2-quattro.x3f",
       "dp3-merrill-low.x3f",
       "dp3-merrill-medium.x3f",
-      "dp3-quattro-iso800.x3f",
-      "dp3-quattro.x3f",
       "glossy-leaves-and-buds.x3f",
       "low-light-speaker-and-desk.x3f",
       "low-light-spider-and-web.x3f",
@@ -55,63 +56,6 @@
     ]
   },
   "additional_inputs": {
-    "dp1-quattro-pblog.x3f": {
-      "sha256": "90e343264675fd981ca85fe8e09261d8e0c84380c7ae0b659bf0c0d0033a563e",
-      "bytes": 52276616,
-      "origin": {
-        "status": "public_download",
-        "url": "https://img.photographyblog.com/reviews/sigma_dp1_quattro/sample_images/sigma_dp1_quattro_05.x3f",
-        "source_page": "https://www.photographyblog.com/reviews/sigma_dp1_quattro_review",
-        "license": "Public review RAW sample download; no redistribution license stated; original retained locally for research.",
-        "evidence": "Existing acquisition receipt and exact retained SHA-256"
-      }
-    },
-    "dp1.x3f": {
-      "sha256": "44508f7df4191aacaecb6461e1841dae002e5b71a4f95a00aa3f52d1c6d6bc5f",
-      "bytes": 10317264,
-      "origin": {
-        "status": "public_download",
-        "url": "https://raw.pixls.us/getfile.php/1116/nice/Sigma%20-%20DP1%20-%203:2.X3F",
-        "source_page": "https://raw.pixls.us/",
-        "license": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "evidence": "Existing acquisition receipt and exact retained SHA-256"
-      }
-    },
-    "dp2-dpreview.x3f": {
-      "sha256": "e70e3a16a0fa4378b5816f52cb5517fd7ee634a9e64ab0db38441ff411d69936",
-      "bytes": 14456840,
-      "origin": {
-        "status": "public_download",
-        "url": "https://download.dpreview.com/sigmadp2/SDIM0154.zip",
-        "source_page": "https://www.dpreview.com/reviews/4094628902/sigmadp2/",
-        "license": "Public review download; redistribution permission not established",
-        "archive_sha256": "d27c7126170bfb47871c17c3033c3a0cf85a724d66797b55054673f5c376d952",
-        "archive_bytes": 14329742,
-        "archive_member": "SDIM0154.X3F",
-        "evidence": "Published review link and independent in-memory ZIP extraction/hash match"
-      }
-    },
-    "dp3-quattro-iso800.x3f": {
-      "sha256": "5fb148e76631d7dea8a6de678dd1ef0de3168838dc20d4eb6ca0753000f424ed",
-      "bytes": 59837564,
-      "origin": {
-        "status": "provided_file",
-        "automatic_fetch": "unresolved",
-        "requirements": "Provide the exact pinned original. Do not substitute a different ISO800 sample.",
-        "note": "Retained byte identity only; publisher RAW retrieval403 prevented URL verification"
-      }
-    },
-    "dp3-quattro.x3f": {
-      "sha256": "88f95295d67aeb706905644272f44953549cb08f1238cc10caa27dcd894b1c3d",
-      "bytes": 61081548,
-      "origin": {
-        "status": "public_download",
-        "url": "https://img.photographyblog.com/reviews/sigma_dp3_quattro/sample_images/sigma_dp3_quattro_01.x3f",
-        "source_page": "https://www.photographyblog.com/reviews/sigma_dp3_quattro_review",
-        "license": "Public review sample; redistribution permission not established",
-        "evidence": "Existing acquisition receipt and exact retained SHA-256"
-      }
-    },
     "glossy-leaves-and-buds.x3f": {
       "sha256": "c5cce42fdf5826b6c202e5372898ac5b04d6f25a0d01dfce425f4fd48d68eedb",
       "bytes": 48488964,
@@ -314,7 +258,7 @@
         "directory": "standard"
       }
     },
-    "classic_dp2": {
+    "classic_dp": {
       "FOVEONIC_FIXTURE_DIR": {
         "directory": "standard"
       },
@@ -328,7 +272,7 @@
         "file": "sd-quattro-h.x3f"
       },
       "CLASSIC_X3F": {
-        "file": "dp2-dpreview.x3f"
+        "file": "dp1s.x3f"
       },
       "FOVEONIC_FINISH_SOURCE": {
         "file": "blue-parking-sign.x3f"
@@ -424,15 +368,14 @@
       ]
     },
     {
-      "id": "core_public_original-classic_dp2",
+      "id": "core_public_original-classic_dp",
       "suite": "foveonic",
-      "environment": "classic_dp2",
+      "environment": "classic_dp",
       "resource": "gpu",
       "one_test_per_process": false,
       "tests": [
         "render::classic_tests::classic_calibration_inspection_defers_color_selection",
-        "render::recipes::classic::prepare::tests::calibration_preparation_defers_color_metadata",
-        "render::recipes::classic::prepare::tests::monochrome_color_mode_changes_sensor_mixture_like_reference"
+        "render::recipes::classic::prepare::tests::calibration_preparation_defers_color_metadata"
       ]
     },
     {
@@ -464,12 +407,10 @@
       "resource": "gpu",
       "one_test_per_process": false,
       "tests": [
-        "decode_cache::previews::tests::original_large_previews_keep_orientation_and_skip_cropped_camera_jpegs",
-        "decode_cache::tests::complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_unavailable",
-        "decode_cache::tests::foreground_open_interrupts_inflight_prefetch_then_resumes_browser_order",
-        "decode_cache::tests::navigation_keeps_nearest_decodes_when_the_window_exceeds_the_disk_budget",
-        "decode_cache::tests::original_families_roundtrip_exact_samples_metadata_and_camera_order",
-        "decode_cache::tests::original_folder_prefetch_waits_for_foreground_and_skips_disabled_families",
+        "disk_cache::previews::tests::original_large_previews_keep_orientation_and_skip_cropped_camera_jpegs",
+        "disk_cache::tests::complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_unavailable",
+        "disk_cache::tests::foreground_open_holds_reading_ahead_then_it_resumes_in_browser_order",
+        "disk_cache::tests::original_folder_read_ahead_waits_for_foreground_and_decodes_nothing",
         "diagnostics::tests::original_decoding_preserves_samples_and_metadata_while_recording",
         "dng::appearance::tests::classic_original_profile_appearance_residuals",
         "dng::tests::classic_dng_defers_appearance_and_preserves_editable_samples",
@@ -511,14 +452,19 @@
         "render::interactive_tests::active_inputs_match_fresh_outputs_and_keep_retained_images_immutable",
         "render::interactive_tests::bright_neutral_patches_above_nominal_white_remain_sampleable",
         "render::interactive_tests::exposure_edits_reuse_both_smart_grids_and_match_fresh",
+        "render::interactive_tests::a_repair_copies_its_input_only_for_an_owner_the_profile_names",
         "render::interactive_tests::merrill_sharpen_session_matches_fresh_for_auto_and_explicit_off",
         "render::interactive_tests::noise_and_texture_inputs_match_fresh_outputs",
         "render::interactive_tests::recovery_threshold_edits_match_fresh_outputs_and_keep_retained_images",
-        "render::interactive_tests::repair_preparation_session_matches_fresh_and_preserves_ownership",
+        "render::interactive_tests::repair_preparation_is_shared_from_the_engine_store_and_matches_fresh",
         "render::interactive_tests::sessions_bind_inputs_to_engine_and_selective_roots",
         "render::interactive_tests::texture_edits_reuse_filtering_and_match_fresh_images",
         "render::interactive_tests::white_balance_patch_samples_linear_input_and_rejects_invalid_samples",
         "render::memory::tests::target_evicts_the_least_recent_photo_first",
+        "render::memory::tests::a_trim_walks_memory_a_few_times_however_many_steps_it_takes",
+        "render::memory::tests::every_trim_step_states_at_least_what_it_frees_and_the_trim_stops_where_walking_each_step_would",
+        "render::scheduler::tests::a_lone_speculative_job_short_of_free_memory_holds_nothing_back",
+        "render::memory::tests::storage_evicted_while_a_job_runs_does_not_stay_as_spare",
         "render::memory::tests::native_fine_edits_keep_their_restart_frontier_under_memory_pressure",
         "render::memory::tests::shared_reservations_and_processing_owners_are_counted_once",
         "render::monochrome_tests::mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers",
@@ -543,12 +489,15 @@
         "render::recipes::classic::inspection::tests::every_catalogued_output_renders",
         "render::recipes::classic::preview::tests::classic_small_preview_originals_keep_controls_and_match_fresh_sessions",
         "render::recipes::finishing::tests::gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole",
+        "render::recipes::finishing::tests::gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure",
         "render::recipes::finishing::tests::gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels",
         "render::recipes::finishing::tests::gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent",
+        "render::recipes::finishing::tests::gpu_monochrome_color_editor_regions_match_whole_pixels",
         "render::recipes::finishing::tests::gpu_rotated_regions_match_sampled_whole_view",
         "render::recipes::finishing::tests::gpu_shared_finishing_original_color_mono_cache_and_dng",
         "render::recipes::finishing::tests::gpu_shared_spatial_finishing_matches_full_and_regional_views",
         "render::recipes::finishing::tests::gpu_tone_method_ignores_inactive_edits_in_the_rendered_result",
+        "render::recipes::linear_edits::tests::classic_dng_bakes_a_spatial_edit_into_the_photograph_alone",
         "render::recipes::linear_edits::tests::original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid",
         "render::recipes::linear_edits::tests::original_advanced_color_builds_full_fast_and_regional_previews",
         "render::recipes::linear_edits::tests::original_auto_exposure_matches_manual_preview_cache_and_dng_appearance",
@@ -588,6 +537,8 @@
         "render::recipes::preview_tests::working_scale_survives_output_views_monochrome_and_inspection",
         "render::recipes::quattro::dng::tests::original_camera_bases_prepare_for_every_balance",
         "render::recipes::quattro::luma_repair::tests::fixed_catalogue_preparation_reuses_shared_payloads_without_source_samples",
+        "render::recipes::quattro::appearance::tests::warm_edits_reuse_photo_preparation_and_one_adaptive_basis",
+        "render::recipes::classic::prepare::tests::adaptive_basis_is_one_entry_per_photo_whatever_the_sharpening",
         "render::recipes::quattro::preview_tests::first_small_edits_restart_from_corrected_pools_without_native_gpu_retention",
         "render::recipes::quattro::preview_tests::small_color_grids_preserve_native_histories_and_requested_controls",
         "render::recipes::quattro::preview_tests::small_composition_preserves_native_metadata_and_full_inspection",
@@ -596,6 +547,7 @@
         "render::recipes::quattro::tiger::tests::tiger_fast_blue_repairs_phase_detection_pairs_before_reduction",
         "render::reduced::tests::every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduced_scales",
         "render::reduced::tests::full_option_dependency_cuts_release_source_and_match_fresh",
+        "render::reduced::tests::reduced_as_shot_renders_the_recorded_presets",
         "render::reduced::tests::per_output_scale_and_reduced_roi_hint_match_whole_grid",
         "render::reduced::tests::eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure",
         "render::reduced::tests::shared_working_set_orders_native_reduced_and_speculative_owners",
@@ -619,7 +571,8 @@
         "render::driver::tests::editing_a_patch_and_its_whole_image_keeps_no_earlier_values",
         "render::driver::tests::job_stopped_between_steps_retires_the_step_it_left_in_flight",
         "render::driver::tests::session_execution_matches_ordinary_pixels_geometry_and_completed_progress_under_soft_overage",
-        "render::driver::tests::live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend",
+        "render::driver::tests::live_graph_shares_one_inventory_with_sessions_and_frontend",
+        "render::driver::tests::random_edits_views_cancels_and_trims_match_fresh_renders",
         "render::driver::tests::cancellation_failure_and_unfinished_retirement_restore_profile_and_allow_retry",
         "render::driver::tests::rejected_preparation_preserves_profile_and_releases_claim_for_retry",
         "render::driver::tests::resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_outputs",
@@ -628,6 +581,7 @@
         "render::driver::named_tests::native_named_outputs_match_ordinary_order_samples_and_warm_root_changes",
         "render::driver::named_tests::native_named_failure_and_submitted_cancel_preserve_attempts_profile_and_exact_retry",
         "render::driver::execution_tests::four_jobs_preserve_exact_outputs_and_report_progress_only_after_shared_completion",
+        "render::driver::execution_tests::a_photographs_render_charges_every_allocation_and_profiles_its_peak_by_owner",
         "render::driver::execution_tests::cancelled_peer_retries_without_source_while_unchanged_peer_commits",
         "render::driver::execution_tests::native_regions_width_one_and_two_match_ordinary_pixels_and_geometry",
         "render::driver::execution_tests::native_cancelled_submission_retires_claim_and_preserves_peer_and_retry",
@@ -641,12 +595,47 @@
         "render::scheduler::tests::lowering_the_target_retires_the_newest_submitted_job",
         "render::scheduler::tests::exclusive_job_starts_after_admitted_jobs_finish",
         "render::scheduler::tests::higher_tier_demand_retires_every_lower_tier_job",
+        "render::scheduler::tests::only_a_viewport_tick_that_steps_arms_the_viewport_rest",
         "render::scheduler::tests::width_cap_limits_jobs_running_together",
         "render::scheduler::tests::newer_job_for_a_running_target_waits_behind_queued_targets",
         "render::scheduler::tests::admission_releases_working_photos_nothing_needs_to_render_together",
         "render::scheduler::tests::admission_keeps_cache_that_could_not_make_room",
+        "render::scheduler::tests::a_drag_that_takes_turns_retries_a_job_only_when_memory_changes",
+        "render::scheduler::tests::admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target",
+        "render::scheduler::tests::running_out_of_gpu_memory_releases_editing_photos_optional_stages",
         "render::scheduler::tests::speculative_peer_never_drops_cached_images",
-        "source::tests::capture_read_describes_every_fixture_as_full_decoding_does"
+        "render::scheduler::tests::jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work",
+        "render::scheduler::tests::multi_job_tick_keeps_work_in_flight_and_settles_on_retirement",
+        "render::scheduler::tests::a_job_out_of_gpu_memory_retries_once_and_then_fails",
+        "render::scheduler::tests::a_job_retried_after_a_gpu_memory_shortage_runs_alone",
+        "source::tests::the_summary_read_describes_every_fixture_as_full_decoding_does",
+        "render::interactive_tests::a_render_on_reused_storage_matches_one_on_new_storage",
+        "render::interactive_tests::one_submission_is_at_most_one_operation_over_the_photo",
+        "render::export_tests::every_family_renders_a_rectangle_as_a_patch",
+        "render::recipes::merrill::patch_test::high_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit",
+        "render::recipes::merrill::patch_test::medium_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit",
+        "render::recipes::merrill::patch_test::low_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit",
+        "render::recipes::merrill::patch_test::patches_follow_an_authored_rotation",
+        "render::scheduler::tests::a_cold_tick_waits_at_most_once",
+        "render::recipes::reach_tests::every_operation_reads_no_further_than_its_footprints"
+      ]
+    },
+    {
+      "id": "core_public_original-standard-macos",
+      "suite": "foveonic",
+      "environment": "standard",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "platforms": [
+        "macos"
+      ],
+      "tests": [
+        "render::scheduler::tests::a_job_whose_gpu_work_failed_runs_once_more_and_keeps_none_of_its_stages",
+        "render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged",
+        "render::scheduler::tests::jobs_for_one_photo_take_turns_when_one_fails",
+        "render::scheduler::tests::a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more",
+        "render::driver::tests::a_graph_whose_work_did_not_run_is_not_kept_or_encoded",
+        "render::driver::tests::a_native_render_whose_work_did_not_run_keeps_none_of_its_stages"
       ]
     },
     {
@@ -655,28 +644,60 @@
       "environment": "none",
       "resource": "gpu",
       "one_test_per_process": false,
+      "change_gate": true,
       "tests": [
         "controls_test::shader_color_dq_matches_signed_lookup_math",
         "controls_test::shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing",
         "controls_test::shader_resize_preserves_crop_orientation_and_both_transfer_routes",
         "controls_test::small_high_pass_preserves_native_quadratic_support_and_scaled_borders",
         "gpu::completion::tests::completed_submission_preserves_copy_results_and_allows_later_work",
+        "gpu::completion::tests::waiting_for_running_work_adds_far_less_than_a_timer_tick",
+        "gpu::pipeline_tests::every_kernel_pipeline_builds",
         "gpu::diagnostics::tests::executor_clones_share_one_bounded_capture_query_budget",
         "gpu::diagnostics::tests::manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait",
+        "gpu::ledger::tests::dropping_every_executor_releases_the_ledger_with_callbacks_pending",
         "gpu::scheduling_tests::background_executor_yields_submissions_and_keeps_activity_separate",
         "gpu::scheduling_tests::background_readback_yields_to_foreground_and_preserves_samples",
+        "gpu::scheduling_tests::a_tick_keeps_its_work_in_flight_until_a_job_finishes",
         "gpu::scheduling_tests::cancelled_compact_upload_does_not_allocate",
         "gpu::scheduling_tests::compact_sensor_upload_preserves_every_unsigned_code",
         "gpu::scheduling_tests::planar_sensor_upload_interleaves_channels_across_chunks",
-        "gpu::scratch::tests::completed_spares_keep_one_per_size_within_the_limit_and_remain_reusable",
-        "gpu::scratch::tests::trimming_spares_does_not_change_a_retained_readers_samples",
+        "gpu::storage::tests::a_node_rewrites_its_input_only_as_the_sole_owner",
         "gpu::storage::tests::queued_read_precedes_guarded_overwrite_without_completion_fences",
         "gpu::storage::tests::readers_block_writes_and_recycling_until_the_last_owner",
+        "gpu::storage::tests::recycled_storage_is_bound_at_the_requested_size_within_the_fit_limit",
+        "gpu::attribution::tests::a_window_reports_each_owners_peak_and_what_it_held_at_the_overall_peak",
+        "gpu::attribution::tests::an_input_rewritten_in_place_moves_to_the_node_that_rewrote_it",
+        "gpu::attribution::tests::parameters_readback_and_timing_report_full_memory_instead_of_panicking",
+        "gpu::attribution::tests::scratch_a_node_let_go_counts_to_it_at_a_later_peak_until_its_work_retires",
+        "gpu::attribution::tests::staging_stays_counted_until_the_submission_that_carries_it_retires",
+        "gpu::attribution::tests::staging_that_no_submission_follows_is_freed_by_the_next_wait",
+        "gpu::attribution::tests::released_bytes_stay_in_flight_until_their_work_retires",
+        "gpu::attribution::tests::the_device_reports_plausible_memory",
         "gpu::storage::tests::shader_write_cannot_be_mislabeled_as_a_read_binding",
+        "gpu::storage::tests::spare_survives_across_scopes_and_skips_small_storage",
+        "gpu::storage::tests::cached_upload_skips_rebuild_on_hit_and_respects_key",
+        "gpu::storage::tests::idle_spare_trims_to_bound_when_last_scope_drops",
+        "gpu::storage::tests::output_storage_reuses_warm_spare_without_submitting_clear",
+        "gpu::storage::tests::oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle",
+        "gpu::storage::tests::upload_cache_prunes_dead_owners_respects_lru_labels_errors_and_drop_spare",
+        "gpu::storage::tests::upload_shared_reuses_live_table_across_executors_and_clears_on_drop_spare",
+        "nodes::color::range_reconstruction::tests::full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run",
+        "nodes::color::rgb_prefilter::tests::tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare",
+        "nodes::color::uv_repair::tests::tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare",
+        "nodes::finish::resize::tests::tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle",
+        "render::memory::tests::protected_photo_keeps_optional_checkpoints_until_unprotected_photos_leave",
+        "render::memory::tests::trimming_frees_only_the_spare_over_the_target",
+        "gpu::storage::tests::cached_uploads_are_counted_and_trimmed_oldest_first_after_spare",
+        "gpu::storage::tests::spare_stays_within_the_jobs_own_high_water_mark",
+        "gpu::storage::tests::random_storage_traffic_follows_the_recycling_rules",
+        "render::memory::tests::trimming_over_target_drops_spare_and_within_target_keeps_it",
+        "render::memory::tests::a_reservation_bounds_what_releasing_it_frees",
         "gpu_test::activity_counts_engine_owned_transfers_and_not_device_copies_as_readbacks",
         "gpu_test::shader_black_calibration_and_orientation",
         "image::composition_tests::composition_shares_samples_and_rejects_regional_or_resized_results",
         "interactive::cache_tests::existing_version_admission_keeps_its_original_buffer",
+        "interactive::cache_tests::checkpoint_in_a_larger_recycled_buffer_counts_and_frees_what_it_holds",
         "interactive::cache_tests::optional_frontier_history_recovers_an_older_geometry_without_a_quality_label",
         "interactive::cache_tests::pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs",
         "interactive::cache_tests::restart_inputs_are_not_optional_and_carry_their_edits_use",
@@ -689,6 +710,9 @@
         "interactive::tests::exact_output_probe_preserves_planning_and_rejects_missing_or_changed_ancestry",
         "nodes::color::blue_guided_reconstruct::tests::filtered_restoration_retains_the_original_blue_guide",
         "nodes::color::blue_guided_reconstruct::tests::same_size_averages_each_cell_and_preserves_rgb_packing",
+        "nodes::sensor::luma_cluster::tests::batched_repair_matches_catalogue_order",
+        "nodes::color::residual_finish::tests::residual_rgb_reuses_owned_storage_and_matches_shared_path",
+        "nodes::color::raw_color_blend::tests::chroma_limit_matches_a_separate_clamp_and_conversion",
         "nodes::color::chroma::tests::gpu_recursive_chroma_matches_native_callbacks",
         "nodes::color::chroma::tests::gpu_signed_chroma_matches_native_composed_rows",
         "nodes::color::chroma::tests::large_divisors_do_not_wrap_signed_chroma_stencil_weights",
@@ -728,9 +752,6 @@
         "nodes::color::two_scale_noise::tests::residual_half_integer_lut_decisions_match_native_power_rounding",
         "nodes::finish::adaptive_tone::tests::adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure",
         "nodes::finish::adaptive_tone::tests::blacks_rescue_only_structured_near_black_without_flattening_or_touching_visible_tones",
-        "nodes::finish::adaptive_tone::tests::bounded_dense_regions_keep_scheduled_support_and_thin_feature_phases",
-        "nodes::finish::adaptive_tone::tests::dense_analysis_counts_every_valid_pixel_carries_structure_and_summarizes_complete_windows",
-        "nodes::finish::adaptive_tone::tests::dense_large_windows_preserve_constant_and_weak_population_variance",
         "nodes::finish::adaptive_tone::tests::mapped_application_guide_clamps_probes_to_photo_cells_inside_padding",
         "nodes::finish::adaptive_tone::tests::mapped_application_guide_keeps_fit_and_overlapping_sections_aligned",
         "nodes::finish::adaptive_tone::tests::reduced_analysis_keeps_structure_in_histogram_and_regional_samples",
@@ -759,6 +780,7 @@
         "nodes::finish::dehaze::tests::partitioned_estimate_matches_serial_for_ties_empty_and_saturation",
         "nodes::finish::dehaze::tests::partitioned_selection_resolves_equal_score_and_intensity_by_pixel_index",
         "nodes::finish::dehaze::tests::quality_tail_average_matches_sorted_group_oracle_for_empty_and_extreme_bins",
+        "nodes::finish::dehaze::tests::quality_tail_sums_carry_past_32_bits_under_concurrent_lanes",
         "nodes::finish::dehaze::tests::quality_tail_boundary_intentionally_averages_fine_score_intensity_and_index_ranks",
         "nodes::finish::dehaze::tests::quality_tail_integer_sums_carry_before_fractional_boundary_weighting",
         "nodes::finish::dehaze::tests::quality_tail_partition_counts_preserve_all_estimate_bits_against_sixteen",
@@ -811,7 +833,8 @@
         "nodes::sensor::banding::tests::parallel_patch_statistics_keep_bright_dark_and_correlated_rejection_decisions",
         "nodes::sensor::banding::tests::regional_row_correction_matches_whole_at_edges_banks_and_reduced_grids",
         "nodes::sensor::blue_despeckle::tests::physical_bottom_pairs_preserve_pixels_without_inventing_tail_context",
-        "nodes::sensor::blue_mismatch::tests::consecutive_runs_and_first_row_precondition",
+        "nodes::sensor::blue_mismatch::tests::an_eligible_first_row_starts_a_run",
+        "nodes::sensor::blue_mismatch::tests::consecutive_runs_are_repaired",
         "nodes::sensor::camera_repair::tests::capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails",
         "nodes::sensor::camera_repair::tests::cooperative_cluster_search_preserves_first_tie_and_empty_search",
         "nodes::sensor::camera_repair::tests::gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks",
@@ -854,6 +877,7 @@
         "nodes::sensor::highlight::tests::gpu_highlight_restoration_matches_native_saturation_and_density",
         "nodes::sensor::highlight::tests::gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input",
         "nodes::sensor::highlight::tests::preview_original_clipping_survives_averaging",
+        "nodes::sensor::highlight::tests::sampled_donors_restore_clipped_pixels_between_sampling_points",
         "nodes::sensor::highlight_restoration::tests::partial_color_cells_keep_edge_recovery_and_original_samples",
         "nodes::sensor::highlight_restoration::tests::pooled_detector_coverage_matches_native_classification",
         "nodes::sensor::highlight_restoration::tests::pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage",
@@ -867,6 +891,7 @@
         "nodes::sensor::phase_extraction::tests::packed_cells_preserve_spatial_phases_and_rgb_average",
         "nodes::sensor::phase_extraction::tests::triplets_preserve_signed_rgb_and_blue_without_phase_averaging_or_clipping",
         "nodes::sensor::pool::tests::a_sensor_spike_reaches_one_logical_cell_with_one_dispatch",
+        "nodes::sensor::pool::tests::a_windowed_pool_reads_no_sample_outside_its_window",
         "nodes::sensor::pool::tests::partial_cells_and_halos_replicate_completed_means_and_flag_unions",
         "nodes::sensor::pool::tests::pooling_preserves_means_coverage_and_source",
         "nodes::sensor::pool::tests::signed_area_means_round_once_without_negative_bias",
@@ -889,22 +914,53 @@
         "render::export_tests::saved_rotation_agrees_between_preview_export_and_picker_coordinates",
         "render::export_tests::tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image",
         "render::export_tests::zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged",
+        "render::quattro_tests::blue_plane_outputs_are_planned_at_their_rendered_size",
         "render::quattro_tests::planes_keep_their_extents_and_retained_siblings",
         "render::quattro_tests::preparation_can_stop_before_later_calibration",
         "render::recipes::linear_edits::tests::scope_normalization_follows_declared_linear_white",
-        "render::recipes::merrill::preview::tests::pooled_ramps_keep_native_registration_through_camera_framing",
+        "render::recipes::merrill::preview::tests::pooled_ramps_keep_native_registration_in_the_photographs_cells",
+        "render::recipes::quattro::appearance::tests::sampled_curve_stays_within_tolerance_across_controls",
         "render::recipes::quattro::stage2::tests::identity_shading_keeps_rgb_history_and_blue_samples_exact",
         "render::resize_export_tests::resized_tiff_defaults_to_reference_sampling_before_destination_conversion",
         "render::tests::color_conversion_preserves_signed_calibrated_layers_and_headroom",
         "render::tests::color_pick_uses_cropped_rotated_guide_coordinates_and_small_readback",
         "render::tests::current_buffer_scopes_track_signed_values_and_oriented_columns",
-        "render::tests::gpu_retained_results_survive_scratch_reuse_and_feed_texture_and_export",
+        "render::tests::gpu_retained_results_survive_later_renders_and_feed_texture_and_export",
+        "render::tests::retained_results_survive_storage_recycling",
         "render::tests::interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_levels",
         "render::tests::scalar_fields_preserve_geometry_and_values_without_rgb_storage",
+        "render::tests::display_textures_hold_the_same_view_in_half_floats",
         "render::tests::viewport_scopes_use_oriented_region_and_crop_relative_columns",
+        "render::execute::observation_tests::packed_lab_preserves_the_requested_intermediate_and_reuses_the_last_read",
+        "render::execute::observation_tests::every_render_allocation_is_charged_and_outputs_belong_to_their_declared_names",
         "render::execute::observation_tests::each_tick_waits_once_and_preserves_samples_and_progress",
         "render::execute::observation_tests::resumed_graph_preserves_signed_samples_progress_and_trailing_observations",
-        "render::execute::observation_tests::cancellation_between_advancements_does_not_execute_the_next_operation"
+        "render::execute::observation_tests::cancellation_between_advancements_does_not_execute_the_next_operation",
+        "gpu::scheduling_tests::nothing_is_submitted_while_a_photo_view_is_moving",
+        "gpu::scheduling_tests::a_job_under_way_submits_nothing_more_once_a_photo_view_moves",
+        "gpu::scheduling_tests::a_browser_scroll_holds_thumbnails_and_exports_but_not_the_photo_view",
+        "gpu::scheduling_tests::with_both_motions_in_force_a_tier_waits_if_either_holds_it",
+        "gpu::scheduling_tests::lower_tier_work_keeps_at_most_two_submissions_unfinished",
+        "gpu::scheduling_tests::a_lower_tier_tick_keeps_its_bound_while_higher_demand_lasts",
+        "gpu::scheduling_tests::a_lower_tier_tick_without_a_context_is_held_by_its_tier",
+        "gpu::scheduling_tests::retiring_lower_tier_work_waits_at_the_tier_of_the_tick",
+        "gpu::completion::tests::a_mapping_wait_fails_once_the_device_is_lost",
+        "gpu::scheduling_tests::sensor_uploads_leave_the_device_free_for_a_present"
+      ]
+    },
+    {
+      "id": "core_synthetic-none-macos",
+      "suite": "foveonic",
+      "environment": "none",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "change_gate": true,
+      "platforms": [
+        "macos"
+      ],
+      "tests": [
+        "gpu::scheduling_tests::a_failed_submission_is_marked_failed_before_it_retires",
+        "gpu::scheduling_tests::a_readback_whose_copy_failed_fails"
       ]
     },
     {
@@ -923,8 +979,10 @@
       "environment": "standard",
       "resource": "gpu",
       "one_test_per_process": false,
+      "change_gate": true,
       "tests": [
         "batch::tests::copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error",
+        "batch::tests::dropping_the_worker_waits_for_its_thread_to_release_the_engine",
         "batch::tests::frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source",
         "display::tests::floating_egui_keeps_white_transparency_white",
         "display::tests::photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback",
@@ -939,6 +997,7 @@
         "navigator::draw_tests::rotation_presentation_preserves_quarter_turn_pixel_locations",
         "navigator::draw_tests::signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral",
         "navigator::gpu_tests::cached_current_sources_restore_after_newer_views_and_photo_switches",
+        "navigator::gpu_tests::dropping_the_navigator_waits_for_its_thread_to_release_the_renderer",
         "navigator::gpu_tests::gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channels",
         "previews::tests::cached_preview_keeps_wide_colors_while_srgb_viewing_is_selected",
         "previews::tests::display_readback_preserves_color_and_removes_row_padding",
@@ -952,9 +1011,10 @@
         "rendering::worker::presentation::tests::whole_detail_stays_native_after_reduced_composition_changes",
         "rendering::worker::processing::tests::native_photo_return_reuses_source_and_replacement_invalidates_both_grids",
         "rendering::worker::processing::tests::reduced_photo_switches_reprepare_and_native_promotion_match_fresh",
-        "rendering::worker::processing::tests::speculative_thumb_reuses_pixels_preserves_active_and_releases_source",
         "rendering::worker::tests::comparison_frames_pair_operation_inputs_with_the_same_configuration",
         "rendering::worker::tests::continuous_drag_makes_progress_then_settles_with_matching_scopes",
+        "rendering::worker::tests::dropping_a_worker_that_rendered_releases_its_device",
+        "rendering::worker::tests::dropping_the_worker_waits_for_its_thread_to_release_the_engine",
         "rendering::worker::tests::latest_multi_edit_batch_delivers_every_target_at_thumb",
         "rendering::worker::tests::mixed_native_and_reduced_edits_preserve_warm_native_work",
         "rendering::worker::tests::photo_selection_retains_native_and_reduced_history_until_explicit_clear",
@@ -967,7 +1027,32 @@
         "rendering::worker::processing::tests::newly_prepared_cancelled_sensor_data_remains_accounted_and_retries_without_reloading",
         "rendering::worker::tests::before_render_keeps_the_current_edit_warm",
         "rendering::worker::tests::speculative_whole_image_waits_for_free_memory_and_keeps_the_edited_region_warm",
-        "rendering::worker::tests::every_family_renders_identically_at_every_width"
+        "rendering::worker::tests::every_family_renders_identically_at_every_width",
+        "rendering::worker::tests::the_frame_path_returns_while_rendering_is_held",
+        "rendering::worker::tests::storage_an_export_leaves_is_trimmed_when_it_ends",
+        "rendering::worker::tests::a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view",
+        "rendering::worker::tests::run_ahead_work_waits_until_viewport_work_rests",
+        "rendering::worker::tests::a_trim_asked_for_during_motion_waits_for_it_to_end",
+        "rendering::worker::tests::browsing_and_selection_changes_decode_only_displayed_photos",
+        "rendering::worker::tests::the_cache_and_the_device_follow_one_gate",
+        "rendering::worker::tests::kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is",
+        "rendering::worker::tests::a_patch_that_waits_for_its_original_logs_its_queue_time_once",
+        "batch::tests::a_finished_export_has_the_render_thread_trim_what_it_left"
+      ]
+    },
+    {
+      "id": "gui_correctness-standard-macos",
+      "suite": "foveonic-gui",
+      "environment": "standard",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "change_gate": true,
+      "platforms": [
+        "macos"
+      ],
+      "tests": [
+        "display::tests::a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks",
+        "previews::tests::generating_a_preview_never_races_a_surface_reconfiguration"
       ]
     },
     {
@@ -983,23 +1068,24 @@
         "diagnostics::smoke_panic_saves_active_sdk_capture",
         "startup::tests::early_setup_intervals_survive_asynchronous_recorder_start"
       ]
+    },
+    {
+      "id": "quicklook_preview",
+      "suite": "quicklook_preview",
+      "environment": "standard",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "tests": [
+        "merrill_high_previews_render_at_half_size",
+        "previews_follow_the_applications_size_and_recipe_choices",
+        "thumbnails_are_upright_and_fit_the_request",
+        "thumbnails_never_use_a_differently_framed_camera_jpeg",
+        "a_failed_render_falls_back_to_the_upright_embedded_image",
+        "spotlight_capture_details_come_from_the_shared_capture_facts"
+      ]
     }
   ],
   "excluded": [
-    {
-      "suite": "foveonic",
-      "test": "decode_cache::tests::compare_active_and_speculative_decode_wall_time",
-      "reason": "Timing experiment, not correctness.",
-      "requirements": "requires QUATTRO_X3F",
-      "source": "crates/foveonic/src/decode_cache/tests.rs"
-    },
-    {
-      "suite": "foveonic",
-      "test": "decode_cache::tests::parallel_prefetch_throughput_preserves_exact_samples_and_disk_budget",
-      "reason": "Throughput profiling with expensive storage workloads; inspect as supplementary correctness.",
-      "requirements": "requires QUATTRO_X3F",
-      "source": "crates/foveonic/src/decode_cache/tests.rs"
-    },
     {
       "suite": "foveonic",
       "test": "diagnostics::tests::disabled_and_enabled_recording_overhead",
@@ -1576,6 +1662,13 @@
     },
     {
       "suite": "foveonic",
+      "test": "render::recipes::classic::prepare::tests::monochrome_color_mode_changes_sensor_mixture_like_reference",
+      "reason": "Needs an original DP2 capture; no redistributable DP2 original is available.",
+      "requirements": "requires CLASSIC_X3F DP2 original",
+      "source": "crates/foveonic/src/render/recipes/classic/prepare_test.rs"
+    },
+    {
+      "suite": "foveonic",
       "test": "render::recipes::classic::range::tests::original_mixed_camera_matrix_matches_reference",
       "reason": "Requires private/native comparison data, unsupported originals, or an explicit research input: CLASSIC_MATRIX_REFERENCE",
       "requirements": "requires CLASSIC_X3F and CLASSIC_MATRIX_REFERENCE original-file captures",
@@ -1975,7 +2068,7 @@
     },
     {
       "suite": "foveonic",
-      "test": "x3f::huffman::lookup_tests::profile_fused_original_loading",
+      "test": "x3f::huffman::lookup_tests::profile_original_loading",
       "reason": "Profiling, timing, or benchmark, not a maintained correctness gate.",
       "requirements": "requires DECODER_RESEARCH_FILES, optional DECODER_RESEARCH_REPEATS, serial test execution",
       "source": "crates/foveonic/src/x3f/huffman_lookup_test.rs"
@@ -2024,13 +2117,6 @@
     },
     {
       "suite": "foveonic-gui",
-      "test": "rendering::worker::tests::profile_cached_import_selection_and_warm_edits",
-      "reason": "Profiling, timing, or benchmark, not a maintained correctness gate.",
-      "requirements": "requires GPU and CACHED_SELECTION_FILES with existing local decoded entries",
-      "source": "crates/foveonic-gui/src/rendering/worker/mod.rs"
-    },
-    {
-      "suite": "foveonic-gui",
       "test": "rendering::worker::tests::slider_feedback_benchmark",
       "reason": "Profiling, timing, or benchmark, not a maintained correctness gate.",
       "requirements": "requires a GPU and FOVEONIC_FIXTURE_DIR; prints completed slider feedback timings",
@@ -2042,6 +2128,37 @@
       "reason": "Timing experiment, not correctness.",
       "requirements": "requires GPU, an uncontended host and FOVEONIC_FIXTURE_DIR with every camera family",
       "source": "crates/foveonic-gui/src/rendering/worker/mod.rs"
+    },
+    {
+      "suite": "foveonic",
+      "test": "render::quattro_tests::the_colour_editor_renders_a_portrait_quattro",
+      "reason": "Reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin in the test inputs yet.",
+      "requirements": "GPU and FOVEONIC_FIXTURE_DIR holding the standard set plus dp3-quattro-iso800.x3f",
+      "source": "crates/foveonic/src/render/quattro_test.rs"
+    },
+    {
+      "suite": "foveonic",
+      "test": "render::recipes::quattro::patch_tests::high_resolution_patches_equal_the_whole_view_for_every_shared_edit",
+      "reason": "Reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin in the test inputs yet.",
+      "requirements": "GPU and FOVEONIC_FIXTURE_DIR holding the standard set plus dp3-quattro-iso800.x3f",
+      "source": "crates/foveonic/src/render/recipes/quattro/patch_test.rs"
+    },
+    {
+      "suite": "foveonic",
+      "test": "render::recipes::quattro::patch_tests::patches_follow_an_authored_rotation",
+      "reason": "Reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin in the test inputs yet.",
+      "requirements": "GPU and FOVEONIC_FIXTURE_DIR holding the standard set plus dp3-quattro-iso800.x3f",
+      "source": "crates/foveonic/src/render/recipes/quattro/patch_test.rs"
+    },
+    {
+      "suite": "foveonic",
+      "test": "render::memory::tests::counted_memory_matches_the_process_footprint",
+      "reason": "macOS-only memory check that must run alone in its own process. It is not yet part of a required group.",
+      "requirements": "macOS (reads the process footprint, which counts Metal memory), GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example; run by name with --ignored --exact",
+      "source": "crates/foveonic/src/render/memory_test.rs",
+      "platforms": [
+        "macos"
+      ]
     }
   ]
 }

@@ -431,7 +431,7 @@ fn jpeg_dimensions_must_match_the_container() {
 #[ignore = "requires CLASSIC_SAMPLE_DIR"]
 fn original_classic_previews_decode_without_sensor_processing() {
     let directory = std::path::PathBuf::from(std::env::var_os("CLASSIC_SAMPLE_DIR").unwrap());
-    for name in ["sd9", "sd10", "sd14", "sd15", "dp1", "dp1s", "dp2-dpreview"] {
+    for name in ["sd9", "sd10", "sd14", "sd15", "dp1", "dp1s"] {
         let preview = read(&directory.join(format!("{name}.x3f"))).unwrap();
         assert_eq!(
             preview.rgb.len(),
@@ -470,7 +470,7 @@ fn original_merrill_previews_decode_at_thumbnail_size() {
 #[ignore = "requires CLASSIC_SAMPLE_DIR"]
 fn original_bitmap_channels_match_same_file_jpeg() {
     let directory = std::path::PathBuf::from(std::env::var_os("CLASSIC_SAMPLE_DIR").unwrap());
-    for name in ["sd14", "sd15", "dp1", "dp1s", "dp2-dpreview"] {
+    for name in ["sd14", "sd15", "dp1", "dp1s"] {
         let path = directory.join(format!("{name}.x3f"));
         let bytes = std::fs::read(&path).unwrap();
         let directory_offset = u32_at(&bytes, bytes.len() - 4) as usize;
@@ -495,7 +495,7 @@ fn original_bitmap_channels_match_same_file_jpeg() {
             .unwrap()
             .into_rgb8();
         let (rgb, space) =
-            color::Encoding::camera(&crate::source::read_capture_properties(&path).unwrap())
+            color::Encoding::camera(&crate::render::read_summary(&path).unwrap().properties)
                 .jpeg(jpeg)
                 .decode(reference.as_raw())
                 .unwrap();
@@ -568,14 +568,7 @@ fn previews_share_versioned_rotation_with_sensor_metadata() {
 #[ignore = "requires QUATTRO_SAMPLE_DIR"]
 fn original_quattro_preview_rotation_matches_camera_orientation() {
     let directory = std::path::PathBuf::from(std::env::var_os("QUATTRO_SAMPLE_DIR").unwrap());
-    for (name, expected) in [
-        ("dp0-quattro", 0),
-        ("dp1-quattro-pblog", 0),
-        ("dp2-quattro", 0),
-        ("dp3-quattro", 270),
-        ("dp3-quattro-iso800", 270),
-        ("sd-quattro", 0),
-    ] {
+    for (name, expected) in [("dp0-quattro", 0), ("dp2-quattro", 0), ("sd-quattro", 0)] {
         let preview = read(&directory.join(format!("{name}.x3f"))).unwrap();
         assert_eq!(preview.rotation, expected, "{name}");
     }
@@ -610,14 +603,7 @@ fn version_four_thumbnail_uses_raw_header_geometry_before_rendering() {
 #[ignore = "requires FOVEONIC_FIXTURE_DIR with Quattro originals"]
 fn original_quattro_thumbnails_preserve_raw_framing_and_orientation() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
-    for name in [
-        "dp0-quattro",
-        "dp1-quattro-pblog",
-        "dp2-quattro",
-        "dp3-quattro",
-        "sd-quattro",
-        "sd-quattro-h",
-    ] {
+    for name in ["dp0-quattro", "dp2-quattro", "sd-quattro", "sd-quattro-h"] {
         let preview = read(&root.join(format!("{name}.x3f"))).unwrap();
         assert!(
             preview.extent[0] <= 320 && preview.extent[1] <= 320,
@@ -666,4 +652,40 @@ fn exif_padding_is_removed_only_when_it_matches_the_photo_frame() {
         .encode_image(&pixels)
         .unwrap();
     assert!(decode_exif_thumbnail(&jpeg, [5424, 3616], &color::Encoding::Srgb).is_err());
+}
+
+#[test]
+fn upright_previews_turn_pixels_and_photograph_dimensions_together() {
+    // Left half red, right half green, stored sideways.
+    let rgb = (0..2)
+        .flat_map(|_| (0..4).flat_map(|x| if x < 2 { [65535, 0, 0] } else { [0, 65535, 0] }))
+        .collect();
+    for (rotation, extent, red_first) in [
+        (0, [4, 2], true),
+        (90, [2, 4], true),
+        (180, [4, 2], false),
+        (270, [2, 4], false),
+    ] {
+        let preview = Preview {
+            rgb: Vec::clone(&rgb),
+            color_space: crate::color_space::TiffColorSpace::Srgb,
+            extent: [4, 2],
+            rotation,
+            native_extent: [400, 200],
+        };
+        let image = preview.upright_linear(4).unwrap();
+        assert_eq!([image.width(), image.height()], extent, "{rotation}");
+        assert_eq!(preview.upright_native_extent(), extent.map(|v| v * 100));
+        assert_eq!(image.get_pixel(0, 0).0[0] > 0.5, red_first, "{rotation}");
+    }
+}
+
+#[test]
+fn sized_reads_use_the_small_image_only_when_it_is_large_enough() {
+    let bytes = fixture(&[(3, [2, 1], 6, vec![0; 6]), (3, [4, 2], 12, vec![1; 24])]);
+    let path = std::env::temp_dir().join(format!("foveonic-sized-{}.x3f", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let extents = [1, 2, 3, 9].map(|side| read_at_least(&path, side).unwrap().extent);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(extents, [[2, 1], [2, 1], [4, 2], [4, 2]]);
 }

@@ -4,7 +4,7 @@ use super::calibration::Calibration;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -154,18 +154,33 @@ impl Prepared {
         [self.params.source[0], self.params.source[1]]
     }
 
+    /// Each stage box-filters moments and then coefficients at its radius in
+    /// cells of its scale; a reduced stage also averages a cell and samples
+    /// its neighbours back. Stages run one after another.
+    pub(crate) fn support(&self) -> u32 {
+        self.stages()
+            .iter()
+            .map(|stage| stage.scale * (2 * stage.radius + if stage.scale > 1 { 2 } else { 0 }))
+            .sum()
+    }
+
+    /// The coarsest stage's cells.
+    pub(crate) fn alignment(&self) -> u32 {
+        self.stages()[0].scale
+    }
+
     pub(crate) fn key(&self) -> Key {
         let key = Key::pod(&self.params);
         match &self.working {
             Some((_, calibration)) => key
                 .with(&calibration.params)
-                .slice(&calibration.grid_values),
+                .join(calibration.grid_values.key()),
             None => key,
         }
     }
 }
 
-fn workspace(gpu: &Gpu, extent: [u32; 2], components: u32) -> Result<ReadGuard> {
+fn workspace(gpu: &Context, extent: [u32; 2], components: u32) -> Result<ReadGuard> {
     gpu.storage(
         "Multiscale workspace",
         u64::from(extent[0]) * u64::from(extent[1]) * u64::from(components) * FLOAT_BYTES,
@@ -183,7 +198,7 @@ pub(crate) enum Evidence<'a> {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     evidence: Evidence<'_>,
     prepared: &Prepared,
@@ -196,7 +211,9 @@ pub(crate) fn apply(
             prepared.working.is_none() && original.size() == bytes && black.size() == LAYER_BYTES
         }
         Evidence::Calibrated { clipping } => {
-            prepared.working.is_some() && clipping.size() == bytes / 3
+            prepared.working.is_some()
+                && clipping.size()
+                    == super::highlight::clipping_bytes(u64::from(width) * u64::from(height))
         }
     };
     if input.size() != bytes || !valid {
@@ -206,14 +223,14 @@ pub(crate) fn apply(
     let mut current = workspace(gpu, full, 3)?;
     let mut spare: Option<ReadGuard> = None;
     let mut params = prepared.params;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), MAXIMUM_TRACE_PASSES);
     let calibration = prepared
         .working
         .as_ref()
         .map(|(_, c)| -> Result<_> {
             Ok((
-                gpu.uniform(&c.params),
+                gpu.uniform(&c.params)?,
                 gpu.upload("Multiscale spatial calibration", &c.grid_values)?,
             ))
         })
@@ -262,7 +279,7 @@ pub(crate) fn apply(
         let coarse_extent = full.map(|v| v / scale);
         params.stage = [coarse_extent[0], coarse_extent[1], scale, radius];
         params.controls = [strength, 1. / (scale * scale) as f32, VARIANCE_FLOOR, 0.];
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params)?;
         let groups = [
             coarse_extent[0].div_ceil(WORKGROUP_SIDE),
             coarse_extent[1].div_ceil(WORKGROUP_SIDE),
@@ -359,7 +376,7 @@ pub(crate) fn apply(
         );
         drop((average_a, average_b, average_weight, coarse));
         params.controls[3] = UPDATE_PHASE;
-        let update = gpu.uniform(&params);
+        let update = gpu.uniform(&params)?;
         let mut next = match spare.take() {
             Some(buffer) => buffer,
             None => workspace(gpu, full, 3)?,
@@ -383,7 +400,7 @@ pub(crate) fn apply(
         spare = Some(std::mem::replace(&mut current, next));
     }
     let mut output = gpu.storage("Multiscale sensor layers", bytes)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let (finish, mut bindings) = match &evidence {
         Evidence::Native { original, black } => (
             Kernel::MultiscaleFinish,

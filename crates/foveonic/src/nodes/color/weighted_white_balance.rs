@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, GpuTrace, Kernel, ReadGuard,
+        Context, GpuTrace, Kernel, ReadGuard,
     },
     nodes::finish::signed_response,
     profile::Profile,
@@ -79,11 +79,11 @@ const CANDIDATES: [[f64; 3]; 6] = [
     [102.8524, 100., 49.5528],
     [108.854, 100., 33.4394],
 ];
-fn read_i32(gpu: &Gpu, value: &ReadGuard) -> Result<Vec<i32>> {
+fn read_i32(gpu: &Context, value: &ReadGuard) -> Result<Vec<i32>> {
     let bytes = gpu.readback(value)?;
     Ok(bytemuck::cast_slice::<u8, i32>(&bytes).to_vec())
 }
-fn read_f32(gpu: &Gpu, value: &ReadGuard) -> Result<Vec<f32>> {
+fn read_f32(gpu: &Context, value: &ReadGuard) -> Result<Vec<f32>> {
     let bytes = gpu.readback(value)?;
     Ok(bytemuck::cast_slice::<u8, f32>(&bytes).to_vec())
 }
@@ -93,7 +93,7 @@ fn read_f32(gpu: &Gpu, value: &ReadGuard) -> Result<Vec<f32>> {
 const REDUCTION_CHUNK: u32 = 256;
 
 fn black_statistics(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &Params,
     trace: &mut GpuTrace,
@@ -122,7 +122,7 @@ fn black_statistics(
         };
         return gpu.upload("White-balance fixed black offsets", &fixed);
     }
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut partials = gpu.storage("White-balance partial black sums", u64::from(chunks) * 48)?;
     gpu.dispatch(
         Kernel::WbBlack,
@@ -180,7 +180,7 @@ fn combine_partials(values: &[f32], channels: usize) -> Vec<f64> {
 /// Measures the original signed layers after the constant mean drift offset.
 /// Only integer row statistics leave the GPU; the reference averages rows in f64.
 pub(crate) fn mean(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     extent: [u32; 2],
     shields: [[u32; 4]; 2],
@@ -197,7 +197,7 @@ pub(crate) fn mean(
     p.shields = shields;
     p.drift = [drift[0], drift[1], drift[2], 0.];
     p.options[0] = u32::from(estimate_drift);
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     let black = black_statistics(gpu, input, &p, &mut trace)?;
     let mut rows = gpu.storage("Camera-layer integer row sums", u64::from(h) * 12)?;
@@ -224,7 +224,7 @@ pub(crate) fn mean(
 }
 
 pub(crate) fn estimate(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -286,7 +286,7 @@ pub(crate) fn estimate(
             0,
         ],
     };
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let root = signed_response::root();
     let root_gpu = gpu.upload("White-balance root table", &root)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 6);
@@ -327,7 +327,7 @@ pub(crate) fn estimate(
         params.saturation[c] = params.saturation[c].min(f32::from_bits(max_words[3 + c] as u32));
     }
     params.maximum = std::array::from_fn(|i| if i < 3 { max_words[i].max(1) } else { 0 });
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut hist = gpu.upload(
         "White-balance auto-tone histograms",
         &vec![0_i32; 32768 + 2048],
@@ -448,7 +448,7 @@ pub(crate) fn estimate(
     Ok(result)
 }
 fn refine(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     cube: &ReadGuard,
     params: &mut Params,
@@ -459,7 +459,7 @@ fn refine(
     params.white = [white[0] as f32, white[1] as f32, white[2] as f32, 0.];
     params.control[1] = radius;
     let [_, _, w, h] = params.shape;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut distance = gpu.storage("White-balance neutral candidates", u64::from(w * h) * 4)?;
     // The reference starts minima at 10,000 and maxima at zero. These are part
     // of its binning behavior when all selected tone codes lie on one side.
@@ -486,7 +486,7 @@ fn refine(
     }
     params.minimum = [values[0], values[1], values[2], 0];
     params.maximum = [values[3], values[4], values[5], 0];
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut histogram = gpu.upload("White-balance neutral histogram", &vec![0_i32; 32768])?;
     gpu.dispatch(
         Kernel::WbHistogram,
@@ -528,7 +528,7 @@ fn refine(
 mod tests {
     #[test]
     fn signed_row_statistics_preserve_integer_offsets() {
-        let gpu = crate::gpu::Gpu::test_executor();
+        let gpu = crate::gpu::Context::test();
         let values = [
             -32768f32, 100., 32767., 7., -4., 2., 1000., 2000., 3000., -5., 6., -7.,
         ];

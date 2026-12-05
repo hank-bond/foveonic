@@ -6,7 +6,7 @@ use crate::{
     processing, sidecars,
 };
 use eframe::egui;
-use foveonic::{decode_cache::Cache, importing::Disposition, render::Engine};
+use foveonic::{disk_cache::Cache, importing::Disposition, render::Engine};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 const STATUS_POLL: std::time::Duration = std::time::Duration::from_millis(150);
@@ -32,7 +32,12 @@ pub struct Review {
     received_operations: usize,
 }
 impl Review {
-    pub fn new(engine: Engine, cache: Arc<Cache>, context: egui::Context) -> Self {
+    pub fn new(
+        engine: Engine,
+        cache: Arc<Cache>,
+        context: egui::Context,
+        trim: Option<crate::rendering::worker::TrimRequest>,
+    ) -> Self {
         Self {
             calibration: None,
             defaults: Default::default(),
@@ -42,7 +47,7 @@ impl Review {
             sources: HashMap::new(),
             browse_selection: Vec::new(),
             errors: Vec::new(),
-            worker: batch::Worker::new(engine, cache, context),
+            worker: batch::Worker::new(engine, cache, context, trim),
             received_imports: 0,
             submitted_decisions: Vec::new(),
             destination_check: None,
@@ -78,6 +83,9 @@ impl Review {
         }
     }
 
+    pub fn defaults(&self) -> &foveonic::render::RecipeDefaults {
+        &self.defaults
+    }
     pub fn set_defaults(
         &mut self,
         defaults: &foveonic::render::RecipeDefaults,
@@ -313,7 +321,7 @@ impl Review {
                         identity: source.identity.clone(),
                         settings: {
                             let mut frozen = settings.clone();
-                            frozen.adaptive_tone_tuning = limits;
+                            frozen.parameters.adaptive_tone_tuning = limits;
                             frozen
                         },
                         rating: browser.changed_rating(path).unwrap_or(source.rating),

@@ -1,6 +1,6 @@
 //! Owns bounded photo settings and images with independent editing selection and render demand.
 
-use crate::{multi_edit_controls, sidecars};
+use crate::{browser::Summary, multi_edit_controls, sidecars};
 use foveonic::{
     render::{EditScope, Settings},
     source::{Metadata, ProcessingFamily},
@@ -11,12 +11,12 @@ use std::{
     sync::Arc,
 };
 
+/// Answers a photo's camera family, which the browser's summary carries.
+pub type FamilyIdOf<'a> = &'a dyn Fn(&Path) -> Option<ProcessingFamily>;
+
 #[derive(Default)]
 struct Photo {
     settings: Option<Settings>,
-    /// The camera family from the photo's summary, set when its settings
-    /// load. A file whose summary cannot be read has none, and no image.
-    family: Option<ProcessingFamily>,
     metadata: Option<Arc<Metadata>>,
     numeric_settings: Option<Settings>,
     reset_settings: Option<Settings>,
@@ -107,18 +107,18 @@ impl Runtime {
         sidecars.resolve_settings(&missing);
         true
     }
-    /// Load resolved settings once each photo's summary is read, with the
-    /// family it gives, fitted to that family. A fit that changes a recipe is
-    /// saved. `summary` gives a read summary's family, which an unreadable
-    /// file does not have.
-    pub fn resolve(
+    /// Load resolved settings once each photo's summary is read, fitted to
+    /// the family it gives. A fit that changes a recipe is saved. A file whose
+    /// summary cannot be read has no family and loads unfitted.
+    pub fn resolve<'a>(
         &mut self,
-        summary: impl Fn(&Path) -> Option<Option<ProcessingFamily>>,
+        summary: impl Fn(&Path) -> Summary<'a>,
         sidecars: &mut sidecars::Session,
     ) {
         // Replies for photos no longer held are taken too, and dropped.
-        let replies = sidecars
-            .take_resolved(|path| !self.photos.contains_key(path) || summary(path).is_some());
+        let replies = sidecars.take_resolved(|path| {
+            !self.photos.contains_key(path) || !matches!(summary(path), Summary::Pending)
+        });
         for reply in replies {
             let Some(photo) = self.photos.get_mut(&reply.path) else {
                 continue;
@@ -126,9 +126,10 @@ impl Runtime {
             if photo.settings.is_some() {
                 continue;
             }
-            photo.family = summary(&reply.path).flatten();
             let mut settings = reply.settings;
-            if crate::controls::normalize(&mut settings, photo.family) {
+            if summary(&reply.path).read().is_some_and(|summary| {
+                foveonic::render::family(summary.family).normalize(&mut settings)
+            }) {
                 sidecars.apply(reply.path, settings.clone());
             }
             photo.settings = Some(settings);
@@ -193,10 +194,7 @@ impl Runtime {
                 }
                 if numeric.exposure_auto {
                     if let Some(metadata) = &photo.metadata {
-                        let capture =
-                            foveonic::source::CaptureExposureCompensation::from_properties(
-                                &metadata.properties,
-                            );
+                        let capture = metadata.record.choices.exposure_compensation;
                         numeric.exposure = numeric
                             .exposure_auto_compensation
                             .inverse(capture)
@@ -229,10 +227,6 @@ impl Runtime {
                 self.targets().all(|photo| default_ready(photo, pointer)),
             )
         })
-    }
-    /// The photo's camera family, once its summary is read.
-    pub fn family(&self, path: &Path) -> Option<ProcessingFamily> {
-        self.photos.get(path)?.family
     }
     pub fn metadata(&self, path: &Path) -> Option<Arc<Metadata>> {
         self.photos.get(path)?.metadata.clone()
@@ -287,12 +281,14 @@ impl Runtime {
         }
         ranges.into_iter().collect()
     }
-    /// Apply `change` to each photo in `paths`, save what changed and report
-    /// whether rendering changed. Every photo must have loaded settings.
+    /// Apply `change` to each photo in `paths`, fit the result to the photo's
+    /// family, save what changed and report whether rendering changed. Every
+    /// photo must have loaded settings.
     pub fn edit(
         &mut self,
         paths: &[PathBuf],
         change: &Change,
+        family_id_of: FamilyIdOf<'_>,
         sidecars: &mut sidecars::Session,
     ) -> bool {
         if paths.is_empty() || paths.iter().any(|path| self.settings(path).is_none()) {
@@ -310,6 +306,7 @@ impl Runtime {
         let mut render_changed = false;
         for path in paths {
             let photo = self.photos.get_mut(path).unwrap();
+            let family = family_id_of(path);
             let before = photo.settings.clone().unwrap();
             match change {
                 Change::Fields(_) => apply_fields(photo, &fields),
@@ -320,14 +317,16 @@ impl Runtime {
                 // Scoped actions need a render's metadata, which a photo
                 // without a family never has.
                 Change::Scope { scope, source } => {
-                    if let (Some(family), Some(settings)) = (photo.family, &mut photo.settings) {
+                    if let (Some(family), Some(settings)) = (family, &mut photo.settings) {
                         scope.apply(source, settings, family);
                     }
                 }
                 Change::Replace(recipe) => photo.settings = Some((**recipe).clone()),
             }
             let settings = photo.settings.as_mut().unwrap();
-            crate::controls::normalize(settings, photo.family);
+            if let Some(family) = family {
+                foveonic::render::family(family).normalize(settings);
+            }
             if *settings != before {
                 sidecars.apply(path.clone(), settings.clone());
                 render_changed |=
@@ -343,6 +342,7 @@ impl Runtime {
         &mut self,
         paths: &[PathBuf],
         recipe: &Settings,
+        family_id_of: FamilyIdOf<'_>,
         sidecars: &mut sidecars::Session,
     ) -> bool {
         let (loaded, unloaded): (Vec<_>, Vec<_>) = paths
@@ -355,6 +355,7 @@ impl Runtime {
         self.edit(
             &loaded,
             &Change::Replace(Box::new(recipe.clone())),
+            family_id_of,
             sidecars,
         )
     }
@@ -419,7 +420,7 @@ impl Runtime {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
-    /// Reload every photo's settings, as when Import review's in-memory edits end.
+    /// Reload every photo's settings, as when a folder is opened.
     pub fn forget_settings(&mut self, sidecars: &mut sidecars::Session) {
         for photo in self.photos.values_mut() {
             photo.settings = None;
@@ -461,9 +462,7 @@ fn apply_fields(photo: &mut Photo, edits: &[multi_edit_controls::Edit]) {
                 .metadata
                 .as_deref()
                 .map_or(numeric.exposure, |metadata| {
-                    let capture = foveonic::source::CaptureExposureCompensation::from_properties(
-                        &metadata.properties,
-                    );
+                    let capture = metadata.record.choices.exposure_compensation;
                     settings
                         .exposure_auto_compensation
                         .inverse(capture)
@@ -507,14 +506,12 @@ fn default_ready_values(
     let Some(metadata) = metadata else {
         return true;
     };
-    let mut current = settings.clone();
-    crate::export::resolve_camera_settings(&mut current, metadata);
     match pointer {
-        "/sharpen_amount" => current.automatic_sharpening_matches(basis, metadata),
-        "/color_dq_gain" => current.automatic_color_dq_matches(basis),
+        "/sharpen_amount" => settings.automatic_sharpening_matches(basis, metadata),
+        "/color_dq_gain" => settings.automatic_color_dq_matches(basis),
         "/dehaze/shadow" => {
             basis.dehaze.shadow.is_none()
-                && crate::editor::dehaze::estimate_settings(&current)
+                && crate::editor::dehaze::estimate_settings(settings)
                     == crate::editor::dehaze::estimate_settings(basis)
         }
         _ => true,
@@ -629,7 +626,7 @@ fn per_photo_ranges(
     numeric: Option<&Settings>,
     metadata: &Metadata,
 ) {
-    let Ok(capabilities) = foveonic::render::ControlCapabilities::from_metadata(metadata) else {
+    let Ok(family) = foveonic::render::family_of(metadata) else {
         return;
     };
     for edit in edits {
@@ -637,17 +634,15 @@ fn per_photo_ranges(
             continue;
         };
         if pointer == "/exposure" {
-            let mut bounds = capabilities.exposure_range();
-            let capture = foveonic::source::CaptureExposureCompensation::from_properties(
-                &metadata.properties,
-            );
+            let mut bounds = family.exposure_range();
+            let capture = metadata.record.choices.exposure_compensation;
             if let Some(calculated) = settings.exposure_auto_compensation.inverse(capture) {
                 bounds[0] = bounds[0].min(calculated);
                 bounds[1] = bounds[1].max(calculated);
             }
             *range = bounds.map(f64::from);
         } else if pointer == "/sharpen_amount" {
-            let mut bounds = capabilities.reference_sharpening_range();
+            let mut bounds = family.reference_sharpening_range();
             if let Some(amount) = numeric.and_then(|settings| settings.sharpen_amount) {
                 bounds[1] = bounds[1].max(amount);
             }
@@ -684,7 +679,7 @@ impl crate::App {
         if self.multi_edit.sync(
             self.edit_selection.paths(),
             &viewport,
-            self.preferences.multi_edit_limit,
+            self.preferences.value.multi_edit_limit,
             &mut self.sidecars,
         ) {
             if let Some(path) = self
@@ -696,10 +691,8 @@ impl crate::App {
             }
         }
         let browser = &self.browser;
-        self.multi_edit.resolve(
-            |path| browser.metadata_summary(path).map(|summary| summary.family),
-            &mut self.sidecars,
-        );
+        self.multi_edit
+            .resolve(|path| browser.summary(path), &mut self.sidecars);
     }
 }
 
@@ -719,9 +712,6 @@ impl Runtime {
                 Box::new(Photo {
                     defaults_basis: Some(settings.clone()),
                     settings: Some(settings),
-                    family: metadata
-                        .as_deref()
-                        .and_then(|metadata| metadata.processing_family().ok()),
                     metadata,
                     numeric_settings: Some(numeric),
                     reset_settings: None,
@@ -748,7 +738,7 @@ mod tests {
         let mut session = sidecars::Session::new(
             eframe::egui::Context::default(),
             false,
-            Arc::new(foveonic::decode_cache::Cache::new()),
+            Arc::new(foveonic::disk_cache::Cache::new()),
         );
         session.set_memory_only(true);
         session
@@ -763,8 +753,37 @@ mod tests {
     }
     /// Edit the editing selection as the panel does.
     fn apply(runtime: &mut Runtime, edits: &[Edit], sidecars: &mut sidecars::Session) -> bool {
+        apply_as(runtime, ProcessingFamily::Merrill, edits, sidecars)
+    }
+    /// The same, with every photo's summary giving `family`.
+    fn apply_as(
+        runtime: &mut Runtime,
+        family: ProcessingFamily,
+        edits: &[Edit],
+        sidecars: &mut sidecars::Session,
+    ) -> bool {
         let paths = runtime.editing_paths.clone();
-        runtime.edit(&paths, &Change::Fields(edits.to_vec()), sidecars)
+        let change = Change::Fields(edits.to_vec());
+        runtime.edit(&paths, &change, &|_| Some(family), sidecars)
+    }
+    /// The browser's answer for a photo whose summary names a Merrill.
+    fn merrill(_: &Path) -> Option<ProcessingFamily> {
+        Some(ProcessingFamily::Merrill)
+    }
+    fn summary(model: &str) -> foveonic::source::MetadataSummary {
+        foveonic::source::MetadataSummary::new(
+            [("CAMMODEL".into(), model.into())].into(),
+            Default::default(),
+        )
+        .unwrap()
+    }
+    /// Quattro recipes leave noise to the file until an edit, unlike Merrill.
+    fn quattro_runtime() -> Runtime {
+        let mut runtime = runtime();
+        for photo in runtime.photos.values_mut() {
+            photo.settings.as_mut().unwrap().reconstruction = None;
+        }
+        runtime
     }
     fn runtime() -> Runtime {
         let paths = vec![PathBuf::from("a.x3f"), PathBuf::from("b.x3f")];
@@ -776,6 +795,8 @@ mod tests {
         for (index, path) in paths.into_iter().enumerate() {
             let mut settings =
                 Settings::new(if index == 0 { "Sunlight" } else { "Shade" }, "Standard");
+            // A Merrill recipe carries noise controls; normalizing fills missing ones.
+            settings.reconstruction = Some(Default::default());
             settings.exposure = if index == 0 { 7.8 } else { 1.2 };
             let mut numeric = settings.clone();
             numeric.sharpen_amount = Some(if index == 0 { 0.2 } else { 0.7 });
@@ -790,7 +811,6 @@ mod tests {
                 Box::new(Photo {
                     defaults_basis: Some(settings.clone()),
                     settings: Some(settings),
-                    family: Some(ProcessingFamily::Merrill),
                     numeric_settings: Some(numeric),
                     ..Default::default()
                 }),
@@ -809,12 +829,13 @@ mod tests {
             merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
             ..Default::default()
         };
-        sidecars.apply(a.clone(), merrill_only);
+        sidecars.apply(a.clone(), merrill_only.clone());
         sidecars.resolve_settings(std::slice::from_ref(&a));
-        runtime.resolve(|_| None, &mut sidecars);
+        runtime.resolve(|_| Summary::Pending, &mut sidecars);
         assert_eq!(runtime.settings(&a), None, "settings wait for the summary");
 
-        runtime.resolve(|_| Some(Some(ProcessingFamily::Classic)), &mut sidecars);
+        let classic = summary("SIGMA SD14");
+        runtime.resolve(|_| Summary::Read(&classic), &mut sidecars);
         let fitted = runtime.settings(&a).unwrap();
         assert_eq!(
             fitted.merrill_noise_method,
@@ -831,11 +852,14 @@ mod tests {
         // report why it fails.
         let unreadable = PathBuf::from("unreadable.x3f");
         runtime.photos.insert(unreadable.clone(), Box::default());
-        sidecars.apply(unreadable.clone(), Settings::default());
+        sidecars.apply(unreadable.clone(), merrill_only.clone());
         sidecars.resolve_settings(std::slice::from_ref(&unreadable));
-        runtime.resolve(|_| Some(None), &mut sidecars);
-        assert!(runtime.settings(&unreadable).is_some());
-        assert_eq!(runtime.family(&unreadable), None);
+        runtime.resolve(|_| Summary::Unreadable, &mut sidecars);
+        assert_eq!(
+            runtime.settings(&unreadable),
+            Some(&merrill_only),
+            "without a family nothing is fitted"
+        );
     }
 
     #[test]
@@ -846,6 +870,7 @@ mod tests {
         assert!(runtime.edit(
             &paths[..1],
             &Change::Turn { clockwise: true },
+            &merrill,
             &mut sidecars
         ));
         assert_eq!(runtime.settings(&paths[0]).unwrap().rotation.turns, 1);
@@ -859,7 +884,7 @@ mod tests {
             scope: EditScope::Tool(foveonic::render::EditSection::Tone),
             source: Box::new(source.clone()),
         };
-        assert!(runtime.edit(&paths, &tone, &mut sidecars));
+        assert!(runtime.edit(&paths, &tone, &merrill, &mut sidecars));
         for path in &paths {
             let settings = runtime.settings(path).unwrap();
             assert_eq!(settings.exposure, 0.5);
@@ -873,14 +898,67 @@ mod tests {
 
         let pasted = Settings {
             saturation: 0.25,
+            reconstruction: Some(Default::default()),
             ..Default::default()
         };
         let replace = Change::Replace(Box::new(pasted.clone()));
-        assert!(runtime.edit(&paths[1..], &replace, &mut sidecars));
+        assert!(runtime.edit(&paths[1..], &replace, &merrill, &mut sidecars));
         assert_eq!(runtime.settings(&paths[1]), Some(&pasted));
         assert!(
-            !runtime.edit(&paths[1..], &replace, &mut sidecars),
+            !runtime.edit(&paths[1..], &replace, &merrill, &mut sidecars),
             "the same recipe changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_pasted_recipe_is_fitted_to_the_family_the_lookup_gives() {
+        let merrill_only = Settings {
+            merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
+            ..Default::default()
+        };
+        let replace = Change::Replace(Box::new(merrill_only.clone()));
+        let paths = runtime().editing_paths.clone();
+        for (family, kept) in [
+            (Some(ProcessingFamily::Merrill), true),
+            (Some(ProcessingFamily::Classic), false),
+            (None, true),
+        ] {
+            let mut runtime = runtime();
+            let mut sidecars = session();
+            assert!(runtime.edit(&paths[..1], &replace, &|_| family, &mut sidecars));
+            let saved = sidecars.requested_settings(&paths[0]).unwrap();
+            assert_eq!(
+                saved.merrill_noise_method == merrill_only.merrill_noise_method,
+                kept,
+                "{family:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_recipe_pasted_while_settings_reload_is_fitted_when_they_load() {
+        let mut runtime = runtime();
+        let mut sidecars = session();
+        let a = PathBuf::from("a.x3f");
+        // Opening a folder reloads settings, which wait for each summary.
+        runtime.forget_settings(&mut sidecars);
+        let merrill_only = Settings {
+            merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
+            ..Default::default()
+        };
+        runtime.replace(
+            std::slice::from_ref(&a),
+            &merrill_only,
+            &|_| None,
+            &mut sidecars,
+        );
+        assert_eq!(runtime.settings(&a), None);
+        sidecars.resolve_settings(std::slice::from_ref(&a));
+        let classic = summary("SIGMA SD14");
+        runtime.resolve(|_| Summary::Read(&classic), &mut sidecars);
+        assert_eq!(
+            runtime.settings(&a).unwrap().merrill_noise_method,
+            foveonic::render::MerrillNoiseMethod::Reference
         );
     }
 
@@ -892,7 +970,12 @@ mod tests {
         runtime.photos.insert(unloaded.clone(), Box::default());
         let before = runtime.settings(Path::new("a.x3f")).cloned();
         let paths = [PathBuf::from("a.x3f"), unloaded];
-        assert!(!runtime.edit(&paths, &Change::Turn { clockwise: true }, &mut sidecars));
+        assert!(!runtime.edit(
+            &paths,
+            &Change::Turn { clockwise: true },
+            &merrill,
+            &mut sidecars
+        ));
         assert_eq!(runtime.settings(&paths[0]).cloned(), before);
         assert_eq!(sidecars.requested_settings(&paths[0]), None);
     }
@@ -906,14 +989,21 @@ mod tests {
         runtime.photos.insert(unloaded.clone(), Box::default());
         let pasted = Settings {
             saturation: 0.25,
+            reconstruction: Some(Default::default()),
             ..Default::default()
         };
-        assert!(runtime.replace(&[loaded.clone(), unloaded.clone()], &pasted, &mut sidecars));
+        assert!(runtime.replace(
+            &[loaded.clone(), unloaded.clone()],
+            &pasted,
+            &merrill,
+            &mut sidecars
+        ));
         assert_eq!(runtime.settings(&loaded), Some(&pasted));
         assert_eq!(runtime.settings(&unloaded), None);
         assert_eq!(sidecars.requested_settings(&unloaded), Some(&pasted));
         sidecars.resolve_settings(std::slice::from_ref(&unloaded));
-        runtime.resolve(|_| Some(Some(ProcessingFamily::Merrill)), &mut sidecars);
+        let read = summary("SIGMA DP2 Merrill");
+        runtime.resolve(|_| Summary::Read(&read), &mut sidecars);
         assert_eq!(runtime.settings(&unloaded), Some(&pasted));
     }
 
@@ -974,7 +1064,8 @@ mod tests {
         let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
         while !runtime.ready() {
             sidecars.receive();
-            runtime.resolve(|_| Some(Some(ProcessingFamily::Merrill)), &mut sidecars);
+            let merrill = summary("SIGMA DP2 Merrill");
+            runtime.resolve(|_| Summary::Read(&merrill), &mut sidecars);
             assert!(
                 web_time::Instant::now() < deadline,
                 "settings did not reload"
@@ -984,7 +1075,10 @@ mod tests {
         assert_ne!(runtime.settings(&a), Some(&edited));
         assert_eq!(
             runtime.settings(&a),
-            Some(&Settings::default()),
+            Some(&Settings {
+                reconstruction: Some(Default::default()),
+                ..Default::default()
+            }),
             "a session without recipes reloads the camera defaults"
         );
     }
@@ -1075,16 +1169,17 @@ mod tests {
             let settings = runtime.settings(Path::new(path)).unwrap();
             assert_eq!(settings.white_balance, balance);
             assert!(settings.sharpen_amount.is_none());
-            assert!(settings.reconstruction.is_none());
+            assert_eq!(settings.reconstruction, Some(Default::default()));
             assert_eq!(session.requested_settings(Path::new(path)), Some(settings));
         }
     }
     #[test]
     fn optional_numbers_materialize_each_photos_effective_value_only_when_edited() {
-        let mut runtime = runtime();
+        let mut runtime = quattro_runtime();
         let mut session = session();
-        assert!(apply(
+        assert!(apply_as(
             &mut runtime,
+            ProcessingFamily::Quattro,
             &[number("/sharpen_amount", 0.1, [0., 3.])],
             &mut session
         ));
@@ -1108,8 +1203,9 @@ mod tests {
                 .abs()
                 < 1e-6
         );
-        assert!(apply(
+        assert!(apply_as(
             &mut runtime,
+            ProcessingFamily::Quattro,
             &[number("/reconstruction/chroma", 1., [0., 4.])],
             &mut session
         ));
@@ -1137,10 +1233,11 @@ mod tests {
     }
     #[test]
     fn reconstruction_toggle_leaf_uses_each_photos_own_defaults() {
-        let mut runtime = runtime();
+        let mut runtime = quattro_runtime();
         let mut session = session();
-        assert!(apply(
+        assert!(apply_as(
             &mut runtime,
+            ProcessingFamily::Quattro,
             &[Edit::Assign {
                 pointer: "/reconstruction/noise_enabled".into(),
                 value: serde_json::Value::Bool(true)
@@ -1210,7 +1307,7 @@ mod tests {
             ("b.x3f", "SIGMA DP2 Merrill", 3.9),
         ] {
             let photo = runtime.photos.get_mut(Path::new(path)).unwrap();
-            photo.metadata = Some(Arc::new(crate::metadata::processing_metadata(
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [("CAMMODEL".into(), model.into())].into(),
             )));
             photo.settings.as_mut().unwrap().exposure = exposure;
@@ -1228,7 +1325,7 @@ mod tests {
     fn pending_rendering_defaults_block_only_dependent_manual_actions() {
         let mut runtime = runtime();
         for photo in runtime.photos.values_mut() {
-            photo.metadata = Some(Arc::new(crate::metadata::processing_metadata(
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
             )));
             photo.settings.as_mut().unwrap().exposure = 0.;
@@ -1302,7 +1399,7 @@ mod tests {
     fn wb_dependent_automatic_defaults_wait_for_a_render_while_exposure_edits_apply() {
         let mut runtime = runtime();
         for photo in runtime.photos.values_mut() {
-            photo.metadata = Some(Arc::new(crate::metadata::processing_metadata(
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
             )));
             photo.settings.as_mut().unwrap().white_balance = "Overcast".into();
@@ -1377,7 +1474,7 @@ mod tests {
         let mut runtime = runtime();
         for (path, compensation) in [("a.x3f", "-1"), ("b.x3f", "-2")] {
             let photo = runtime.photos.get_mut(Path::new(path)).unwrap();
-            photo.metadata = Some(Arc::new(crate::metadata::processing_metadata(
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [
                     ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
                     ("EXPCOMP".into(), compensation.into()),

@@ -48,14 +48,15 @@ impl ImageCache {
         total
     }
 
-    /// Drop the oldest cached image. Returns false when the cache is empty.
-    pub fn drop_oldest(&self) -> bool {
+    /// Drop the oldest cached image. Returns an upper bound of the bytes it
+    /// freed, or None when the cache is empty.
+    pub fn drop_oldest(&self) -> Option<u64> {
         // Release the image after unlocking, so freeing it never blocks the store.
         let oldest = {
             let mut cache = self.0.lock().unwrap();
             (!cache.is_empty()).then(|| cache.remove(0))
         };
-        oldest.is_some()
+        oldest.map(|cached| cached.reservation.bytes())
     }
 
     fn remove<T: Any + Send + Sync>(&self, value: &Weak<T>) -> Option<T> {
@@ -107,9 +108,9 @@ mod tests {
     fn a_dropped_image_cannot_be_taken() {
         let cache = ImageCache::default();
         let handle = cache.insert(String::from("before"), MemoryReservation::default());
-        assert!(cache.drop_oldest());
+        assert!(cache.drop_oldest().is_some());
         assert!(handle.take().is_none());
-        assert!(!cache.drop_oldest());
+        assert!(cache.drop_oldest().is_none());
     }
 
     #[test]

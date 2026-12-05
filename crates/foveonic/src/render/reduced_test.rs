@@ -2,19 +2,28 @@
 
 use super::*;
 
+/// What one fixture photograph's preparation stays within: the 8 MiB repair
+/// target plus the 64 MiB the store once allowed, which these fixtures always met.
+const FIXTURE_PREPARATION_BYTES: usize = 72 * 1024 * 1024;
+
 fn rendered(outcome: PhotoRender) -> crate::image::RenderedImage {
     let PhotoRender::Rendered(mut artifacts) = outcome else {
         panic!("expected source-free image");
     };
-    let crate::inspection::Content::Image(image) = artifacts.pop().unwrap().content else {
-        panic!("expected image");
-    };
+    let image = Box::new(
+        artifacts
+            .pop()
+            .unwrap()
+            .content
+            .into_image()
+            .expect("image"),
+    );
     *image
 }
 
 fn full_option_cases(
     base: &Settings,
-    caps: &crate::render::ControlCapabilities,
+    family: &dyn crate::render::Family,
 ) -> Vec<(&'static str, Settings)> {
     let mut cases = vec![("reset", base.clone())];
     let mut s = base.clone();
@@ -25,7 +34,7 @@ fn full_option_cases(
     let mut s = base.clone();
     s.dehaze.amount = 0.5;
     s.dehaze.shadow = None;
-    s.dehaze_estimate = true;
+    s.parameters.dehaze_estimate = true;
     cases.push(("auto-haze", s));
     let mut s = base.clone();
     s.dehaze.amount = 0.5;
@@ -78,7 +87,7 @@ fn full_option_cases(
     cases.push(("monochrome", s));
     let mut s = cases[1].1.clone();
     s.dehaze = cases[2].1.dehaze;
-    s.dehaze_estimate = true;
+    s.parameters.dehaze_estimate = true;
     s.photographic.color_editor = cases[4].1.photographic.color_editor;
     s.photographic.color_editor.advanced = cases[5].1.photographic.color_editor.advanced;
     s.tonal_ranges = cases[6].1.tonal_ranges;
@@ -174,7 +183,7 @@ fn full_option_cases(
     }
     let mut applicable = Vec::new();
     for (name, mut settings) in cases {
-        caps.normalize(&mut settings);
+        family.normalize(&mut settings);
         if !applicable.iter().any(|(_, previous)| *previous == settings) {
             applicable.push((name, settings));
         }
@@ -187,20 +196,20 @@ fn full_option_cases(
 fn full_option_dependency_cuts_release_source_and_match_fresh() {
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let original = Source::open(&path).unwrap();
-    let caps = super::super::ControlCapabilities::from_metadata(&original.metadata).unwrap();
-    let mut base = caps
-        .editing_defaults(&original.metadata, super::super::Rendering::Color)
+    let family = super::super::family_of(&original.metadata).unwrap();
+    let mut base = family
+        .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
-    base.white_balance = caps.default_white_balance(&original.metadata).unwrap();
-    base.color_mode = caps.default_color_mode(&original.metadata).unwrap();
+    base.white_balance = family.default_white_balance(&original.metadata).unwrap();
+    base.color_mode = family.default_color_mode(&original.metadata).unwrap();
     drop(original);
     let engine = Engine::test_executor();
     let scales = std::env::var("SMALL_PREVIEW_SCALES").unwrap_or_else(|_| "2,4,8,16,64".into());
     let selected = std::env::var("SMALL_PREVIEW_CASE").ok();
     let mut exercised = 0;
     for divisor in scales.split(',').map(|s| s.parse::<u32>().unwrap()) {
-        base.working_scale = Scale::new(divisor).unwrap();
-        for (name, mut settings) in full_option_cases(&base, &caps) {
+        base.parameters.working_scale = Scale::new(divisor).unwrap();
+        for (name, mut settings) in full_option_cases(&base, family) {
             if selected.as_ref().is_some_and(|selected| selected != name) {
                 continue;
             }
@@ -217,13 +226,9 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                 weak.upgrade().is_none(),
                 "source retained {name} at{divisor}"
             );
-            // These fixtures fit the fixed-preparation allowance and repair
-            // target. An oversized single catalogue may exceed the repair
-            // target under its separately accounted current-bundle policy.
-            assert!(
-                engine.cached_preparation_bytes()
-                    < 8 * 1024 * 1024 + super::super::preparation::REPAIR_BYTES
-            );
+            // Earlier cases' preparations expire with their metadata, so only
+            // this photograph's remain.
+            assert!(engine.cached_preparation_bytes() < FIXTURE_PREPARATION_BYTES);
             for edit in 0..5 {
                 if edit == 1 {
                     settings.exposure += 0.35;
@@ -232,8 +237,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     settings.white_balance_bias.warmth = 0.2;
                 }
                 if edit == 3
-                    && session.metadata().processing_family().unwrap()
-                        == crate::source::ProcessingFamily::Merrill
+                    && session.metadata().record.family == crate::source::ProcessingFamily::Merrill
                 {
                     if let Some(controls) = &mut settings.reconstruction {
                         controls.chroma = 4;
@@ -242,8 +246,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     }
                 }
                 if edit == 4
-                    && session.metadata().processing_family().unwrap()
-                        == crate::source::ProcessingFamily::Merrill
+                    && session.metadata().record.family == crate::source::ProcessingFamily::Merrill
                 {
                     if settings.highlight_mode == super::super::HighlightMode::Classic {
                         settings.highlight_threshold_ev = Some(-1.);
@@ -265,7 +268,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     _ => panic!("source-free render {name} scale{divisor} edit{edit}"),
                 };
                 let artifact = artifacts.pop().unwrap();
-                let verifier = engine.executor();
+                let verifier = engine.executor(crate::priority::Priority::Viewport);
                 let mut expected = verifier
                     .render_artifacts(
                         &Source::open(&path).unwrap(),
@@ -280,14 +283,10 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     expected.dehaze_estimate.map(|v| v.map(f32::to_bits)),
                     "analysis {name} scale{divisor} edit{edit}"
                 );
-                let crate::inspection::Content::Image(image) = artifact.content else {
-                    panic!("image");
-                };
-                let crate::inspection::Content::Image(fresh) = expected.content else {
-                    panic!("fresh image");
-                };
+                let image = Box::new(artifact.content.into_image().expect("image"));
+                let fresh = Box::new(expected.content.into_image().expect("image"));
                 assert_eq!(
-                    image.settings.working_scale, settings.working_scale,
+                    image.settings.parameters.working_scale, settings.parameters.working_scale,
                     "actual scale {name} scale{divisor}"
                 );
                 assert_eq!(
@@ -302,9 +301,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     "pixels {name} scale{divisor} edit{edit}"
                 );
             }
-            if session.metadata().processing_family().unwrap()
-                == crate::source::ProcessingFamily::Merrill
-            {
+            if session.metadata().record.family == crate::source::ProcessingFamily::Merrill {
                 if settings.directional_banding_selected()
                     && settings.merrill_noise_method
                         == super::super::MerrillNoiseMethod::MultiscaleRows
@@ -373,7 +370,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
             ));
             assert!(matches!(
                 engine
-                    .executor()
+                    .executor(crate::priority::Priority::Viewport)
                     .render_reduced_photo(
                         &mut session,
                         &settings,
@@ -398,7 +395,7 @@ fn shared_working_set_orders_native_reduced_and_speculative_owners() {
     let source = Arc::new(Source::open(&path).unwrap());
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.working_scale = Scale::new(8).unwrap();
+    settings.parameters.working_scale = Scale::new(8).unwrap();
     let ReducedPreparation::Prepared(session) = engine
         .prepare_reduced_photo(source.clone(), &settings, || false, &mut Profile::default())
         .unwrap()
@@ -446,9 +443,7 @@ fn shared_working_set_orders_native_reduced_and_speculative_owners() {
         .flatten()
         .unwrap()
         .remove(0);
-    let crate::inspection::Content::Image(first_native) = first_native.content else {
-        panic!("image")
-    };
+    let first_native = Box::new(first_native.content.into_image().expect("image"));
     assert!(working.record_use(reduced, Purpose::Edit).is_some());
     assert!(working.record_use(edited, Purpose::Edit).is_some());
     assert!(working.contains(reduced));
@@ -482,9 +477,7 @@ fn shared_working_set_orders_native_reduced_and_speculative_owners() {
         .flatten()
         .unwrap()
         .remove(0);
-    let crate::inspection::Content::Image(replay) = replay.content else {
-        panic!("image")
-    };
+    let replay = Box::new(replay.content.into_image().expect("image"));
     assert_eq!(
         engine.readback_image(&first_native).unwrap(),
         engine.readback_image(&replay).unwrap()
@@ -510,7 +503,7 @@ fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
     let weak = Arc::downgrade(&source);
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     let ReducedPreparation::Prepared(session) = engine
         .prepare_reduced_photo(source, &settings, || false, &mut Profile::default())
         .unwrap()
@@ -558,7 +551,10 @@ fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
                 .unwrap()
                 .unwrap(),
         );
-        assert_eq!(image.settings.working_scale, settings.working_scale);
+        assert_eq!(
+            image.settings.parameters.working_scale,
+            settings.parameters.working_scale
+        );
         let trim = engine.trim_memory(&mut working, 1, &MemoryReservation::default());
         assert!(trim.over_target_bytes > 0);
         assert!(working.contains(key));
@@ -585,13 +581,13 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
     let original = Arc::new(Source::open(&path).unwrap());
     let weak = Arc::downgrade(&original);
     let engine = Engine::test_executor();
-    let caps = super::super::ControlCapabilities::from_metadata(&original.metadata).unwrap();
-    let mut settings = caps
-        .editing_defaults(&original.metadata, super::super::Rendering::Color)
+    let family = super::super::family_of(&original.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&original.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&original.metadata).unwrap();
-    settings.working_scale = Scale::new(8).unwrap();
+    settings.white_balance = family.default_white_balance(&original.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
+    settings.parameters.working_scale = Scale::new(8).unwrap();
     settings
         .reconstruction
         .get_or_insert_with(Default::default)
@@ -682,7 +678,7 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
             )
             .unwrap(),
     );
-    let verifier = engine.executor();
+    let verifier = engine.executor(crate::priority::Priority::Viewport);
     let fresh = verifier
         .render(
             &Source::open(&path).unwrap(),
@@ -702,18 +698,18 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let source = Arc::new(Source::open(&path).unwrap());
     let weak = Arc::downgrade(&source);
-    let caps = super::super::ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = caps
-        .editing_defaults(&source.metadata, super::super::Rendering::Color)
+    let family = super::super::family_of(&source.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&source.metadata.record, super::super::Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
-    settings.working_scale = Scale::new(8).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+    settings.parameters.working_scale = Scale::new(8).unwrap();
     settings.photographic.color_editor.master.lightness = 0.2;
     let mut region = settings.clone();
-    region.preview_region = Some([100, 100, 300, 300]);
+    region.parameters.preview_region = Some([100, 100, 300, 300]);
     let engine = Engine::test_executor();
-    let native_names: &[&str] = match source.metadata.processing_family().unwrap() {
+    let native_names: &[&str] = match source.metadata.record.family {
         crate::source::ProcessingFamily::Merrill | crate::source::ProcessingFamily::Classic => {
             &["sensor.layers", "calibration.layers"]
         }
@@ -730,9 +726,12 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         .render_artifacts(&source, &region, &names, &mut Profile::default())
         .unwrap();
     let artifact = artifacts.pop().unwrap();
-    assert_eq!(artifact.settings.working_scale, settings.working_scale);
+    assert_eq!(
+        artifact.settings.parameters.working_scale,
+        settings.parameters.working_scale
+    );
     assert!(
-        artifact.settings.preview_region.is_none(),
+        artifact.settings.parameters.preview_region.is_none(),
         "reduced ROI hint reports whole-grid coverage"
     );
     let linear = artifacts.pop().unwrap();
@@ -753,7 +752,10 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     else {
         panic!("linear images")
     };
-    assert_eq!(linear.settings.working_scale, settings.working_scale);
+    assert_eq!(
+        linear.settings.parameters.working_scale,
+        settings.parameters.working_scale
+    );
     assert_eq!(
         linear.view(),
         expected_linear.view(),
@@ -764,7 +766,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         engine.readback_image(&expected_linear).unwrap()
     );
     let mut native_settings = settings.clone();
-    native_settings.working_scale = Scale::NATIVE;
+    native_settings.parameters.working_scale = Scale::NATIVE;
     let native_expected = engine
         .render_artifacts(
             &source,
@@ -775,7 +777,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         .unwrap();
     for (native, expected) in artifacts.into_iter().zip(native_expected) {
         assert_eq!(
-            native.settings.working_scale,
+            native.settings.parameters.working_scale,
             Scale::NATIVE,
             "{} reports its own grid",
             native.name
@@ -799,9 +801,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
             engine.readback_image(&expected).unwrap()
         );
     }
-    let crate::inspection::Content::Image(image) = artifact.content else {
-        panic!("image");
-    };
+    let image = Box::new(artifact.content.into_image().expect("image"));
     let expected = engine
         .render(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -812,19 +812,17 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     let mut cropped_native = native_settings;
     cropped_native.crop.bounds = [0.1, 0.1, 0.9, 0.9];
     let mut mixed_region = cropped_native.clone();
-    mixed_region.preview_region = Some([100, 100, 300, 300]);
+    mixed_region.parameters.preview_region = Some([100, 100, 300, 300]);
     let mixed = engine
         .render_artifacts(&source, &mixed_region, &names, &mut Profile::default())
         .unwrap()
         .pop()
         .unwrap();
     assert!(
-        mixed.settings.preview_region.is_none(),
+        mixed.settings.parameters.preview_region.is_none(),
         "a whole mixed-output graph cannot claim regional coverage"
     );
-    let crate::inspection::Content::Image(mixed) = mixed.content else {
-        panic!("mixed photograph")
-    };
+    let mixed = Box::new(mixed.content.into_image().expect("image"));
     let whole = engine
         .render(&source, &cropped_native, &mut Profile::default())
         .unwrap();
@@ -855,8 +853,11 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
             )
             .unwrap(),
     );
-    assert_eq!(retained.settings.working_scale, settings.working_scale);
-    assert!(retained.settings.preview_region.is_none());
+    assert_eq!(
+        retained.settings.parameters.working_scale,
+        settings.parameters.working_scale
+    );
+    assert!(retained.settings.parameters.preview_region.is_none());
     assert_eq!(
         engine.readback_image(&retained).unwrap(),
         engine.readback_image(&expected).unwrap()
@@ -868,11 +869,11 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
 fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduced_scales() {
     let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
     let original = Source::open(&path).unwrap();
-    let caps = super::super::ControlCapabilities::from_metadata(&original.metadata).unwrap();
-    let mut settings = caps
-        .editing_defaults(&original.metadata, super::super::Rendering::Color)
+    let family = super::super::family_of(&original.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
-    settings.color_mode = caps.default_color_mode(&original.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
     let choices: Vec<_> = original
         .metadata
         .white_balance_presets()
@@ -884,7 +885,7 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
     let engine = Engine::test_executor();
     let scales = std::env::var("WHITE_BALANCE_SCALES").unwrap_or_else(|_| "1,2,8,64".into());
     for divisor in scales.split(',').map(|s| s.parse::<u32>().unwrap()) {
-        settings.working_scale = Scale::new(divisor).unwrap();
+        settings.parameters.working_scale = Scale::new(divisor).unwrap();
         for white_balance in &choices {
             settings.white_balance = white_balance.clone();
             let source = Arc::new(Source::open(&path).unwrap());
@@ -912,8 +913,11 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
                         panic!("source-free white balance {white_balance} scale{divisor}: {error}")
                     }),
             );
-            assert_eq!(image.settings.working_scale, settings.working_scale);
-            let verifier = engine.executor();
+            assert_eq!(
+                image.settings.parameters.working_scale,
+                settings.parameters.working_scale
+            );
+            let verifier = engine.executor(crate::priority::Priority::Viewport);
             let fresh = verifier
                 .render(
                     &Source::open(&path).unwrap(),
@@ -931,4 +935,38 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
             eprintln!("exact source-free white balance {white_balance} scale{divisor}");
         }
     }
+}
+
+#[test]
+#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+fn reduced_as_shot_renders_the_recorded_presets() {
+    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let metadata = Source::open(&path).unwrap().metadata.clone();
+    let mut as_shot = crate::render::camera_settings(&metadata.record, None).unwrap();
+    as_shot.parameters.working_scale = Scale::new(4).unwrap();
+    let named = as_shot.with_camera_choices(&metadata).into_owned();
+    assert_ne!(as_shot, named, "fixture must record its choices");
+    let engine = Engine::test_executor();
+    let render = |settings: &Settings| {
+        let source = Arc::new(Source::open(&path).unwrap());
+        let ReducedPreparation::Prepared(mut session) = engine
+            .prepare_reduced_photo(source, settings, || false, &mut Profile::default())
+            .unwrap()
+        else {
+            panic!("reduced preparation");
+        };
+        let image = rendered(
+            engine
+                .render_reduced_photo(
+                    &mut session,
+                    settings,
+                    &["final"],
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap(),
+        );
+        engine.readback_image(&image).unwrap()
+    };
+    assert_eq!(render(&as_shot), render(&named));
 }

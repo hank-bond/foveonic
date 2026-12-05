@@ -2,6 +2,7 @@
 //!
 //! Gain factors, spatial-table selection, shading geometry, and ISO scaling follow Foveonic's metadata preparation.
 
+use super::areas::rectangle;
 use crate::{
     color_space::ColorSpace,
     source::{Metadata, Result},
@@ -21,11 +22,11 @@ pub struct CalibrationParams {
 #[derive(Clone, Debug)]
 pub struct Calibration {
     pub params: CalibrationParams,
-    pub grid_values: Vec<f32>,
+    pub grid_values: crate::recipe::Shared<f32>,
 }
 impl Calibration {
     pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.grid_values)
+        crate::recipe::Key::pod(&self.params).join(self.grid_values.key())
     }
 }
 
@@ -36,33 +37,24 @@ pub struct ColorParams {
     pub matrix: [[f32; 4]; 3],
 }
 
+/// What the color kernel reads: the output's extent with its input's width,
+/// the converted rectangle's corner in the input, and the matrix.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ColorUniform {
+    pub source: [u32; 4],
+    pub origin: [u32; 4],
+    pub matrix: [[f32; 4]; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct EncodeParams {
     /// Optional output-to-storage affine rows. A nonzero fourth slot enables them.
     pub mapping: [[f32; 4]; 2],
     pub source: [u32; 4],
     pub crop: [u32; 4],
     pub output: [u32; 4],
-}
-
-pub fn rectangle(metadata: &Metadata, name: &str) -> Result<[u32; 4]> {
-    let values = metadata.fixed::<4>(name)?;
-    if values
-        .iter()
-        .any(|v| *v < 0. || v.fract() != 0. || *v >= u32::MAX as f64)
-    {
-        return Err(format!("invalid {name} rectangle").into());
-    }
-    let [left, top, right, bottom] = values.map(|v| v as u32);
-    if left > right
-        || top > bottom
-        || right >= metadata.width as u32
-        || bottom >= metadata.height as u32
-    {
-        return Err(format!("invalid {name} bounds").into());
-    }
-    Ok([left, top, right + 1, bottom + 1])
 }
 
 /// Original sensor code saturation shared by working-grid clipping classifiers.
@@ -83,14 +75,19 @@ pub(crate) fn raw_white(metadata: &Metadata) -> Result<[f32; 3]> {
 }
 
 pub fn black(metadata: &Metadata) -> Result<CalibrationParams> {
-    let dark = rectangle(metadata, "DarkShieldTop")?;
+    let dark = rectangle(metadata, metadata.record.extent.stored, "DarkShieldTop")?;
     let dark_count = (dark[2] - dark[0]) * (dark[3] - dark[1]);
     // Histogram sums use u32 and raw Merrill samples are twelve-bit integers.
     if !(3..=u32::MAX / 4095).contains(&dark_count) {
         return Err("unsupported dark-shield count".into());
     }
     Ok(CalibrationParams {
-        source: [metadata.width as u32, metadata.height as u32, dark_count, 0],
+        source: [
+            metadata.width() as u32,
+            metadata.height() as u32,
+            dark_count,
+            0,
+        ],
         dark,
         gains: [0.; 4],
         shading: [0.; 4],
@@ -99,8 +96,14 @@ pub fn black(metadata: &Metadata) -> Result<CalibrationParams> {
     })
 }
 
+/// Names the one input of `prepare` besides the photograph.
+pub(crate) fn key(white_balance: &str) -> crate::recipe::Key {
+    crate::recipe::Key::default().slice(white_balance.as_bytes())
+}
+
 pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
     let aperture: f32 = metadata
+        .record
         .properties
         .get("APERTURE")
         .ok_or("missing aperture")?
@@ -138,12 +141,8 @@ pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
         .map(|key| metadata.fixed::<4>(key))
         .transpose()?
         .unwrap_or([0.; 4]);
-    let active = rectangle(metadata, "ActiveImageArea")?;
-    let columns = metadata.fixed::<4>("DarkShieldColRange")?;
-    let left = columns[1] as f32 + 6.;
-    let right = columns[2] as f32 - 8.;
-    let top = active[1] as f32 - 32.;
-    let bottom = active[3] as f32 + 32.;
+    let [left, top, right, bottom] =
+        super::merrill_areas::frame_with_whole_margin(metadata)?.map(|edge| edge as f32);
     let half_width = ((right - left) * 0.5).floor();
     let half_height = ((bottom - top) * 0.5).floor();
     let radius = half_width.hypot(half_height);
@@ -171,7 +170,7 @@ pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
             shading_geometry: [left + half_width, top + half_height, radius, 0.],
             grids,
         },
-        grid_values,
+        grid_values: grid_values.into(),
     })
 }
 
@@ -195,7 +194,7 @@ pub fn color(
         return Err("invalid camera color matrix".into());
     }
     Ok(ColorParams {
-        source: [metadata.width as u32, metadata.height as u32, 0, 0],
+        source: [metadata.width() as u32, metadata.height() as u32, 0, 0],
         matrix: std::array::from_fn(|row| {
             [
                 matrix[row * 3] as f32,
@@ -207,24 +206,13 @@ pub fn color(
     })
 }
 
-pub fn encode(metadata: &Metadata, space: ColorSpace) -> Result<EncodeParams> {
-    let crop = rectangle(metadata, "ActiveImageArea")?;
-    let rotation = metadata.rotation % 360;
-    if ![0, 90, 180, 270].contains(&rotation) {
-        return Err("unsupported image orientation".into());
-    }
-    let [w, h] = metadata
-        .recorded_extent()
-        .unwrap_or([crop[2] - crop[0], crop[3] - crop[1]]);
-    let (width, height) = if rotation == 90 || rotation == 270 {
-        (h, w)
-    } else {
-        (w, h)
-    };
-    Ok(EncodeParams {
+/// Encoding parameters that show an extent's window as the photograph.
+pub fn encode(extent: &crate::source::Extent, space: ColorSpace) -> EncodeParams {
+    let [width, height] = extent.shown();
+    EncodeParams {
         mapping: [[0.; 4]; 2],
-        source: [metadata.width as u32, metadata.height as u32, rotation, 0],
-        crop,
+        source: [extent.stored[0], extent.stored[1], extent.orientation, 0],
+        crop: extent.window,
         output: [width, height, space as u32, 0],
-    })
+    }
 }

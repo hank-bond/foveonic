@@ -3,6 +3,8 @@
 import math
 import struct
 
+from results import PROCESSING_QUALITIES
+
 
 def same_numeric(left, right):
     if type(left) not in (int, float) or type(right) not in (int, float):
@@ -53,6 +55,9 @@ def check_cache_workflow(native_result, inputs, native_photo_count=1):
     rows = workflow.get('rows')
     if not isinstance(rows, list):
         raise ValueError('cache workflow lacks action evidence')
+    quality = native_result.get('scenario', {}).get('quality')
+    if quality not in PROCESSING_QUALITIES:
+        raise ValueError('cache workflow lacks the requested processing quality')
     actions = [row for row in rows if row.get('event') == 'action']
     zoom = zoom_action(native_photo_count)
     names = ['fit-smart', zoom, *[f'exposure-{i}' for i in range(4)], 'drag', 'return-fit']
@@ -62,6 +67,10 @@ def check_cache_workflow(native_result, inputs, native_photo_count=1):
     active = None
     last_time = -1.
     for row in rows:
+        event = row.get('event')
+        frame = 'photo' in row or event == 'drag-patch-current'
+        if frame and row.get('processing_quality') != quality:
+            raise ValueError(f"cache workflow {event} expected {quality}, observed {row.get('processing_quality')}")
         timestamp = row.get('elapsed_ms')
         if type(timestamp) not in (int, float) or not math.isfinite(timestamp) or timestamp < last_time:
             raise ValueError('cache workflow has missing or nonmonotonic timing')

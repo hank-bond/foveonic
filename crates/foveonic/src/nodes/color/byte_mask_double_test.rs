@@ -10,7 +10,7 @@ fn bounded_native_byte_resize_matches() {
     let dir = std::path::PathBuf::from(std::env::var_os("BLUE_GUIDED_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("mask-cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = [
@@ -55,7 +55,7 @@ fn full_actual_highlight_mask_matches_stage2b_input() {
         .into_iter()
         .map(u32::from)
         .collect::<Vec<_>>();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu.upload("Native green highlight mask", &input).unwrap();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     let out = apply(

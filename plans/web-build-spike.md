@@ -26,6 +26,17 @@ The shared engine runs in a Chromium browser tab. It decodes, renders, re-render
 - [ ] Owner review of the findings below.
 - [ ] Decide whether to plan a supported web target.
 
+## Catch-up with main, 2026-12-05
+
+The spike branch merged main about 500 commits later, including wgpu 30 and the owner-tagged GPU context. Conflicts went to main's structure, and the spike's intent was applied again on top.
+
+- The browser desktop interface builds again and, in headless Chromium, starts, opens a Merrill, a Quattro and a Classic file and renders each.
+- Every `std::sync` lock, condition variable and channel and every `std::thread` call in the core and interface now names the `platform` module, as the spike did for 45 files. Clock reads use `web_time` throughout. Native behavior is unchanged because both re-export the standard library there.
+- Main's `json_file` now owns browser storage, so sidecars, settings and import history reach it through one path.
+- Engine preparation in a browser starts at once. eframe's browser painter reports no paint stages for the first-present gate.
+- Scoped threads run inline in a browser, because main now compiles kernels across scoped threads.
+- The first-pass page, `crates/foveonic-web`, is out of date with main's engine API and is excluded from the workspace. Its `event_loop.js` is still used by the interface build.
+
 ## What the spike changed
 
 Browser behavior sits behind `cfg(target_arch = "wasm32")`. The items marked shared also changed native source. Other native edits are behavior-neutral plumbing: the byte-based source entry, a public `block_on`, a process-identifier helper and the completion marker's device argument.

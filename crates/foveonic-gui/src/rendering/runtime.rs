@@ -5,7 +5,7 @@ use super::coordinator::TaskId;
 use super::{
     coordinator::{Photos, RenderCoordinator, WorkPlan},
     view_plan::{ImageState, Planned},
-    worker::{ColorPickRequest, MemoryTarget, Pending, PreparationConfig, ScopeRequest, Update},
+    worker::{ColorPickRequest, MemoryTarget, Pending, ScopeRequest, Update},
 };
 use crate::channels::{Receiver, Select, Sender};
 use crate::rendering::request::RequestId;
@@ -13,10 +13,11 @@ use eframe::egui;
 use foveonic::platform::sync::Condvar;
 use foveonic::platform::sync::Mutex;
 use foveonic::priority::Priority;
-use foveonic::{decode_cache::Cache, source::SourceOrigin};
-use std::cell::Cell;
-use std::cell::RefCell;
-use std::sync::Arc;
+use foveonic::{disk_cache::Cache, source::SourceOrigin};
+use std::{
+    cell::{Cell, RefCell},
+    sync::Arc,
+};
 use web_time::Instant;
 
 type Slot = Arc<(Mutex<Pending>, Condvar)>;
@@ -28,7 +29,6 @@ enum Command {
     Pick(Box<ColorPickRequest>, RequestId, Option<SourceOrigin>),
     WholeDelivered(RequestId),
     Memory(MemoryTarget),
-    Preparation(Arc<PreparationConfig>),
     Stop,
 }
 
@@ -51,7 +51,10 @@ pub(super) struct Handle {
     ui_queue: Receiver<Update>,
     /// The last published planned photos and images in use, to skip unchanged publication.
     planned: RefCell<(Photos, Vec<Planned>)>,
-    preparation: RefCell<Option<Arc<PreparationConfig>>>,
+    /// The coordinator can hold a rendered image. Dropping waits for it to
+    /// release it, or the process can exit and unload the graphics driver
+    /// while the thread still drops GPU objects.
+    thread: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 
 impl Handle {
@@ -64,10 +67,10 @@ impl Handle {
         loader: super::source_loader::Service,
     ) -> (Self, Receiver<Update>) {
         let (commands, input) = crate::channels::unbounded();
-        let (output, updates) = crate::channels::bounded(2);
+        let (output, updates) = crate::channels::bounded(super::REPLY_SLOTS);
         let status = Arc::new(Mutex::new(Arc::new(Status::default())));
         let published = status.clone();
-        foveonic::platform::thread::Builder::new()
+        let thread = foveonic::platform::thread::Builder::new()
             .name("render-coordinator".into())
             .spawn(move || {
                 let mut runtime = Runtime {
@@ -95,7 +98,7 @@ impl Handle {
                 observed: Default::default(),
                 ui_queue: updates.clone(),
                 planned: Default::default(),
-                preparation: Default::default(),
+                thread: Some(thread),
             },
             updates,
         )
@@ -160,7 +163,7 @@ impl Handle {
                     .iter()
                     .map(|planned| {
                         serde_json::json!({"source":planned.request.path,
-                        "region":planned.request.settings.preview_region,
+                        "region":planned.request.settings.parameters.preview_region,
                         "scale":planned.request.preview_scale.divisor(),
                         "detail":planned.request.detail,
                         "speculative":planned.speculative,"state":format!("{:?}",planned.state)})
@@ -192,7 +195,7 @@ impl Handle {
                     && planned.request.detail
                     && planned.request.path == path
             })
-            .and_then(|planned| planned.request.settings.preview_region)
+            .and_then(|planned| planned.request.settings.parameters.preview_region)
     }
     pub fn scopes(&self, request: ScopeRequest) {
         self.send(Command::Scopes(Box::new(request)), true);
@@ -214,14 +217,6 @@ impl Handle {
     pub fn memory(&self, bytes: u64, frontend: crate::memory::Inventory) {
         self.send(Command::Memory(MemoryTarget { bytes, frontend }), false);
     }
-    pub fn preparation(&self, config: PreparationConfig) {
-        let mut previous = self.preparation.borrow_mut();
-        if previous.as_deref() != Some(&config) {
-            let config = Arc::new(config);
-            *previous = Some(config.clone());
-            self.send(Command::Preparation(config), false);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -231,6 +226,9 @@ mod tests;
 impl Drop for Handle {
     fn drop(&mut self) {
         self.send(Command::Stop, false);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -408,12 +406,6 @@ impl Runtime {
             }
             Command::WholeDelivered(request_id) => self.coordinator.whole_delivered(request_id),
             Command::Memory(target) => self.slot.0.lock().unwrap().memory = Some(target),
-            Command::Preparation(config) => {
-                let mut pending = self.slot.0.lock().unwrap();
-                if pending.preparation.as_deref() != Some(&config) {
-                    pending.preparation = Some(config);
-                }
-            }
             Command::Stop => return false,
         }
         true

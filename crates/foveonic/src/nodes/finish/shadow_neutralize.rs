@@ -4,13 +4,13 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
 };
 
-pub(crate) const NATIVE_RADIUS: u32 = 8;
+const NATIVE_RADIUS: u32 = 8;
 const IMAGE_WORKGROUP: u32 = 8;
 const RGB_COMPONENTS: u64 = 3;
 const GUIDE_COMPONENTS: u64 = 4;
@@ -59,6 +59,13 @@ impl Controls {
         Ok(())
     }
 }
+/// The guide's bilateral radius at a working scale.
+fn guide_radius_at(scale: f32) -> u32 {
+    (NATIVE_RADIUS as f32 * scale)
+        .ceil()
+        .clamp(1., NATIVE_RADIUS as f32) as u32
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
@@ -76,9 +83,7 @@ impl Params {
     pub(crate) fn new(controls: Controls, space: ColorSpace, scale: f32) -> Self {
         Self {
             extent: [0; 2],
-            guide_radius: (NATIVE_RADIUS as f32 * scale)
-                .ceil()
-                .clamp(1., NATIVE_RADIUS as f32) as u32,
+            guide_radius: guide_radius_at(scale),
             filter_axis: 0,
             strength: controls.strength,
             shadow_limit: controls.shadow_ev.exp2(),
@@ -91,12 +96,16 @@ impl Params {
     pub(crate) fn key(self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self)
     }
+    /// The guide's bilateral radius, horizontal then vertical.
+    pub(crate) fn guide_radius(self) -> u32 {
+        self.guide_radius
+    }
     pub(crate) fn guide_key(self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.guide_radius).with(&self.to_srgb)
     }
 }
 fn dispatch_pass(
-    gpu: &Gpu,
+    gpu: &Context,
     kernel: Kernel,
     input: &ReadGuard,
     aux: Option<&ReadGuard>,
@@ -108,7 +117,7 @@ fn dispatch_pass(
         "Shadow neutrality",
         u64::from(params.extent[0]) * u64::from(params.extent[1]) * channels * COMPONENT_BYTES,
     )?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut bindings = vec![
         (0, Read(input)),
         (1, Read(&uniform)),
@@ -128,7 +137,7 @@ fn dispatch_pass(
     Ok(output)
 }
 pub(crate) fn prepare_guide(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mut params: Params,
     extent: [u32; 2],
@@ -171,7 +180,7 @@ pub(crate) fn prepare_guide(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     regional: &ReadGuard,
     mut params: Params,

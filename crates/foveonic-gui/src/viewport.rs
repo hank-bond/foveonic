@@ -173,6 +173,16 @@ pub(crate) fn shader_source() -> String {
     )
 }
 
+/// The color transform the viewport draws with.
+pub(crate) fn color_transform(rs: &egui_wgpu::RenderState) -> egui_wgpu::ColorTransform {
+    let renderer = rs.renderer.read();
+    renderer
+        .callback_resources
+        .get::<Resources>()
+        .unwrap()
+        .color_transform
+}
+
 pub(crate) fn set_gamut(rs: &egui_wgpu::RenderState, gamut: crate::preferences::DisplayGamut) {
     let mut renderer = rs.renderer.write();
     let transform = gamut.transform();
@@ -184,7 +194,8 @@ pub(crate) fn set_gamut(rs: &egui_wgpu::RenderState, gamut: crate::preferences::
         .color_transform = transform;
 }
 
-pub fn install(rs: &egui_wgpu::RenderState) {
+/// `gate` is the display device's: UI-thread queue operations run through it.
+pub fn install(rs: &egui_wgpu::RenderState, gate: &crate::display::SurfaceGate) {
     let device = &rs.device;
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Image view"),
@@ -227,8 +238,8 @@ pub fn install(rs: &egui_wgpu::RenderState) {
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
-        bind_group_layouts: &[&layout],
-        push_constant_ranges: &[],
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
     });
     let pipeline_for = |format, linear_output| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -266,13 +277,14 @@ pub fn install(rs: &egui_wgpu::RenderState) {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         })
     };
     let pipeline = pipeline_for(rs.target_format, false);
     let navigator_pipeline = pipeline_for(wgpu::TextureFormat::Rgba16Float, true);
-    rs.renderer.write().callback_resources.insert(Resources {
+    let mut renderer = rs.renderer.write();
+    renderer.callback_resources.insert(Resources {
         pipeline,
         navigator_pipeline,
         color_transform: Default::default(),
@@ -280,6 +292,7 @@ pub fn install(rs: &egui_wgpu::RenderState) {
         binds: HashMap::new(),
         frame: None,
     });
+    renderer.callback_resources.insert(gate.clone());
 }
 
 pub fn clear(rs: &egui_wgpu::RenderState) {
@@ -294,8 +307,12 @@ pub fn clear(rs: &egui_wgpu::RenderState) {
 
 /// Reuse viewport display mapping for bounded navigator and photographic previews.
 /// Callers own scheduling and choose whether diagnostic mapping is appropriate.
+/// `gate` is the engine's: the navigator and preview threads submit on the
+/// display device, which a surface configuration must not race.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_preview(
     rs: &egui_wgpu::RenderState,
+    gate: &foveonic::priority::Gate,
     source: &wgpu::Texture,
     space: Space,
     target: &wgpu::Texture,
@@ -312,7 +329,8 @@ pub(crate) fn prepare_preview(
             view.extent(),
         );
     }
-    render_preview(rs, source, target, input, params);
+    let commands = render_preview(rs, source, target, input, params);
+    gate.outside_engine(|| rs.queue.submit(Some(commands)));
 }
 
 /// Browser textures already hold normalized linear sRGB, including out-of-gamut components.
@@ -330,7 +348,21 @@ pub(crate) fn rotate_linear_preview(
         [source.width(), source.height()],
         framing.extent(),
     );
-    render_preview(rs, source, target, None, params);
+    let commands = render_preview(rs, source, target, None, params);
+    outside_engine(rs, || rs.queue.submit(Some(commands)));
+}
+
+/// Runs a UI-thread queue operation in the engine's queue order, through the
+/// gate kept with the display device's shared resources.
+pub(crate) fn outside_engine<T>(rs: &egui_wgpu::RenderState, operation: impl FnOnce() -> T) -> T {
+    let gate = rs
+        .renderer
+        .read()
+        .callback_resources
+        .get::<crate::display::SurfaceGate>()
+        .cloned()
+        .expect("the display device's gate, stored at startup");
+    gate.outside_engine(operation)
 }
 
 fn render_preview(
@@ -339,7 +371,7 @@ fn render_preview(
     target: &wgpu::Texture,
     input: Option<&wgpu::Texture>,
     params: Params,
-) {
+) -> wgpu::CommandBuffer {
     use wgpu::util::DeviceExt;
     let uniform = rs
         .device
@@ -382,6 +414,7 @@ fn render_preview(
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &target_view,
                 resolve_target: None,
+                depth_slice: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                     store: wgpu::StoreOp::Store,
@@ -390,12 +423,13 @@ fn render_preview(
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
         pass.set_pipeline(&resources.navigator_pipeline);
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..6, 0..1);
     }
-    rs.queue.submit(Some(encoder.finish()));
+    encoder.finish()
 }
 
 /// Existing photographic textures carry their coverage in native image coordinates.
@@ -450,7 +484,7 @@ fn show_layer(
     let Some((visible, mut params)) = Params::clipped(
         canvas,
         tile,
-        painter.clip_rect().intersect(painter.ctx().screen_rect()),
+        painter.clip_rect().intersect(painter.ctx().viewport_rect()),
         layer.texture.description().space,
         mapping.channel,
         srgb_target,
@@ -675,6 +709,7 @@ pub struct Viewport {
     pending_pan: egui::Vec2,
     group_drag: bool,
     group_changes: Vec<ViewChange>,
+    interacted: bool,
     main_click: PhotoDoubleClick,
     navigator_click: PhotoDoubleClick,
 }
@@ -708,7 +743,7 @@ impl PhotoDoubleClick {
         });
         let pass = response.ctx.cumulative_pass_nr();
         let prior_global = response.ctx.data_mut(|data| {
-            let id = egui::Id::new("photograph double click observation");
+            let id = egui::Id::unique("photograph double click observation");
             let mut observed = data.get_temp::<ObservedClicks>(id).unwrap_or_default();
             if any_click && observed.pass != Some(pass) {
                 observed.pass = Some(pass);
@@ -764,7 +799,7 @@ impl PhotoDoubleClick {
 impl Default for Viewport {
     fn default() -> Self {
         Self {
-            id: egui::Id::new("empty photograph viewport"),
+            id: egui::Id::unique("empty photograph viewport"),
             scale: None,
             pan: egui::Vec2::ZERO,
             editing: false,
@@ -783,6 +818,7 @@ impl Default for Viewport {
             pending_pan: egui::Vec2::ZERO,
             group_drag: false,
             group_changes: Vec::new(),
+            interacted: false,
             main_click: PhotoDoubleClick::default(),
             navigator_click: PhotoDoubleClick::default(),
         }
@@ -794,6 +830,9 @@ impl Viewport {
     }
     pub fn response(&self) -> Option<egui::Response> {
         self.response.clone()
+    }
+    pub fn take_interacted(&mut self) -> bool {
+        std::mem::take(&mut self.interacted)
     }
 
     pub fn show_empty(&mut self, ui: &mut egui::Ui) {
@@ -807,7 +846,7 @@ impl Viewport {
     }
     pub fn for_photo(path: &std::path::Path) -> Self {
         Self {
-            id: egui::Id::new(("photograph viewport", path)),
+            id: egui::Id::unique(("photograph viewport", path)),
             ..Default::default()
         }
     }
@@ -1136,6 +1175,9 @@ impl Viewport {
         if response.dragged() && pan {
             self.scale.get_or_insert(fit);
             let delta = ui.input(|i| i.pointer.delta());
+            if delta != egui::Vec2::ZERO {
+                self.interacted = true;
+            }
             self.pan += delta;
             if self.group_drag {
                 self.group_changes.push(ViewChange::Pan(delta));
@@ -1185,6 +1227,7 @@ impl Viewport {
                 (scroll * 0.005).exp()
             };
             if factor != 1. {
+                self.interacted = true;
                 let old = self.scale.unwrap_or(fit);
                 let pixels_per_point = ui.ctx().pixels_per_point();
                 let next = (old * factor).clamp(0.05 / pixels_per_point, 64. / pixels_per_point);
@@ -1269,7 +1312,7 @@ impl Viewport {
         let Some((visible, mut params)) = Params::clipped(
             rect,
             image,
-            ui.clip_rect().intersect(ui.ctx().screen_rect()),
+            ui.clip_rect().intersect(ui.ctx().viewport_rect()),
             texture.description().space,
             mapping.channel,
             srgb_target,
@@ -1493,6 +1536,9 @@ impl Viewport {
         } else if self.scale.is_some() && (response.dragged() || response.clicked()) {
             // A first click must leave Fit unchanged, or the following double-click
             // would start from the wrong zoom state.
+            if response.dragged() && ui.input(|i| i.pointer.delta()) != egui::Vec2::ZERO {
+                self.interacted = true;
+            }
             if let Some(mouse) = response.interact_pointer_pos() {
                 self.pan_to((mouse - image.min) / image.size() - self.navigator_offset);
                 ui.ctx().request_repaint();
@@ -1584,6 +1630,7 @@ mod photo_navigation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     /// Draw the navigator and return its height and the text painted in it.
     fn navigator_panel(
@@ -1592,14 +1639,16 @@ mod tests {
     ) -> (f32, Vec<String>) {
         let ctx = egui::Context::default();
         let mut height = 0.;
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.add_enabled_ui(texture.is_some(), |ui| {
-                    Viewport::default().navigator(ui, texture, None, empty);
+        let output = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.add_enabled_ui(texture.is_some(), |ui| {
+                        Viewport::default().navigator(ui, texture, None, empty);
+                    });
+                    height = ui.min_rect().height();
                 });
-                height = ui.min_rect().height();
-            });
-        });
+            })
+            .discard_textures();
         let text = output
             .shapes
             .iter()
@@ -1632,30 +1681,32 @@ mod tests {
                 ..Default::default()
             };
             let clip = egui::Rect::from_min_max(egui::pos2(8., 8.), egui::pos2(392., 250.));
-            let result = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(400., 300.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.set_clip_rect(clip);
-                        ui.add_space(offset);
-                        viewport.navigator(
-                            ui,
-                            Some(crate::navigator::Image {
-                                id: Some(egui::TextureId::User(7)),
-                                extent: [900, 600],
-                            }),
-                            None,
-                            None,
-                        );
-                    });
-                },
-            );
+            let result = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 300.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.set_clip_rect(clip);
+                            ui.add_space(offset);
+                            viewport.navigator(
+                                ui,
+                                Some(crate::navigator::Image {
+                                    id: Some(egui::TextureId::User(7)),
+                                    extent: [900, 600],
+                                }),
+                                None,
+                                None,
+                            );
+                        });
+                    },
+                )
+                .discard_textures();
             assert!(!result
                 .shapes
                 .iter()
@@ -1879,10 +1930,12 @@ mod tests {
             let mut input = input.clone();
             input.time = Some(time);
             input.events = events;
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default()
-                    .show(ctx, |ui| viewport.navigator(ui, None, Some(&preview), None));
-            });
+            let _ = ctx
+                .run_ui(input, |ui| {
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| viewport.navigator(ui, None, Some(&preview), None));
+                })
+                .discard_textures();
         };
         run(&mut viewport, 0., vec![]);
         let point = egui::pos2(233.75, 83.); // miniature coordinate (.65,.5)
@@ -1943,34 +1996,36 @@ mod tests {
                         };
                         let run = |viewport: &mut Viewport, time, events| {
                             let mut bounds = (egui::Rect::NOTHING, egui::Rect::NOTHING);
-                            let _ = ctx.run(
-                                egui::RawInput {
-                                    screen_rect: Some(egui::Rect::from_min_size(
-                                        egui::Pos2::ZERO,
-                                        egui::vec2(400., 240.),
-                                    )),
-                                    time: Some(time),
-                                    events,
-                                    ..Default::default()
-                                },
-                                |ctx| {
-                                    egui::CentralPanel::default().show(ctx, |ui| {
-                                        if navigator {
-                                            viewport.navigator(
-                                                ui,
-                                                Some(crate::navigator::Image {
-                                                    id: Some(egui::TextureId::User(7)),
-                                                    extent,
-                                                }),
-                                                None,
-                                                None,
-                                            );
-                                        } else {
-                                            bounds = viewport.layout(ui, extent);
-                                        }
-                                    });
-                                },
-                            );
+                            let _ = ctx
+                                .run_ui(
+                                    egui::RawInput {
+                                        screen_rect: Some(egui::Rect::from_min_size(
+                                            egui::Pos2::ZERO,
+                                            egui::vec2(400., 240.),
+                                        )),
+                                        time: Some(time),
+                                        events,
+                                        ..Default::default()
+                                    },
+                                    |ui| {
+                                        egui::CentralPanel::default().show(ui, |ui| {
+                                            if navigator {
+                                                viewport.navigator(
+                                                    ui,
+                                                    Some(crate::navigator::Image {
+                                                        id: Some(egui::TextureId::User(7)),
+                                                        extent,
+                                                    }),
+                                                    None,
+                                                    None,
+                                                );
+                                            } else {
+                                                bounds = viewport.layout(ui, extent);
+                                            }
+                                        });
+                                    },
+                                )
+                                .discard_textures();
                             bounds
                         };
                         run(&mut viewport, 0., vec![]); // Apply the display-density change first.
@@ -2036,7 +2091,7 @@ mod tests {
                         ..Default::default()
                     };
                     let run = |viewport: &mut Viewport, time, events| {
-                        ctx.run(
+                        ctx.run_ui(
                             egui::RawInput {
                                 screen_rect: Some(egui::Rect::from_min_size(
                                     egui::Pos2::ZERO,
@@ -2046,8 +2101,8 @@ mod tests {
                                 events,
                                 ..Default::default()
                             },
-                            |ctx| {
-                                egui::CentralPanel::default().show(ctx, |ui| {
+                            |ui| {
+                                egui::CentralPanel::default().show(ui, |ui| {
                                     viewport.navigator(
                                         ui,
                                         Some(crate::navigator::Image {
@@ -2060,6 +2115,7 @@ mod tests {
                                 });
                             },
                         )
+                        .discard_textures()
                     };
                     run(&mut viewport, 0., vec![]); // Apply the display-density change first.
                     let output = run(&mut viewport, 0.01, vec![]);
@@ -2122,7 +2178,7 @@ mod tests {
                 ..Default::default()
             };
             let run = |viewport: &mut Viewport, time, events| {
-                ctx.run(
+                ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -2132,8 +2188,8 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
                             viewport.navigator(
                                 ui,
                                 Some(crate::navigator::Image {
@@ -2146,6 +2202,7 @@ mod tests {
                         });
                     },
                 )
+                .discard_textures()
             };
             let mut output = run(&mut viewport, 0., vec![]);
             let expected_fit = 600. / 900. * pixels_per_point * 100.;
@@ -2225,23 +2282,25 @@ mod tests {
                         ..Default::default()
                     };
                     let run = |viewport: &mut Viewport, time, events| {
-                        ctx.run(
+                        ctx.run_ui(
                             egui::RawInput {
                                 screen_rect: Some(egui::Rect::from_min_size(
                                     egui::Pos2::ZERO,
                                     egui::vec2(400., 240.),
                                 )),
                                 time: Some(time),
-                                modifiers,
-                                events,
+                                events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                                    .chain(events)
+                                    .collect(),
                                 ..Default::default()
                             },
-                            |ctx| {
-                                egui::CentralPanel::default().show(ctx, |ui| {
+                            |ui| {
+                                egui::CentralPanel::default().show(ui, |ui| {
                                     viewport.navigator_zoom_controls(ui);
                                 });
                             },
                         )
+                        .discard_textures()
                     };
                     run(&mut viewport, 0., vec![]);
                     let mut output = run(&mut viewport, 0.01, vec![]);
@@ -2296,7 +2355,12 @@ mod tests {
                                 egui::Shape::LineSegment { points, stroke }
                                     if stroke.width == 2.
                                         && stroke.color
-                                            == ctx.style().visuals.selection.stroke.color =>
+                                            == ctx
+                                                .global_style()
+                                                .visuals
+                                                .selection
+                                                .stroke
+                                                .color =>
                                 {
                                     Some(points)
                                 }
@@ -2456,11 +2520,13 @@ mod tests {
                     ..Default::default()
                 };
                 let mut bounds = (egui::Rect::NOTHING, egui::Rect::NOTHING);
-                let _ = ctx.run(input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        bounds = viewport.layout(ui, extent);
-                    });
-                });
+                let _ = ctx
+                    .run_ui(input, |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            bounds = viewport.layout(ui, extent);
+                        });
+                    })
+                    .discard_textures();
                 (bounds, viewport.scale, viewport.visible_uv())
             };
             let size = egui::vec2(800., 600.);
@@ -2482,6 +2548,8 @@ mod tests {
                         egui::Event::MouseWheel {
                             unit: egui::MouseWheelUnit::Point,
                             delta: egui::vec2(0., 40.),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
                             modifiers: Default::default(),
                         },
                     ],
@@ -2537,22 +2605,24 @@ mod tests {
                     ..Default::default()
                 };
                 let mut run = |time, events| {
-                    let _ = ctx.run(
-                        egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(400., 240.),
-                            )),
-                            time: Some(time),
-                            events,
-                            ..Default::default()
-                        },
-                        |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| {
-                                viewport.layout(ui, [900, 600]);
-                            });
-                        },
-                    );
+                    let _ = ctx
+                        .run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(400., 240.),
+                                )),
+                                time: Some(time),
+                                events,
+                                ..Default::default()
+                            },
+                            |ui| {
+                                egui::CentralPanel::default().show(ui, |ui| {
+                                    viewport.layout(ui, [900, 600]);
+                                });
+                            },
+                        )
+                        .discard_textures();
                 };
                 run(0., vec![]);
                 let start = egui::pos2(160., 100.);
@@ -2609,15 +2679,17 @@ mod tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                     ..Default::default()
                 };
-                let _ = ctx.run(input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let (_, image) = viewport.layout(ui, extent);
-                        assert_eq!(
-                            image.size() * ctx.pixels_per_point(),
-                            egui::vec2(4704., 3136.)
-                        );
-                    });
-                });
+                let _ = ctx
+                    .run_ui(input, |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let (_, image) = viewport.layout(ui, extent);
+                            assert_eq!(
+                                image.size() * ctx.pixels_per_point(),
+                                egui::vec2(4704., 3136.)
+                            );
+                        });
+                    })
+                    .discard_textures();
                 let uv = viewport.visible_uv().min;
                 if let Some(original) = original_uv {
                     assert!((uv - original).length() < 1e-6);
@@ -2652,11 +2724,13 @@ mod tests {
                 one_to_one: native_zoom,
                 ..Default::default()
             };
-            let preview = ctx.run(input.clone(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    viewport.show_preview(ui, &thumb, extent, Default::default())
-                });
-            });
+            let preview = ctx
+                .run_ui(input.clone(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        viewport.show_preview(ui, &thumb, extent, Default::default())
+                    });
+                })
+                .discard_textures();
             let mesh = preview
                 .shapes
                 .iter()
@@ -2670,11 +2744,13 @@ mod tests {
                 preview_bounds.extend_with(vertex.pos);
             }
             let mut pipeline_bounds = egui::Rect::NOTHING;
-            let _ = ctx.run(input.clone(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    pipeline_bounds = viewport.layout(ui, extent).1;
-                });
-            });
+            let _ = ctx
+                .run_ui(input.clone(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        pipeline_bounds = viewport.layout(ui, extent).1;
+                    });
+                })
+                .discard_textures();
             assert_eq!(preview_bounds, pipeline_bounds);
             if native_zoom {
                 assert!(
@@ -2697,11 +2773,13 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let resized_preview = ctx.run(resized_input.clone(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    viewport.show_preview(ui, &thumb, extent, Default::default())
-                });
-            });
+            let resized_preview = ctx
+                .run_ui(resized_input.clone(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        viewport.show_preview(ui, &thumb, extent, Default::default())
+                    });
+                })
+                .discard_textures();
             let resized_mesh = resized_preview
                 .shapes
                 .iter()
@@ -2716,11 +2794,13 @@ mod tests {
             }
             assert!((resized_bounds.size() - pipeline_bounds.size()).length() < 0.001);
             assert_eq!(viewport.visible_pixels().unwrap().top_left, origin);
-            let _ = ctx.run(resized_input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    assert_eq!(viewport.layout(ui, extent).1, resized_bounds);
-                });
-            });
+            let _ = ctx
+                .run_ui(resized_input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert_eq!(viewport.layout(ui, extent).1, resized_bounds);
+                    });
+                })
+                .discard_textures();
         }
     }
 }
@@ -2798,6 +2878,7 @@ mod composition_zoom_tests {
 #[cfg(test)]
 mod loupe_tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn circular_shader_parameters_match_rust_and_normal_draws_disable_clipping() {
@@ -2960,7 +3041,7 @@ mod loupe_tests {
                 assert!((native - expected).length() < 0.001);
             }
         }
-        let photo = egui::Id::new("photo");
+        let photo = egui::Id::unique("photo");
         let slots = [
             DrawSlot::Main(photo),
             DrawSlot::Detail(photo),
@@ -3007,22 +3088,24 @@ mod loupe_tests {
             // Thumbnail-only tiles can leave editing false. Tool selection still owns their clicks.
             let mut viewport = Viewport::default();
             let mut draw = |time, events| {
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(400., 300.),
-                        )),
-                        time: Some(time),
-                        events,
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            viewport.layout(ui, [1000, 800]);
-                        });
-                    },
-                );
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(400., 300.),
+                            )),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                viewport.layout(ui, [1000, 800]);
+                            });
+                        },
+                    )
+                    .discard_textures();
             };
             draw(0., vec![]);
             if space {
@@ -3064,22 +3147,24 @@ mod loupe_tests {
             crate::loupe_tool::activate(&ctx);
             let mut viewport = Viewport::default();
             let mut draw = |time, events| {
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(400., 300.),
-                        )),
-                        time: Some(time),
-                        events,
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            viewport.layout(ui, [1000, 800]);
-                        });
-                    },
-                );
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(400., 300.),
+                            )),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                viewport.layout(ui, [1000, 800]);
+                            });
+                        },
+                    )
+                    .discard_textures();
             };
             draw(0., vec![]);
             let mut events = vec![
@@ -3087,6 +3172,8 @@ mod loupe_tests {
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0., 40.),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                     modifiers: egui::Modifiers::NONE,
                 },
             ];
@@ -3102,6 +3189,95 @@ mod loupe_tests {
             draw(0.1, events);
             assert_eq!(viewport.explicit_zoom(), space);
         }
+    }
+
+    #[test]
+    fn pan_and_wheel_zoom_mark_viewport_interacted_until_taken() {
+        let ctx = egui::Context::default();
+        let mut viewport = Viewport::default();
+        let draw = |viewport: &mut Viewport, time: f64, events: Vec<egui::Event>| {
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 300.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            viewport.layout(ui, [1000, 800]);
+                        });
+                    },
+                )
+                .discard_textures();
+        };
+        draw(&mut viewport, 0.0, vec![]);
+        assert!(!viewport.take_interacted());
+        draw(
+            &mut viewport,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(200., 150.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., 40.),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(viewport.take_interacted());
+        assert!(!viewport.take_interacted());
+
+        let ctx = egui::Context::default();
+        let mut viewport = Viewport::default();
+        let draw_pan = |viewport: &mut Viewport, time: f64, events: Vec<egui::Event>| {
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 300.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            viewport.layout(ui, [1000, 800]);
+                        });
+                    },
+                )
+                .discard_textures();
+        };
+        draw_pan(&mut viewport, 0.0, vec![]);
+        draw_pan(
+            &mut viewport,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(200., 150.)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(200., 150.),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!viewport.take_interacted());
+        draw_pan(
+            &mut viewport,
+            0.07,
+            vec![egui::Event::PointerMoved(egui::pos2(220., 150.))],
+        );
+        assert!(viewport.take_interacted());
+        assert!(!viewport.take_interacted());
     }
 }
 

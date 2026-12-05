@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -126,7 +126,7 @@ impl Params {
 
 /// Returns RGB cell codes with mean blue, then the four spatial blue phases.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &Params,
     profile: &mut Profile,
@@ -143,7 +143,7 @@ pub(crate) fn apply(
         "Extracted blue codes",
         u64::from(blue_extent[0]) * u64::from(blue_extent[1]) * 4,
     )?;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::PhaseExtraction,

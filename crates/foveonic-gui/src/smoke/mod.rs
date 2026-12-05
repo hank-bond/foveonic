@@ -21,6 +21,7 @@ mod lifecycle;
 mod loupe;
 mod motion;
 mod multi_edit;
+mod person_input;
 mod rotate;
 mod scenarios;
 mod screenshot;
@@ -28,6 +29,7 @@ mod selection;
 mod source_loading;
 pub use screenshot::{screenshot_active, screenshot_recipe};
 mod slider;
+mod smoothness;
 mod transitions;
 
 /// Check display demand from observed geometry, independently of the application's resolver.
@@ -52,8 +54,8 @@ fn automatic_scale_bound(
         .find(|divisor| density * *divisor as f32 <= limit)
         .unwrap_or(1);
     if divisor == 8 {
-        foveonic::render::ControlCapabilities::from_metadata(&frame.artifact.metadata)
-            .map(|capabilities| capabilities.thumb_scale())
+        foveonic::render::family_of(&frame.artifact.metadata)
+            .map(|family| family.thumb_scale())
             .map_err(|error| error.to_string())
     } else {
         Ok(foveonic::render::Scale::new(divisor).unwrap())
@@ -90,7 +92,7 @@ fn scope_region(
     if !viewport {
         return None;
     }
-    if let Some(region) = frame.artifact.settings.preview_region {
+    if let Some(region) = frame.artifact.settings.parameters.preview_region {
         let visible = visible.expect("visible native bounds for regional scopes");
         assert!(covers_visible(region, Some(visible)));
         return Some([
@@ -165,6 +167,8 @@ const SMART_TARGETS: &[&str] = &[
     "cache-reopen",
 ];
 
+/// More than the settings window's whole scrolled height.
+const SETTINGS_WHEEL_POINTS: f32 = 4000.;
 const DISPLAY_COLOR_TARGETS: &[&str] = &[
     "preview",
     "final",
@@ -174,6 +178,7 @@ const DISPLAY_COLOR_TARGETS: &[&str] = &[
     "gamut-romm",
     "gamut-monitor-again",
     "gamut-settings",
+    "finder-settings",
 ];
 
 const WORKFLOW_TARGETS: &[&str] = &[
@@ -428,11 +433,19 @@ struct ZoomRetention {
     task: crate::timing::DeliveredTask,
 }
 impl ZoomRetention {
-    fn capture(frame: &crate::rendering::worker::RenderResult) -> Self {
-        Self {
-            texture: std::sync::Arc::downgrade(&frame.texture),
-            task: frame.diagnostic_task,
-        }
+    /// The full-size pixels a pure zoom must keep. A shown patch has none: the
+    /// full-size image its plan requests behind it replaces it when it arrives.
+    fn capture(feedback: &crate::rendering::worker::RenderResult) -> Option<Self> {
+        let full = feedback
+            .artifact
+            .settings
+            .parameters
+            .preview_region
+            .is_none();
+        full.then(|| Self {
+            texture: std::sync::Arc::downgrade(&feedback.texture),
+            task: feedback.diagnostic_task,
+        })
     }
     fn check(&self, frame: &crate::rendering::worker::RenderResult) {
         let texture = self
@@ -461,6 +474,7 @@ pub struct Smoke {
     scope_capture: Option<(crate::rendering::worker::ScopeKey, [usize; 2])>,
     direct_events: std::collections::VecDeque<Vec<egui::Event>>,
     pointer_motion: Option<motion::Motion>,
+    paint_observations: Option<std::sync::Arc<crate::startup::Observations>>,
     close_at: Option<web_time::Instant>,
     settled_frames: u8,
     fast_region: Option<crate::viewport::PixelRegion>,
@@ -487,7 +501,14 @@ pub struct Smoke {
     multi_pick: Option<multi_edit::Pick>,
     /// Where the Exposure row sat at the first compared step.
     multi_exposure_top: Option<f32>,
+    /// Screenshots land by callback, each under the name it was requested with.
+    delivered_screenshots: std::sync::Arc<foveonic::platform::sync::Mutex<Vec<Screenshot>>>,
+    /// The screenshots that landed before this frame, readable for its whole pass.
+    screenshots: Vec<Screenshot>,
+    /// Whether the previous frame's injected events set the held modifiers.
+    injected_modifiers: bool,
 }
+type Screenshot = (&'static str, std::sync::Arc<egui::ColorImage>);
 impl Smoke {
     pub(crate) fn observe_admitted(
         &mut self,
@@ -504,7 +525,11 @@ impl Smoke {
             .as_ref()
             .is_some_and(|scenario| scenario.expects_failure(path))
     }
-    pub fn inject_direct_color(&mut self, input: &mut egui::RawInput, ctx: &egui::Context) {
+    /// Adds the running check's scripted input in place of a person's.
+    pub fn prepare_input(&mut self, input: &mut egui::RawInput, ctx: &egui::Context) {
+        if self.scenario.is_some() || self.index < self.targets.len() {
+            person_input::remove(&mut input.events);
+        }
         if self.targets == WHITE_BALANCE_TARGETS
             || self.targets == DIRECT_COLOR_TARGETS
             || self.targets == DEHAZE_TARGETS
@@ -519,8 +544,9 @@ impl Smoke {
             input.focused = true;
         }
         if let Some(events) = self.direct_events.pop_front() {
+            input.events.push(egui::Event::WindowFocused(true));
             if self.targets == multi_edit::TARGETS || self.scenario.is_some() {
-                input.modifiers = events
+                let modifiers = events
                     .iter()
                     .find_map(|event| match event {
                         egui::Event::PointerButton { modifiers, .. }
@@ -528,14 +554,39 @@ impl Smoke {
                         _ => None,
                     })
                     .unwrap_or_default();
+                input.events.push(egui::Event::ModifiersChanged(modifiers));
+                self.injected_modifiers = true;
             }
-            input.events.push(egui::Event::WindowFocused(true));
             input.events.extend(events);
             ctx.request_repaint();
+        } else if std::mem::take(&mut self.injected_modifiers) {
+            // Injected modifiers hold for their own frame only.
+            input
+                .events
+                .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         }
         if let Some(motion) = &mut self.pointer_motion {
             motion.inject(input, ctx);
         }
+    }
+    fn request_screenshot(&self, ctx: &egui::Context, name: &'static str) {
+        let delivered = self.delivered_screenshots.clone();
+        let repaint = ctx.clone();
+        ctx.request_screenshot(move |image| {
+            delivered.lock().unwrap().push((name, image));
+            repaint.request_repaint();
+        });
+    }
+    /// Makes screenshots delivered since the last frame readable during this one.
+    pub(crate) fn receive_screenshots(&mut self) {
+        self.screenshots = std::mem::take(&mut *self.delivered_screenshots.lock().unwrap());
+    }
+    /// The screenshot requested under `name` that landed before this frame.
+    fn screenshot(&self, name: &str) -> Option<std::sync::Arc<egui::ColorImage>> {
+        self.screenshots
+            .iter()
+            .find(|(tag, _)| *tag == name)
+            .map(|(_, image)| image.clone())
     }
     pub fn from_env() -> Option<Self> {
         std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").map(|directory| Self {
@@ -605,6 +656,7 @@ impl Smoke {
             scope_capture: None,
             direct_events: Default::default(),
             pointer_motion: None,
+            paint_observations: None,
             close_at: None,
             settled_frames: 0,
             fast_region: None,
@@ -634,9 +686,12 @@ impl Smoke {
             multi_pick_events: None,
             multi_pick: None,
             multi_exposure_top: None,
+            delivered_screenshots: Default::default(),
+            screenshots: Vec::new(),
+            injected_modifiers: false,
         })
     }
-    pub(super) fn configure_cache(&self, settings: &mut foveonic::decode_cache::Settings) {
+    pub(super) fn configure_cache(&self, settings: &mut foveonic::disk_cache::Settings) {
         if let Some(scenario) = &self.scenario {
             scenario.configure_cache(settings);
         } else if let Some(bytes) = std::env::var_os("FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES") {
@@ -706,6 +761,36 @@ impl App {
         panic!("smoke step {target} did not finish within 60 seconds: {state}");
     }
 
+    /// Everything set up from the application settings must match them by
+    /// the end of a frame, whatever changed them and however. This checks
+    /// every smoke run's settings changes against their reactions.
+    pub(super) fn smoke_check_settings_applied(&self) {
+        if self.smoke.is_none() {
+            return;
+        }
+        let settings = &self.preferences.value;
+        let defaults = &settings.shared.editor.defaults;
+        assert_eq!(
+            crate::viewport::color_transform(&self.render_state),
+            settings.display_gamut.transform(),
+            "the viewport draws with another display gamut"
+        );
+        let (cache, cache_defaults) = self.worker.cache.configuration();
+        assert_eq!(cache, settings.disk_cache, "the disk cache");
+        assert_eq!(&cache_defaults, defaults, "the disk cache's defaults");
+        assert_eq!(self.sidecars.defaults(), defaults, "the recipe session");
+        assert_eq!(self.import.defaults(), defaults, "import review");
+        assert_eq!(
+            self.browser.thumbnail_budget(),
+            settings.thumbnail_cache_bytes(),
+            "the thumbnail budget"
+        );
+        assert!(
+            self.edit_selection.paths().len() <= settings.multi_edit_limit,
+            "more editing targets than the limit"
+        );
+    }
+
     pub(super) fn smoke_check_scope_retention(&self) {
         let Some(smoke) = &self.smoke else {
             return;
@@ -745,7 +830,15 @@ impl App {
         change(&mut recipe);
         self.edit_selected(crate::multi_edit_runtime::Change::Replace(Box::new(recipe)));
     }
-    pub(super) fn smoke_tick(&mut self, ctx: &egui::Context) {
+    pub(crate) fn attach_smoke_observations(
+        &mut self,
+        observations: std::sync::Arc<crate::startup::Observations>,
+    ) {
+        if let Some(smoke) = &mut self.smoke {
+            smoke.paint_observations = Some(observations);
+        }
+    }
+    pub(super) fn smoke_tick(&mut self, ctx: &egui::Context, previous_cpu_seconds: Option<f32>) {
         self.smoke_check_deadline();
         if self
             .smoke
@@ -770,7 +863,12 @@ impl App {
         {
             let mut smoke = self.smoke.take().unwrap();
             let mut scenario = smoke.scenario.take().unwrap();
-            scenario.tick(self, ctx, &mut smoke);
+            scenario.tick(
+                self,
+                ctx,
+                &mut smoke,
+                previous_cpu_seconds.map(|seconds| f64::from(seconds) * 1000.),
+            );
             smoke.scenario = Some(scenario);
             self.smoke = Some(smoke);
             return;
@@ -785,8 +883,7 @@ impl App {
         }
         let mapping = self.displayed_mapping();
         let quattro_smart = self.active_image().is_some_and(|frame| {
-            frame.artifact.metadata.processing_family().ok()
-                == Some(foveonic::source::ProcessingFamily::Quattro)
+            frame.artifact.metadata.record.family == foveonic::source::ProcessingFamily::Quattro
         });
         let regional_smart = self.active_image().is_some_and(|frame| {
             frame
@@ -813,7 +910,8 @@ impl App {
                     && frame.request.rendition == crate::editor::Rendition::Current
                     && frame.request.output == "final"
                     && self.selected.as_ref() == Some(&frame.request.path)
-                    && frame.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
+                    && frame.artifact.settings.parameters.working_scale
+                        == foveonic::render::Scale::NATIVE
                     && self.matches_selected(&frame.request.settings)
             })
         {
@@ -823,7 +921,12 @@ impl App {
             let content_revision = feedback.request.id;
             let texture = feedback.texture.clone();
             let requested = feedback.request.settings.clone();
-            let regional = feedback.artifact.settings.preview_region.is_some();
+            let regional = feedback
+                .artifact
+                .settings
+                .parameters
+                .preview_region
+                .is_some();
             // Either the regional result or its whole-image continuation may already be visible.
             // Changing settings and submitting must preserve the exact completed feedback.
             for exposure in [0.625, 0.75] {
@@ -856,16 +959,18 @@ impl App {
                         && frame.request.rendition == crate::editor::Rendition::Current
                         && !frame.request.framing_preview
                         && frame.comparison.is_none()
-                        && frame.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
+                        && frame.artifact.settings.parameters.working_scale
+                            == foveonic::render::Scale::NATIVE
                         && self.matches_selected(&frame.request.settings)
                 });
         let current_native_whole = self.active_image().is_some_and(|frame| {
             self.selected.as_ref() == Some(&frame.request.path)
                 && frame.request.output == "final"
                 && frame.request.rendition == crate::editor::Rendition::Current
-                && frame.processing_quality() == self.preferences.processing_quality
-                && frame.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
-                && frame.artifact.settings.preview_region.is_none()
+                && frame.processing_quality() == self.preferences.value.processing_quality
+                && frame.artifact.settings.parameters.working_scale
+                    == foveonic::render::Scale::NATIVE
+                && frame.artifact.settings.parameters.preview_region.is_none()
                 && !frame.request.detail
                 && !frame.request.framing_preview
                 && frame.comparison.is_none()
@@ -877,10 +982,9 @@ impl App {
                     .source_origin(&frame.request.path)
                     .is_none_or(|origin| origin == frame.origin)
         });
-        let requested_preview_scale = self
-            .selected
-            .as_deref()
-            .and_then(|path| self.preview_scale_for(path, self.preferences.processing_quality));
+        let requested_preview_scale = self.selected.as_deref().and_then(|path| {
+            self.preview_scale_for(path, self.preferences.value.processing_quality)
+        });
         let navigator_ready = self
             .navigator_source()
             .is_some_and(|source| self.navigator.ready(source, mapping));
@@ -894,20 +998,20 @@ impl App {
             self.active_patch(),
             self.navigator_source(),
             visible_native,
-            self.preferences.scope_viewport,
+            self.preferences.value.scope_viewport,
         )
         .is_some_and(|frame| {
-            frame.processing_quality() == self.preferences.processing_quality
+            frame.processing_quality() == self.preferences.value.processing_quality
                 && self.matches_selected(&frame.request.settings)
                 && self.shows_current_view(frame)
                 && automatic_scale_bound(
                     frame,
                     self.viewport(),
-                    self.preferences.processing_quality,
+                    self.preferences.value.processing_quality,
                     ctx.pixels_per_point(),
                 )
                 .is_ok_and(|demand| {
-                    frame.artifact.settings.working_scale.divisor() <= demand.divisor()
+                    frame.artifact.settings.parameters.working_scale.divisor() <= demand.divisor()
                 })
         });
         let comparison_stage = self
@@ -920,16 +1024,16 @@ impl App {
                     .or_else(|| self.photo_layers(path)[0]);
                 let expected = self.multi_edit.settings(path);
                 let demand = frame.and_then(|frame| automatic_scale_bound(
-                    frame, self.viewports.view(Some(path)), self.preferences.processing_quality,
+                    frame, self.viewports.view(Some(path)), self.preferences.value.processing_quality,
                     ctx.pixels_per_point(),
                 ).ok());
                 let ready = frame.zip(expected).zip(demand).is_some_and(|((frame, expected), demand)| {
                     frame.request.rendition == crate::editor::Rendition::Current
                         && frame.request.output == "final"
                         && frame.is_photographic()
-                        && frame.processing_quality() == self.preferences.processing_quality
+                        && frame.processing_quality() == self.preferences.value.processing_quality
                         && crate::rendering::matching::same_authored_edits(&frame.request.settings, expected)
-                        && frame.artifact.settings.working_scale.divisor() <= demand.divisor()
+                        && frame.artifact.settings.parameters.working_scale.divisor() <= demand.divisor()
                         && self.shows_current_view(frame)
                         && self.worker.cache.source_origin(path)
                             .is_none_or(|origin| origin == frame.origin)
@@ -940,7 +1044,7 @@ impl App {
                 (ready, serde_json::json!({"source":path,"ready":ready,
                     "expected_scale_divisor":demand.map(|scale|scale.divisor()),
                     "frame":frame.map(|frame|serde_json::json!({"revision":frame.request.id,
-                        "content_revision":frame.request.id,"scale_divisor":frame.artifact.settings.working_scale.divisor(),
+                        "content_revision":frame.request.id,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),
                         "quality":frame.quality_label(),"exposure":frame.request.settings.exposure})),
                 }))
             }).collect::<Vec<_>>();
@@ -1003,21 +1107,20 @@ impl App {
                     );
                 }
             }
-            let screenshot = ctx.input(|i| {
-                i.events.iter().find_map(|e| {
-                    if let egui::Event::Screenshot { image, .. } = e {
-                        Some(image.clone())
-                    } else {
-                        None
-                    }
-                })
-            });
+            let screenshot = smoke.screenshot("settled");
             if let Some(image) = screenshot
                 .as_ref()
                 .filter(|_| smoke.targets == VIEWPORT_SCOPE_TARGETS && !smoke.preview_pending())
             {
+                // Readiness runs before this frame's layout, so a capture can be requested
+                // with a key for the view before a resize. While a motion holds the scopes,
+                // `scope_key` keeps that key, so compare with the key for the current view.
                 let requested_capture = smoke.scope_capture.is_some_and(|(key, pixels)| {
                     self.scope_key == Some(key)
+                        && matches!(
+                            self.wanted_scopes(),
+                            crate::WantedScopes::Ready(wanted, _) if wanted == key
+                        )
                         && self
                             .scope_snapshot
                             .as_ref()
@@ -1026,7 +1129,7 @@ impl App {
                 });
                 if !requested_capture
                     || (smoke.targets[smoke.index] == "viewport-resize"
-                        && ctx.screen_rect().size() != egui::vec2(1200., 800.))
+                        && ctx.viewport_rect().size() != egui::vec2(1200., 800.))
                 {
                     // The scope request and native size can change while capture is pending.
                     // Do not pair an old screenshot with a newer scope report.
@@ -1084,10 +1187,10 @@ impl App {
                         if target == "crop-smart" {
                             let feedback = self.active_patch().unwrap_or(frame);
                             assert_eq!(
-                                feedback.artifact.settings.working_scale,
+                                feedback.artifact.settings.parameters.working_scale,
                                 foveonic::render::Scale::NATIVE
                             );
-                            smoke.zoom_retained = Some(ZoomRetention::capture(feedback));
+                            smoke.zoom_retained = ZoomRetention::capture(feedback);
                         }
                         if target == "crop-tile" {
                             assert!(current_native_feedback);
@@ -1096,7 +1199,7 @@ impl App {
                             } else {
                                 frame
                             };
-                            let region = feedback.artifact.settings.preview_region;
+                            let region = feedback.artifact.settings.parameters.preview_region;
                             if let Some(region) = region {
                                 let visible = self
                                     .viewports
@@ -1113,14 +1216,18 @@ impl App {
                                     [region[2] - region[0], region[3] - region[1]]
                                 );
                                 assert_eq!(
-                                    feedback.artifact.settings.working_scale,
+                                    feedback.artifact.settings.parameters.working_scale,
                                     foveonic::render::Scale::NATIVE
                                 );
-                            } else {
-                                smoke.zoom_retained.as_ref().unwrap().check(feedback);
                             }
                             std::fs::write(smoke.directory.join("crop-tile-feedback.json"),
-                            serde_json::to_vec_pretty(&serde_json::json!({"feedback":if region.is_some() {"region"} else {"whole"},"regional_supported":regional_smart})).unwrap()).unwrap();
+                            serde_json::to_vec_pretty(&serde_json::json!({"feedback":if region.is_some() {"region"} else {"whole"},"regional_supported":regional_smart,"zoom_retention_captured":smoke.zoom_retained.is_some()})).unwrap()).unwrap();
+                        }
+                        // The full-size image is shown by now, whenever it arrived.
+                        if target == "crop-detail" {
+                            if let Some(retained) = &smoke.zoom_retained {
+                                retained.check(frame);
+                            }
                         }
                         if frame.request.framing_preview {
                             assert_eq!(frame.display_extent(false), frame.editing_extent());
@@ -1162,7 +1269,7 @@ impl App {
                     let evidence = frame.map(|frame| serde_json::json!({
                     "target":target,"path":frame.request.path,"rendition":format!("{:?}",frame.request.rendition),
                     "presentation_revision":frame.request.id,"content_revision":frame.request.id,
-                    "scale":frame.artifact.settings.working_scale.divisor(),"region":frame.artifact.settings.preview_region,
+                    "scale":frame.artifact.settings.parameters.working_scale.divisor(),"region":frame.artifact.settings.parameters.preview_region,
                     "exposure":frame.request.settings.exposure,"authored_exposure":self.smoke_recipe().exposure,
                     "matches_authored":self.matches_selected(&frame.request.settings),
                     "current_view":self.shows_current_view(frame),
@@ -1277,7 +1384,7 @@ impl App {
                 }
                 if smoke.targets == SMART_TARGETS && smoke.preview_pending() {
                     assert_eq!(
-                        self.preferences.processing_quality,
+                        self.preferences.value.processing_quality,
                         foveonic::render::ProcessingQuality::Quality
                     );
                     assert_eq!(
@@ -1300,7 +1407,7 @@ impl App {
                         shown_detail.and_then(|_| self.active_patch()),
                         self.active_image(),
                         visible_native,
-                        self.preferences.scope_viewport,
+                        self.preferences.value.scope_viewport,
                     )
                     .expect("current scope source");
                     let snapshot = self.scope_snapshot.as_ref().unwrap();
@@ -1313,7 +1420,7 @@ impl App {
                         frame,
                         self.viewports.view(self.selected.as_deref()),
                         visible_native,
-                        self.preferences.scope_viewport,
+                        self.preferences.value.scope_viewport,
                     );
                     assert_eq!(key.region, expected_region);
                     assert_eq!(
@@ -1342,16 +1449,16 @@ impl App {
                         shown_detail.and_then(|_| self.active_patch()),
                         self.active_image(),
                         visible_native,
-                        self.preferences.scope_viewport,
+                        self.preferences.value.scope_viewport,
                     )
                     .expect("current scope source");
                     let target = smoke.targets[smoke.index];
                     assert_eq!(
                         frame.processing_quality(),
-                        self.preferences.processing_quality
+                        self.preferences.value.processing_quality
                     );
                     let native = frame.display_extent(false);
-                    let divisor = frame.artifact.settings.working_scale.divisor();
+                    let divisor = frame.artifact.settings.parameters.working_scale.divisor();
                     assert_eq!(
                         frame.texture.description().extent,
                         native.map(|value| value / divisor)
@@ -1379,7 +1486,7 @@ impl App {
                                 frame,
                                 self.viewports.view(self.selected.as_deref()),
                                 visible_native,
-                                self.preferences.scope_viewport,
+                                self.preferences.value.scope_viewport,
                             )
                         );
                     }
@@ -1395,7 +1502,7 @@ impl App {
                     if progress.request_id == frame.request.id.0 {
                         assert!(progress.milliseconds() >= frame.milliseconds);
                     }
-                    let report = serde_json::json!({"foreground_progress_revision":progress.request_id,"source_revision":frame.request.id,"source_preview_region":frame.artifact.settings.preview_region,"total_ms":progress.milliseconds(),"progress":progress.fraction,"target":target,"quality":frame.quality_label(),"rendered_extent":frame.texture.description().extent,"native_extent":native,"visible_native":[visible.top_left,visible.bottom_right],"scope_region":self.scope_key.unwrap().region,"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds});
+                    let report = serde_json::json!({"foreground_progress_revision":progress.request_id,"source_revision":frame.request.id,"source_preview_region":frame.artifact.settings.parameters.preview_region,"total_ms":progress.milliseconds(),"progress":progress.fraction,"target":target,"quality":frame.quality_label(),"rendered_extent":frame.texture.description().extent,"native_extent":native,"visible_native":[visible.top_left,visible.bottom_right],"scope_region":self.scope_key.unwrap().region,"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds});
                     std::fs::write(
                         smoke.directory.join(format!("{target}.json")),
                         serde_json::to_vec_pretty(&report).unwrap(),
@@ -1416,20 +1523,21 @@ impl App {
                         .unwrap();
                     assert_eq!(
                         frame.processing_quality(),
-                        self.preferences.processing_quality
+                        self.preferences.value.processing_quality
                     );
                     let demanded_scale = automatic_scale_bound(
                         frame,
                         self.viewports.view(self.selected.as_deref()),
-                        self.preferences.processing_quality,
+                        self.preferences.value.processing_quality,
                         ctx.pixels_per_point(),
                     )
                     .unwrap();
                     assert!(
-                        frame.artifact.settings.working_scale.divisor() <= demanded_scale.divisor(),
+                        frame.artifact.settings.parameters.working_scale.divisor()
+                            <= demanded_scale.divisor(),
                         "automatic preview is coarser than physical display demand"
                     );
-                    let region = frame.artifact.settings.preview_region;
+                    let region = frame.artifact.settings.parameters.preview_region;
                     let regional = region.is_some();
                     if !quattro_smart || !matches!(target, "final" | "cache-reopen") {
                         assert!(self.smoke_recipe().reconstruction.is_some());
@@ -1443,10 +1551,13 @@ impl App {
                         }
                     }
                     if target == "smart-100" {
-                        smoke.zoom_retained = Some(ZoomRetention::capture(frame));
+                        smoke.zoom_retained = ZoomRetention::capture(frame);
                     }
-                    if target == "smart-detail" && !regional {
-                        smoke.zoom_retained.as_ref().unwrap().check(frame);
+                    // The full-size image is shown by now, whenever it arrived.
+                    if target == "smart-full" {
+                        if let Some(retained) = &smoke.zoom_retained {
+                            retained.check(frame);
+                        }
                     }
                     if regional {
                         let rect = region.unwrap();
@@ -1456,7 +1567,7 @@ impl App {
                             [rect[2] - rect[0], rect[3] - rect[1]]
                         );
                         assert_eq!(
-                            frame.artifact.settings.working_scale,
+                            frame.artifact.settings.parameters.working_scale,
                             foveonic::render::Scale::NATIVE
                         );
                     } else {
@@ -1490,18 +1601,21 @@ impl App {
                                 frame.diagnostic_task, retained.task,
                                 "same-photo selection replaced the delivered task"
                             );
-                            assert_eq!(frame.artifact.settings.working_scale, retained.scale);
+                            assert_eq!(
+                                frame.artifact.settings.parameters.working_scale,
+                                retained.scale
+                            );
                             assert_eq!(
                                 self.browser.rendered_revision(&frame.request.path),
                                 retained.thumbnail_revision
                             );
                         } else if full {
                             assert_eq!(
-                                frame.artifact.settings.working_scale,
+                                frame.artifact.settings.parameters.working_scale,
                                 foveonic::render::Scale::NATIVE
                             );
                         }
-                        assert_eq!(frame.artifact.settings.preview_region, None);
+                        assert_eq!(frame.artifact.settings.parameters.preview_region, None);
                         if target == "smart-pan" {
                             assert_eq!(
                                 smoke.smart_full_revision,
@@ -1547,7 +1661,7 @@ impl App {
                         );
                     }
                     let report = serde_json::json!({"target":target,"quality":frame.quality_label(),"region":region,"feedback":if regional {"region"} else {"whole"},"regional_supported":regional_smart,"native_extent":self.active_image().unwrap().display_extent(false),"rendered_extent":frame.texture.description().extent,
-                    "zoom_percent":self.viewports.view(self.selected.as_deref()).zoom_percent(ctx.pixels_per_point()),"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds,"scope_revision":self.scope_key.map(|k|k.request_id),"image_revision":frame.request.id,"cache_hits":self.worker.cache.status().hits,"cache_ready":self.worker.cache.status().ready.len(),"continuation_running":self.busy});
+                    "zoom_percent":self.viewports.view(self.selected.as_deref()).zoom_percent(ctx.pixels_per_point()),"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),"processing_ms":frame.milliseconds,"scope_revision":self.scope_key.map(|k|k.request_id),"image_revision":frame.request.id,"continuation_running":self.busy,"zoom_retention_captured":smoke.zoom_retained.is_some()});
                     std::fs::write(
                         smoke.directory.join(format!("{target}.json")),
                         serde_json::to_vec_pretty(&report).unwrap(),
@@ -1563,7 +1677,7 @@ impl App {
                         "display choice submitted photographic work"
                     );
                     assert!(!self.busy);
-                    let report = serde_json::json!({"gamut":self.preferences.display_gamut,
+                    let report = serde_json::json!({"gamut":self.preferences.value.display_gamut,
                     "image_revision":revision,"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),
                     "format":format!("{:?}",self.render_state.target_format)});
                     std::fs::write(
@@ -1580,20 +1694,21 @@ impl App {
                     if target.starts_with("dehaze-") && target != "dehaze-off" {
                         assert_eq!(
                             frame.processing_quality(),
-                            self.preferences.processing_quality
+                            self.preferences.value.processing_quality
                         );
                         let bound = automatic_scale_bound(
                             frame,
                             self.viewports.view(self.selected.as_deref()),
-                            self.preferences.processing_quality,
+                            self.preferences.value.processing_quality,
                             ctx.pixels_per_point(),
                         )
                         .unwrap();
                         assert!(
-                            frame.artifact.settings.working_scale.divisor() <= bound.divisor(),
+                            frame.artifact.settings.parameters.working_scale.divisor()
+                                <= bound.divisor(),
                             "Dehaze preview is coarser than physical display demand"
                         );
-                        assert_eq!(frame.artifact.settings.preview_region, None);
+                        assert_eq!(frame.artifact.settings.parameters.preview_region, None);
                         assert_eq!(frame.artifact.settings.dehaze, self.smoke_recipe().dehaze);
                     }
                     let estimated = crate::editor::dehaze::auto_color(ctx, self.smoke_recipe());
@@ -1630,11 +1745,14 @@ impl App {
                         break 'tick;
                     }
                     // Exercise native preference restoration on a subsequent isolated launch.
-                    self.preferences.organizer = Organizer::List;
-                    self.preferences.scope = Scope::Waveform;
-                    self.preferences
-                        .move_section(Section::Metadata, Section::Navigator, false);
-                    self.preferences.collapsed = [Section::Editing].into();
+                    self.preferences.value.organizer = Organizer::List;
+                    self.preferences.value.scope = Scope::Waveform;
+                    self.preferences.value.move_section(
+                        Section::Metadata,
+                        Section::Navigator,
+                        false,
+                    );
+                    self.preferences.value.collapsed = [Section::Editing].into();
                     self.smoke_edit(|recipe| recipe.exposure = 1.25); // deliberately session-only
                     if let Some(seconds) = std::env::var_os("FOVEONIC_GUI_SMOKE_HOLD_SECONDS")
                         .and_then(|s| s.to_str().and_then(|s| s.parse::<u64>().ok()))
@@ -1683,10 +1801,10 @@ impl App {
                     target if target.starts_with("rotate-") => self.smoke_rotate_enter(smoke),
                     "crop-fast" => {
                         crate::crop_tool::exit(ctx);
-                        self.preferences.processing_quality = ProcessingQuality::Speed;
+                        self.preferences.value.processing_quality = ProcessingQuality::Speed;
                     }
                     "crop-smart" => {
-                        self.preferences.processing_quality = ProcessingQuality::Speed;
+                        self.preferences.value.processing_quality = ProcessingQuality::Speed;
                         self.viewports.view_mut(self.selected.as_deref()).one_to_one = true;
                         self.submit_photos();
                     }
@@ -1749,12 +1867,14 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Title(
                             "Foveonic — Dehaze check".into(),
                         ));
-                        self.preferences.collapsed =
+                        self.preferences.value.collapsed =
                             [Section::Navigator, Section::Scopes, Section::Metadata].into();
                         self.preferences
+                            .value
                             .editing_sections
                             .retain(|s| *s != crate::preferences::EditingSection::Corrections);
                         self.preferences
+                            .value
                             .editing_sections
                             .insert(0, crate::preferences::EditingSection::Corrections);
                         self.smoke_edit(|recipe| {
@@ -1779,16 +1899,14 @@ impl App {
                         self.submit_photos();
                     }
                     "dehaze-reset" => {
-                        let family = self
-                            .selected_metadata()
-                            .unwrap()
-                            .processing_family()
-                            .unwrap();
+                        let family = self.selected_metadata().unwrap().record.family;
                         let scope = crate::editor::Scope::Tool(crate::editor::Section::Corrections);
                         // Restore a distinct saved amount, so this reset must render an actual change.
                         let mut defaults = self.smoke_recipe().clone();
                         defaults.dehaze.amount = 35.;
                         self.preferences
+                            .value
+                            .shared
                             .editor
                             .defaults
                             .set(family, scope, &defaults);
@@ -1872,12 +1990,14 @@ impl App {
                         self.submit_photos();
                     }
                     "advanced-ready" => {
-                        self.preferences.collapsed =
+                        self.preferences.value.collapsed =
                             [Section::Navigator, Section::Scopes, Section::Metadata].into();
                         self.preferences
+                            .value
                             .editing_sections
                             .retain(|s| *s != crate::preferences::EditingSection::ColorEditor);
                         self.preferences
+                            .value
                             .editing_sections
                             .insert(0, crate::preferences::EditingSection::ColorEditor);
                         self.smoke_edit(|recipe| {
@@ -1996,12 +2116,14 @@ impl App {
                     "base-camera" | "base-natural" | "base-strong" | "base-limits" | "base-hdr"
                     | "base-monochrome" => {
                         let target = smoke.targets[smoke.index];
-                        self.preferences.collapsed =
+                        self.preferences.value.collapsed =
                             [Section::Navigator, Section::Scopes, Section::Metadata].into();
                         self.preferences
+                            .value
                             .editing_sections
                             .retain(|s| *s != crate::preferences::EditingSection::Tone);
                         self.preferences
+                            .value
                             .editing_sections
                             .insert(0, crate::preferences::EditingSection::Tone);
                         self.smoke_edit(|recipe| {
@@ -2018,9 +2140,9 @@ impl App {
                             ctx,
                             target == "base-limits",
                         );
-                        self.preferences.adaptive_tone_tuning = Default::default();
+                        self.preferences.value.adaptive_tone_tuning = Default::default();
                         if target == "base-limits" {
-                            self.preferences.adaptive_tone_tuning.natural.shadows = 0.75;
+                            self.preferences.value.adaptive_tone_tuning.natural.shadows = 0.75;
                         }
                         self.smoke_edit(|recipe| {
                             recipe.photographic.base_response = if target == "base-camera" {
@@ -2050,12 +2172,14 @@ impl App {
                                 egui::Modifiers::COMMAND,
                             )]);
                         }
-                        self.preferences.collapsed =
+                        self.preferences.value.collapsed =
                             [Section::Navigator, Section::Scopes, Section::Metadata].into();
                         self.preferences
+                            .value
                             .editing_sections
                             .retain(|s| *s != crate::preferences::EditingSection::ColorEditor);
                         self.preferences
+                            .value
                             .editing_sections
                             .insert(0, crate::preferences::EditingSection::ColorEditor);
                         self.smoke_edit(|recipe| {
@@ -2163,12 +2287,14 @@ impl App {
                             AutoExposureCompensation, BaseResponse, PhotographicMethod, Rendering,
                         };
                         let target = smoke.targets[smoke.index];
-                        self.preferences.collapsed =
+                        self.preferences.value.collapsed =
                             [Section::Navigator, Section::Scopes, Section::Metadata].into();
                         self.preferences
+                            .value
                             .editing_sections
                             .retain(|s| *s != crate::preferences::EditingSection::Tone);
                         self.preferences
+                            .value
                             .editing_sections
                             .insert(0, crate::preferences::EditingSection::Tone);
                         self.smoke_edit(|recipe| {
@@ -2195,7 +2321,7 @@ impl App {
                         self.submit_photos();
                     }
                     "perceptual-neutral" => {
-                        self.preferences.collapsed =
+                        self.preferences.value.collapsed =
                             [Section::Navigator, Section::Scopes, Section::Metadata].into();
                         self.smoke_edit(|recipe| {
                             recipe.photographic.tone_method =
@@ -2226,9 +2352,11 @@ impl App {
                                 smoke.targets[smoke.index] != "perceptual-unlocked"
                         });
                         self.preferences
+                            .value
                             .editing_sections
                             .retain(|s| *s != crate::preferences::EditingSection::Saturation);
                         self.preferences
+                            .value
                             .editing_sections
                             .insert(0, crate::preferences::EditingSection::Saturation);
                         self.submit_photos();
@@ -2272,7 +2400,7 @@ impl App {
                             recipe.photographic.tone_method =
                                 foveonic::render::PhotographicMethod::Universal
                         });
-                        self.preferences.collapsed =
+                        self.preferences.value.collapsed =
                             [Section::Navigator, Section::Scopes, Section::Metadata].into();
                         self.viewports.view_mut(self.selected.as_deref()).one_to_one = true;
                         self.viewports
@@ -2281,7 +2409,7 @@ impl App {
                         self.submit_photos();
                     }
                     "workflow-navigator-open" => {
-                        self.preferences.collapsed.remove(&Section::Navigator);
+                        self.preferences.value.collapsed.remove(&Section::Navigator);
                     }
                     "workflow-camera"
                     | "workflow-restored"
@@ -2292,7 +2420,7 @@ impl App {
                     "workflow-defaults" => {
                         let mut defaults = self.smoke_recipe().clone();
                         defaults.exposure = 0.2;
-                        self.preferences.editor.defaults.set(
+                        self.preferences.value.shared.editor.defaults.set(
                             foveonic::source::ProcessingFamily::Merrill,
                             crate::editor::Scope::Tool(crate::editor::Section::Tone),
                             &defaults,
@@ -2325,12 +2453,12 @@ impl App {
                             smoke.display_revision =
                                 self.active_image().map(|frame| frame.request.id.0);
                         }
-                        self.preferences.organizer = match smoke.targets[smoke.index] {
+                        self.preferences.value.organizer = match smoke.targets[smoke.index] {
                             "browser-grid" => Organizer::Icons,
                             "browser-list" => Organizer::List,
                             _ => Organizer::Large,
                         };
-                        self.preferences.browser_sort = crate::browser::Sort {
+                        self.preferences.value.browser_sort = crate::browser::Sort {
                             field: crate::browser::Field::Date,
                             reverse: true,
                         };
@@ -2338,10 +2466,11 @@ impl App {
                             crate::shortcuts::BrowserAction::Rate(4),
                             egui::Modifiers::NONE,
                         )]);
-                        let id = egui::Id::new("organizer");
+                        let id = crate::panel_id(ctx, "organizer");
                         if let Some(mut state) = egui::containers::panel::PanelState::load(ctx, id)
                         {
-                            state.rect.max.x = state.rect.min.x + IMPORT_WIDE_BROWSER_WIDTH;
+                            state.outer_rect.max.x =
+                                state.outer_rect.min.x + IMPORT_WIDE_BROWSER_WIDTH;
                             ctx.data_mut(|data| data.insert_persisted(id, state));
                         }
                         self.browser.reveal_selection();
@@ -2351,27 +2480,40 @@ impl App {
                     | "gamut-adobe"
                     | "gamut-srgb"
                     | "gamut-romm" => {
-                        self.preferences.display_gamut = match smoke.targets[smoke.index] {
+                        self.preferences.value.display_gamut = match smoke.targets[smoke.index] {
                             "gamut-adobe" => crate::preferences::DisplayGamut::AdobeRgb,
                             "gamut-srgb" => crate::preferences::DisplayGamut::Srgb,
                             "gamut-romm" => crate::preferences::DisplayGamut::ProPhotoRgb,
                             _ => crate::preferences::DisplayGamut::Monitor,
                         };
-                        crate::viewport::set_gamut(
-                            &self.render_state,
-                            self.preferences.display_gamut,
-                        );
                     }
                     "gamut-settings" => self.settings_open = true,
+                    "finder-settings" => {
+                        // The settings window opens over the middle of the screen.
+                        // Wheel to its end, where the Finder previews group is.
+                        smoke.direct_events.extend([
+                            vec![
+                                egui::Event::PointerMoved(ctx.viewport_rect().center()),
+                                egui::Event::MouseWheel {
+                                    unit: egui::MouseWheelUnit::Point,
+                                    delta: egui::vec2(0., -SETTINGS_WHEEL_POINTS),
+                                    phase: egui::TouchPhase::Move,
+                                    source: egui::MouseWheelSource::Unknown,
+                                    modifiers: Default::default(),
+                                },
+                            ],
+                            vec![egui::Event::PointerGone],
+                        ]);
+                    }
                     "browse-settings" => {
                         let destination = smoke.directory.join("processed");
                         std::fs::create_dir_all(&destination).unwrap();
-                        self.preferences.processing_destination = Some(destination.clone());
+                        self.preferences.value.processing_destination = Some(destination.clone());
                         self.import.rescan(&mut self.browser, Some(&destination));
-                        self.preferences.browse_processing = Default::default();
+                        self.preferences.value.browse_processing = Default::default();
                         self.processing_open = true;
                     }
-                    "white-background" => self.preferences.white_viewport_background = true,
+                    "white-background" => self.preferences.value.white_viewport_background = true,
                     "browse-processed" | "browse-processed-again" => {
                         self.processing_open = false;
                         self.process();
@@ -2382,25 +2524,26 @@ impl App {
                             self.browser.root.clone().unwrap(),
                             crate::preferences::FolderMode::Import,
                         );
-                        self.preferences.processing_destination = Some(destination);
+                        self.preferences.value.processing_destination = Some(destination);
                     }
                     "import-review" => {
                         let destination = smoke.directory.join("imported");
                         self.import.smoke_prepare(&destination, &mut self.browser);
                     }
                     "import-render-options" => {
-                        self.preferences.import_processing.copy_only = false;
+                        self.preferences.value.import_processing.copy_only = false;
                         self.processing_open = true;
-                        let id = egui::Id::new("organizer");
+                        let id = crate::panel_id(ctx, "organizer");
                         if let Some(mut state) = egui::containers::panel::PanelState::load(ctx, id)
                         {
-                            state.rect.max.x = state.rect.min.x + IMPORT_WIDE_BROWSER_WIDTH;
+                            state.outer_rect.max.x =
+                                state.outer_rect.min.x + IMPORT_WIDE_BROWSER_WIDTH;
                             ctx.data_mut(|data| data.insert_persisted(id, state));
                         }
                     }
                     "import-copied" => {
                         self.processing_open = false;
-                        self.preferences.import_processing.copy_only = true;
+                        self.preferences.value.import_processing.copy_only = true;
                         self.process();
                     }
                     "readme" => {
@@ -2413,8 +2556,8 @@ impl App {
                             Some(recipe.source.as_str())
                         );
                         self.smoke_edit(|current| *current = recipe.settings);
-                        self.preferences.scope = Scope::Waveform;
-                        self.preferences.scope_viewport = true;
+                        self.preferences.value.scope = Scope::Waveform;
+                        self.preferences.value.scope_viewport = true;
                         self.browser.reveal_selection();
                         self.viewports
                             .view_mut(self.selected.as_deref())
@@ -2425,13 +2568,13 @@ impl App {
                         self.submit_photos();
                     }
                     "final" if smoke.targets == SMART_TARGETS => {
-                        self.preferences.processing_quality = ProcessingQuality::Quality;
+                        self.preferences.value.processing_quality = ProcessingQuality::Quality;
                         self.submit_photos();
                     }
                     "final" => {}
                     "smart-overview" => {
-                        self.preferences.processing_quality = ProcessingQuality::Speed;
-                        self.preferences.scope_viewport = true;
+                        self.preferences.value.processing_quality = ProcessingQuality::Speed;
+                        self.preferences.value.scope_viewport = true;
                         self.smoke_edit(|recipe| recipe.reconstruction = Some(Default::default()));
                         self.submit_photos();
                     }
@@ -2504,7 +2647,7 @@ impl App {
                     "cache-settings" => self.settings_open = true,
                     "cache-list" => {
                         self.settings_open = false;
-                        self.preferences.organizer = Organizer::List;
+                        self.preferences.value.organizer = Organizer::List;
                     }
                     "cache-reopen" => {
                         self.settings_open = false;
@@ -2519,7 +2662,7 @@ impl App {
                         smoke.smart_reopen = Some(SmartReopen {
                             texture: std::sync::Arc::downgrade(&frame.texture),
                             task: frame.diagnostic_task,
-                            scale: frame.artifact.settings.working_scale,
+                            scale: frame.artifact.settings.parameters.working_scale,
                             thumbnail_revision,
                         });
                         let path = self.selected.clone().unwrap();
@@ -2533,12 +2676,12 @@ impl App {
                         );
                     }
                     "fast" | "fast-again" => {
-                        self.preferences.processing_quality = ProcessingQuality::Speed;
-                        self.preferences.scope_viewport = true;
+                        self.preferences.value.processing_quality = ProcessingQuality::Speed;
+                        self.preferences.value.scope_viewport = true;
                         self.submit_photos();
                     }
                     "full-again" => {
-                        self.preferences.processing_quality = ProcessingQuality::Quality;
+                        self.preferences.value.processing_quality = ProcessingQuality::Quality;
                         self.submit_photos();
                     }
                     "fast-zoom" => {
@@ -2553,7 +2696,7 @@ impl App {
                         self.smoke_edit(|recipe| recipe.exposure = 0.5);
                         self.submit_photos();
                     }
-                    "viewport-fit" => self.preferences.scope_viewport = true,
+                    "viewport-fit" => self.preferences.value.scope_viewport = true,
                     "viewport-zoom" => self
                         .viewports
                         .view_mut(self.selected.as_deref())
@@ -2562,25 +2705,25 @@ impl App {
                         .viewports
                         .view_mut(self.selected.as_deref())
                         .pan_to(egui::vec2(0.7, 0.3)),
-                    "viewport-parade" => self.preferences.scope = Scope::Parade,
-                    "viewport-waveform" => self.preferences.scope = Scope::Waveform,
+                    "viewport-parade" => self.preferences.value.scope = Scope::Parade,
+                    "viewport-waveform" => self.preferences.value.scope = Scope::Waveform,
                     "viewport-resize" => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
                         egui::vec2(1200., 800.),
                     )),
-                    "viewport-whole" => self.preferences.scope_viewport = false,
+                    "viewport-whole" => self.preferences.value.scope_viewport = false,
                     "display-wide" | "display-narrow" => {
-                        let id = egui::Id::new("settings");
+                        let id = crate::panel_id(ctx, "settings");
                         let mut panel = egui::containers::panel::PanelState::load(ctx, id).unwrap();
                         let width = if smoke.targets[smoke.index] == "display-wide" {
                             420.
                         } else {
                             300.
                         };
-                        panel.rect.min.x = panel.rect.max.x - width;
+                        panel.outer_rect.min.x = panel.outer_rect.max.x - width;
                         ctx.data_mut(|data| data.insert_persisted(id, panel));
                     }
                     "viewport-sensor" => {
-                        self.preferences.scope_viewport = true;
+                        self.preferences.value.scope_viewport = true;
                         self.output = "sensor.layers".into();
                         self.submit_photos();
                     }
@@ -2695,7 +2838,7 @@ impl App {
                     }
                     "reconstructed" => {
                         if editor_review_active() {
-                            self.preferences.collapsed =
+                            self.preferences.value.collapsed =
                                 [Section::Navigator, Section::Scopes].into();
                         }
                         self.smoke_edit(|recipe| recipe.reconstruction = Some(Default::default()));
@@ -2793,26 +2936,29 @@ impl App {
                         self.submit_photos();
                     }
                     "list" => {
-                        self.preferences.organizer = Organizer::List;
+                        self.preferences.value.organizer = Organizer::List;
                         self.output = "final".into();
                         self.submit_photos();
                     }
-                    "parade" => self.preferences.scope = Scope::Parade,
-                    "waveform" => self.preferences.scope = Scope::Waveform,
+                    "parade" => self.preferences.value.scope = Scope::Parade,
+                    "waveform" => self.preferences.value.scope = Scope::Waveform,
                     "zoom" => self.viewports.view_mut(self.selected.as_deref()).one_to_one = true,
                     "reordered" => {
                         self.viewports
                             .view_mut(self.selected.as_deref())
                             .pan_to(egui::vec2(0.65, 0.5));
-                        self.preferences
-                            .move_section(Section::Metadata, Section::Navigator, false);
+                        self.preferences.value.move_section(
+                            Section::Metadata,
+                            Section::Navigator,
+                            false,
+                        );
                     }
-                    "collapsed" => self.preferences.toggle(Section::Editing),
+                    "collapsed" => self.preferences.value.toggle(Section::Editing),
                     name => {
                         self.viewports.view_mut(self.selected.as_deref()).reset();
-                        let last_folder = self.preferences.last_folder.clone();
-                        self.preferences = Default::default();
-                        self.preferences.last_folder = last_folder;
+                        let last_folder = self.preferences.value.last_folder.clone();
+                        self.preferences.value = Default::default();
+                        self.preferences.value.last_folder = last_folder;
                         self.output = name.into();
                         self.submit_photos();
                     }
@@ -2856,7 +3002,7 @@ impl App {
                             && navigator_ready
                             && (frame.request.rendition != crate::editor::Rendition::Current
                                 || frame.request.output != "final"
-                                || frame.artifact.settings.color_range_preview.is_some()
+                                || frame.artifact.settings.parameters.color_range_preview.is_some()
                                 || frame.request.framing_preview
                                 || self.browser.rendered_revision(&frame.request.path)
                                     // Thumbnails identify the delivered image, even when
@@ -2879,11 +3025,13 @@ impl App {
                         || current_native_whole)
                     && (smoke.targets != VIEWPORT_SCOPE_TARGETS
                         || smoke.targets[smoke.index] != "viewport-resize"
-                        || ctx.screen_rect().size() == egui::vec2(1200., 800.));
+                        || ctx.viewport_rect().size() == egui::vec2(1200., 800.));
+                // Scopes are requested once the viewport settles after a zoom,
+                // and these checks read the scope request.
                 let ready = ready
                     && (smoke.targets != FAST_PREVIEW_TARGETS
                         || smoke.preview_pending()
-                        || fast_feedback_ready);
+                        || fast_feedback_ready && !self.display_moving());
                 let ready = ready
                     && (smoke.targets != screenshot::TARGETS || self.browser.thumbnails_ready());
                 let ready = ready
@@ -2920,13 +3068,13 @@ impl App {
                                 })
                             }
                             "smart-full" | "smart-edit" => current_native_whole,
-                            "cache-settings" => self
-                                .worker
-                                .cache
-                                .status()
-                                .ready
-                                .iter()
-                                .any(|p| Some(p) != self.selected.as_ref()),
+                            // Entering Crop next keeps the whole image's grid, so wait
+                            // for the speculative native whole behind the patch.
+                            "smart-crop-zoom" => current_native_whole,
+                            "cache-settings" => self.browser.files.iter().any(|p| {
+                                Some(p) != self.selected.as_ref()
+                                    && self.worker.cache.selection(p).is_some()
+                            }),
                             _ => true,
                         });
                 let ready = ready
@@ -2967,9 +3115,9 @@ impl App {
                         || smoke.targets[smoke.index] != "advanced-selection"
                         || (smoke.direct_events.is_empty()
                             && self.range_preview == Some(0)
-                            && self.smoke_recipe().color_range_preview.is_none()
+                            && self.smoke_recipe().parameters.color_range_preview.is_none()
                             && self.active_image().is_some_and(|frame| {
-                                frame.request.settings.color_range_preview == Some(0)
+                                frame.request.settings.parameters.color_range_preview == Some(0)
                             })));
                 let ready = ready
                     && (smoke.targets != ADVANCED_COLOR_TARGETS
@@ -3057,7 +3205,7 @@ impl App {
                                 "crop-smart" | "crop-tile" => current_native_feedback,
                                 "crop-detail" => self.active_image().is_some_and(|f| {
                                     self.shows_current_view(f)
-                                        && f.artifact.settings.working_scale
+                                        && f.artifact.settings.parameters.working_scale
                                             == foveonic::render::Scale::NATIVE
                                 }),
                                 _ => true,
@@ -3102,13 +3250,13 @@ impl App {
                     smoke.scope_capture =
                         if smoke.targets == VIEWPORT_SCOPE_TARGETS && !smoke.preview_pending() {
                             let key = self.scope_key.expect("ready scope capture key");
-                            let pixels = ctx.screen_rect().size() * ctx.pixels_per_point();
+                            let pixels = ctx.viewport_rect().size() * ctx.pixels_per_point();
                             Some((key, [pixels.x.round() as usize, pixels.y.round() as usize]))
                         } else {
                             None
                         };
                     smoke.awaiting = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                    smoke.request_screenshot(ctx, "settled");
                 } else {
                     smoke.settled_frames = 0;
                 }

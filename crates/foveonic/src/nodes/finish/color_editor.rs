@@ -4,7 +4,7 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -91,7 +91,15 @@ impl Controls {
     }
 }
 /// Native-pixel support of the separable color-adjustment filter.
-pub(crate) const NATIVE_RADIUS: u32 = 8;
+const NATIVE_RADIUS: u32 = 8;
+/// How far around its pixel a pick averages: the 3x3 neighbourhood of
+/// color_editor_pick.wgsl.
+pub(crate) const PICK_REACH: u32 = 1;
+
+/// The clean guide's bilateral radius at a working scale.
+fn guide_radius_at(scale: f32) -> u32 {
+    (NATIVE_RADIUS as f32 * scale).ceil().max(1.) as u32
+}
 
 #[cfg(test)]
 #[path = "color_editor_test.rs"]
@@ -100,7 +108,7 @@ mod tests;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
-    /// Native dimensions, filter radius and pass axis.
+    /// Native dimensions, filter radius and reserved.
     shape: [u32; 4],
     /// Guide code white, chromatic-map flag, main RGB code white and reserved.
     values: [f32; 4],
@@ -114,6 +122,10 @@ pub(crate) struct Params {
     protection: [f32; 4],
 }
 impl Params {
+    /// The clean guide's bilateral radius, horizontal then vertical.
+    pub(crate) fn guide_radius(&self) -> u32 {
+        self.shape[2]
+    }
     pub fn new(
         extent: [u32; 2],
         controls: Controls,
@@ -132,12 +144,7 @@ impl Params {
             ]
         };
         Self {
-            shape: [
-                extent[0],
-                extent[1],
-                (NATIVE_RADIUS as f32 * scale).ceil().max(1.) as u32,
-                0,
-            ],
+            shape: [extent[0], extent[1], guide_radius_at(scale), 0],
             values: [
                 guide_white,
                 u32::from(!monochrome && controls.basic_chromatic_active()) as f32,
@@ -159,6 +166,15 @@ impl Params {
     }
     pub fn key(self) -> Key {
         Key::pod(&self)
+    }
+    /// Per-pixel smoothing input: gain and guide log brightness, plus Hue and
+    /// Saturation when the edit is chromatic.
+    fn adjustment_bytes(self) -> u64 {
+        if self.values[1] != 0. {
+            16
+        } else {
+            8
+        }
     }
 }
 
@@ -185,7 +201,7 @@ pub(super) fn guide_matrix(space: ColorSpace) -> [[f32; 4]; 3] {
 }
 
 fn pass(
-    gpu: &Gpu,
+    gpu: &Context,
     kernel: Kernel,
     input: &ReadGuard,
     auxiliary: Option<&ReadGuard>,
@@ -197,16 +213,9 @@ fn pass(
     let pixels = u64::from(extent[0]) * u64::from(extent[1]);
     let mut output = gpu.storage(
         kernel.label(),
-        pixels
-            * if rgb {
-                12
-            } else if params.values[1] != 0. {
-                16
-            } else {
-                4
-            },
+        pixels * if rgb { 12 } else { params.adjustment_bytes() },
     )?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut bindings = vec![
         (0, Read(input)),
         (1, Read(&uniform)),
@@ -227,7 +236,7 @@ fn pass(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: &ReadGuard,
     mut p: Params,
@@ -242,24 +251,25 @@ pub(crate) fn apply(
     if input.size() != bytes || guide.size() != bytes {
         return Err("Color Editor needs matching image and clean color guide".into());
     }
-    let mut gain = pass(gpu, Kernel::ColorEditorMap, guide, None, p, false, profile)?;
-    for axis in 0..2 {
-        p.shape[3] = axis;
-        gain = pass(
-            gpu,
-            Kernel::ColorEditorFilter,
-            &gain,
-            Some(guide),
-            p,
-            false,
-            profile,
-        )?;
-    }
+    let map = pass(gpu, Kernel::ColorEditorMap, guide, None, p, false, profile)?;
+    // The shader's shared smoothing reads both inputs, so binding 3 must exist.
+    // The map is read-only in both slots.
+    let horizontal = pass(
+        gpu,
+        Kernel::ColorEditorFilter,
+        &map,
+        Some(&map),
+        p,
+        false,
+        profile,
+    )?;
+    drop(map);
+    // The apply pass smooths vertically for each pixel it writes.
     pass(
         gpu,
         Kernel::ColorEditorApply,
         input,
-        Some(&gain),
+        Some(&horizontal),
         p,
         true,
         profile,
@@ -310,8 +320,8 @@ impl From<[f32; 8]> for Sample {
 }
 
 /// Full photographic samples remain on the GPU.
-pub(crate) fn pick(gpu: &Gpu, guide: &ReadGuard, params: PickParams) -> Result<Sample> {
-    let uniform = gpu.uniform(&params);
+pub(crate) fn pick(gpu: &Context, guide: &ReadGuard, params: PickParams) -> Result<Sample> {
+    let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("Color Range pick", size_of::<Sample>() as u64)?;
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(

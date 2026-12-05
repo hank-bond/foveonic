@@ -1,12 +1,14 @@
 //! Checks manual GPU capture without gate waits and preserves explicit synchronized measurements.
 
 use super::*;
+use crate::platform::sync::mpsc;
 use crate::{
     diagnostics::{CaptureConfig, Recorder},
     priority,
     profile::{Mode, Profile},
 };
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::path::PathBuf;
+use std::time::Duration;
 
 fn encode(gpu: &Gpu, trace: &mut GpuTrace, pipeline: &wgpu::ComputePipeline) {
     let first = trace.len();
@@ -19,7 +21,10 @@ fn encode(gpu: &Gpu, trace: &mut GpuTrace, pipeline: &wgpu::ComputePipeline) {
         pass.set_pipeline(pipeline);
         pass.dispatch_workgroups(1, 1, 1);
     }
-    let submission = gpu.submit_buffer(encoder, false);
+    let submission = gpu.submit(
+        encoder,
+        super::super::Work::kernel(super::super::Kernel::Color, 1),
+    );
     trace.submitted(first, submission);
 }
 
@@ -70,14 +75,14 @@ fn manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait() {
         encode(&gpu, &mut trace, &pipeline);
     }
     assert_eq!(trace.passes[0].context.unwrap().node, Some(42));
-    let executor = gpu.executor();
+    let executor = gpu.executor(crate::priority::Priority::Viewport);
     assert!(Arc::ptr_eq(&gpu.diagnostics, &executor.diagnostics));
     let gate = Arc::new(priority::Gate::default());
     let job_gate = gate.clone();
     let (entered_send, entered) = mpsc::channel();
     let (proceed, proceed_receive) = mpsc::channel();
     let (send, receive) = mpsc::channel();
-    let (trace, profile) = std::thread::scope(|scope| {
+    let (trace, profile) = crate::platform::thread::scope(|scope| {
         let job = scope.spawn(move || {
             job_gate.run(priority::Priority::Speculative, || {
                 entered_send.send(()).unwrap();
@@ -106,7 +111,7 @@ fn manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait() {
     // This represents the application's existing completion/presentation polling;
     // finish_capture_trace itself must never poll or wait for its readback.
     gpu.device
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     assert!(trace
         .capture
@@ -128,6 +133,14 @@ fn manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait() {
     );
     drop(legacy);
     assert_eq!(gpu.diagnostics.pending.load(Ordering::Acquire), 0);
+    // Timing is diagnostic: with GPU memory full the work goes untimed.
+    let mut full = gpu.trace(true, 1);
+    encode(&gpu, &mut full, &pipeline);
+    gpu.failing_allocations.store(1, Ordering::Relaxed);
+    let mut untimed = Profile::new(Mode::Gpu);
+    gpu.finish_trace(&full, &mut untimed).unwrap();
+    assert!(untimed.gpu.is_empty());
+    drop(full);
     let directory = std::env::var_os("FOVEONIC_GPU_DIAGNOSTIC_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| temporary.path().join("gpu"));
@@ -161,7 +174,7 @@ fn executor_clones_share_one_bounded_capture_query_budget() {
         .recv()
         .unwrap()
         .unwrap();
-    let executor = gpu.executor();
+    let executor = gpu.executor(crate::priority::Priority::Viewport);
     // The observed native Quattro burst needs 23 tiny traces before a normal
     // poll services callbacks. Both executor handles use the same admission cap.
     let mut traces: Vec<_> = (0..23)

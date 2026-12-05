@@ -56,7 +56,7 @@ def _worker(job_path):
         report = behavioral.run(Path(job['binary']), [job['fixture']], job['cases'], Path(job['directory']),
                                 disk_cache_bytes=job['disk_cache_bytes'], background=True,
                                 compare_images=Path(job['renderer']), max_memory_mb=job['guard_mb'],
-                                reuse_session=True, cohort=policy, batch_image_verification=job['batch_image_verification'],prune_verified_images=job['prune_verified_images'])
+                                cohort=policy, batch_image_verification=job['batch_image_verification'],prune_verified_images=job['prune_verified_images'])
         receipt.update(passed=report['passed'], outcome='passed' if report['passed'] else 'failed')
         if not report['passed'] and only_verifier_guards_failed(job):
             receipt['outcome'] = 'guarded'

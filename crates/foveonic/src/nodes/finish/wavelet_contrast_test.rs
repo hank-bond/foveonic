@@ -32,7 +32,7 @@ fn phase_preserving_contrast_matches_independent_equations() {
             .map(|b| f32::from_le_bytes(*b))
             .collect()
     };
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for c in cases.as_array().unwrap() {
         let n = c["n"].as_u64().unwrap();
         let array = |name: &str| {

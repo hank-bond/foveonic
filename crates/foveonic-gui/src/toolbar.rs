@@ -7,10 +7,9 @@ use foveonic::{render::Settings, source::Metadata};
 /// Export requires a photographic recipe, rather than an inspection-only source.
 pub fn can_export(settings: &Settings, metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|metadata| {
-        let mut resolved = settings.clone();
-        crate::export::resolve_camera_settings(&mut resolved, metadata).is_empty()
-            && resolved.validate_for_camera(metadata).is_ok()
-            && foveonic::inspection::output_names(&resolved, Some(metadata)).contains(&"final")
+        settings.validate_for_camera(metadata).is_ok()
+            && foveonic::inspection::output_names(settings, metadata.record.family, Some(metadata))
+                .contains(&"final")
     })
 }
 
@@ -179,8 +178,13 @@ pub fn status(ui: &mut egui::Ui, message: &str) -> egui::Response {
     let line = message.lines().collect::<Vec<_>>().join(" · ");
     let text = egui::RichText::new(line);
     let text = text.weak();
-    ui.add(egui::Label::new(text).truncate())
-        .on_hover_text(message)
+    // epaint rounds wrap widths to whole points, so a truncated label given a
+    // fractional width can end up to half a point past the row and wrap the toolbar.
+    ui.allocate_ui(egui::vec2(ui.available_width().floor(), 0.), |ui| {
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+    .on_hover_text(message)
 }
 
 /// Return actions so folder dialogs and processing stay owned by the app.
@@ -277,6 +281,7 @@ pub fn show(ui: &mut egui::Ui, state: State<'_>) -> Actions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn background_group_stays_on_the_first_row_at_the_right_edge_and_both_buttons_work() {
@@ -287,54 +292,56 @@ mod tests {
             let mut frame = |time, events| {
                 let mut first = egui::Rect::NOTHING;
                 let mut group = egui::Rect::NOTHING;
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(width, 200.),
-                        )),
-                        time: Some(time),
-                        events,
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            let right = ui.available_rect_before_wrap().right();
-                            row_with_trailing(
-                                ui,
-                                50.,
-                                |ui| {
-                                    widgets::button_group(ui, |ui| {
-                                        widgets::centered_control_row(ui, |ui| {
-                                            first = widgets::button(
-                                                ui,
-                                                "Preview",
-                                                false,
-                                                egui::Vec2::ZERO,
-                                            )
-                                            .rect;
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 200.),
+                            )),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                let right = ui.available_rect_before_wrap().right();
+                                row_with_trailing(
+                                    ui,
+                                    50.,
+                                    |ui| {
+                                        widgets::button_group(ui, |ui| {
+                                            widgets::centered_control_row(ui, |ui| {
+                                                first = widgets::button(
+                                                    ui,
+                                                    "Preview",
+                                                    false,
+                                                    egui::Vec2::ZERO,
+                                                )
+                                                .rect;
+                                            });
                                         });
-                                    });
-                                    widgets::button_group(ui, |ui| {
-                                        widgets::centered_control_row(ui, |ui| {
-                                            widgets::button(
-                                                ui,
-                                                "Inspect Input Output Difference",
-                                                false,
-                                                egui::Vec2::ZERO,
-                                            );
+                                        widgets::button_group(ui, |ui| {
+                                            widgets::centered_control_row(ui, |ui| {
+                                                widgets::button(
+                                                    ui,
+                                                    "Inspect Input Output Difference",
+                                                    false,
+                                                    egui::Vec2::ZERO,
+                                                );
+                                            });
                                         });
-                                    });
-                                },
-                                |ui| {
-                                    group = crate::inspect::background(ui, &mut white).rect;
-                                },
-                            );
-                            assert!((group.right() - right).abs() < 1.);
-                            assert!((group.center().y - first.center().y).abs() < 1.);
-                        });
-                    },
-                );
+                                    },
+                                    |ui| {
+                                        group = crate::inspect::background(ui, &mut white).rect;
+                                    },
+                                );
+                                assert!((group.right() - right).abs() < 1.);
+                                assert!((group.center().y - first.center().y).abs() < 1.);
+                            });
+                        },
+                    )
+                    .discard_textures();
                 (group, white)
             };
             let (group, _) = frame(0., vec![]);
@@ -360,35 +367,37 @@ mod tests {
             let mut processing = egui::Rect::NOTHING;
             let mut tools = egui::Rect::NOTHING;
             let mut available = egui::Rect::NOTHING;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 200.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        available = ui.available_rect_before_wrap();
-                        split(ui, 300., |ui, area| {
-                            let rect = ui
-                                .allocate_exact_size(
-                                    egui::vec2(
-                                        if area == Area::Processing { 500. } else { 300. },
-                                        28.,
-                                    ),
-                                    egui::Sense::hover(),
-                                )
-                                .0;
-                            match area {
-                                Area::Processing => processing = rect,
-                                Area::Tools => tools = rect,
-                            }
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 200.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            available = ui.available_rect_before_wrap();
+                            split(ui, 300., |ui, area| {
+                                let rect = ui
+                                    .allocate_exact_size(
+                                        egui::vec2(
+                                            if area == Area::Processing { 500. } else { 300. },
+                                            28.,
+                                        ),
+                                        egui::Sense::hover(),
+                                    )
+                                    .0;
+                                match area {
+                                    Area::Processing => processing = rect,
+                                    Area::Tools => tools = rect,
+                                }
+                            });
                         });
-                    });
-                },
-            );
+                    },
+                )
+                .discard_textures();
             assert!(
                 (tools.right() - available.right()).abs() < 0.01,
                 "{width}: {tools:?}"
@@ -404,17 +413,17 @@ mod tests {
     fn export_requires_a_supported_photographic_output() {
         use foveonic::source::{Matrix, MatrixEncoding, PropertyList};
         let settings = Settings::new("Sunlight", "Standard");
-        let mut metadata = Metadata {
-            width: 5888,
-            height: 3776,
-            rotation: 0,
+        let mut metadata = Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Quattro,
+            [5888, 3776],
+            [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
+        )
+        .calibrated(foveonic::source::Calibration {
             processing_version: Some([3, 1, 2, 0]),
-            properties: [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        };
+            ..Default::default()
+        });
         for (name, value) in [("CAMERAID", 40.), ("CaptureISO", 100.)] {
-            metadata.matrices.insert(
+            metadata.calibration.matrices.insert(
                 name.into(),
                 Matrix {
                     encoding: MatrixEncoding::Float32,
@@ -427,31 +436,36 @@ mod tests {
         assert!(!can_export(&settings, None));
         assert!(can_export(&settings, Some(&metadata)));
         for (key, value) in [("WB_DESC", "Sunlight"), ("CM_DESC", "Standard")] {
-            metadata.properties.insert(key.into(), value.into());
+            metadata.record.properties.insert(key.into(), value.into());
         }
         for (key, name) in [
             ("WhiteBalanceGains", "Sunlight"),
             ("ColorModeCompensations", "Standard"),
         ] {
-            metadata.lists.insert(
+            metadata.calibration.lists.insert(
                 key.into(),
                 PropertyList::new(vec![(name.into(), "recorded".into())]).unwrap(),
             );
         }
-        let as_shot = Settings::new("", "");
+        // The record names its choices when the metadata is described.
+        let described =
+            |metadata: &Metadata| metadata.clone().calibrated(metadata.calibration.clone());
+        metadata = described(&metadata);
+        let as_shot = Settings::new(foveonic::render::AS_SHOT, foveonic::render::AS_SHOT);
         assert!(can_export(&as_shot, Some(&metadata)));
-        assert!(as_shot.white_balance.is_empty() && as_shot.color_mode.is_empty());
-        metadata.lists.remove("WhiteBalanceGains");
+        metadata.calibration.lists.remove("WhiteBalanceGains");
+        metadata = described(&metadata);
         assert!(!can_export(&as_shot, Some(&metadata)));
         assert!(can_export(&settings, Some(&metadata)));
         let mut mono = settings.clone();
         mono.rendering = foveonic::render::Rendering::Monochrome;
         assert!(can_export(&mono, Some(&metadata)));
-        metadata.width /= 2;
+        metadata.record.extent.stored[0] /= 2;
         assert!(!can_export(&settings, Some(&metadata)), "reduced input");
-        metadata.width *= 2;
-        metadata.processing_version = Some([4, 0, 1, 0]);
+        metadata.record.extent.stored[0] *= 2;
+        metadata.calibration.processing_version = Some([4, 0, 1, 0]);
         metadata
+            .record
             .properties
             .insert("CAMMODEL".into(), "SIGMA sd Quattro H".into());
         assert!(!can_export(&settings, Some(&metadata)), "Tiger inspection");
@@ -463,19 +477,21 @@ mod tests {
         let mut outer = egui::Rect::NOTHING;
         let mut inner = egui::Rect::NOTHING;
         let mut button = egui::Rect::NOTHING;
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                outer = container(ui, |ui| {
-                    inner = widgets::button_group(ui, |ui| {
-                        button = widgets::button(ui, "Padding", false, egui::Vec2::ZERO).rect;
+        let output = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    outer = container(ui, |ui| {
+                        inner = widgets::button_group(ui, |ui| {
+                            button = widgets::button(ui, "Padding", false, egui::Vec2::ZERO).rect;
+                        })
+                        .response
+                        .rect;
                     })
                     .response
                     .rect;
-                })
-                .response
-                .rect;
-            });
-        });
+                });
+            })
+            .discard_textures();
         for (parent, child) in [(outer, inner), (inner, button)] {
             for gap in [
                 child.left() - parent.left(),
@@ -508,7 +524,7 @@ mod tests {
                 let mut settings = egui::Rect::NOTHING;
                 let mut status = egui::Rect::NOTHING;
                 let mut toolbar = egui::Rect::NOTHING;
-                let output = ctx.run(
+                let output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -516,8 +532,8 @@ mod tests {
                         )),
                         ..Default::default()
                     },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
                             toolbar = row(ui, |ui| {
                                 settings =
                                     widgets::button(ui, "Settings", false, egui::Vec2::ZERO).rect;
@@ -527,7 +543,7 @@ mod tests {
                             .rect;
                         });
                     },
-                );
+                ).discard_textures();
                 assert!(status.left() >= settings.right());
                 assert!(status.right() <= toolbar.right() + 0.01);
                 if let Some(height) = baseline_height {
@@ -565,33 +581,35 @@ mod tests {
         importing: bool,
     ) -> (Actions, egui::FullOutput) {
         let mut actions = Actions::default();
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200., 300.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    container(ui, |ui| {
-                        row(ui, |ui| {
-                            actions = show(
-                                ui,
-                                State {
-                                    process_blocker: (!ready).then_some("Not ready"),
-                                    importing,
-                                    destination: None,
-                                    destination_unavailable: false,
-                                },
-                            );
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 300.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        container(ui, |ui| {
+                            row(ui, |ui| {
+                                actions = show(
+                                    ui,
+                                    State {
+                                        process_blocker: (!ready).then_some("Not ready"),
+                                        importing,
+                                        destination: None,
+                                        destination_unavailable: false,
+                                    },
+                                );
+                            });
                         });
                     });
-                });
-            },
-        );
+                },
+            )
+            .discard_textures();
         (actions, output)
     }
 
@@ -630,5 +648,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Resizing a window steps through every physical pixel width. The range
+    /// only needs enough widths to land a truncated status on fractional room.
+    #[test]
+    fn long_status_keeps_tools_on_one_row_at_every_window_pixel_size() {
+        let mut wrapped = Vec::new();
+        for pixels_per_point in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            widgets::install_style(&ctx);
+            ctx.set_pixels_per_point(pixels_per_point);
+            for pixels in 1800..1840 {
+                let width = pixels as f32 / pixels_per_point;
+                let mut processing = egui::Rect::NOTHING;
+                let mut tools = egui::Rect::NOTHING;
+                let _ = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 400.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                split(ui, 300., |ui, area| match area {
+                                    Area::Processing => {
+                                        widgets::button(ui, "Settings", false, egui::Vec2::ZERO);
+                                        processing =
+                                            status(ui, &"A long status message ".repeat(20)).rect;
+                                    }
+                                    Area::Tools => {
+                                        tools =
+                                            widgets::button(ui, "Crop", false, egui::Vec2::ZERO)
+                                                .rect;
+                                    }
+                                });
+                            });
+                        },
+                    )
+                    .discard_textures();
+                if tools.top() >= processing.bottom() {
+                    wrapped.push((pixels_per_point, pixels));
+                }
+            }
+        }
+        assert!(
+            wrapped.is_empty(),
+            "tools wrapped below status at {wrapped:?}"
+        );
     }
 }

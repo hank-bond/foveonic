@@ -7,7 +7,7 @@ use foveonic::platform::sync::mpsc;
 use foveonic::platform::sync::Condvar;
 use foveonic::platform::sync::Mutex;
 use foveonic::{
-    decode_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
+    disk_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 // Enough detail for a fitted viewport without retaining native-size JPEGs.
-const PREVIEW_SIDE: u32 = foveonic::decode_cache::PREVIEW_MAX_SIDE;
+const PREVIEW_SIDE: u32 = foveonic::disk_cache::PREVIEW_MAX_SIDE;
 // Let the main image reach the screen before preparing browser feedback.
 const PRESENT_FIRST: Duration = Duration::from_millis(16);
 // Read back linear RGBA16Float before encoding a monitor-independent RGB16 asset.
@@ -42,12 +42,10 @@ fn preview_warning(boundary: &str, error: &(dyn std::error::Error + 'static), jo
     if foveonic::support::is_interrupted(error) {
         return;
     }
-    static POLICY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static READBACK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static DECODE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static PERSIST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let counter = match boundary {
-        "preview.storage_policy" => &POLICY,
         "preview.readback" => &READBACK,
         "preview.decode" => &DECODE,
         _ => &PERSIST,
@@ -95,6 +93,7 @@ pub struct Previews {
     sent: Option<(PathBuf, u64)>,
     staging: crate::display_image::Staging,
     resource_revision: u64,
+    worker: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Previews {
     pub fn invalidate(&mut self) {
@@ -150,68 +149,68 @@ impl Previews {
                             .u64("presentation_revision", job.revision)
                             .u64("epoch", job.epoch);
                     });
-                let result = cache.background(|| {
-                    let permitted = cache
-                        .permits_preview_storage(&job.settings, &job.metadata)
-                        .map_err(|error| {
-                            preview_warning("preview.storage_policy", error.as_ref(), &job)
-                        })
-                        .ok()?;
-                    if !permitted {
-                        return None;
-                    }
-                    // A newer frame can replace this job while it waits for foreground work.
-                    {
-                        let state = worker.0.lock().unwrap();
-                        if state.stop
-                            || state
-                                .job
-                                .as_ref()
-                                .is_some_and(|j| j.revision > job.revision)
-                        {
-                            trace::event(
-                                trace::Category::Coordinator,
-                                "preview.superseded",
-                                |_| {},
-                            );
+                // Closing the app cancels a job still waiting behind an export.
+                let stopping = || worker.0.lock().unwrap().stop;
+                let result = cache
+                    .background_unless(&stopping, || {
+                        if !cache.permits_preview_storage(&job.settings) {
                             return None;
                         }
-                    }
-                    let _generate = trace::scope(trace::Category::Cpu, "preview.generate");
-                    let preview = downsample(&rs, &job.source)
-                        .map_err(|error| preview_warning("preview.readback", error.as_ref(), &job))
-                        .ok()?;
-                    let prepared = PreparedPreview::from_linear(
-                        preview
-                            .linear_image()
+                        // A newer frame can replace this job while it waits for foreground work.
+                        {
+                            let state = worker.0.lock().unwrap();
+                            if state.stop
+                                || state
+                                    .job
+                                    .as_ref()
+                                    .is_some_and(|j| j.revision > job.revision)
+                            {
+                                trace::event(
+                                    trace::Category::Coordinator,
+                                    "preview.superseded",
+                                    |_| {},
+                                );
+                                return None;
+                            }
+                        }
+                        let _generate = trace::scope(trace::Category::Cpu, "preview.generate");
+                        let preview = downsample(&rs, cache.priority(), &job.source)
                             .map_err(|error| {
-                                preview_warning("preview.decode", error.as_ref(), &job)
+                                preview_warning("preview.readback", error.as_ref(), &job)
                             })
-                            .ok()?,
-                        0,
-                        preview.color_space,
-                        job.native_extent,
-                        true,
-                    );
-                    let _persist = trace::scope(trace::Category::Cache, "preview.persist_request");
-                    let persisted = cache.save_preview(
-                        &job.path,
-                        &job.settings,
-                        &job.metadata,
-                        Preview {
-                            native_extent: job.native_extent,
-                            ..preview
-                        },
-                        job.calibration_signature.as_deref(),
-                    );
-                    if let Err(error) = &persisted {
-                        preview_warning("preview.persist", error.as_ref(), &job);
-                    }
-                    trace::event(trace::Category::Cache, "preview.persist_result", |fields| {
-                        fields.bool("api_ok", persisted.is_ok());
-                    });
-                    Some(prepared)
-                });
+                            .ok()?;
+                        let prepared = PreparedPreview::from_linear(
+                            preview
+                                .linear_image()
+                                .map_err(|error| {
+                                    preview_warning("preview.decode", error.as_ref(), &job)
+                                })
+                                .ok()?,
+                            preview.color_space,
+                            job.native_extent,
+                            true,
+                        );
+                        let _persist =
+                            trace::scope(trace::Category::Cache, "preview.persist_request");
+                        let persisted = cache.save_preview(
+                            &job.path,
+                            &job.settings,
+                            &job.metadata,
+                            Preview {
+                                native_extent: job.native_extent,
+                                ..preview
+                            },
+                            job.calibration_signature.as_deref(),
+                        );
+                        if let Err(error) = &persisted {
+                            preview_warning("preview.persist", error.as_ref(), &job);
+                        }
+                        trace::event(trace::Category::Cache, "preview.persist_result", |fields| {
+                            fields.bool("api_ok", persisted.is_ok());
+                        });
+                        Some(prepared)
+                    })
+                    .flatten();
                 trace::event(trace::Category::Presentation, "preview.result", |fields| {
                     fields.bool("ready", result.is_some());
                 });
@@ -249,7 +248,7 @@ impl Previews {
                 state.revision = state.revision.wrapping_add(1);
             }
         });
-        spawned.expect("start rendered-previews thread");
+        let worker = Some(spawned.expect("start rendered-previews thread"));
         Self {
             render_state,
             cache: policy,
@@ -261,6 +260,7 @@ impl Previews {
             sent: None,
             staging,
             resource_revision: 0,
+            worker,
         }
     }
     pub fn resource_revision(&self) -> u64 {
@@ -306,6 +306,7 @@ impl Previews {
         let make = |side| {
             let target = scaled_texture(
                 &self.render_state,
+                self.cache.priority(),
                 frame.texture.texture(),
                 frame.texture.description().space,
                 side,
@@ -321,11 +322,7 @@ impl Previews {
     /// photographic thumbnails, even when they are displayed in the navigator.
     pub fn update(&mut self, frame: Option<&RenderResult>, busy: bool, context: &egui::Context) {
         let Some(frame) = frame.filter(|f| {
-            f.is_photographic()
-                && self
-                    .cache
-                    .permits_preview_storage(&f.artifact.settings, &f.artifact.metadata)
-                    .unwrap_or(false)
+            f.is_photographic() && self.cache.permits_preview_storage(&f.artifact.settings)
         }) else {
             if self.wanted.is_some() {
                 self.resource_revision = self.resource_revision.wrapping_add(1);
@@ -377,15 +374,29 @@ impl Previews {
 }
 impl Drop for Previews {
     fn drop(&mut self) {
-        let mut state = self.pending.0.lock().unwrap();
-        state.stop = true;
-        state.job = None;
-        self.pending.1.notify_one();
+        {
+            let mut state = self.pending.0.lock().unwrap();
+            state.stop = true;
+            state.job = None;
+            self.pending.1.notify_one();
+        }
+        // The app exits right after this. A running job could read mapped GPU
+        // memory while the driver's exit handlers unmap it, so wait for it. A
+        // job still waiting for its turn gives up on stop. Dropping the
+        // receiver releases a worker blocked on sending.
+        drop(std::mem::replace(
+            &mut self.replies,
+            mpsc::sync_channel(0).1,
+        ));
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
 fn scaled_texture(
     rs: &egui_wgpu::RenderState,
+    gate: &foveonic::priority::Gate,
     source: &wgpu::Texture,
     space: foveonic::image::Space,
     side: u32,
@@ -414,6 +425,7 @@ fn scaled_texture(
     });
     viewport::prepare_preview(
         rs,
+        gate,
         source,
         space,
         &target,
@@ -426,19 +438,26 @@ fn scaled_texture(
 
 fn downsample(
     rs: &egui_wgpu::RenderState,
+    gate: &foveonic::priority::Gate,
     source: &ImageTexture,
 ) -> foveonic::source::Result<Preview> {
-    downsample_texture(rs, source.texture(), source.description().space)
+    downsample_texture(rs, gate, source.texture(), source.description().space)
 }
 
+/// `gate` is the engine's: this thread submits on the display device, which
+/// a surface configuration must not race.
 fn downsample_texture(
     rs: &egui_wgpu::RenderState,
+    gate: &foveonic::priority::Gate,
     source: &wgpu::Texture,
     space: foveonic::image::Space,
 ) -> foveonic::source::Result<Preview> {
     let _scope = trace::scope(trace::Category::Cpu, "preview.downsample_readback");
     let extent = [source.width(), source.height()];
-    let target = scaled_texture(rs, source, space, PREVIEW_SIDE);
+    // A preview is written to disk, so one whose GPU work did not run fails.
+    // The device does not say which work failed, so any failure meanwhile does.
+    let failures = gate.failed_command_buffers();
+    let target = scaled_texture(rs, gate, source, space, PREVIEW_SIDE);
     let size = [target.width(), target.height()];
     let row = (size[0] * RGBA_BYTES).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
         * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -466,17 +485,25 @@ fn downsample_texture(
         },
         target.size(),
     );
-    rs.queue.submit(Some(encoder.finish()));
+    gate.outside_engine(|| rs.queue.submit(Some(encoder.finish())));
     {
         let _wait = trace::scope_with(trace::Category::Gpu, "preview.readback_wait", |fields| {
             fields.str("measurement", "host_wait");
         });
-        foveonic::map_readback(&rs.device, &buffer)?;
+        foveonic::map_readback(
+            &rs.device,
+            &buffer,
+            gate,
+            foveonic::priority::Priority::Speculative,
+        )?;
+    }
+    if gate.failed_command_buffers() != failures {
+        return Err("the preview's GPU work did not run to completion".into());
     }
     let color_space = foveonic::color_space::TiffColorSpace::ProPhotoRgb;
     let matrix = color_space.transform(foveonic::image::ColorSpace::Srgb);
     let rgb = {
-        let bytes = buffer.slice(..).get_mapped_range();
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
         let mut rgb = Vec::with_capacity(size[0] as usize * size[1] as usize * RGB_CHANNELS);
         for row in bytes.chunks_exact(row as usize) {
             for pixel in row[..size[0] as usize * RGBA_BYTES as usize]
@@ -509,6 +536,60 @@ fn downsample_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The preview thread renders and reads back on the display device while
+    /// the UI thread may reconfigure the window surface. Every submission it
+    /// makes must go through the gate, or a configuration that it races fails
+    /// and drops other threads' work-done callbacks.
+    ///
+    /// The surface needs a Core Animation layer, as in the display test.
+    #[test]
+    #[ignore = "requires a GPU"]
+    #[cfg(target_os = "macos")]
+    fn generating_a_preview_never_races_a_surface_reconfiguration() {
+        let rs = crate::navigator::gpu_tests::state();
+        let gate = std::sync::Arc::new(foveonic::priority::Gate::default());
+        let source = crate::navigator::gpu_tests::texture(
+            &rs,
+            [256, 256],
+            wgpu::TextureFormat::Rgba32Float,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        // Engine work keeps the queue busy, so each configuration waits on it
+        // while the preview thread submits, as when an edit renders.
+        let engine_work = rs.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("engine work"),
+            size: 256 << 20,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let submit = {
+            let (rs, gate) = (rs.clone(), gate.clone());
+            move || {
+                let mut encoder = rs.device.create_command_encoder(&Default::default());
+                encoder.clear_buffer(&engine_work, 0, None);
+                gate.submitting(|| rs.queue.submit([encoder.finish()]));
+                downsample_texture(
+                    &rs,
+                    &gate,
+                    &source,
+                    foveonic::image::Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
+                )
+                .unwrap();
+            }
+        };
+        let configure_errors = crate::display::tests::race_surface_reconfigures(
+            &rs.instance,
+            &rs.adapter,
+            &rs.device,
+            &gate,
+            submit,
+        );
+        assert_eq!(
+            configure_errors, 0,
+            "a preview submission raced a configuration"
+        );
+    }
     #[test]
     #[ignore = "requires a GPU"]
     fn cached_preview_keeps_wide_colors_while_srgb_viewing_is_selected() {
@@ -531,8 +612,13 @@ mod tests {
             },
             source.size(),
         );
-        let preview =
-            downsample_texture(&rs, &source, Space::ToneMappedRgb(ColorSpace::AdobeRgb)).unwrap();
+        let preview = downsample_texture(
+            &rs,
+            &foveonic::priority::Gate::default(),
+            &source,
+            Space::ToneMappedRgb(ColorSpace::AdobeRgb),
+        )
+        .unwrap();
         let prepared = crate::preview_image::PreparedPreview::new(preview, true).unwrap();
         let pixel = prepared.preview.unwrap().rgba[0];
         assert!(half::f16::from_bits(pixel[0]).to_f32() < -0.3);
@@ -568,8 +654,13 @@ mod tests {
             },
             source.size(),
         );
-        let preview =
-            downsample_texture(&rs, &source, Space::ToneMappedRgb(ColorSpace::Srgb)).unwrap();
+        let preview = downsample_texture(
+            &rs,
+            &foveonic::priority::Gate::default(),
+            &source,
+            Space::ToneMappedRgb(ColorSpace::Srgb),
+        )
+        .unwrap();
         assert_eq!(preview.extent, [4, 2]);
         assert_eq!(preview.rgb.len(), 4 * 2 * 3);
         let linear = preview.linear_image().unwrap();

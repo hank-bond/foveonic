@@ -2,12 +2,7 @@
 
 use crate::{render::Settings, source::Result};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 #[path = "sidecar_test.rs"]
@@ -16,7 +11,6 @@ mod tests;
 const FORMAT: &str = "foveonic-editing";
 const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 64 * 1024;
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Serialize, Deserialize)]
 struct Recipe {
@@ -182,88 +176,38 @@ fn load_at(destination: &Path) -> Result<Saved> {
             source: Box::new(error),
         })
     };
-    // Spike: a browser keeps recipes in page storage under the same path.
-    #[cfg(target_arch = "wasm32")]
-    let bytes = {
-        let _ = unreadable;
-        match crate::platform::storage::get(&destination.to_string_lossy()) {
-            Some(bytes) => bytes,
-            None => return Ok(Saved::Missing),
-        }
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    let bytes = {
-        let file = match File::open(destination) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Saved::Missing)
-            }
-            Err(error) => return Err(unreadable(error)),
-        };
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(unreadable)?;
-        bytes
-    };
-    Ok(match decode(&bytes) {
-        Ok(settings) => Saved::Recipe(Box::new(settings)),
-        Err(error) => Saved::Malformed(Box::new(SidecarError {
+    let malformed = |source| {
+        Saved::Malformed(Box::new(SidecarError {
             path: destination.into(),
-            source: error,
-        })),
+            source,
+        }))
+    };
+    Ok(match crate::json_file::read(destination, MAX_BYTES) {
+        Ok(None) => Saved::Missing,
+        Ok(Some(bytes)) => match decode(&bytes) {
+            Ok(settings) => Saved::Recipe(Box::new(settings)),
+            Err(error) => malformed(error),
+        },
+        // An oversized recipe is malformed, so `save` may replace it.
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => malformed(error.into()),
+        Err(error) => return Err(unreadable(error)),
     })
 }
 
 /// Replace the photo's recipe, including a malformed one. A recipe file that
-/// cannot be read is kept. A temporary file beside the destination lets
-/// replacement stay atomic and keeps the old recipe on failure. The original
-/// X3F is never opened for writing.
+/// cannot be read is kept. Replacement is atomic and keeps the old recipe on
+/// failure. The original X3F is never opened for writing.
 pub fn save(input: &Path, settings: &Settings) -> Result<()> {
     let bytes = encode(settings)?;
     let destination = path(input);
     load_at(&destination)?;
-    #[cfg(target_arch = "wasm32")]
-    return Ok(crate::platform::storage::put(
-        &destination.to_string_lossy(),
-        &bytes,
-    )?);
     // Create only our direct child. A missing source folder remains an error.
+    // Browser storage is keyed by path and has no folders.
     #[cfg(not(target_arch = "wasm32"))]
-    save_file(&destination, &bytes)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn save_file(destination: &Path, bytes: &[u8]) -> Result<()> {
-    match fs::create_dir(destination.parent().unwrap()) {
+    match std::fs::create_dir(destination.parent().unwrap()) {
         Ok(()) => (),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error.into()),
     }
-    let mut temporary = destination.as_os_str().to_os_string();
-    temporary.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temporary = PathBuf::from(temporary);
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temporary)?;
-    let result = (|| -> Result<()> {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, destination)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    Ok(crate::json_file::replace(&destination, &bytes)?)
 }

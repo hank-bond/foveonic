@@ -111,6 +111,7 @@ fn complete_native_outer_stage2_from_stage1_return() {
     let gpu = Gpu::new().unwrap();
     let bytes = std::fs::read(directory.join("input-rgb.f32")).unwrap();
     let input = gpu
+        .test_context()
         .upload(
             "Immutable complete native Stage1 return",
             bytemuck::cast_slice::<u8, f32>(&bytes),
@@ -120,12 +121,12 @@ fn complete_native_outer_stage2_from_stage1_return() {
     let mut profile = Default::default();
     let shading = prepare_shading(&source.metadata, "Sunlight").unwrap();
     let shaded = if let Some(p) = shading {
-        spatial_color_gain::apply(&gpu, &input, &p, &mut profile).unwrap()
+        spatial_color_gain::apply(&gpu.test_context(), &input, &p, &mut profile).unwrap()
     } else {
         input
     };
     let raw = raw_color_blend::apply(
-        &gpu,
+        &gpu.test_context(),
         &shaded,
         None,
         &prepare(&source.metadata, 1., "Sunlight", "Standard").unwrap(),
@@ -134,7 +135,7 @@ fn complete_native_outer_stage2_from_stage1_return() {
     .unwrap();
     let output = if directory.join("mcc-controls.bin").is_file() {
         sector_color::apply(
-            &gpu,
+            &gpu.test_context(),
             &raw.rgb,
             &super::super::mcc::prepare(&source.metadata, "Standard").unwrap(),
             &mut profile,
@@ -181,6 +182,7 @@ fn retained_calibration_history_matches_stage2b_entry() {
     let original = std::fs::read(stage1.join("source-after-rgb.f32")).unwrap();
     let gpu = Gpu::new().unwrap();
     let input = gpu
+        .test_context()
         .upload(
             "Retained native Stage1 source history",
             bytemuck::cast_slice::<u8, f32>(&original),
@@ -189,8 +191,13 @@ fn retained_calibration_history_matches_stage2b_entry() {
     let prepared = prepare_shading(&source.metadata, "Sunlight")
         .unwrap()
         .unwrap();
-    let output =
-        spatial_color_gain::apply(&gpu, &input, &prepared, &mut Default::default()).unwrap();
+    let output = spatial_color_gain::apply(
+        &gpu.test_context(),
+        &input,
+        &prepared,
+        &mut Default::default(),
+    )
+    .unwrap();
     let actual = gpu.readback(&output).unwrap();
     let expected = std::fs::read(stage2b.join("calibrated-input.f32")).unwrap();
     assert_eq!(actual.len(), expected.len());
@@ -219,8 +226,17 @@ fn retained_calibration_history_matches_stage2b_entry() {
 fn original_dp_metadata_prepares_all_shared_color_stages() {
     let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
     let metadata = &source.metadata;
-    let expected = [(metadata.width / 2) as u32, (metadata.height / 2) as u32];
-    let noise = super::super::stage1::prepare_filter(metadata, 0).unwrap();
+    let expected = [
+        (metadata.width() / 2) as u32,
+        (metadata.height() / 2) as u32,
+    ];
+    let noise = super::super::stage1::prepare_filter_on_grid(
+        metadata,
+        0,
+        crate::render::Scale::NATIVE,
+        crate::render::ProcessingQuality::Quality,
+    )
+    .unwrap();
     assert_eq!(noise.extent(), expected);
     assert_eq!(
         super::super::repair::prepare(metadata, false)
@@ -309,9 +325,12 @@ fn identity_shading_keeps_rgb_history_and_blue_samples_exact() {
     let rgb: Vec<f32> = (0..17 * 13 * 3)
         .map(|index| (index as f32 - 71.25) * 1.125)
         .collect();
-    let input = gpu.upload("Unchanged shading history", &rgb).unwrap();
+    let input = gpu
+        .test_context()
+        .upload("Unchanged shading history", &rgb)
+        .unwrap();
     let output = spatial_color_gain::apply(
-        &gpu,
+        &gpu.test_context(),
         &input,
         &spatial_color_gain::Prepared::new([17, 13], grid(), grid()).unwrap(),
         &mut Default::default(),
@@ -324,9 +343,12 @@ fn identity_shading_keeps_rgb_history_and_blue_samples_exact() {
     let blue: Vec<f32> = (0..34 * 26)
         .map(|index| (index as f32 - 39.75) * 0.625)
         .collect();
-    let input = gpu.upload("Unchanged high-resolution blue", &blue).unwrap();
+    let input = gpu
+        .test_context()
+        .upload("Unchanged high-resolution blue", &blue)
+        .unwrap();
     let output = cell_gain::apply(
-        &gpu,
+        &gpu.test_context(),
         &input,
         &cell_gain::Prepared::new([34, 26], grid()).unwrap(),
         &mut Default::default(),

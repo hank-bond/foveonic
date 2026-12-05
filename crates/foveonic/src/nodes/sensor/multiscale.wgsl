@@ -19,6 +19,8 @@ struct Params {
 @group(0) @binding(10) var<uniform> calibration: CalibrationParams;
 @group(0) @binding(11) var<storage, read> grid_values: array<f32>;
 @group(0) @binding(12) var<storage, read> clipping: array<u32>;
+// `clipping_flags` and `clipping_word` come from the layout in highlight.rs.
+fn clipped_at(pixel: u32) -> u32 { return clipping_flags(clipping[clipping_word(pixel)], pixel); }
 
 const LAYERS: u32 = 3u;
 const CLIPPED_CODE: f32 = 3900.;
@@ -64,12 +66,7 @@ fn load_horizontal_c(index: u32) -> vec3<f32> {
         horizontal_c[2u * HORIZONTAL_TILE_PIXELS + index]);
 }
 
-fn reflect(coordinate: i32, extent: u32) -> u32 {
-    if extent <= 1u { return 0u; }
-    let period = 2 * (i32(extent) - 1);
-    let folded = ((coordinate % period) + period) % period;
-    return u32(min(folded, period - folded));
-}
+const BOUNDARY: u32 = BOUNDARY_MIRROR;
 fn load_source(index: u32) -> vec3<f32> {
     return vec3(source[index * LAYERS], source[index * LAYERS + 1u], source[index * LAYERS + 2u]);
 }
@@ -89,7 +86,7 @@ fn store_a(index: u32, value: vec3<f32>) {
 @compute @workgroup_size(8, 8)
 fn multiscale_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= p.source.zw) { return; }
-    let point = vec2(reflect(i32(id.x), p.area.z - p.area.x), reflect(i32(id.y), p.area.w - p.area.y)) + p.area.xy;
+    let point = vec2(boundary_axis(i32(id.x), p.area.z - p.area.x, BOUNDARY), boundary_axis(i32(id.y), p.area.w - p.area.y, BOUNDARY)) + p.area.xy;
     let value = load_source(point.y * p.source.x + point.x) - vec3(black[0], black[1], black[2]);
     store_a(id.y * p.source.z + id.x, value);
 }
@@ -111,7 +108,7 @@ fn multiscale_moments(@builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3<u32>) {
     let radius = i32(p.stage.w);
     for (var index = lane; index < HORIZONTAL_TILE_PIXELS; index += HORIZONTAL_WORKGROUP_WIDTH * HORIZONTAL_WORKGROUP_HEIGHT) {
-        let x = reflect(i32(group.x * HORIZONTAL_WORKGROUP_WIDTH + index % HORIZONTAL_TILE_WIDTH) - radius, p.stage.x);
+        let x = boundary_axis(i32(group.x * HORIZONTAL_WORKGROUP_WIDTH + index % HORIZONTAL_TILE_WIDTH) - radius, p.stage.x, BOUNDARY);
         let y = min(group.y * HORIZONTAL_WORKGROUP_HEIGHT + index / HORIZONTAL_TILE_WIDTH, p.stage.y - 1u);
         store_horizontal_a(index, load_source(y * p.stage.x + x));
     }
@@ -141,7 +138,7 @@ fn multiscale_coefficients(@builtin(global_invocation_id) id: vec3<u32>) {
     var mean = vec3(0.); var square = vec3(0.); var cross = vec3(0.); var guide_square = 0.;
     let radius = i32(p.stage.w);
     for (var dy = -radius; dy <= radius; dy++) {
-        let pixel = reflect(i32(id.y) + dy, p.stage.y) * p.stage.x + id.x;
+        let pixel = boundary_axis(i32(id.y) + dy, p.stage.y, BOUNDARY) * p.stage.x + id.x;
         mean += vec3(auxiliary_a[pixel * 4u], auxiliary_a[pixel * 4u + 1u], auxiliary_a[pixel * 4u + 2u]);
         square += load_b(pixel); cross += load_c(pixel); guide_square += auxiliary_a[pixel * 4u + 3u];
     }
@@ -172,7 +169,7 @@ fn multiscale_average(@builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3<u32>) {
     let radius = i32(p.stage.w);
     for (var index = lane; index < HORIZONTAL_TILE_PIXELS; index += HORIZONTAL_WORKGROUP_WIDTH * HORIZONTAL_WORKGROUP_HEIGHT) {
-        let x = reflect(i32(group.x * HORIZONTAL_WORKGROUP_WIDTH + index % HORIZONTAL_TILE_WIDTH) - radius, p.stage.x);
+        let x = boundary_axis(i32(group.x * HORIZONTAL_WORKGROUP_WIDTH + index % HORIZONTAL_TILE_WIDTH) - radius, p.stage.x, BOUNDARY);
         let y = min(group.y * HORIZONTAL_WORKGROUP_HEIGHT + index / HORIZONTAL_TILE_WIDTH, p.stage.y - 1u);
         let pixel = y * p.stage.x + x;
         store_horizontal_a(index, load_a(pixel));
@@ -224,7 +221,7 @@ fn multiscale_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     var a = vec3(0.); var b = vec3(0.); var weight = vec3(0.);
     let radius = i32(p.stage.w);
     for (var dy = -radius; dy <= radius; dy++) {
-        let pixel = reflect(i32(id.y) + dy, p.stage.y) * p.stage.x + id.x;
+        let pixel = boundary_axis(i32(id.y) + dy, p.stage.y, BOUNDARY) * p.stage.x + id.x;
         a += load_a(pixel); b += load_b(pixel); weight += load_c(pixel);
     }
     let reciprocal = 1. / f32(2 * radius + 1);
@@ -249,7 +246,7 @@ fn multiscale_finish(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8)
 fn multiscale_prepare_calibrated(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= p.source.zw) { return; }
-    let point = vec2(reflect(i32(id.x), p.area.z - p.area.x), reflect(i32(id.y), p.area.w - p.area.y)) + p.area.xy;
+    let point = vec2(boundary_axis(i32(id.x), p.area.z - p.area.x, BOUNDARY), boundary_axis(i32(id.y), p.area.w - p.area.y, BOUNDARY)) + p.area.xy;
     store_a(id.y * p.source.z + id.x, load_source(point.y * p.source.x + point.x) / working_calibration_gain(point, p.sampling.x, p.sampling.yz));
 }
 
@@ -259,7 +256,7 @@ fn multiscale_finish_calibrated(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = id.y * p.source.x + id.x;
     let value = vec3(original[pixel * LAYERS], original[pixel * LAYERS + 1u], original[pixel * LAYERS + 2u]);
     var corrected = value;
-    if all(id.xy >= p.area.xy) && all(id.xy < p.area.zw) && clipping[pixel] == 0u {
+    if all(id.xy >= p.area.xy) && all(id.xy < p.area.zw) && clipped_at(pixel) == 0u {
         let point = id.xy - p.area.xy;
         let gain = working_calibration_gain(id.xy, p.sampling.x, p.sampling.yz);
         corrected += (load_source(point.y * p.source.z + point.x) - value / gain) * gain;

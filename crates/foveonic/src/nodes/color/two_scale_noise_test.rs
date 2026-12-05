@@ -57,7 +57,7 @@ fn complete_native_protection_and_two_iteration_interiors() {
         std::path::PathBuf::from(std::env::var_os("TWO_SCALE_NOISE_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let floats = |fixture: &serde_json::Value, name: &str| {
         let bytes = std::fs::read(directory.join(fixture[name].as_str().unwrap())).unwrap();
         bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
@@ -203,7 +203,7 @@ fn native_guidance_recursive_means_and_residual_blends() {
             case["extent"][1].as_u64().unwrap() as u32,
         ]
     };
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let compare = |case: &serde_json::Value, actual: &ReadGuard| {
         let bytes = gpu.readback(actual).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
@@ -365,7 +365,7 @@ fn residual_half_integer_lut_decisions_match_native_power_rounding() {
         0x43aeaa95, 0x4388dab2,
     ]
     .map(f32::from_bits);
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let current_buffer = gpu.upload("Residual decision source", &current).unwrap();
     let candidate_buffer = gpu
         .upload("Residual decision candidate", &candidate)

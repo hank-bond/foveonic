@@ -2,9 +2,8 @@
 
 use super::*;
 use crate::{
-    inspection::Content,
     profile::Profile,
-    render::{ControlCapabilities, Rendering, Scale},
+    render::{Rendering, Scale},
 };
 
 fn preview_divisors(default: &[u32]) -> Vec<u32> {
@@ -23,7 +22,7 @@ fn extreme_graph_probe(
     settings: &Settings,
     cache: Option<&mut crate::interactive::Cache>,
 ) -> crate::source::Result<()> {
-    let recipe = build(
+    let recipe = Quattro.build(
         engine,
         super::super::RecipeInput::Original(source),
         settings,
@@ -111,8 +110,8 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
     source.origin = Default::default();
     source.storage = SourceStorage::InterleavedRgb;
     let metadata = std::sync::Arc::make_mut(&mut source.metadata);
-    metadata.width /= 2;
-    metadata.height /= 2;
+    metadata.record.extent.stored[0] /= 2;
+    metadata.record.extent.stored[1] /= 2;
     for name in [
         "ActiveImageArea",
         "KeepImageArea",
@@ -120,22 +119,21 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         "DarkShieldBottom",
         "DarkShieldColRange",
     ] {
-        if let Some(matrix) = metadata.matrices.get_mut(name) {
+        if let Some(matrix) = metadata.calibration.matrices.get_mut(name) {
             for value in &mut matrix.values {
                 *value = (*value / 2.).floor();
             }
         }
     }
     let active = metadata.fixed::<4>("ActiveImageArea").unwrap();
-    metadata.properties.insert(
-        "X3F_IMAGE_WIDTH".into(),
-        ((active[2] - active[0] + 1.) as u32).to_string(),
-    );
-    metadata.properties.insert(
-        "X3F_IMAGE_HEIGHT".into(),
-        ((active[3] - active[1] + 1.) as u32).to_string(),
-    );
+    *metadata = metadata
+        .reread(Some([
+            (active[2] - active[0] + 1.) as u32,
+            (active[3] - active[1] + 1.) as u32,
+        ]))
+        .unwrap();
     metadata
+        .record
         .properties
         .insert("RESOLUTION".into(), "LOW".into());
     source.validate().unwrap();
@@ -152,10 +150,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
-        assert_eq!(
-            image.view().extent,
-            crate::render::native_extent(&source.metadata).unwrap()
-        );
+        assert_eq!(image.view().extent, source.metadata.record.extent.shown());
         let bytes = engine.readback_image(&image).unwrap();
         let pixels: &[f32] = bytemuck::cast_slice(&bytes);
         assert!(pixels.iter().all(|v| v.is_finite()));
@@ -166,7 +161,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
                 if composed {
                     detail.crop.bounds = [0.1, 0.2, 0.9, 0.8];
                     detail.rotation.degrees = 17.;
-                    detail.output_size = Some([700, 1050]);
+                    detail.parameters.output_size = Some([700, 1050]);
                 }
                 let baseline = if composed {
                     engine
@@ -175,14 +170,14 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
                 } else {
                     image.clone()
                 };
-                detail.preview_region = Some([32, 32, 160, 160]);
+                detail.parameters.preview_region = Some([32, 32, 160, 160]);
                 assert!(!detail.regional_preview_available(&source.metadata));
                 let whole = engine
-                    .render(&source, &detail, &mut Profile::default())
+                    .render_samples(&source, &detail, &mut Profile::default())
                     .unwrap();
                 assert_eq!(whole.view(), baseline.view());
                 assert_eq!(whole.params().mapping, baseline.params().mapping);
-                assert_eq!(whole.settings().preview_region, None);
+                assert_eq!(whole.settings().parameters.preview_region, None);
                 assert_eq!(
                     engine.readback_image(&whole).unwrap(),
                     engine.readback_image(&baseline).unwrap()
@@ -191,15 +186,24 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         }
         for divisor in preview_divisors(&[2, 4, 8, 16, 64, 1 << 31]) {
             let mut reduced = settings.clone();
-            reduced.working_scale = Scale::new(divisor).unwrap();
-            reduced.preview_region = None;
-            let result = engine
-                .render(&source, &reduced, &mut Profile::default())
-                .unwrap();
-            let native = crate::render::native_extent(&source.metadata).unwrap();
+            reduced.parameters.working_scale = Scale::new(divisor).unwrap();
+            reduced.parameters.preview_region = None;
+            let native = source.metadata.record.extent.shown();
+            let result = engine.render_samples(&source, &reduced, &mut Profile::default());
+            if native.iter().any(|side| *side / 2 < divisor) {
+                // No whole cell is certain to lie inside the photograph.
+                if let Err(error) = &result {
+                    assert!(error.to_string().contains("no whole cell"));
+                    continue;
+                }
+            }
+            let result = result.unwrap();
             assert_eq!(
                 result.description().extent,
-                reduced.working_scale.extent(native)
+                super::super::preview_tests::reduced_extent(
+                    &source.metadata,
+                    reduced.parameters.working_scale
+                )
             );
             let bytes = engine.readback_image(&result).unwrap();
             let pixels: &[f32] = bytemuck::cast_slice(&bytes);
@@ -235,26 +239,27 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
     let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
     assert!(calibration::is_interchangeable(&source.metadata));
     let engine = Engine::test_executor();
-    let cap = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let cap = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = cap
-        .editing_defaults(&source.metadata, Rendering::Color)
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = cap.default_white_balance(&source.metadata).unwrap();
     settings.color_mode = cap.default_color_mode(&source.metadata).unwrap();
     let mut expected = None;
     for quality in [Scale::NATIVE, Scale::new(2).unwrap()] {
-        settings.working_scale = quality;
+        settings.parameters.working_scale = quality;
         let mut profile = Profile::default();
         let mut execution = Execution::default();
-        let mut recipe = build(
-            &engine,
-            super::super::RecipeInput::Original(&source),
-            &settings,
-            &["final"],
-            &mut profile,
-            &mut execution,
-        )
-        .unwrap();
+        let mut recipe = Quattro
+            .build(
+                &engine,
+                super::super::RecipeInput::Original(&source),
+                &settings,
+                &["final"],
+                &mut profile,
+                &mut execution,
+            )
+            .unwrap();
         let phase = recipe
             .graph
             .outputs
@@ -287,8 +292,8 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
             let plan = engine
                 .plan_artifacts(
                     &settings,
-                    &mut recipe.graph,
-                    recipe.final_id,
+                    input,
+                    &mut recipe,
                     &["phase-detection.blue", "extraction.blue"],
                     &mut profile,
                     &mut execution,
@@ -306,15 +311,25 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
             engine.package_artifacts(input, &settings, &recipe.graph, plan, values)
         }
         .unwrap();
-        let Content::Image(raw) = artifacts.pop().unwrap().content else {
-            panic!("raw blue")
-        };
-        let Content::Image(corrected) = artifacts.pop().unwrap().content else {
-            panic!("corrected blue")
-        };
+        let raw = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
+        let corrected = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
         assert_eq!(
             corrected.description().extent,
-            [source.metadata.width as u32, source.metadata.height as u32]
+            source.metadata.record.extent.stored
         );
         let pixels = engine.readback_image(&corrected).unwrap();
         let raw = engine.readback_image(&raw).unwrap();
@@ -345,16 +360,24 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             "Checking HIGH {:?} color histories and retained edits",
             quality
         );
-        settings.working_scale = quality;
-        let recipe = build(
+        settings.parameters.working_scale = quality;
+        let recipe = Quattro.build(
             &engine,
             super::super::RecipeInput::Original(&source),
             &settings,
             &["final"],
             &mut Profile::default(),
             &mut Execution::default(),
-        )
-        .unwrap();
+        );
+        let photograph = source.metadata.record.extent.shown();
+        if photograph.iter().any(|side| *side / 2 < divisor) {
+            // No whole cell is certain to lie inside the photograph.
+            if let Err(error) = &recipe {
+                assert!(error.to_string().contains("no whole cell"));
+                continue;
+            }
+        }
+        let recipe = recipe.unwrap();
         let restored = recipe
             .graph
             .outputs
@@ -457,12 +480,14 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
-        assert_eq!(image.settings().working_scale, quality);
-        assert_eq!(image.source_metadata().width, source.metadata.width);
-        assert_eq!(image.source_metadata().height, source.metadata.height);
-        let expected = quality.extent(crate::render::native_extent(&source.metadata).unwrap());
-        assert_eq!(image.description().extent, expected);
-        assert_eq!(image.view().extent, expected);
+        assert_eq!(image.settings().parameters.working_scale, quality);
+        assert_eq!(image.source_metadata().width(), source.metadata.width());
+        assert_eq!(image.source_metadata().height(), source.metadata.height());
+        assert_eq!(
+            image.description().extent,
+            super::super::preview_tests::reduced_extent(&source.metadata, quality)
+        );
+        assert_eq!(image.view().extent, image.description().extent);
         let bytes = engine.readback_image(&image).unwrap();
         let pixels: &[f32] = bytemuck::cast_slice(&bytes);
         assert!(pixels.iter().all(|v| v.is_finite()));
@@ -491,9 +516,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(warm) = warm.content else {
-            panic!("final image")
-        };
+        let warm = Box::new(warm.content.into_image().expect("image"));
         assert!(engine.readback_image(&warm).unwrap() == bytes);
         let warm = engine
             .render_native_photo(
@@ -507,9 +530,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             .unwrap()
             .pop()
             .unwrap();
-        let Content::Image(warm) = warm.content else {
-            panic!("final image")
-        };
+        let warm = Box::new(warm.content.into_image().expect("image"));
         let fresh = engine
             .render(&source, &edited, &mut Profile::default())
             .unwrap();
@@ -541,7 +562,7 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
     let engine = Engine::test_executor();
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         let mut settings = Settings::new("Auto", "Standard");
-        settings.working_scale = quality;
+        settings.parameters.working_scale = quality;
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -551,9 +572,12 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
         let composed = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
-        assert_eq!(composed.settings().working_scale, quality);
-        assert_eq!(composed.source_metadata().width, source.metadata.width);
-        assert_eq!(composed.source_metadata().height, source.metadata.height);
+        assert_eq!(composed.settings().parameters.working_scale, quality);
+        assert_eq!(composed.source_metadata().width(), source.metadata.width());
+        assert_eq!(
+            composed.source_metadata().height(),
+            source.metadata.height()
+        );
         assert_eq!(composed.uncropped_view(), image.uncropped_view());
         assert!(
             engine.readback_image(&composed).unwrap() == engine.readback_image(&image).unwrap()
@@ -570,10 +594,8 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
             .unwrap()
             .pop()
             .unwrap();
-        assert_eq!(artifact.settings.working_scale, Scale::NATIVE);
-        let Content::Image(native) = artifact.content else {
-            panic!("native inspection image")
-        };
+        assert_eq!(artifact.settings.parameters.working_scale, Scale::NATIVE);
+        let native = Box::new(artifact.content.into_image().expect("image"));
         assert_eq!(
             native.description().extent,
             calibration::color_extent(&source.metadata).unwrap()
@@ -587,11 +609,11 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
     let source =
         std::sync::Arc::new(Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let native_cell_bytes = source.samples().len() as u64 * 4;
+    let native_cell_bytes = crate::gpu::sensor_upload_bytes(&source.pixels).unwrap();
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         for (noise_edit, combined_edit) in [(false, false), (true, false), (true, true)] {
             let mut settings = Settings::new("Auto", "Standard");
-            settings.working_scale = quality;
+            settings.parameters.working_scale = quality;
             settings.reconstruction = Some(controls::default_noise_controls());
             // Equal-resolution Draft retains more reduced color samples than
             // the doubled route. Several working histories can exceed one
@@ -599,15 +621,16 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
             let extent = output_grid(&source.metadata, quality).unwrap().extent;
             // Recovery evidence packs two RGBA records per working cell.
             let largest_working_image = u64::from(extent[0]) * u64::from(extent[1]) * 32;
-            let recipe = build(
-                &engine,
-                crate::render::recipes::RecipeInput::Original(&source),
-                &settings,
-                &["final"],
-                &mut Profile::default(),
-                &mut Execution::default(),
-            )
-            .unwrap();
+            let recipe = Quattro
+                .build(
+                    &engine,
+                    crate::render::recipes::RecipeInput::Original(&source),
+                    &settings,
+                    &["final"],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
             let required = recipe.graph.required(&[recipe.final_id]).unwrap();
             for node in &recipe.graph.nodes {
                 if !node.outputs.iter().any(|id| required[*id]) {
@@ -637,9 +660,7 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
                 .unwrap()
                 .pop()
                 .unwrap();
-            let Content::Image(initial) = initial.content else {
-                panic!("initial image")
-            };
+            let initial = Box::new(initial.content.into_image().expect("image"));
             let initial_bytes = engine.readback_image(&initial).unwrap();
             assert!(initial_profile.nodes.iter().any(|n| n.executed));
             if let Some(sparse) = initial_profile
@@ -692,9 +713,7 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
                 .pop()
                 .unwrap();
             let activity = engine.gpu_activity().since(before);
-            let Content::Image(edited) = edited.content else {
-                panic!("edited image")
-            };
+            let edited = Box::new(edited.content.into_image().expect("image"));
             let noise = profile
                 .nodes
                 .iter()
@@ -735,12 +754,13 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
     ] {
         for low in [false, true] {
             let sensor = native.map(|v| if low { v / 2 } else { v });
-            let metadata = Metadata {
-                width: sensor[0],
-                height: sensor[1],
-                rotation: 0,
+            let metadata = Metadata::synthetic(
+                crate::source::ProcessingFamily::from_camera_model(model).unwrap(),
+                sensor.map(|side| side as u32),
+                [("CAMMODEL".into(), model.into())].into(),
+            )
+            .calibrated(crate::source::Calibration {
                 processing_version: Some([major, 0, 0, 0]),
-                properties: [("CAMMODEL".into(), model.into())].into(),
                 matrices: [(
                     "CAMERAID".into(),
                     Matrix {
@@ -751,8 +771,8 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
                     },
                 )]
                 .into(),
-                lists: Default::default(),
-            };
+                ..Default::default()
+            });
             assert_eq!(metadata.is_quattro_low(), low);
             let native_color = calibration::color_extent(&metadata).unwrap();
             for exponent in 0..=31 {
@@ -810,7 +830,10 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
                             2
                         })
                 );
-                assert_eq!([metadata.width, metadata.height], sensor);
+                assert_eq!(
+                    [metadata.width(), metadata.height()],
+                    sensor.map(|side| side as usize)
+                );
             }
         }
     }

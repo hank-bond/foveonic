@@ -3,7 +3,7 @@
 use super::*;
 use crate::gpu::{
     Binding::{Read, Write},
-    Gpu, Kernel,
+    Context, Kernel,
 };
 
 #[test]
@@ -56,9 +56,9 @@ fn flare_tiles_preserve_sequential_float_rounding() {
             controls: [0; 4],
             ..Default::default()
         };
-        let gpu = Gpu::test_executor();
+        let gpu = Context::test();
         let input = gpu.upload("Ordered flare fixture", &values).unwrap();
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params).unwrap();
         let mut output = gpu.storage("Measured flare offsets", 12).unwrap();
         gpu.dispatch(
             Kernel::FixedPointStatistics,
@@ -78,7 +78,7 @@ fn flare_tiles_preserve_sequential_float_rounding() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn disabled_scaling_matches_unit_multiplier_without_modifying_input() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let values: Vec<f32> = (0..7 * 5 * 3).map(|i| (i - 60) as f32).collect();
     let input = gpu.upload("Integral correction samples", &values).unwrap();
     let mut prepared = Correction {
@@ -93,7 +93,7 @@ fn disabled_scaling_matches_unit_multiplier_without_modifying_input() {
             controls: [0; 4],
             ..Default::default()
         },
-        knots: vec![1.; 5 * 2 * 3],
+        knots: vec![1.; 5 * 2 * 3].into(),
     };
     let unchanged = apply_correction(&gpu, &input, &prepared, &mut Default::default()).unwrap();
     prepared.params.source[3] = 16384;
@@ -111,7 +111,7 @@ fn disabled_scaling_matches_unit_multiplier_without_modifying_input() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn drift_polynomial_and_fractional_knots_match_signed_scalar() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let width = 17_u32;
     let height = 13_u32;
     let source: Vec<f32> = (0..width * height * 3)
@@ -156,7 +156,10 @@ fn drift_polynomial_and_fractional_knots_match_signed_scalar() {
         let knots: Vec<f32> = (0..height * 4 * 3)
             .map(|i| 0.75 + (i * 7 % 13) as f32 / 16.)
             .collect();
-        let prepared = Correction { params: p, knots };
+        let prepared = Correction {
+            params: p,
+            knots: knots.into(),
+        };
         let output = apply_correction(&gpu, &input, &prepared, &mut Default::default()).unwrap();
         let actual = gpu.readback(&output).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&actual);

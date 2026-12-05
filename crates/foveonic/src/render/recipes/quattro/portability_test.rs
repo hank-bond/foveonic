@@ -86,7 +86,7 @@ fn compare_portable_tiger_methods_on_ordinary_quattro() {
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.highlight_amount = Some(1.);
-    settings.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
+    settings.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::Srgb);
     let normalization = calibration::normalization(&source.metadata).unwrap();
     let mut baseline = Vec::<f32>::new();
     let mut receipt = Vec::new();
@@ -97,15 +97,16 @@ fn compare_portable_tiger_methods_on_ordinary_quattro() {
         ("combined", true, true),
     ] {
         let mut execution = Execution::default();
-        let built = build(
-            &engine,
-            super::super::RecipeInput::Original(&source),
-            &settings,
-            &["final"],
-            &mut crate::profile::Profile::default(),
-            &mut execution,
-        )
-        .unwrap();
+        let built = Quattro
+            .build(
+                &engine,
+                super::super::RecipeInput::Original(&source),
+                &settings,
+                &["final"],
+                &mut crate::profile::Profile::default(),
+                &mut execution,
+            )
+            .unwrap();
         let mut built = experiment(built, normalization, recovery, adaptive);
         let mut profile = Profile::new(Mode::Gpu);
         let artifacts = {
@@ -113,8 +114,8 @@ fn compare_portable_tiger_methods_on_ordinary_quattro() {
             let plan = engine
                 .plan_artifacts(
                     &settings,
-                    &mut built.graph,
-                    built.final_id,
+                    input,
+                    &mut built,
                     &["final"],
                     &mut profile,
                     &mut execution,

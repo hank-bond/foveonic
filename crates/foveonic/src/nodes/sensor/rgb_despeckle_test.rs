@@ -8,7 +8,7 @@ fn rejects_invalid_controls() {
 #[test]
 #[ignore = "requires GPU"]
 fn reduced_detection_repairs_bright_outliers_and_keeps_dark_details() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for divisor in [2, 4, 8] {
         let grid = crate::render::WorkingGrid::new(
             [72, 72],
@@ -51,7 +51,7 @@ fn reduced_detection_repairs_bright_outliers_and_keeps_dark_details() {
 #[test]
 #[ignore = "requires a GPU"]
 fn isolated_rgb_outlier_is_repaired_unless_masked() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [9, 9];
     let prepared =
         Prepared::new(extent, [0.; 9], 1., [1., 0., 0., 0., 1., 0., 0., 0., 1.]).unwrap();
@@ -108,7 +108,7 @@ fn full_immutable_pass_matches_native() {
         .try_into()
         .unwrap();
     let prepared = Prepared::new([2944, 1836], noise, 1., matrix).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu
         .upload(
             "Native RGB despeckle input",

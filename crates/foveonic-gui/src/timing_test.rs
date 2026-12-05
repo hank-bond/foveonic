@@ -2,15 +2,18 @@
 
 use super::*;
 use crate::rendering::request::RequestId;
+use crate::DiscardTextures as _;
 
 #[test]
 fn painter_pass_identity_matches_the_last_completed_ui_pass() {
     let ctx = eframe::egui::Context::default();
     let observed = std::cell::Cell::new(0);
     for _ in 0..2 {
-        let _ = ctx.run(Default::default(), |ctx| {
-            observed.set(ctx.cumulative_pass_nr())
-        });
+        let _ = ctx
+            .run_pass(Default::default(), |ctx| {
+                observed.set(ctx.cumulative_pass_nr())
+            })
+            .discard_textures();
         assert_eq!(ctx.cumulative_pass_nr().saturating_sub(1), observed.get());
     }
 }
@@ -22,16 +25,6 @@ fn disabled_probes_do_not_create_spans_or_drawing_state() {
     probe.prepared();
     assert!(probe.encode().0.is_none());
     drop(Span(None));
-}
-#[test]
-fn device_capability_allows_later_manual_gpu_capture_without_enabling_queries() {
-    let supported =
-        eframe::wgpu::Features::TIMESTAMP_QUERY | eframe::wgpu::Features::FLOAT32_FILTERABLE;
-    assert_eq!(
-        required_features(supported),
-        eframe::wgpu::Features::TIMESTAMP_QUERY
-    );
-    assert!(required_features(eframe::wgpu::Features::FLOAT32_FILTERABLE).is_empty());
 }
 #[test]
 fn gui_profiles_keep_aggregate_vectors_disabled() {

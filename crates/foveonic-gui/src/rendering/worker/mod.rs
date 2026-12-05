@@ -1,26 +1,23 @@
 //! Keeps rendering off the UI thread and replaces outdated requests instead of queuing edits.
 
 mod diagnostics;
-mod preparation;
 pub(crate) use super::source_loader::LoadHold;
 pub(crate) use diagnostics::DeliveryHold;
 mod host;
 pub(crate) mod presentation;
 mod processing;
-pub(crate) use preparation::Config as PreparationConfig;
 
 use super::{
     matching::{presentation_changed, same_pixel_settings, same_request_context},
     request::RenderRequest,
 };
-use crate::export::resolve_camera_settings;
 use crate::rendering::request::RequestId;
 use eframe::egui;
 use foveonic::platform::sync::Condvar;
 use foveonic::platform::sync::Mutex;
 use foveonic::platform::thread;
 use foveonic::{
-    image::{ImageTexture, RenderedImage},
+    image::ImageTexture,
     inspection::{Artifact, Content},
     profile::Profile,
     render::{
@@ -46,6 +43,12 @@ struct Checks {
     yielded: (Mutex<Vec<super::coordinator::Stamp>>, Condvar),
     /// The most jobs admitted together.
     widest: std::sync::atomic::AtomicU64,
+    /// The worker thread has dropped its scheduler and engine.
+    engine_released: std::sync::atomic::AtomicBool,
+    /// Trims the render thread has completed at another thread's request.
+    trims: std::sync::atomic::AtomicU64,
+    /// Each render task whose time in the queue was logged, once per log.
+    queue_logs: Mutex<Vec<super::coordinator::Stamp>>,
 }
 #[cfg(test)]
 thread_local! { static CHECKS: std::cell::RefCell<Option<Arc<Checks>>> = const { std::cell::RefCell::new(None) }; }
@@ -102,7 +105,7 @@ pub struct RenderResult {
 impl RenderResult {
     /// The processing quality the render actually used.
     pub fn processing_quality(&self) -> ProcessingQuality {
-        self.artifact.settings.processing_quality
+        self.artifact.settings.parameters.processing_quality
     }
     pub fn calibration_signature(&self) -> Option<&str> {
         self.request
@@ -115,8 +118,13 @@ impl RenderResult {
         self.request.rendition == crate::editor::Rendition::Current
             && self.request.output == "final"
             && !self.request.framing_preview
-            && self.artifact.settings.color_range_preview.is_none()
-            && self.artifact.settings.preview_region.is_none()
+            && self
+                .artifact
+                .settings
+                .parameters
+                .color_range_preview
+                .is_none()
+            && self.artifact.settings.parameters.preview_region.is_none()
             && !self.request.detail
     }
     pub fn is_current_detail(&self) -> bool {
@@ -124,12 +132,18 @@ impl RenderResult {
             && self.request.output == "final"
             && !self.request.framing_preview
             && self.comparison.is_none()
-            && self.artifact.settings.color_range_preview.is_none()
+            && self
+                .artifact
+                .settings
+                .parameters
+                .color_range_preview
+                .is_none()
             && self.request.detail
     }
     pub fn detail_region(&self) -> [u32; 4] {
         self.artifact
             .settings
+            .parameters
             .preview_region
             .unwrap_or_else(|| self.display_window(false))
     }
@@ -145,7 +159,7 @@ impl RenderResult {
                 } else {
                     self.artifact.name
                 },
-                self.artifact.settings.working_scale.divisor(),
+                self.artifact.settings.parameters.working_scale.divisor(),
             )
         })
     }
@@ -182,17 +196,17 @@ impl RenderResult {
         }
         if self.request.output == "final"
             && !input
-            && self.artifact.settings.output_size.is_none()
-            && self.artifact.settings.preview_region.is_none()
+            && self.artifact.settings.parameters.output_size.is_none()
+            && self.artifact.settings.parameters.preview_region.is_none()
         {
             let extent = self.uncropped_extent();
             return self.artifact.settings.crop.pixels(extent);
         }
         let extent = self.view(input).description().extent;
-        if self.artifact.settings.working_scale.is_reduced()
-            && self.artifact.settings.output_size.is_none()
+        if self.artifact.settings.parameters.working_scale.is_reduced()
+            && self.artifact.settings.parameters.output_size.is_none()
         {
-            let divisor = self.artifact.settings.working_scale.divisor();
+            let divisor = self.artifact.settings.parameters.working_scale.divisor();
             [0, 0, extent[0] * divisor, extent[1] * divisor]
         } else {
             [0, 0, extent[0], extent[1]]
@@ -239,7 +253,8 @@ pub struct ScopeKey {
 }
 pub struct ScopeRequest {
     pub key: ScopeKey,
-    pub image: RenderedImage,
+    /// The drawn image, a whole render or a patch.
+    pub image: Content,
     pub photo: u64,
     pub parent_render_task: u64,
     pub parent_render_revision: u64,
@@ -293,12 +308,13 @@ pub(super) struct Pending {
     /// Tests cap how many jobs run together. None leaves width to memory.
     #[cfg(test)]
     pub(super) width_cap: Option<usize>,
-    pub(super) preparation: Option<Arc<PreparationConfig>>,
     pub(super) plan: Arc<crate::rendering::coordinator::WorkPlan>,
     pub(super) activity: Option<foveonic::priority::Demand>,
     pub(super) auxiliary_activity: Option<foveonic::priority::Demand>,
     pub(super) thumbnail_activity: Option<foveonic::priority::Demand>,
     pub(super) stop: bool,
+    /// Another thread left storage on the shared device and asks for a trim.
+    pub(super) trim: bool,
     pub(super) clear: bool,
     pub(super) clear_all: bool,
     pub(super) retained: Arc<[Arc<presentation::Snapshot>]>,
@@ -325,37 +341,79 @@ pub struct MemoryStatus {
 pub struct Worker {
     #[cfg(test)]
     checks: Arc<Checks>,
-    #[cfg(test)]
-    test_pending: Arc<(Mutex<Pending>, Condvar)>,
     pub replies: crate::channels::Receiver<Update>,
     pub progress: crate::progress::Tracker,
-    pub cache: Arc<foveonic::decode_cache::Cache>,
+    pub cache: Arc<foveonic::disk_cache::Cache>,
     memory: Arc<Mutex<MemoryStatus>>,
     runtime: super::runtime::Handle,
     observed_memory: RefCell<MemoryStatus>,
     diagnostics: diagnostics::Handle,
     source_control: super::source_loader::Control,
+    // Fields drop in order. Dropping `runtime` first stops the coordinator,
+    // which releases a render thread blocked on sending it a result.
+    render: RenderThread,
 }
-/// Resolve camera controls and sampling once, preserving a reused photographic plane's grid.
+/// Asks the render thread to trim memory to its target. An export runs on
+/// its own thread and leaves spare storage on the device the render thread
+/// shares, and the render thread is the one that trims.
+#[derive(Clone)]
+pub struct TrimRequest(std::sync::Weak<(Mutex<Pending>, Condvar)>);
+impl TrimRequest {
+    /// Does nothing once the render thread's owner is gone. The handle is
+    /// weak so that a thread holding it keeps none of that thread's pending
+    /// work, and the images it refers to, alive.
+    pub fn send(&self) {
+        if let Some(pending) = self.0.upgrade() {
+            pending.0.lock().unwrap().trim = true;
+            pending.1.notify_all();
+        }
+    }
+}
+/// The render thread owns the engine's GPU objects. Dropping waits for it to
+/// release them, or the process can exit and unload the graphics driver
+/// while the thread still calls into it.
+struct RenderThread {
+    pending: Arc<(Mutex<Pending>, Condvar)>,
+    gate: Arc<foveonic::priority::Gate>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+impl Drop for RenderThread {
+    fn drop(&mut self) {
+        {
+            let (lock, wake) = &*self.pending;
+            lock.lock().unwrap().stop = true;
+            wake.notify_all();
+        }
+        // A worker held for motion sees `stop` only once the motion rests.
+        // End every motion after `stop` is visible, so the worker leaves at
+        // once and does not start another tick.
+        for motion in foveonic::priority::Motion::ALL {
+            self.gate.moving_until(motion, None);
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+/// Resolve sampling once, preserving a reused photographic plane's grid.
 fn resolve_settings(
     request: &RenderRequest,
     metadata: &Metadata,
     existing_scale: Option<Scale>,
-) -> foveonic::source::Result<(Settings, Vec<String>)> {
+) -> foveonic::source::Result<Settings> {
     let mut settings = request.settings.clone();
     // The request's quality is the authority; `quality::for_view` decides it.
-    settings.processing_quality = request.processing_quality;
-    let errors = resolve_camera_settings(&mut settings, metadata);
+    settings.parameters.processing_quality = request.processing_quality;
     if let Some(scale) = existing_scale {
-        settings.working_scale = scale;
-        settings.preview_region = None;
+        settings.parameters.working_scale = scale;
+        settings.parameters.preview_region = None;
     } else {
         request.apply_preview(&mut settings, metadata)?;
     }
-    settings.dehaze_estimate = request.output == "final"
+    settings.parameters.dehaze_estimate = request.output == "final"
         && request.rendition == crate::editor::Rendition::Current
         && settings.dehaze_auto();
-    Ok((settings, errors))
+    Ok(settings)
 }
 
 /// A running job continues when the newer request can still use its result:
@@ -380,7 +438,7 @@ fn interruption(
         return Interruption::Continue;
     }
     let pending = &desired.request;
-    let Ok((next, _)) = resolve_settings(pending, metadata, None) else {
+    let Ok(next) = resolve_settings(pending, metadata, None) else {
         return Interruption::Cancel;
     };
     if same_request_context(&task.request, pending)
@@ -390,8 +448,8 @@ fn interruption(
         return Interruption::Continue;
     }
     if !same_request_context(&task.request, pending)
-        || settings.working_scale != next.working_scale
-        || settings.preview_region != next.preview_region
+        || settings.parameters.working_scale != next.parameters.working_scale
+        || settings.parameters.preview_region != next.parameters.preview_region
         || (!edit.is_empty()
             && settings
                 .changed_parameters(&next)
@@ -413,12 +471,12 @@ impl Worker {
                 memory: None,
                 #[cfg(test)]
                 width_cap: None,
-                preparation: None,
                 plan: Arc::default(),
                 activity: None,
                 auxiliary_activity: None,
                 thumbnail_activity: None,
                 stop: false,
+                trim: false,
                 clear: false,
                 clear_all: false,
                 retained: Default::default(),
@@ -427,18 +485,20 @@ impl Worker {
         ));
         let progress = crate::progress::Tracker::default();
         let progress_updates = progress.clone();
-        let cache = Arc::new(foveonic::decode_cache::Cache::new());
-        let decoded_cache = cache.clone();
+        // The cache and every executor of this device follow one order.
+        let gate = engine.priority();
+        let cache = Arc::new(foveonic::disk_cache::Cache::sharing(gate.clone()));
+        let worker_cache = cache.clone();
         let (sources, loader, source_control) =
             super::source_loader::start(cache.clone(), progress.clone(), pending.clone());
         let repaint = context.clone();
-        let (tx, results) = crate::channels::bounded(2);
+        let (tx, results) = crate::channels::bounded(crate::rendering::REPLY_SLOTS);
         let (diagnostics, diagnostic_work) = diagnostics::channel(pending.clone());
         let slot = pending.clone();
         let memory = Arc::new(Mutex::new(MemoryStatus::default()));
         let memory_updates = memory.clone();
         let image_cache = foveonic::render::ImageCache::default();
-        let worker_cache = image_cache.clone();
+        let worker_gate = gate.clone();
         #[cfg(test)]
         let checks = Arc::new(Checks::default());
         #[cfg(test)]
@@ -447,22 +507,32 @@ impl Worker {
         let spawned = builder.spawn(move || {
             #[cfg(test)]
             CHECKS.with(|slot| *slot.borrow_mut() = Some(observations.clone()));
-            let mut scheduler =
-                Scheduler::new(engine, MemoryTarget::default().bytes, worker_cache.clone());
+            #[cfg(test)]
+            let released = observations.clone();
+            let mut scheduler = Scheduler::new(engine, MemoryTarget::default().bytes, image_cache);
             let mut host = host::WorkerHost::new(
                 sources,
                 slot.clone(),
                 tx,
-                decoded_cache,
+                worker_cache,
                 progress_updates,
                 memory_updates,
                 context.clone(),
                 diagnostic_work,
-                worker_cache,
                 #[cfg(test)]
                 observations,
             );
+            // A trim follows the next check for motion, so one owed after a
+            // tick waits for a photo view that began moving during the tick.
+            let mut trim_due = false;
             loop {
+                // Nothing is rendered, trimmed or freed while a photo view is
+                // moving, so this comes before any request is taken up. A
+                // stop ends the motion first.
+                worker_gate.before_gpu_step(foveonic::priority::Priority::Viewport);
+                if std::mem::take(&mut trim_due) {
+                    host.trim(&mut scheduler);
+                }
                 let (stop, clear, memory) = {
                     let mut state = slot.0.lock().unwrap();
                     #[cfg(test)]
@@ -474,6 +544,12 @@ impl Worker {
                 if stop {
                     break;
                 }
+                // A target taken with a clear applies before the clear's trim.
+                let retargeted = memory.is_some();
+                if let Some(target) = memory {
+                    scheduler.set_target(target.bytes);
+                    host.target = target;
+                }
                 if let Some(all) = clear {
                     scheduler.drop_jobs();
                     host.reset();
@@ -482,18 +558,20 @@ impl Worker {
                         host.photos
                             .clear(working, engine)
                             .expect("jobs retire before clear");
-                        host.reset_preparation();
                     }
                     host.trim(&mut scheduler);
                     continue;
                 }
-                if let Some(target) = memory {
-                    scheduler.set_target(target.bytes);
-                    host.target = target;
+                if retargeted {
                     host.trim(&mut scheduler);
                 }
                 host.sync(&mut scheduler);
-                let worked = scheduler.tick(&mut host);
+                // A browser scroll holds the tiers below the photo view. The
+                // render thread still runs viewport work then, so the tier
+                // of the next tick decides whether it runs.
+                let tier = scheduler.best_tier();
+                let held = tier.and_then(|tier| worker_gate.gpu_held_until(tier));
+                let worked = held.is_none() && scheduler.tick(&mut host);
                 #[cfg(test)]
                 host.observations.widest.fetch_max(
                     scheduler.widest() as u64,
@@ -502,8 +580,8 @@ impl Worker {
                 if host.disconnected {
                     break;
                 }
-                if worked {
-                    host.trim(&mut scheduler);
+                if worked || host.take_trim_request() {
+                    trim_due = true;
                     continue;
                 }
                 if host.diagnostic_work.pending_capture() {
@@ -518,17 +596,31 @@ impl Worker {
                 state.activity = None;
                 if state.stop
                     || state.clear
+                    || state.trim
                     || state.memory.is_some()
                     || host.plan_changed(&state)
                     || host.diagnostic_work.pending_capture()
                 {
                     continue;
                 }
-                drop(wake.wait_timeout(state, IDLE_RECHECK).unwrap());
+                // Held work resumes when its motion rests. Lifting a motion
+                // early notifies this wait.
+                let idle = held.map_or(IDLE_RECHECK, |rest| {
+                    rest.saturating_duration_since(web_time::Instant::now())
+                        .min(IDLE_RECHECK)
+                });
+                drop(wake.wait_timeout(state, idle).unwrap());
             }
             scheduler.drop_jobs();
+            // Release the GPU objects before the test observation below.
+            drop(host);
+            drop(scheduler);
+            #[cfg(test)]
+            released
+                .engine_released
+                .store(true, std::sync::atomic::Ordering::Release);
         });
-        spawned.expect("start render-worker thread");
+        let thread = spawned.expect("start render-worker thread");
         let (runtime, replies) = super::runtime::Handle::start(
             pending.clone(),
             results,
@@ -540,8 +632,6 @@ impl Worker {
         Self {
             #[cfg(test)]
             checks,
-            #[cfg(test)]
-            test_pending: pending,
             replies,
             progress,
             cache,
@@ -550,13 +640,37 @@ impl Worker {
             observed_memory: Default::default(),
             diagnostics,
             source_control,
+            render: RenderThread {
+                pending,
+                gate,
+                thread: Some(thread),
+            },
+        }
+    }
+
+    /// A handle another thread uses to have the render thread trim memory.
+    pub fn trim_request(&self) -> TrimRequest {
+        TrimRequest(Arc::downgrade(&self.render.pending))
+    }
+
+    /// Hold back the GPU work this kind of motion names, across shared
+    /// executors, until it rests at `until`. With none, the motion has rested.
+    pub fn motion_until(
+        &self,
+        motion: foveonic::priority::Motion,
+        until: Option<web_time::Instant>,
+    ) {
+        let sooner = self.render.gate.moving_until(motion, until);
+        // The render thread sleeps to the rest it last saw for held work.
+        if sooner {
+            self.render.pending.1.notify_all();
         }
     }
 
     /// Diagnostic readback of an immutable frame after the measured interaction.
     pub fn capture_image(
         &self,
-        image: RenderedImage,
+        image: Content,
         destination: PathBuf,
     ) -> crate::channels::Receiver<Result<(), String>> {
         self.diagnostics.capture(image, destination)
@@ -566,9 +680,6 @@ impl Worker {
     }
     pub fn hold_source(&self, path: PathBuf) -> LoadHold {
         self.source_control.hold(path)
-    }
-    pub fn configure_preparation(&self, config: PreparationConfig) {
-        self.runtime.preparation(config);
     }
     pub fn pick_color(
         &self,
@@ -672,8 +783,11 @@ fn memory_inventory(
     for snapshot in retained.iter() {
         snapshot.memory_resources(&mut inventory);
     }
-    if let Some(scopes) = scopes {
-        inventory.image(&scopes.request.image);
+    if let Some(image) = scopes
+        .as_ref()
+        .and_then(|scopes| scopes.request.image.shown())
+    {
+        inventory.image(image);
     }
     presented.memory_resources(&mut inventory);
     pending_images.retain(|image| image.reserve(&target.frontend, &mut inventory));
@@ -692,7 +806,7 @@ fn record_source_load(revision: u64, path: &std::path::Path, loaded: &foveonic::
     if crate::timing::enabled() {
         crate::timing::emit(
             "source_load",
-            || serde_json::json!({"revision":revision,"source":path,"timings":loaded.load_timings(),"read_cache_state":"uncontrolled","input":if loaded.load_timings().iter().any(|t|t.stage=="decoded cache read"){"decoded-cache"}else{"original"},"extent":[loaded.metadata.width,loaded.metadata.height]}),
+            || serde_json::json!({"revision":revision,"source":path,"timings":loaded.load_timings(),"read_cache_state":"uncontrolled","extent":[loaded.metadata.width(),loaded.metadata.height()]}),
         );
     }
 }
@@ -707,14 +821,10 @@ fn pick_color(
         return Err("color selection canceled".into());
     }
     let mut settings = request.settings.clone();
-    settings.preview_region = None;
-    settings.output_size = None;
+    settings.parameters.preview_region = None;
+    settings.parameters.output_size = None;
     // Sampling native coordinates gives Full, Fast and Smart the same subject selection.
-    settings.working_scale = Scale::NATIVE;
-    let errors = resolve_camera_settings(&mut settings, session.metadata());
-    if !errors.is_empty() {
-        return Err(errors.join("; ").into());
-    }
+    settings.parameters.working_scale = Scale::NATIVE;
     let artifacts = engine
         .render_native_photo(
             session,
@@ -731,28 +841,27 @@ fn pick_color(
     if cancel() {
         return Err("color selection canceled".into());
     }
-    let Some(Artifact {
-        content: Content::Image(guide),
-        ..
-    }) = artifacts.into_iter().next()
-    else {
+    let Some(artifact) = artifacts.into_iter().next() else {
+        return Err("color selection requires a guide image".into());
+    };
+    let Some(guide) = artifact.content.shown() else {
         return Err("color selection requires a guide image".into());
     };
     if request.tool == ColorPickTool::WhiteBalance {
-        let balance = engine.pick_white_balance(&guide, request.uv)?;
+        let balance = engine.pick_white_balance(guide, request.uv)?;
         let xyz = balance.neutral.ok_or("missing sampled neutral")?;
         Ok(foveonic::render::ColorRangeSample {
             weights: [0.; 8],
             color: [xyz[0], xyz[1], xyz[2], 1.],
         })
     } else if request.tool == ColorPickTool::Dehaze {
-        let rgb = engine.pick_haze_color(&guide, request.uv)?;
+        let rgb = engine.pick_haze_color(guide, request.uv)?;
         Ok(foveonic::render::ColorRangeSample {
             weights: [0.; 8],
             color: [rgb[0], rgb[1], rgb[2], 1.],
         })
     } else {
-        engine.pick_color_range(&guide, request.uv)
+        engine.pick_color_range(guide, request.uv)
     }
 }
 
@@ -797,8 +906,11 @@ fn analyze_scopes(
     let before = crate::timing::enabled().then(|| engine.gpu_activity());
     let mut profile = Profile::new(crate::timing::mode());
     let span = crate::timing::Span::new(request.key.request_id.0, "scopes");
-    let result = engine
-        .scopes(&request.image, request.key.region, &mut profile)
+    let result = request
+        .image
+        .shown()
+        .ok_or_else(|| Box::from("scopes need an image"))
+        .and_then(|image| engine.scopes(image, request.key.region, &mut profile))
         .map_err(|error| {
             foveonic::support::report_error("render.scopes",error.as_ref(),foveonic::support::OperationContext {
                 component:Some("scopes".into()),revision:Some(request.key.request_id.to_string()),
@@ -833,6 +945,7 @@ fn analyze_scopes(
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::rendering::request::RequestId;
+    use foveonic::priority::Motion;
     use foveonic::render::{ProcessingQuality, Scale};
     /// A worker driven like the app: every image a test wants is published
     /// together as one plan, so tests and the app share the planning path.
@@ -862,7 +975,7 @@ pub(crate) mod tests {
         }
         /// Cap how many jobs run together. Set it before submitting work.
         pub fn set_width_cap(&self, cap: usize) {
-            self.worker.test_pending.0.lock().unwrap().width_cap = Some(cap);
+            self.worker.render.pending.0.lock().unwrap().width_cap = Some(cap);
         }
         /// Want this image too, replacing the image wanted for the same target.
         pub fn submit(&self, request: super::RenderRequest) {
@@ -940,6 +1053,317 @@ pub(crate) mod tests {
         }
     }
     #[test]
+    #[ignore = "requires a GPU"]
+    fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
+        let worker = super::Worker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        let checks = worker.checks.clone();
+        drop(worker);
+        assert!(checks
+            .engine_released
+            .load(std::sync::atomic::Ordering::Acquire));
+    }
+    /// Set once wgpu drops the engine's device. wgpu drops a device's lost
+    /// callback only with the device, so this replaces the engine's own
+    /// callback with one that owns the flag's guard. The engine then no
+    /// longer reports device loss.
+    fn device_released(
+        engine: &foveonic::render::Engine,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        struct Release(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let release = Release(released.clone());
+        engine.device().set_device_lost_callback(move |_, _| {
+            let _ = &release;
+        });
+        released
+    }
+    /// A device left behind by each worker exhausts GPU memory in a process
+    /// that runs many of them, as the GUI tests do.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn dropping_a_worker_that_rendered_releases_its_device() {
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let released = device_released(&engine);
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        worker.submit(whole_image(&path, 1));
+        drop(receive(&worker));
+        drop(worker);
+        assert!(released.load(std::sync::atomic::Ordering::Acquire));
+    }
+    /// Wait for the render thread to bring kept storage to `expected`. A
+    /// failure is a hang, never a missed time limit.
+    fn kept_becomes(engine: &foveonic::render::Engine, expected: impl Fn(u64) -> bool) {
+        while !expected(engine.reuse_storage_bytes()) {
+            foveonic::platform::thread::yield_now();
+        }
+    }
+    fn whole_image(path: &std::path::Path, revision: u64) -> super::RenderRequest {
+        super::RenderRequest {
+            detail: false,
+            framing_preview: false,
+            calibration: None,
+            rendition: Default::default(),
+            preview_scale: Scale::NATIVE,
+            processing_quality: ProcessingQuality::Quality,
+            id: RequestId(revision),
+            path: path.to_owned(),
+            settings: foveonic::render::Settings::new("", ""),
+            output: "final".into(),
+            comparison: false,
+        }
+    }
+    /// An export runs on its own thread and executor, and leaves spare
+    /// storage on the device the render thread shares. The render thread is
+    /// idle then, so only the export's request makes it trim.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn storage_an_export_leaves_is_trimmed_when_it_ends() {
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let export = engine.executor(foveonic::priority::Priority::Viewport);
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        // A target nothing fits, so every byte kept for reuse is over it.
+        worker.set_memory_target(1, Default::default());
+        worker.submit(whole_image(&path, 1));
+        receive(&worker).result.unwrap_rendered();
+        kept_becomes(&export, |bytes| bytes == 0);
+        let source = foveonic::source::Source::open(&path).unwrap();
+        export
+            .render(
+                &source,
+                &foveonic::render::Settings::new("Sunlight", "Standard"),
+                &mut Default::default(),
+            )
+            .unwrap();
+        assert!(export.reuse_storage_bytes() > 0, "the export left nothing");
+        worker.trim_request().send();
+        kept_becomes(&export, |bytes| bytes == 0);
+    }
+    /// Ask the render thread for a trim and wait until it has run one. A
+    /// failure is a hang, never a missed time limit.
+    fn trimmed(worker: &super::Worker) {
+        let trims = || {
+            worker
+                .checks
+                .trims
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+        let before = trims();
+        worker.trim_request().send();
+        while trims() == before {
+            foveonic::platform::thread::yield_now();
+        }
+    }
+    /// Storage kept from earlier renders serves the next render of an open
+    /// photo. It stays through a trim while one is shown or loading, with or
+    /// without work, and goes when none is.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is() {
+        use crate::rendering::coordinator::Photos;
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let next = path.with_file_name("glossy-leaves-and-buds.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let observer = engine.executor(foveonic::priority::Priority::Viewport);
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        worker.submit(whole_image(&path, 1));
+        receive(&worker).result.unwrap_rendered();
+        trimmed(&worker);
+        let kept = observer.reuse_storage_bytes();
+        assert!(kept > 0, "the render kept nothing for reuse");
+        let plan = |photos: Photos| {
+            worker.plan(photos, Vec::new(), web_time::Instant::now());
+            // The plan reaches the render thread through the coordinator.
+            while worker.busy() {
+                foveonic::platform::thread::yield_now();
+            }
+            trimmed(&worker);
+            observer.reuse_storage_bytes()
+        };
+        // Shown with its images finished and outside the editing selection.
+        let shown = plan(Photos {
+            planned: vec![path.clone()],
+            ..Default::default()
+        });
+        assert_eq!(shown, kept, "freed under a shown photo");
+        // Switched to a photo whose settings are still being read.
+        let loading = plan(Photos {
+            loading: vec![next],
+            ..Default::default()
+        });
+        assert_eq!(loading, kept, "freed before the next photo's first render");
+        assert_eq!(plan(Photos::default()), 0, "kept with no photo open");
+    }
+    /// Nothing is freed while the display is moving. A memory target that
+    /// would free the pool, and a clear, both wait for the motion to end.
+    /// Demand at the cache's gate must wake GPU work a motion holds, which
+    /// waits at the device's gate.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_cache_and_the_device_follow_one_gate() {
+        let engine = foveonic::render::Engine::new().unwrap();
+        let gate = engine.priority();
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        assert!(std::sync::Arc::ptr_eq(worker.cache.priority(), &gate));
+    }
+
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn a_trim_asked_for_during_motion_waits_for_it_to_end() {
+        const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        for clear in [false, true] {
+            let engine = foveonic::render::Engine::new().unwrap();
+            let observer = engine.executor(foveonic::priority::Priority::Viewport);
+            let gate = engine.priority();
+            let worker = TestWorker::new(engine, eframe::egui::Context::default());
+            worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+            worker.submit(whole_image(&path, 1));
+            receive(&worker).result.unwrap_rendered();
+            trimmed(&worker);
+            let kept = observer.reuse_storage_bytes();
+            assert!(kept > 0, "the render kept nothing for reuse");
+            worker.motion_until(Motion::PhotoView, Some(web_time::Instant::now() + FAR));
+            if clear {
+                worker.clear_all();
+            }
+            worker.set_memory_target(1, Default::default());
+            // The render thread woke for the request and is held by the motion.
+            while gate.gpu_waiting() == 0 {
+                foveonic::platform::thread::yield_now();
+            }
+            assert_eq!(observer.reuse_storage_bytes(), kept, "freed during motion");
+            worker.motion_until(Motion::PhotoView, None);
+            kept_becomes(&observer, |bytes| bytes == 0);
+        }
+    }
+    /// While the browser scrolls, the render thread renders the photo view
+    /// and leaves run-ahead work until the scroll rests. Here the view is a
+    /// zoomed region and the run-ahead work is the rest of that photo.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view() {
+        const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        let mut whole = whole_image(&path, 2);
+        whole.settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        let mut region = whole.clone();
+        region.id = RequestId(1);
+        region.detail = true;
+        region.settings.parameters.preview_region = Some([100, 100, 512, 512]);
+        worker.motion_until(Motion::BrowserScroll, Some(web_time::Instant::now() + FAR));
+        worker.plan_images(vec![(region, false), (whole, true)]);
+        assert_eq!(receive(&worker).request.id, RequestId(1));
+        // The render thread has passed over the run-ahead work at least once.
+        trimmed(&worker);
+        assert!(
+            worker.replies.try_recv().is_err(),
+            "run-ahead work rendered during the scroll"
+        );
+        worker.motion_until(Motion::BrowserScroll, None);
+        assert_eq!(receive(&worker).request.id, RequestId(2));
+    }
+    /// Run-ahead work waits until viewport work has rested, so it does not
+    /// queue GPU work between an edit's rounds. Here the viewport work is a
+    /// zoomed region and the run-ahead work is the rest of that photo.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn run_ahead_work_waits_until_viewport_work_rests() {
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        let mut whole = whole_image(&path, 2);
+        whole.settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        let mut region = whole.clone();
+        region.id = RequestId(1);
+        region.detail = true;
+        region.settings.parameters.preview_region = Some([100, 100, 512, 512]);
+        // The region's last step outlasts the rest: its delivery is held.
+        let hold = worker.hold_delivery(path.clone(), 1);
+        worker.plan_images(vec![(region, false), (whole, true)]);
+        hold.reached.recv().unwrap();
+        foveonic::platform::thread::sleep(foveonic::priority::VIEWPORT_WORK_REST * 2);
+        drop(hold);
+        assert_eq!(receive(&worker).request.id, RequestId(1));
+        let delivered = web_time::Instant::now();
+        assert_eq!(receive(&worker).request.id, RequestId(2));
+        // The rest runs from the end of the viewport work, however long its
+        // steps took. The margin covers handing the reply to this thread.
+        const HANDOFF: std::time::Duration = std::time::Duration::from_millis(50);
+        let waited = delivered.elapsed();
+        assert!(
+            waited + HANDOFF >= foveonic::priority::VIEWPORT_WORK_REST,
+            "run-ahead work was delivered {waited:?} after the viewport work"
+        );
+    }
+    /// A frame talks to the worker through these calls alone. Each returns
+    /// while the render thread is held with work pending, however long that
+    /// lasts, so a frame never waits on rendering. Completing is the proof:
+    /// a call that waited would hang the test.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn the_frame_path_returns_while_rendering_is_held() {
+        const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let gate = engine.priority();
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        let request = |revision| super::RenderRequest {
+            detail: false,
+            framing_preview: false,
+            calibration: None,
+            rendition: Default::default(),
+            preview_scale: Scale::NATIVE,
+            processing_quality: ProcessingQuality::Quality,
+            id: RequestId(revision),
+            path: path.clone(),
+            settings: foveonic::render::Settings::new("", ""),
+            output: "sensor.layers".into(),
+            comparison: false,
+        };
+        worker.motion_until(Motion::PhotoView, Some(web_time::Instant::now() + FAR));
+        worker.submit(request(1));
+        while gate.gpu_waiting() == 0 {
+            foveonic::platform::thread::yield_now();
+        }
+        worker.submit(request(2));
+        worker.motion_until(Motion::PhotoView, Some(web_time::Instant::now() + FAR));
+        let _ = worker.busy();
+        let _ = worker.memory_status();
+        let _ = worker.planned_patch(&path);
+        assert!(
+            worker.replies.try_recv().is_err(),
+            "rendered while the view was moving"
+        );
+        worker.motion_until(Motion::PhotoView, None);
+        receive(&worker).result.unwrap_rendered();
+    }
+    #[test]
     #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
     fn worker_coalesces_identical_requests_and_rejects_table_inspection() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -973,10 +1397,19 @@ pub(crate) mod tests {
                 frame.texture.description().space,
                 foveonic::image::Space::SensorLayers
             );
-            assert_eq!(reply.settings.white_balance, "Sunlight");
-            assert_eq!(reply.settings.color_mode, "Standard");
-            assert_eq!(frame.artifact.settings.white_balance, "Sunlight");
-            assert!(reply.metadata.unwrap().properties.contains_key("CAMMODEL"));
+            // The photograph's recorded choices render, and every reply keeps As Shot.
+            assert_eq!(reply.settings.white_balance, foveonic::render::AS_SHOT);
+            assert_eq!(reply.settings.color_mode, foveonic::render::AS_SHOT);
+            assert_eq!(
+                frame.artifact.settings.white_balance,
+                foveonic::render::AS_SHOT
+            );
+            assert!(reply
+                .metadata
+                .unwrap()
+                .record
+                .properties
+                .contains_key("CAMMODEL"));
         }
         worker.submit(super::RenderRequest {
             detail: false,
@@ -999,8 +1432,14 @@ pub(crate) mod tests {
             frame.texture.description().space,
             foveonic::image::Space::ToneMappedRgb(_)
         ));
-        assert_eq!(frame.artifact.settings.white_balance, "Sunlight");
-        assert_eq!(frame.artifact.settings.color_mode, "Standard");
+        assert_eq!(
+            frame.artifact.settings.white_balance,
+            foveonic::render::AS_SHOT
+        );
+        assert_eq!(
+            frame.artifact.settings.color_mode,
+            foveonic::render::AS_SHOT
+        );
         worker.submit(super::RenderRequest {
             detail: false,
             framing_preview: false,
@@ -1016,15 +1455,16 @@ pub(crate) mod tests {
         });
         let reply = receive(&worker);
         assert_eq!(reply.request.id, RequestId(22));
-        assert_eq!(reply.settings.white_balance, "Sunlight");
-        assert_eq!(reply.settings.color_mode, "Standard");
-        assert_eq!(reply.settings.working_scale, Scale::NATIVE);
-        assert!(reply.settings.preview_region.is_none());
-        assert!(!reply.settings.dehaze_estimate);
+        assert_eq!(reply.settings.white_balance, foveonic::render::AS_SHOT);
+        assert_eq!(reply.settings.color_mode, foveonic::render::AS_SHOT);
+        assert_eq!(reply.settings.parameters.working_scale, Scale::NATIVE);
+        assert!(reply.settings.parameters.preview_region.is_none());
+        assert!(!reply.settings.parameters.dehaze_estimate);
         assert!(reply
             .metadata
             .as_ref()
             .unwrap()
+            .record
             .properties
             .contains_key("CAMMODEL"));
         assert!(reply
@@ -1098,6 +1538,13 @@ pub(crate) mod tests {
                 comparison.texture.description().space,
                 frame.texture.description().space
             );
+            // Difference views amplify small changes, so neither side is half float.
+            for texture in [&frame.texture, &comparison.texture] {
+                assert_eq!(
+                    texture.description().layout,
+                    foveonic::image::Layout::Rgba32FloatTexture
+                );
+            }
         }
         worker.show(
             vec![super::RenderRequest {
@@ -1144,84 +1591,6 @@ pub(crate) mod tests {
                 .unwrap_failed()
                 .contains("no operation-input comparison"));
         }
-    }
-
-    #[test]
-    fn quattro_defaults_wait_for_recorded_white_balance_and_preserve_edits() {
-        use foveonic::source::{Metadata, PropertyList};
-        let mut metadata = Metadata {
-            processing_version: Some([3, 1, 2, 0]),
-            width: 5888,
-            height: 3672,
-            rotation: 0,
-            properties: [
-                ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
-                ("WB_DESC".into(), "Auto".into()),
-                ("CM_DESC".into(), "Standard".into()),
-            ]
-            .into(),
-            matrices: Default::default(),
-            lists: [(
-                "ColorModeCompensations".into(),
-                PropertyList::new(vec![("Standard".into(), "standard".into())]).unwrap(),
-            )]
-            .into(),
-        };
-        let capabilities = foveonic::render::ControlCapabilities::from_metadata(&metadata).unwrap();
-        let mut settings = foveonic::render::Settings::new("", "");
-        capabilities.normalize(&mut settings);
-        assert!(settings.white_balance.is_empty());
-        assert_eq!(
-            super::resolve_camera_settings(&mut settings, &metadata).len(),
-            1
-        );
-        assert!(settings.white_balance.is_empty());
-        assert_eq!(settings.color_mode, "Standard");
-        metadata.lists.insert(
-            "WhiteBalanceGains".into(),
-            PropertyList::new(vec![("Auto".into(), "auto_gain".into())]).unwrap(),
-        );
-        assert!(super::resolve_camera_settings(&mut settings, &metadata).is_empty());
-        assert_eq!(settings.white_balance, "Auto");
-        settings.white_balance = "Shade".into();
-        settings.color_mode = "Vivid".into();
-        capabilities.normalize(&mut settings);
-        assert!(super::resolve_camera_settings(&mut settings, &metadata).is_empty());
-        assert_eq!(settings.white_balance, "Shade");
-        assert_eq!(settings.color_mode, "Vivid");
-    }
-
-    #[test]
-    fn defaults_resolve_independently_without_replacing_explicit_choices() {
-        let metadata = foveonic::source::Metadata {
-            processing_version: None,
-            width: 1,
-            height: 1,
-            rotation: 0,
-            properties: [
-                ("WB_DESC".into(), "Unknown".into()),
-                ("CM_DESC".into(), "Vivid".into()),
-            ]
-            .into(),
-            matrices: Default::default(),
-            lists: [(
-                "ColorModeCompensations".into(),
-                foveonic::source::PropertyList::new(vec![("Vivid".into(), "v".into())]).unwrap(),
-            )]
-            .into(),
-        };
-        let mut settings = foveonic::render::Settings::new("", "");
-        assert_eq!(
-            super::resolve_camera_settings(&mut settings, &metadata).len(),
-            1
-        );
-        assert!(settings.white_balance.is_empty());
-        assert_eq!(settings.color_mode, "Vivid");
-        settings.white_balance = "Auto".into();
-        settings.color_mode = "Standard".into();
-        assert!(super::resolve_camera_settings(&mut settings, &metadata).is_empty());
-        assert_eq!(settings.white_balance, "Auto");
-        assert_eq!(settings.color_mode, "Standard");
     }
 
     #[test]
@@ -1459,15 +1828,12 @@ pub(crate) mod tests {
         frame: &super::RenderResult,
         region: Option<foveonic::scopes::Region>,
     ) {
-        let foveonic::inspection::Content::Image(image) = &frame.artifact.content else {
-            panic!("expected image");
-        };
         worker.submit_scopes(super::ScopeRequest {
             key: super::ScopeKey {
                 request_id: frame.request.id,
                 region,
             },
-            image: (**image).clone(),
+            image: frame.artifact.content.clone(),
             photo: foveonic::diagnostics::photo_id(&frame.request.path),
             parent_render_task: frame.diagnostic_task.id,
             parent_render_revision: frame.diagnostic_task.revision,
@@ -1501,7 +1867,16 @@ pub(crate) mod tests {
             .demand(foveonic::priority::Priority::Viewport);
         request_scopes(&worker, &frame, Some([0, 0, 64, 32]));
         let deadline = web_time::Instant::now() + std::time::Duration::from_secs(20);
-        while worker.test_pending.0.lock().unwrap().plan.scopes.is_none() {
+        while worker
+            .render
+            .pending
+            .0
+            .lock()
+            .unwrap()
+            .plan
+            .scopes
+            .is_none()
+        {
             assert!(
                 web_time::Instant::now() < deadline,
                 "scope demand was not published"
@@ -1573,7 +1948,7 @@ pub(crate) mod tests {
             root.join("merrill-hazy-coast.x3f"),
         ];
         let engine = foveonic::render::Engine::new().unwrap();
-        let verifier = engine.executor();
+        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
         worker.set_memory_target(4 * 1024 * 1024 * 1024, Default::default());
         let mut full = Settings::new("Sunlight", "Standard");
@@ -1598,7 +1973,7 @@ pub(crate) mod tests {
             let frame = reply.result.unwrap_rendered();
             assert_eq!(frame.request.path, paths[index]);
             assert_eq!(
-                frame.artifact.settings.working_scale.divisor(),
+                frame.artifact.settings.parameters.working_scale.divisor(),
                 quality.divisor()
             );
             frame
@@ -1652,12 +2027,9 @@ pub(crate) mod tests {
             let Content::Image(expected) = fresh.content else {
                 panic!("fresh photograph")
             };
-            let Content::Image(actual) = &frame.artifact.content else {
-                panic!("retained photograph")
-            };
             let captured = captures.path().join(format!("{}.f32", frame.request.id));
             worker
-                .capture_image(actual.as_ref().clone(), captured.clone())
+                .capture_image(frame.artifact.content.clone(), captured.clone())
                 .recv_timeout(std::time::Duration::from_secs(20))
                 .unwrap()
                 .unwrap();
@@ -1705,7 +2077,7 @@ pub(crate) mod tests {
                 assert_eq!(reply.request.id, RequestId(round as u64 + 1));
                 let frame = reply.result.unwrap_rendered();
                 assert_eq!(frame.request.path, paths[index]);
-                assert_eq!(frame.artifact.settings.working_scale, quality);
+                assert_eq!(frame.artifact.settings.parameters.working_scale, quality);
                 assert_eq!(
                     worker.checks.source_loads.load(Ordering::Relaxed),
                     [1, 2, 2][round]
@@ -1721,6 +2093,55 @@ pub(crate) mod tests {
             worker.submit(request(4, 0));
             assert!(receive(&worker).result.rendered().is_some());
             assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), 3);
+        }
+    }
+
+    /// A task logged its time in the queue at every start, and one that waits
+    /// for its original starts at least twice: the owner's trace had 1526
+    /// render_queue events for 1142 tasks.
+    #[test]
+    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    fn a_patch_that_waits_for_its_original_logs_its_queue_time_once() {
+        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        let patch = |name: &str| {
+            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+            settings.parameters.preview_region = Some([600, 600, 800, 800]);
+            super::RenderRequest {
+                detail: true,
+                framing_preview: false,
+                calibration: None,
+                rendition: Default::default(),
+                id: RequestId(1),
+                path: root.join(name),
+                settings,
+                preview_scale: Scale::NATIVE,
+                processing_quality: ProcessingQuality::Quality,
+                output: "final".into(),
+                comparison: false,
+            }
+        };
+        worker.plan_images(vec![
+            (patch("blue-parking-sign.x3f"), false),
+            (patch("merrill-hazy-coast.x3f"), false),
+        ]);
+        let mut delivered = Vec::new();
+        while delivered.len() < 2 {
+            let reply = receive(&worker);
+            reply.result.unwrap_rendered();
+            delivered.push(reply.stamp);
+        }
+        assert_eq!(
+            worker.checks.deferred.0.lock().unwrap().len(),
+            2,
+            "both waited for their originals and started again"
+        );
+        let logs = worker.checks.queue_logs.lock().unwrap();
+        for stamp in &delivered {
+            assert_eq!(logs.iter().filter(|logged| *logged == stamp).count(), 1);
         }
     }
 
@@ -1794,7 +2215,7 @@ pub(crate) mod tests {
                 super::Update::Image(reply) => {
                     let frame = reply.result.unwrap_rendered();
                     assert_eq!(
-                        frame.artifact.settings.working_scale,
+                        frame.artifact.settings.parameters.working_scale,
                         foveonic::render::Scale::NATIVE
                     );
                     assert!(!rendered.contains(&reply.request.rendition));
@@ -1833,7 +2254,7 @@ pub(crate) mod tests {
         let (release, resume) = crate::channels::bounded(1);
         *worker.checks.speculative_hold.lock().unwrap() = Some((reached, resume));
         let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-        settings.preview_region = Some([100, 100, 512, 512]);
+        settings.parameters.preview_region = Some([100, 100, 512, 512]);
         let first = super::RenderRequest {
             detail: true,
             framing_preview: false,
@@ -1850,7 +2271,7 @@ pub(crate) mod tests {
         let mut whole = first.clone();
         whole.id = RequestId(2);
         whole.detail = false;
-        whole.settings.preview_region = None;
+        whole.settings.parameters.preview_region = None;
         worker.plan_images(vec![(first.clone(), false), (whole.clone(), true)]);
         let regional = receive(&worker);
         assert_eq!(regional.request.id, RequestId(1));
@@ -1859,6 +2280,7 @@ pub(crate) mod tests {
             .unwrap_rendered()
             .artifact
             .settings
+            .parameters
             .preview_region
             .is_some());
         waiting.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -1869,7 +2291,8 @@ pub(crate) mod tests {
         worker.submit(foreground);
         let deadline = Instant::now() + Duration::from_secs(30);
         while !worker
-            .test_pending
+            .render
+            .pending
             .0
             .lock()
             .unwrap()
@@ -1896,81 +2319,101 @@ pub(crate) mod tests {
             "yield must preserve the continuation"
         );
         let image = completed.result.unwrap_rendered();
-        assert!(image.artifact.settings.preview_region.is_none());
+        assert!(image.artifact.settings.parameters.preview_region.is_none());
         assert_eq!(worker.checks.yielded.0.lock().unwrap().len(), 1);
     }
 
+    /// Browsing reads capture details and previews of nearby photos ahead,
+    /// and selection changes move that neighborhood, but only the photos the
+    /// view shows are decoded, once each, with no decoded copy kept on disk.
     #[test]
-    #[ignore = "requires GPU and CACHED_SELECTION_FILES with existing local decoded entries"]
-    fn profile_cached_import_selection_and_warm_edits() {
-        let _capture = if std::env::var_os("FOVEONIC_PROFILE").is_some() {
-            crate::timing::configure().expect("run the profiled worker test with --exact");
-            crate::diagnostics::test_capture()
-        } else {
-            None
-        };
-        let paths: Vec<_> =
-            std::env::split_paths(&std::env::var_os("CACHED_SELECTION_FILES").unwrap()).collect();
-        assert!(!paths.is_empty());
+    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    fn browsing_and_selection_changes_decode_only_displayed_photos() {
+        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let folder = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = ["blue-parking-sign.x3f", "merrill-hazy-coast.x3f"]
+            .iter()
+            .cycle()
+            .take(4)
+            .enumerate()
+            .map(|(index, name)| {
+                let path = folder.path().join(format!("{index}.x3f"));
+                std::fs::copy(root.join(name), &path).unwrap();
+                path
+            })
+            .collect();
+        foveonic::source::watch_decodes(&paths);
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
         );
-        // Reuse existing entries without admitting prefetch or pruning the owner's cache.
-        worker.cache.configure(foveonic::decode_cache::Settings {
-            max_bytes: u64::MAX,
-            classic: true,
-            ..Default::default()
-        });
-        let mut frames = std::collections::HashMap::new();
-        for revision in 1..=2 {
-            let requests = paths
-                .iter()
-                .map(|path| {
-                    let mut settings = foveonic::render::Settings::new("", "");
-                    if revision == 2 {
-                        settings.exposure = 0.1;
-                    }
-                    super::RenderRequest {
-                        detail: false,
-                        framing_preview: false,
-                        calibration: None,
-                        rendition: Default::default(),
-                        id: RequestId(revision),
-                        path: path.clone(),
-                        settings,
-                        preview_scale: Scale::new(8).unwrap(),
-                        processing_quality: ProcessingQuality::Quality,
-                        output: "final".into(),
-                        comparison: false,
-                    }
-                })
-                .collect();
-            let began = web_time::Instant::now();
-            worker.show(requests, &[]);
-            for _ in &paths {
-                let reply = receive(&worker);
-                let frame = reply.result.unwrap_rendered();
-                assert_eq!(frame.artifact.settings.working_scale.divisor(), 8);
-                eprintln!(
-                    "CACHED_SELECTION revision={revision} photo={} worker_ms={:.3} group_elapsed_ms={:.3}",
-                    reply.request.path.display(),
-                    frame.milliseconds,
-                    began.elapsed().as_secs_f64() * 1000.
-                );
-                frames.insert(reply.request.path.clone(), frame);
+        worker
+            .cache
+            .configure(foveonic::disk_cache::Settings::default());
+        let request = |revision: u64, path: &std::path::Path, exposure: f32| {
+            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+            settings.exposure = exposure;
+            super::RenderRequest {
+                detail: false,
+                framing_preview: false,
+                calibration: None,
+                rendition: Default::default(),
+                id: RequestId(revision),
+                path: path.to_owned(),
+                settings,
+                preview_scale: Scale::new(8).unwrap(),
+                processing_quality: ProcessingQuality::Quality,
+                output: "final".into(),
+                comparison: false,
             }
-            let status = worker.cache.status();
-            assert_eq!(status.misses, 0, "selection must use local decoded entries");
-            assert_eq!(status.hits, paths.len() as u64);
-            eprintln!(
-                "CACHED_SELECTION revision={revision} photos={} total_ms={:.3} cache_hits={} cache_misses={}",
-                paths.len(),
-                began.elapsed().as_secs_f64() * 1000.,
-                status.hits,
-                status.misses
+        };
+        let show = |revision, path: &std::path::Path, exposure| {
+            worker.show(vec![request(revision, path, exposure)], &[]);
+            loop {
+                let reply = receive(&worker);
+                if reply.request.id == RequestId(revision) {
+                    assert!(reply.result.rendered().is_some());
+                    break;
+                }
+            }
+        };
+        worker
+            .cache
+            .prefetch_window(paths.clone(), Some(paths[0].clone()));
+        show(1, &paths[0], 0.);
+        // An edit of the shown photo reuses its working photo.
+        show(2, &paths[0], 0.5);
+        worker
+            .cache
+            .prefetch_window(paths.clone(), Some(paths[1].clone()));
+        show(3, &paths[1], 0.);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(60);
+        while !paths
+            .iter()
+            .all(|path| worker.cache.selection(path).is_some())
+            || worker.cache.status().reading_ahead
+        {
+            assert!(
+                web_time::Instant::now() < deadline,
+                "reading ahead did not finish"
             );
+            foveonic::platform::thread::sleep(std::time::Duration::from_millis(20));
         }
+        let decodes: Vec<_> = paths.iter().map(|p| foveonic::source::decodes(p)).collect();
+        assert_eq!(
+            decodes,
+            [1, 1, 0, 0].map(Some),
+            "only the shown photos decode, once each"
+        );
+        let stored: Vec<_> = std::fs::read_dir(worker.cache.directory())
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| entry.path().extension().map(|e| e.to_owned()))
+            .collect();
+        assert!(
+            stored.iter().all(|extension| extension != "decode"),
+            "no decoded samples are stored"
+        );
     }
 
     #[test]
@@ -2040,7 +2483,10 @@ pub(crate) mod tests {
                 assert_eq!(numeric.dehaze.shadow, frame.artifact.dehaze_estimate);
                 assert!(numeric.dehaze.shadow.is_some());
             }
-            assert_eq!(frame.artifact.settings.working_scale.divisor(), 8);
+            assert_eq!(
+                frame.artifact.settings.parameters.working_scale.divisor(),
+                8
+            );
             assert!(
                 (frame.request.settings.exposure - (12. * 0.03 + index as f32 * 0.2)).abs() < 1e-6
             );
@@ -2061,13 +2507,10 @@ pub(crate) mod tests {
     ];
 
     fn captured_pixels(worker: &TestWorker, frame: &super::RenderResult) -> Vec<u8> {
-        let foveonic::inspection::Content::Image(image) = &frame.artifact.content else {
-            panic!("image frame")
-        };
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pixels.f32");
         worker
-            .capture_image(image.as_ref().clone(), path.clone())
+            .capture_image(frame.artifact.content.clone(), path.clone())
             .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap()
             .unwrap();
@@ -2089,7 +2532,7 @@ pub(crate) mod tests {
             let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
             settings.exposure = revision as f32 * 0.1;
             if detail {
-                settings.preview_region = Some([256, 256, 768, 768]);
+                settings.parameters.preview_region = Some([256, 256, 768, 768]);
             }
             super::RenderRequest {
                 detail,
@@ -2163,7 +2606,7 @@ pub(crate) mod tests {
                     let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
                     settings.exposure = revision as f32 * 0.05;
                     if detail {
-                        settings.preview_region = Some([256, 256, 768, 768]);
+                        settings.parameters.preview_region = Some([256, 256, 768, 768]);
                     }
                     super::RenderRequest {
                         detail,
@@ -2212,7 +2655,7 @@ pub(crate) mod tests {
     }
 
     /// Prints one line per work kind, view and width cap. `FOVEONIC_GROUP_WIDTHS`
-    /// limits the caps, so a caller can sample one cap's peak memory per process.
+    /// limits the family, so a caller can sample one cap's peak memory per process.
     #[test]
     #[ignore = "timing experiment: requires GPU, an uncontended host and FOVEONIC_FIXTURE_DIR with every camera family"]
     fn group_latency_by_width() {
@@ -2292,7 +2735,7 @@ pub(crate) mod tests {
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
         worker.set_memory_target(4 * 1024 * 1024 * 1024, Default::default());
         let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-        settings.preview_region = Some([100, 100, 612, 612]);
+        settings.parameters.preview_region = Some([100, 100, 612, 612]);
         let refine = |revision: u64, settings: &foveonic::render::Settings| {
             let mut first = merrill_request(revision, settings.clone());
             first.detail = true;
@@ -2318,7 +2761,7 @@ pub(crate) mod tests {
         let mut whole = first.clone();
         whole.id = RequestId(4);
         whole.detail = false;
-        whole.settings.preview_region = None;
+        whole.settings.parameters.preview_region = None;
         worker.plan_images(vec![(first, false), (whole, true)]);
         loop {
             let reply = receive(&worker);
@@ -2387,12 +2830,10 @@ mod color_pick_tests {
     fn original_color_pick_reuses_loaded_photo_and_keeps_creative_hsl_out_of_the_guide() {
         let path = PathBuf::from(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap());
         let source = foveonic::source::Source::open(&path).unwrap();
-        let caps = foveonic::render::ControlCapabilities::from_metadata(&source.metadata).unwrap();
-        let mut settings = caps
-            .editing_defaults(&source.metadata, foveonic::render::Rendering::Color)
+        let family = foveonic::render::family_of(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata.record, foveonic::render::Rendering::Color)
             .unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
         let worker = TestWorker::new(Engine::new().unwrap(), egui::Context::default());
         worker.submit(RenderRequest {
             detail: false,
@@ -2424,7 +2865,7 @@ mod color_pick_tests {
                 settings.photographic.color_editor.master.lightness = 0.7;
             }
             if token == 3 {
-                settings.working_scale = Scale::new(2).unwrap();
+                settings.parameters.working_scale = Scale::new(2).unwrap();
             }
             if token == 4 {
                 settings.white_balance.clear();

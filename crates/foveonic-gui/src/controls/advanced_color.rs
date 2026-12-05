@@ -269,7 +269,7 @@ fn range_name(
             egui::TextEdit::singleline(&mut rename.text)
                 .font(egui::TextStyle::Body)
                 .margin(margin)
-                .vertical_align(egui::Align::Center)
+                .align(egui::Align2::LEFT_CENTER)
                 .desired_width(width)
                 .min_size(egui::vec2(width, widgets::ControlSize::Medium.side()))
                 .id_salt(("range name", index))
@@ -336,6 +336,7 @@ fn preview_eye(ui: &mut egui::Ui, preview: &mut Option<usize>, index: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     fn event(pos: egui::Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos,
@@ -352,30 +353,33 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> (egui::Response, egui::Response) {
         let mut result = None;
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(420., 300.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let name = range_name(ui, state, 0, range);
-                    let other = ui.button("Other control");
-                    result = Some((name, other));
-                });
-            },
-        );
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420., 300.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let name = range_name(ui, state, 0, range);
+                        let other = ui.button("Other control");
+                        result = Some((name, other));
+                    });
+                },
+            )
+            .discard_textures();
         result.unwrap()
     }
     #[test]
     fn double_click_renames_and_enter_or_click_away_commits() {
         for click_away in [false, true] {
             let ctx = egui::Context::default();
+            crate::widgets::install_style(&ctx);
             let mut state = tool::State::default();
             let mut range = AdvancedColorRange::default();
             let position = frame(&ctx, &mut state, &mut range, 0., vec![])
@@ -428,24 +432,26 @@ mod tests {
         let mut preview = None;
         let mut draw = |time, events| {
             let mut rects = Vec::new();
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(420., 300.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        for index in 0..2 {
-                            rects.push(preview_eye(ui, &mut preview, index).rect);
-                        }
-                    });
-                },
-            );
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(420., 300.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            for index in 0..2 {
+                                rects.push(preview_eye(ui, &mut preview, index).rect);
+                            }
+                        });
+                    },
+                )
+                .discard_textures();
             (rects, preview)
         };
         let (rects, value) = draw(0., vec![]);

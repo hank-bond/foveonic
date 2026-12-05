@@ -1,5 +1,5 @@
 ---
-summary: "Cargo tasks package native apps, prepare draft-release notes, sync example photographs, and capture the README image."
+summary: "Cargo tasks package native apps, set the release version, prepare draft-release notes, sync example photographs, and capture the README image."
 ---
 
 # Workspace tasks
@@ -14,6 +14,6 @@ Pure packaging, source-sync, encoding, and argument tests run in `cargo test --w
 
 ### Directories
 
-- **[src/](./src/AGENTS.md)** Task modules separate native builds, release notes, example-cache syncing, and lossless screenshot updates.
+- **[src/](./src/AGENTS.md)** Task modules separate native builds, release notes and version bumps, example-cache syncing, and lossless screenshot updates.
 
 <!-- INDEX:END -->

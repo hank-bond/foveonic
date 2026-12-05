@@ -1,10 +1,10 @@
 //! Predicts native green-magenta row and column errors from the original shield samples.
 
-use super::{calibration, noise_model};
+use super::noise_model;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -19,21 +19,22 @@ pub(crate) struct Regions {
 }
 impl Regions {
     pub(crate) fn from_metadata(metadata: &Metadata) -> Result<Self> {
-        let active = calibration::rectangle(metadata, "ActiveImageArea")?;
-        let shield = calibration::rectangle(metadata, "DarkShieldTop")?;
+        let active = metadata.record.extent.window;
+        let shield =
+            super::areas::rectangle(metadata, metadata.record.extent.stored, "DarkShieldTop")?;
         // DP Merrill stores this region below the active image. SD1 uses the
         // literal top edge, so select its separate lower shield for columns.
         let bottom = if shield[1] >= active[3] {
             shield
         } else {
-            calibration::rectangle(metadata, "DarkShieldBottom")?
+            super::areas::rectangle(metadata, metadata.record.extent.stored, "DarkShieldBottom")?
         };
         let ranges = metadata.fixed::<4>("DarkShieldColRange")?;
         if ranges
             .iter()
             .any(|v| !v.is_finite() || *v < 0. || v.fract() != 0.)
             || ranges[2] > ranges[3]
-            || ranges[3] >= metadata.width as f64
+            || ranges[3] >= metadata.width() as f64
         {
             return Err("invalid right dark-shield bounds".into());
         }
@@ -175,7 +176,7 @@ struct Measurement {
 }
 
 fn measure(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &ReadGuard,
     params: &Params,
     trace: &mut crate::gpu::GpuTrace,
@@ -183,7 +184,7 @@ fn measure(
     let maximum = params.source[2];
     let axes = if params.source[3] != 0 { AXES } else { 1 };
     let profile_groups = [maximum.div_ceil(LINE_WORKGROUP), axes as u32];
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut histogram = gpu.storage(
         "Shield sample histograms",
         AXES * LAYERS * HISTOGRAM_BINS * 4,
@@ -249,7 +250,7 @@ fn measure(
 }
 
 pub(crate) fn training_profiles(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &ReadGuard,
     extent: [u32; 2],
     regions: Regions,
@@ -281,7 +282,7 @@ pub(crate) fn training_profiles(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     original: &ReadGuard,
     black: &ReadGuard,

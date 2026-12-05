@@ -2,10 +2,10 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 #[repr(C)]
@@ -17,7 +17,7 @@ struct Params {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    gains: Vec<f32>,
+    gains: Shared<f32>,
 }
 impl Prepared {
     /// Gains are interleaved by physical column, then the six packed channels.
@@ -41,7 +41,7 @@ impl Prepared {
                 shape: [extent[0], extent[1], if triplets { 3 } else { 0 }, 0],
                 controls: [offset as f32, 0., 0., 0.],
             },
-            gains,
+            gains: gains.into(),
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
@@ -51,11 +51,14 @@ impl Prepared {
         self.params.shape[2] == 3
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.gains)
+        Key::pod(&self.params).join(self.gains.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.gains.account(retained);
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -66,7 +69,7 @@ pub(crate) fn apply(
         return Err("column-gain input does not match its extent".into());
     }
     let mut output = gpu.storage("Column-corrected sensor cells", input.size())?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let gains = gpu.upload("Column gain coefficients", &p.gains)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

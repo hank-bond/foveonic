@@ -1,0 +1,56 @@
+name: Publish website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'crates/foveonic-gui/assets/logo.svg'
+      - 'crates/foveonic-gui/assets/gui-screenshot.webp'
+      - '.github/workflows/site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Assemble foveonic.app
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # The page uses the app's own logo rather than a copy. Software centers
+      # read the AppStream screenshot as PNG, so it is converted from the
+      # README image here.
+      - name: Assemble site
+        run: |
+          set -euo pipefail
+          mkdir -p _site/screenshots
+          cp -R site/. _site/
+          rm -f _site/AGENTS.md
+          cp crates/foveonic-gui/assets/logo.svg _site/
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends webp
+          dwebp -quiet crates/foveonic-gui/assets/gui-screenshot.webp -o _site/screenshots/workspace.png
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

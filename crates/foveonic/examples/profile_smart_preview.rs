@@ -12,11 +12,8 @@ use foveonic::{
     source::{Result, Source},
 };
 use serde::Serialize;
-use std::{
-    path::PathBuf,
-    sync::Arc,
-    time::{Instant, SystemTime, UNIX_EPOCH},
-};
+use std::{path::PathBuf, sync::Arc};
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 fn epoch_millis() -> Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())
@@ -34,10 +31,11 @@ struct Completed {
     profile: Profile,
 }
 
-fn camera_settings(source: &Source) -> Result<Settings> {
-    let mut settings = Settings::new("Sunlight", "Standard");
-    foveonic::render::ControlCapabilities::from_metadata(&source.metadata)?
-        .apply_capture_defaults(&mut settings, &source.metadata)?;
+/// Camera defaults with the fixed choices the measurements compare across photographs.
+fn fixed_choice_settings(source: &Source) -> Result<Settings> {
+    let mut settings = foveonic::render::camera_settings(&source.metadata.record, None)?;
+    settings.white_balance = "Sunlight".into();
+    settings.color_mode = "Standard".into();
     Ok(settings)
 }
 fn completed(
@@ -59,7 +57,7 @@ fn route(
 ) -> Result<serde_json::Value> {
     let mut settings = initial_settings.clone();
     let mut overview_session = NativePhoto::new(source.clone());
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     let (overview, _overview_texture, _overview_image) =
         completed_image(engine, &mut overview_session, &settings, Mode::Off)?;
     // Keep the reduced owner alive while native detail uses an independent cache,
@@ -69,14 +67,14 @@ fn route(
     let [width, height] = overview.extent.map(|v| v * 2);
     // Match the central 200% viewport in the native landscape smoke, including overscan.
     let tile = [992.min(width), 1002.min(height)];
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     if progressive {
         let x = (width - tile[0]) / 2;
         let y = (height - tile[1]) / 2;
-        settings.preview_region = Some([x, y, x + tile[0], y + tile[1]]);
+        settings.parameters.preview_region = Some([x, y, x + tile[0], y + tile[1]]);
         let (detail, _detail_texture, _detail_image) =
             completed_image(engine, session, &settings, mode)?;
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         let (full, _full_texture, _full_image) = completed_image(engine, session, &settings, mode)?;
         Ok(
             serde_json::json!({"route":"detail-first", "overview":overview, "first_detail":detail, "full_continuation":full, "total_full_ms":detail.milliseconds + full.milliseconds}),
@@ -258,19 +256,18 @@ fn main() -> Result<()> {
             serde_json::from_slice(&std::fs::read(path)?)?;
         snapshot.into_settings()
     } else if controls.is_empty() {
-        camera_settings(&source)?
+        fixed_choice_settings(&source)?
     } else {
-        let initial = camera_settings(&source)?;
-        let noise = foveonic::render::ControlCapabilities::from_metadata(&source.metadata)?
+        let noise = foveonic::render::family_of(&source.metadata)?
             .default_noise_controls_for_metadata(&source.metadata)?;
         let (settings, paths, mode) =
-            options::parse_settings_with_noise_defaults(controls.iter().cloned(), noise, initial)?;
+            options::parse_settings(controls, fixed_choice_settings(&source)?, noise)?;
         if !paths.is_empty() || mode != Mode::Off {
             return Err("Smart controls must not include paths or a profile mode".into());
         }
         settings
     };
-    if full_edit.is_none() && !direct_only && settings.output_size.is_some() {
+    if full_edit.is_none() && !direct_only && settings.parameters.output_size.is_some() {
         return Err("regional comparisons require native output size".into());
     }
     if full_edit.is_none() && !direct_only && !settings.regional_preview_available(&source.metadata)
@@ -308,8 +305,8 @@ fn main() -> Result<()> {
         }
         let mut session = NativePhoto::new(source);
         let mut edited_settings = settings.clone();
-        edited_settings.working_scale = Scale::NATIVE;
-        edited_settings.preview_region = None;
+        edited_settings.parameters.working_scale = Scale::NATIVE;
+        edited_settings.parameters.preview_region = None;
         let (initial, _initial_texture) =
             completed(&engine, &mut session, &edited_settings, Mode::Off)?;
         apply_edit(&mut edited_settings, &edit);
@@ -376,7 +373,7 @@ fn main() -> Result<()> {
             Mode::Gpu,
         )?);
     }
-    let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "settings":settings,"processing_quality":settings.processing_quality, "separate_overview_session":separate_overview_session, "timing":if direct_only { "completed render and view preparation, source decode excluded, one warmup trial" } else { "completed render and view preparation, source decode excluded, alternating matched-session trials, one warmup pair" }, "timestamp_scope":"whole route, including prior overview and any verification", "runs":runs, "gpu_diagnostics":diagnostics});
+    let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "settings":settings,"processing_quality":settings.parameters.processing_quality, "separate_overview_session":separate_overview_session, "timing":if direct_only { "completed render and view preparation, source decode excluded, one warmup trial" } else { "completed render and view preparation, source decode excluded, alternating matched-session trials, one warmup pair" }, "timestamp_scope":"whole route, including prior overview and any verification", "runs":runs, "gpu_diagnostics":diagnostics});
     std::fs::write(destination, serde_json::to_vec_pretty(&report)?)?;
     Ok(())
 }
@@ -392,9 +389,9 @@ fn warm_edit_benchmark(
     region_only: bool,
 ) -> Result<()> {
     let initial = settings.clone();
-    let native_extent = foveonic::render::native_extent(&source.metadata)?;
+    let native_extent = source.metadata.record.extent.shown();
     let mut session = NativePhoto::new(source);
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     let overview = region_completed(engine, &mut session, &settings, Mode::Off)?;
     let window = initial.crop.pixels(initial.rotation.extent(native_extent));
     let extent = [window[2] - window[0], window[3] - window[1]];
@@ -409,13 +406,13 @@ fn warm_edit_benchmark(
         origin[0] + size[0],
         origin[1] + size[1],
     ]);
-    settings.working_scale = Scale::NATIVE;
-    settings.preview_region = region;
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = region;
     let mut detail = region_completed(engine, &mut session, &settings, Mode::Off)?;
     if detail.0.actual_region != region {
         return Err("warm regional benchmark fell back to Whole processing".into());
     }
-    settings.preview_region = None;
+    settings.parameters.preview_region = None;
     let mut full = if region_only {
         None
     } else {
@@ -439,9 +436,9 @@ fn warm_edit_benchmark(
                 (round + 1) as f32 * 0.1
             };
         let started = Instant::now();
-        settings.preview_region = region;
+        settings.parameters.preview_region = region;
         detail = region_completed(engine, &mut session, &settings, Mode::Off)?;
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         full = if region_only {
             None
         } else {
@@ -461,9 +458,9 @@ fn warm_edit_benchmark(
         runs.push(serde_json::json!({"round":round, "warmup":region_only && round < 2, "exposure":settings.exposure, "slice":detail.0, "full":full.as_ref().map(|full| &full.0), "total_ms":total_ms, "cached_bytes":session.cached_bytes()}));
     }
     settings.exposure += 0.1;
-    settings.preview_region = region;
+    settings.parameters.preview_region = region;
     let diagnostic_slice = completed(engine, &mut session, &settings, Mode::Wall)?;
-    settings.preview_region = None;
+    settings.parameters.preview_region = None;
     let diagnostic_full = if region_only {
         None
     } else {
@@ -486,8 +483,8 @@ fn full_edit_sequence(
 ) -> Result<Vec<serde_json::Value>> {
     let mut session = NativePhoto::new(source);
     let mut current = settings.clone();
-    current.working_scale = Scale::NATIVE;
-    current.preview_region = None;
+    current.parameters.working_scale = Scale::NATIVE;
+    current.parameters.preview_region = None;
     let base_exposure = current.exposure;
     let (_, mut texture, mut image) = region_completed(engine, &mut session, &current, Mode::Off)?;
     let mut runs = Vec::new();
@@ -529,10 +526,10 @@ fn completed_image(
     let Content::Image(image) = artifacts.pop().ok_or("missing image")?.content else {
         return Err("image expected".into());
     };
-    let texture = engine.view_texture(&image, None, &mut profile)?;
+    let texture = engine.display_texture(&image, None, &mut profile)?;
     engine
         .device()
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     let milliseconds = started.elapsed().as_secs_f64() * 1000.;
     // Logical retained/reference bytes, not peak residency. The image may also
@@ -544,7 +541,7 @@ fn completed_image(
             image_reference_bytes: image.description().byte_len(),
             texture_reference_bytes: texture.description().byte_len(),
             extent: texture.description().extent,
-            actual_region: image.settings().preview_region,
+            actual_region: image.settings().parameters.preview_region,
             activity: engine.gpu_activity().since(before),
             profile,
         },
@@ -587,22 +584,22 @@ fn region_route(
         )?)
     };
     apply_edit(&mut settings, scenario);
-    settings.working_scale = if region_first {
+    settings.parameters.working_scale = if region_first {
         Scale::NATIVE
     } else {
         Scale::new(2).unwrap()
     };
-    settings.preview_region = region_first.then_some(rect);
+    settings.parameters.preview_region = region_first.then_some(rect);
     let (first, _first_texture, first_image) =
         region_completed(engine, &mut session, &settings, mode)?;
-    settings.working_scale = Scale::NATIVE;
-    settings.preview_region = Some(rect);
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = Some(rect);
     let detail = if region_first {
         None
     } else {
         Some(region_completed(engine, &mut session, &settings, mode)?)
     };
-    settings.preview_region = None;
+    settings.parameters.preview_region = None;
     let (full, _full_texture, full_image) =
         region_completed(engine, &mut session, &settings, mode)?;
     if verify {
@@ -691,7 +688,7 @@ fn region_benchmark(
 ) -> Result<()> {
     let mut settings = initial_settings.clone();
     apply_edit(&mut settings, scenario);
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     let mut session = NativePhoto::new(source.clone());
     let (_, _, whole) = region_completed(engine, &mut session, &settings, Mode::Off)?;
     let extent = whole.uncropped_view().extent;

@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -211,7 +211,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -220,11 +220,12 @@ pub(crate) fn apply(
     let full = u64::from(w) * u64::from(h) * 16;
 
     if p.params.channel_noise[3] == 0.0 {
-        let uniform = gpu.uniform(&p.params);
+        let uniform = gpu.uniform(&p.params)?;
         let tables = gpu.upload("Floating color lookup", &p.tables)?;
         let black = gpu.upload("Floating color zero offset", &[0_f32; 4])?;
-        let mut packed = gpu.storage("Floating color input", full)?;
-        let mut output = gpu.storage("Floating color output", u64::from(w) * u64::from(h) * 12)?;
+        let mut packed = gpu.output_storage("Floating color input", full)?;
+        let mut output =
+            gpu.output_storage("Floating color output", u64::from(w) * u64::from(h) * 12)?;
         let mut trace = gpu.trace(profile.mode.gpu(), 2);
         let grid = [w.div_ceil(8), h.div_ceil(8)];
         gpu.dispatch(
@@ -254,16 +255,14 @@ pub(crate) fn apply(
         return Ok(output);
     }
     let reduced = u64::from(rw) * u64::from(rh) * 16;
-    let mut a = gpu.storage("Range reduced RGB", reduced)?;
-    let mut b = gpu.storage("Range filtered RGB", reduced)?;
-    let mut guide = gpu.storage("Range fixed edge guide", reduced)?;
-    let mut scratch = gpu.storage("Range recursive scratch", reduced)?;
-    let mut expanded = gpu.storage("Range expanded RGB", full)?;
-    let mut lum_a = gpu.storage("Range original luminance", full)?;
-    let mut lum_b = gpu.storage("Range diffused luminance", full)?;
-    let mut output = gpu.storage("Range linear RGB", u64::from(w) * u64::from(h) * 12)?;
-    let mut black = gpu.storage("Range damped black estimate", 16)?;
-    let uniform = gpu.uniform(&p.params);
+    let reduced_scalar = u64::from(rw) * u64::from(rh) * 4;
+    let full_scalar = u64::from(w) * u64::from(h) * 4;
+    let mut a = gpu.output_storage("Range reduced RGB", reduced)?;
+    let mut b = gpu.output_storage("Range filtered RGB", reduced)?;
+    let mut guide = gpu.output_storage("Range fixed edge guide", reduced_scalar)?;
+    let mut scratch = gpu.output_storage("Range recursive scratch", reduced)?;
+    let mut black = gpu.output_storage("Range damped black estimate", 16)?;
+    let uniform = gpu.uniform(&p.params)?;
     let tables = gpu.upload("Range tapered color lookup", &p.tables)?;
     let count = 9 + p.iterations[0] * 2 + p.iterations[1] + p.iterations[2];
     let mut trace = gpu.trace(profile.mode.gpu(), count);
@@ -301,7 +300,13 @@ pub(crate) fn apply(
         dispatch!(RangeMeanVertical, &scratch, &guide, b, [rw.div_ceil(64), 1]);
         std::mem::swap(&mut a, &mut b);
     }
+    let mut expanded = gpu.output_storage("Range expanded RGB", full)?;
     dispatch!(RangeExpand, &a, &a, expanded, large);
+    // Release reduced buffers before allocating full-resolution luminance and output
+    // storage so the recycler can reuse them immediately and peak VRAM stays lower.
+    drop((a, b, guide, scratch));
+    let mut lum_a = gpu.output_storage("Range original luminance", full_scalar)?;
+    let mut lum_b = gpu.output_storage("Range diffused luminance", full_scalar)?;
     dispatch!(RangeLuminance, input, input, lum_a, large);
     // Every iteration owns a complete immutable input. The reference implementation's
     // overlapping worker strips race across iterations, so it has no unique target.
@@ -314,6 +319,8 @@ pub(crate) fn apply(
         std::mem::swap(&mut lum_a, &mut lum_b);
     }
     dispatch!(RangeExtrema, &lum_a, &lum_a, lum_b, large);
+    drop(lum_a);
+    let mut output = gpu.output_storage("Range linear RGB", u64::from(w) * u64::from(h) * 12)?;
     gpu.dispatch(
         Kernel::RangeFinish,
         &mut [

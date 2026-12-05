@@ -8,7 +8,7 @@ fn matches_native_ratio_worker() {
     let root = std::path::PathBuf::from(std::env::var_os("CHROMATIC_RATIO_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in manifest["cases"].as_array().unwrap() {
         let floats = |name: &str| {
             let bytes = std::fs::read(root.join(case[name].as_str().unwrap())).unwrap();
@@ -52,7 +52,7 @@ fn original_stage1_ratio_worker_matches_native() {
     let prepared = Prepared::new(extent, gains, model).unwrap();
     let input_bytes = std::fs::read(root.join("csr-input.f32")).unwrap();
     let expected_bytes = std::fs::read(root.join("csr-output.f32")).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu
         .upload(
             "Native original CSR source",

@@ -23,7 +23,7 @@ fn rejects_empty_levels_and_keeps_explicit_ratio_geometry() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn half_sampling_preserves_constants_and_filters_alternating_pixels() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let pixels: Vec<f32> = (0..8)
         .flat_map(|_| (0..8).flat_map(|x| [7., if x % 2 == 0 { 0. } else { 16. }, -3.]))
         .collect();
@@ -45,7 +45,7 @@ fn native_separable_images_match() {
     let directory = std::path::PathBuf::from(std::env::var_os("PYRAMID_REFERENCE").unwrap());
     let records: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for record in records.as_array().unwrap() {
         let name = record["name"].as_str().unwrap();
         let extent = [

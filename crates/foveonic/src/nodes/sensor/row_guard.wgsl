@@ -24,6 +24,8 @@ struct Params {
 @group(0) @binding(15) var<uniform> calibration: CalibrationParams;
 @group(0) @binding(16) var<storage, read> grid_values: array<f32>;
 @group(0) @binding(17) var<storage, read> clipping: array<u32>;
+// `clipping_flags` and `clipping_word` come from the layout in highlight.rs.
+fn clipped_at(pixel: u32) -> u32 { return clipping_flags(clipping[clipping_word(pixel)], pixel); }
 @group(0) @binding(18) var<storage, read> calibrated_input: array<f32>;
 const LAYERS: u32 = 3u;
 const SPANS: u32 = 12u;
@@ -47,7 +49,9 @@ fn reflect(value: i32, extent: u32) -> u32 {
         return u32(value);
     }
     let period = 2 * i32(extent);
-    let folded = ((value % period) + period) % period;
+    // Half-sample mirroring maps -1 - v to the same place as v, so fold the
+    // sign away first. Signed % of a negative value is undefined on Vulkan.
+    let folded = i32(u32(select(value, -1 - value, value < 0)) % u32(period));
     return u32(min(folded, period - 1 - folded));
 }
 fn span_value(offset: u32) -> vec3<f32> {
@@ -139,7 +143,7 @@ fn row_guard_evidence(@builtin(global_invocation_id) id: vec3<u32>) {
 fn row_guard_evidence_reduced(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= p.source.z || id.y >= p.source.w { return; }
     let pixel = (id.y + p.area.y) * p.source.x + id.x + p.area.x;
-    write_evidence(id.x, id.y, clipping[pixel] == 0u);
+    write_evidence(id.x, id.y, clipped_at(pixel) == 0u);
 }
 @compute @workgroup_size(64)
 fn row_guard_profiles(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -363,7 +367,7 @@ fn row_guard_apply_calibrated(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = id.y * p.source.x + id.x;
     let i = pixel * LAYERS;
     var value = vec3(calibrated_input[i], calibrated_input[i + 1u], calibrated_input[i + 2u]);
-    if all(id.xy >= p.area.xy) && all(id.xy < p.area.zw) && clipping[pixel] == 0u {
+    if all(id.xy >= p.area.xy) && all(id.xy < p.area.zw) && clipped_at(pixel) == 0u {
         let point = id.xy - p.area.xy;
         let correction = guarded_value(point.y * LAYERS) - field_mean(LAYERS);
         let gain = working_calibration_gain(id.xy, p.sampling.x, p.sampling.zw);

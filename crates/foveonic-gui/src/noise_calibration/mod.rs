@@ -60,6 +60,9 @@ enum Job {
     Train {
         receiver: mpsc::Receiver<Event>,
         cancel: Arc<AtomicBool>,
+        /// Training renders on the GPU. Dropping the job waits for it, or the
+        /// process can exit and unload the graphics driver while it runs.
+        thread: Option<foveonic::platform::thread::JoinHandle<()>>,
     },
 }
 impl Job {
@@ -72,8 +75,11 @@ impl Job {
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        if let Self::Train { cancel, .. } = self {
+        if let Self::Train { cancel, thread, .. } = self {
             cancel.store(true, Ordering::Release);
+            if let Some(thread) = thread.take() {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -81,8 +87,11 @@ impl Drop for Job {
 pub struct State {
     pub open: bool,
     engine: Engine,
-    cache: Arc<foveonic::decode_cache::Cache>,
+    cache: Arc<foveonic::disk_cache::Cache>,
     context: egui::Context,
+    /// Training renders on its own thread and asks the render thread to
+    /// trim the storage it leaves.
+    trim: crate::rendering::worker::TrimRequest,
     directory: Option<PathBuf>,
     dataset: Dataset,
     availability: Availability,
@@ -97,26 +106,17 @@ pub struct State {
 impl State {
     pub fn new(
         engine: Engine,
-        cache: Arc<foveonic::decode_cache::Cache>,
+        cache: Arc<foveonic::disk_cache::Cache>,
         context: egui::Context,
         slot: &mut Slot,
+        trim: crate::rendering::worker::TrimRequest,
     ) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        let directory = eframe::storage_dir(crate::preferences::APP_ID);
-        // A browser has no application directory for a calibration profile.
-        #[cfg(target_arch = "wasm32")]
-        let directory: Option<std::path::PathBuf> = None;
+        let directory = crate::preferences::storage_directory();
         let mut error = None;
         let user = directory.as_ref().and_then(|d| {
             let path = d.join(PROFILE_FILE);
             match Calibration::load(&path) {
-                Ok(p) => Some(Arc::new(p)),
-                Err(e)
-                    if e.downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-                {
-                    None
-                }
+                Ok(profile) => profile.map(Arc::new),
                 Err(e) => {
                     foveonic::support::warning_error(
                         "noise_calibration.load_profile",
@@ -149,6 +149,7 @@ impl State {
             engine,
             cache,
             context,
+            trim,
             directory,
             dataset,
             availability: Availability::default(),
@@ -276,18 +277,15 @@ impl State {
         self.completed.clear();
         self.progress = None;
         self.error = None;
-        let engine = self.engine.executor();
+        let engine = self.engine.executor(foveonic::priority::Priority::Export);
         let captures = self.dataset.captures.clone();
         let cache = self.cache.clone();
         let ctx = self.context.clone();
+        let trim = self.trim.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancellation = cancel.clone();
         let (tx, rx) = mpsc::channel();
-        self.job = Some(Job::Train {
-            receiver: rx,
-            cancel,
-        });
-        foveonic::platform::thread::spawn(move || {
+        let thread = foveonic::platform::thread::spawn(move || {
             let destination = directory.join(PROFILE_FILE);
             let mut training_fields = captures::destination_fields(&destination);
             training_fields["captures"] = serde_json::json!(captures.len());
@@ -332,6 +330,7 @@ impl State {
                     }
                     e.to_string()
                 });
+            trim.send();
             if result.is_ok() {
                 foveonic::support::event(
                     foveonic::support::Level::Info,
@@ -342,6 +341,11 @@ impl State {
             }
             let _ = tx.send(Event::Trained(result));
             ctx.request_repaint();
+        });
+        self.job = Some(Job::Train {
+            receiver: rx,
+            cancel,
+            thread: Some(thread),
         });
     }
     pub fn poll(&mut self, slot: &mut Slot) {
@@ -417,5 +421,31 @@ impl State {
                 foveonic::support::OperationContext::default(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Training renders on the GPU, so the app must not finish closing while
+    /// its thread runs.
+    #[test]
+    fn dropping_a_training_job_cancels_and_joins_its_thread() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let held = Arc::new(());
+        let (cancelled, released) = (cancel.clone(), held.clone());
+        let thread = foveonic::platform::thread::spawn(move || {
+            while !cancelled.load(Ordering::Acquire) {
+                foveonic::platform::thread::yield_now();
+            }
+            drop(released);
+        });
+        drop(Job::Train {
+            receiver: mpsc::channel().1,
+            cancel,
+            thread: Some(thread),
+        });
+        assert_eq!(Arc::strong_count(&held), 1);
     }
 }

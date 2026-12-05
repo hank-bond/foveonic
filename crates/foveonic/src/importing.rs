@@ -2,12 +2,12 @@
 
 use crate::source::Result;
 use serde::{Deserialize, Serialize};
+use std::time::UNIX_EPOCH;
 use std::{
     collections::HashSet,
     fs::{self, File, FileTimes},
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
 };
 
 const HISTORY_VERSION: u32 = 1;
@@ -24,23 +24,6 @@ pub struct Identity {
     length: u64,
 }
 impl Identity {
-    pub(crate) fn from_snapshot(
-        path: &Path,
-        length: u64,
-        modified_seconds: u64,
-        modified_nanos: u32,
-    ) -> Self {
-        Self {
-            filename: path
-                .file_name()
-                .unwrap_or_default()
-                .as_encoded_bytes()
-                .to_vec(),
-            length,
-            modified_seconds,
-            modified_nanos,
-        }
-    }
     pub fn read(path: &Path) -> Result<Self> {
         // A chosen browser file reports its size and time through the page's registry.
         #[cfg(target_arch = "wasm32")]
@@ -106,19 +89,11 @@ impl History {
         destination.join("foveonic").join("import-history.json")
     }
     pub fn load(destination: &Path) -> Result<Self> {
-        let file = match File::open(Self::path(destination)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default())
-            }
-            Err(error) => return Err(error.into()),
+        let Some(history) =
+            crate::json_file::load::<Self>(&Self::path(destination), MAX_HISTORY_BYTES)?
+        else {
+            return Ok(Self::default());
         };
-        let mut bytes = Vec::new();
-        file.take(MAX_HISTORY_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_HISTORY_BYTES {
-            return Err("import history exceeds 32 MiB".into());
-        }
-        let history: Self = serde_json::from_slice(&bytes)?;
         if history.version != HISTORY_VERSION {
             return Err("unsupported import history version".into());
         }
@@ -160,19 +135,8 @@ impl History {
         let mut phase = "create-history-directory";
         let result = (|| {
             fs::create_dir_all(path.parent().unwrap())?;
-            phase = "encode-history";
-            let bytes = serde_json::to_vec_pretty(self)?;
-            if bytes.len() as u64 > MAX_HISTORY_BYTES {
-                return Err("import history exceeds 32 MiB".into());
-            }
             phase = "write-history";
-            let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            temporary.write_all(&bytes)?;
-            phase = "sync-history";
-            temporary.as_file().sync_all()?;
-            phase = "publish-history";
-            temporary.persist(&path)?;
-            Ok(())
+            crate::json_file::save(&path, self, MAX_HISTORY_BYTES)
         })();
         result.map_err(|error| {
             crate::support::reported_error(

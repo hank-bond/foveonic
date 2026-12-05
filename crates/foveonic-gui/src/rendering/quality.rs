@@ -1,7 +1,7 @@
 //! Resolves processing scale from the selected policy and physical display sampling.
 
-use crate::{editor::Rendition, App};
-use foveonic::render::{ControlCapabilities, ProcessingQuality, Scale, Settings};
+use crate::{browser::Summary, editor::Rendition, App};
+use foveonic::render::{ProcessingQuality, Scale, Settings};
 use foveonic::source::ProcessingFamily;
 use std::path::Path;
 
@@ -33,7 +33,7 @@ pub(crate) fn shown_extent(native: [u32; 2], settings: &Settings, framing: bool)
 /// pixels, so their smallest grid is a quarter rather than an eighth.
 pub(crate) fn camera_scale(requested: Scale, family: ProcessingFamily) -> Scale {
     if requested.divisor() == SMALLEST_GRID {
-        ControlCapabilities::from_family(family).thumb_scale()
+        foveonic::render::family(family).thumb_scale()
     } else {
         requested
     }
@@ -83,7 +83,7 @@ fn tile_density(
 
 /// The scale a photo is processed at, from its shown size before edits
 /// (`MetadataSummary::extent`), its view settings and its tile. A photo whose
-/// file records no size renders at full size (owner), and one never given a
+/// summary cannot be read renders at full size (owner), and one never given a
 /// tile, such as an overflowed editing photo, at the camera's smallest grid.
 pub(crate) fn photo_scale(
     policy: ProcessingQuality,
@@ -126,10 +126,10 @@ impl App {
         policy: ProcessingQuality,
     ) -> Option<Scale> {
         let requested = self.preview_scale_for(path, policy)?;
+        // A photo whose summary cannot be read keeps the requested scale.
         Some(
             self.browser
-                .metadata_summary(path)?
-                .family
+                .family(path)
                 .map_or(requested, |family| camera_scale(requested, family)),
         )
     }
@@ -141,9 +141,15 @@ impl App {
 
     fn scale_for(&self, path: &Path, policy: ProcessingQuality, fit: bool) -> Option<Scale> {
         let looks = self.photo_looks(path);
+        let extent = match self.browser.summary(path) {
+            Summary::Pending => return None,
+            // A photo whose summary cannot be read has no known size.
+            Summary::Unreadable => None,
+            Summary::Read(summary) => Some(summary.extent.shown()),
+        };
         Some(photo_scale(
             policy,
-            self.browser.metadata_summary(path)?.extent,
+            extent,
             looks.shown().1?,
             looks.framing,
             self.viewports.photo(path),
@@ -156,34 +162,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn pending_group_density_respects_resized_output_sampling() {
         for pixels_per_point in [1., 2.] {
             let ctx = eframe::egui::Context::default();
             let mut view = crate::viewport::Viewport::default();
-            let _ = ctx.run(
-                eframe::egui::RawInput {
-                    screen_rect: Some(eframe::egui::Rect::from_min_size(
-                        eframe::egui::Pos2::ZERO,
-                        eframe::egui::vec2(400., 300.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                        view.show_preview(
-                            ui,
-                            (
-                                eframe::egui::TextureId::User(1),
-                                eframe::egui::vec2(1000., 667.),
-                            ),
-                            [1000, 667],
-                            Default::default(),
-                        );
-                    });
-                },
-            );
+            let _ = ctx
+                .run_ui(
+                    eframe::egui::RawInput {
+                        screen_rect: Some(eframe::egui::Rect::from_min_size(
+                            eframe::egui::Pos2::ZERO,
+                            eframe::egui::vec2(400., 300.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        eframe::egui::CentralPanel::default().show(ui, |ui| {
+                            view.show_preview(
+                                ui,
+                                (
+                                    eframe::egui::TextureId::User(1),
+                                    eframe::egui::vec2(1000., 667.),
+                                ),
+                                [1000, 667],
+                                Default::default(),
+                            );
+                        });
+                    },
+                )
+                .discard_textures();
             view.apply_view_change(
                 crate::viewport::ViewChange::Snap {
                     scale: 1. / pixels_per_point,
@@ -234,20 +243,22 @@ mod tests {
     fn tiled(size: [f32; 2]) -> crate::viewport::Viewport {
         let ctx = eframe::egui::Context::default();
         let mut view = crate::viewport::Viewport::default();
-        let _ = ctx.run(
-            eframe::egui::RawInput {
-                screen_rect: Some(eframe::egui::Rect::from_min_size(
-                    eframe::egui::Pos2::ZERO,
-                    eframe::egui::vec2(size[0], size[1]),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                eframe::egui::CentralPanel::default()
-                    .frame(eframe::egui::Frame::NONE)
-                    .show(ctx, |ui| view.show_empty(ui));
-            },
-        );
+        let _ = ctx
+            .run_ui(
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        eframe::egui::Pos2::ZERO,
+                        eframe::egui::vec2(size[0], size[1]),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    eframe::egui::CentralPanel::default()
+                        .frame(eframe::egui::Frame::NONE)
+                        .show(ui, |ui| view.show_empty(ui));
+                },
+            )
+            .discard_textures();
         view
     }
 
@@ -317,30 +328,32 @@ mod tests {
         // The uncropped image is still drawn after a crop to a wide strip.
         let ctx = eframe::egui::Context::default();
         let mut view = crate::viewport::Viewport::default();
-        let _ = ctx.run(
-            eframe::egui::RawInput {
-                screen_rect: Some(eframe::egui::Rect::from_min_size(
-                    eframe::egui::Pos2::ZERO,
-                    eframe::egui::vec2(600., 300.),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                eframe::egui::CentralPanel::default()
-                    .frame(eframe::egui::Frame::NONE)
-                    .show(ctx, |ui| {
-                        view.show_preview(
-                            ui,
-                            (
-                                eframe::egui::TextureId::User(1),
-                                eframe::egui::vec2(4704., 3136.),
-                            ),
-                            [4704, 3136],
-                            Default::default(),
-                        )
-                    });
-            },
-        );
+        let _ = ctx
+            .run_ui(
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        eframe::egui::Pos2::ZERO,
+                        eframe::egui::vec2(600., 300.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    eframe::egui::CentralPanel::default()
+                        .frame(eframe::egui::Frame::NONE)
+                        .show(ui, |ui| {
+                            view.show_preview(
+                                ui,
+                                (
+                                    eframe::egui::TextureId::User(1),
+                                    eframe::egui::vec2(4704., 3136.),
+                                ),
+                                [4704, 3136],
+                                Default::default(),
+                            )
+                        });
+                },
+            )
+            .discard_textures();
         let mut settings = Settings::default();
         settings.crop.bounds = [0., 0., 1., 0.375];
         let scale = photo_scale(

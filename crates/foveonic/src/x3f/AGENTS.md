@@ -17,11 +17,12 @@ Keep decoding independent of photographic adjustments and orientation. Preserve 
 - **[adjustments.rs](./adjustments.rs)** Reads scalar version-4 header adjustments into retained capture properties.
 - **[bytes.rs](./bytes.rs)** Read bounded little-endian values and terminated strings from owned file sections.
 - **[camf.rs](./camf.rs)** Decode camera metadata while preserving matrix encodings and property-list order.
-- **[capture.rs](./capture.rs)** Seeks directly to X3F capture properties without reading sensor or calibration payloads.
+- **[capture.rs](./capture.rs)** Seeks directly to X3F capture properties, and to calibration when the whole metadata is wanted, without reading sensor samples.
 - **[exif.rs](./exif.rs)** Reads standard capture fields, color declarations and bounded thumbnails from JPEG EXIF.
 - **[format31.rs](./format31.rs)** Decodes unsigned sensor planes into equal-resolution RGB or RGB/blue-phase cells.
 - **[format6.rs](./format6.rs)** Decode row-local Huffman differences into signed interleaved sensor codes.
 - **[huffman.rs](./huffman.rs)** Decode category-coded differences with two-column and two-row sensor predictors.
+- **[huffman_parallel.rs](./huffman_parallel.rs)** Splits sensor and calibration streams on verified Huffman boundaries, then joins planes and sums their rows apart.
 - **[mod.rs](./mod.rs)** Reads owned X3F sections and decodes sensor samples and camera metadata.
 
 <!-- INDEX:END -->

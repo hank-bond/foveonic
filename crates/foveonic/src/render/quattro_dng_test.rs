@@ -9,9 +9,9 @@ fn original() -> Source {
 
 fn controls(source: &Source) -> Settings {
     let mut settings = Settings::default();
-    ControlCapabilities::from_metadata(&source.metadata)
+    crate::render::family_of(&source.metadata)
         .unwrap()
-        .apply_capture_defaults(&mut settings, &source.metadata)
+        .apply_capture_defaults(&mut settings, &source.metadata.record)
         .unwrap();
     settings.white_balance = "Sunlight".into();
     settings.color_mode = "Standard".into();
@@ -42,10 +42,9 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     assert_eq!(base.description().space, Space::LinearCodeRgb);
     assert!(base.description().view_baked);
     let params = crate::nodes::sensor::calibration::encode(
-        &source.metadata,
+        &source.metadata.record.extent,
         crate::color_space::ColorSpace::Srgb,
-    )
-    .unwrap();
+    );
     let extent = [params.output[0], params.output[1]];
     assert_eq!(base.description().extent, extent);
     assert_eq!(base.view().extent, extent);
@@ -79,17 +78,17 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     wb.white_balance = "Incandescent".into();
     assert_ne!(samples(&engine, &source, &wb).1, expected);
     let mut noise = settings.clone();
-    let mut noise_controls = noise
-        .reconstruction
-        .unwrap_or_else(recipes::quattro::default_noise_controls);
+    let mut noise_controls = noise.reconstruction.unwrap_or_else(|| {
+        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
+    });
     noise_controls.chroma = 0;
     noise_controls.luminance = 0;
     noise.reconstruction = Some(noise_controls);
     assert_ne!(samples(&engine, &source, &noise).1, expected);
     let mut smooth = settings.clone();
-    let mut smooth_controls = smooth
-        .reconstruction
-        .unwrap_or_else(recipes::quattro::default_noise_controls);
+    let mut smooth_controls = smooth.reconstruction.unwrap_or_else(|| {
+        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
+    });
     smooth_controls.detail = 0.;
     smooth.reconstruction = Some(smooth_controls);
     assert_ne!(samples(&engine, &source, &smooth).1, expected);
@@ -110,9 +109,9 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
 
     let values: &[f32] = bytemuck::cast_slice(&expected);
     let report = serde_json::json!({
-        "camera": source.metadata.properties.get("CAMMODEL"),
+        "camera": source.metadata.record.properties.get("CAMMODEL"),
         "extent": extent,
-        "source_rotation": source.metadata.rotation,
+        "source_rotation": source.metadata.record.extent.orientation,
         "components": values.len(),
         "nominal_white": 16384,
         "minimum": values.iter().copied().fold(f32::INFINITY, f32::min),
@@ -200,21 +199,19 @@ fn quattro_dng_exports_native_oriented_review_pairs() {
         .to_string();
     for case in selected.split(',') {
         let mut settings = base.clone();
-        settings.tiff_color_space = Some(TiffColorSpace::Srgb);
+        settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
         match case {
             "standard" => {}
             "recorded" => {
                 settings = Settings::default();
-                let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-                settings.rendering = capabilities.default_rendering(&source.metadata).unwrap();
-                settings.white_balance = capabilities
-                    .default_white_balance(&source.metadata)
+                let family = crate::render::family_of(&source.metadata).unwrap();
+                settings.rendering = family.default_rendering(&source.metadata.record).unwrap();
+                settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+                settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+                family
+                    .apply_capture_defaults(&mut settings, &source.metadata.record)
                     .unwrap();
-                settings.color_mode = capabilities.default_color_mode(&source.metadata).unwrap();
-                capabilities
-                    .apply_capture_defaults(&mut settings, &source.metadata)
-                    .unwrap();
-                settings.tiff_color_space = Some(TiffColorSpace::Srgb);
+                settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
             }
             "adjusted" => {
                 settings.exposure = 0.75;

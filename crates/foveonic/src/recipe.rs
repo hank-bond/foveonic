@@ -91,6 +91,9 @@ impl<T: Pod + Send + Sync + 'static> Shared<T> {
     pub fn shares_storage(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+    pub(crate) fn weak_owner(&self) -> std::sync::Weak<dyn std::any::Any + Send + Sync> {
+        Arc::downgrade(&self.0) as std::sync::Weak<dyn std::any::Any + Send + Sync>
+    }
     #[cfg(test)]
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of_val(&*self.0.values)

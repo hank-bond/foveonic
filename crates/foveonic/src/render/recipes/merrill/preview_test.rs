@@ -1,6 +1,11 @@
 //! Checks working-grid framing, selected reconstruction and immutable native refinement.
 
+use super::super::super::BuiltRecipe;
 use super::*;
+use crate::color_space::ColorSpace;
+
+/// An image frame around the photograph that `encoding` describes.
+const FRAME: [u32; 4] = [48, 32, 4880, 3232];
 
 fn encoding(rotation: u32) -> EncodeParams {
     let mut output = [4704, 3136, 0, 0];
@@ -15,7 +20,8 @@ fn encoding(rotation: u32) -> EncodeParams {
     }
 }
 
-fn framing(grid: &Grid) -> EncodeParams {
+/// The recipe after the reduced frame step, starting from the cut image frame.
+fn framed(grid: &Grid) -> BuiltRecipe {
     let mut graph = Graph::default();
     let rgb = graph
         .add(
@@ -26,44 +32,75 @@ fn framing(grid: &Grid) -> EncodeParams {
         )
         .unwrap();
     let mut recipe = BuiltRecipe {
+        sampling: None,
         graph,
         final_id: rgb,
         params: grid.encode,
-        rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
-        rgb_extent: grid.grid.extent,
+        rgb_to_native: grid.grid.native_mapping(),
+        rgb_extent: [grid.encode.source[0], grid.encode.source[1]],
         rgb_bounds: grid.encode.crop,
     };
-    grid.frame(&mut recipe, ColorSpace::Srgb).unwrap();
-    let Operation::ResampleRgb { params, .. } = &recipe.graph.nodes.last().unwrap().operation
-    else {
-        panic!("missing reduced camera frame")
-    };
-    *params
+    recipe.cut(grid.frame_cells.unwrap()).unwrap();
+    let resize = grid.resize();
+    recipe
+        .resize(resize.output, resize.window, ColorSpace::Srgb)
+        .unwrap();
+    recipe
 }
 
 #[test]
-fn reduced_camera_frame_places_pooled_pixel_centers_on_native_pixel_centers() {
+fn a_reduced_photograph_is_its_whole_cells_and_is_never_resampled() {
     for rotation in [0, 90, 180, 270] {
         for divisor in [2, 4, 8, 16] {
+            let scale = Scale::new(divisor).unwrap();
             let mut native = encoding(rotation);
+            // Start the photograph inside a cell on both axes.
             native.crop[0] += 1;
             native.crop[1] += 3;
-            let grid = Grid::new(native, None, Scale::new(divisor).unwrap()).unwrap();
-            let params = framing(&grid);
-            for uv in [[0.01_f32, 0.03_f32], [0.5, 0.5], [0.97, 0.99]] {
-                for axis in 0..2 {
-                    let row = params.mapping[axis];
-                    let working = row[0] * uv[0] + row[1] * uv[1] + row[2];
-                    // Pooling averages indices 0..d-1. Its first sample is at
-                    // native index (d-1)/2, not the block's left/top edge.
-                    let actual = (working - grid.grid.origin[axis] as f32) * divisor as f32
-                        + (divisor - 1) as f32 * 0.5;
-                    let expected = native.crop[axis] as f32
-                        + uv[axis] * (native.crop[axis + 2] - native.crop[axis]) as f32
-                        - 0.5;
-                    assert!((actual - expected).abs() < 0.001,
-                        "rotation {rotation}, divisor {divisor}, axis {axis}: native {actual}, expected {expected}");
-                }
+            let grid = Grid::new(native, None, scale)
+                .unwrap()
+                .with_image_frame(FRAME);
+            let recipe = framed(&grid);
+            assert!(
+                !recipe
+                    .graph
+                    .nodes
+                    .iter()
+                    .any(|node| matches!(node.operation, Operation::ResampleRgb { .. })),
+                "nothing resamples the cells"
+            );
+            // The window keeps only cells that lie wholly inside the photograph.
+            let window = scale.snap(native.crop);
+            assert_eq!(grid.window, window);
+            let [left, top, right, bottom] = recipe.params.crop;
+            let cells = [right - left, bottom - top];
+            assert_eq!(
+                cells,
+                [
+                    (window[2] - window[0]) / divisor,
+                    (window[3] - window[1]) / divisor
+                ]
+            );
+            let shown = if matches!(rotation, 90 | 270) {
+                [cells[1], cells[0]]
+            } else {
+                cells
+            };
+            assert_eq!(recipe.params.output[..2], shown);
+            // The window's first cell center lies half a cell inside it.
+            for (axis, first) in [left, top].into_iter().enumerate() {
+                let [step, _, offset] = if axis == 0 {
+                    recipe.rgb_to_native[0]
+                } else {
+                    let [_, step, offset] = recipe.rgb_to_native[1];
+                    [step, 0., offset]
+                };
+                let center = step * f64::from(first) + offset;
+                assert_eq!(
+                    center,
+                    f64::from(window[axis]) + (f64::from(divisor) - 1.) / 2.,
+                    "rotation {rotation}, divisor {divisor}, axis {axis}"
+                );
             }
         }
     }
@@ -71,13 +108,16 @@ fn reduced_camera_frame_places_pooled_pixel_centers_on_native_pixel_centers() {
 
 #[test]
 #[ignore = "requires a GPU"]
-fn pooled_ramps_keep_native_registration_through_camera_framing() {
-    use crate::{gpu::Gpu, nodes::finish::resize, profile::Profile};
+fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
+    use crate::{gpu::Gpu, profile::Profile};
     let gpu = Gpu::test_executor();
     let pixels: Vec<f32> = (0..96)
         .flat_map(|y| (0..128).flat_map(move |x| [x as f32, y as f32, 1.]))
         .collect();
-    let input = gpu.upload("Native registration ramps", &pixels).unwrap();
+    let input = gpu
+        .test_context()
+        .upload("Native registration ramps", &pixels)
+        .unwrap();
     let native = EncodeParams {
         source: [128, 96, 0, 0],
         crop: [9, 7, 119, 87],
@@ -86,29 +126,40 @@ fn pooled_ramps_keep_native_registration_through_camera_framing() {
     };
     for divisor in [2, 4, 8] {
         let grid = Grid::new(native, None, Scale::new(divisor).unwrap()).unwrap();
-        let pooled = pool::apply(&gpu, &input, &grid.reduction, &mut Profile::default()).unwrap();
-        let params = framing(&grid);
-        let (output, _) = resize::apply(&gpu, &pooled, &params, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let pooled = pool::apply(
+            &gpu.test_context(),
+            &input,
+            &grid.reduction,
+            &mut Profile::default(),
+        )
+        .unwrap();
+        let bytes = gpu.readback(&pooled).unwrap();
         let values: &[f32] = bytemuck::cast_slice(&bytes);
-        let [w, h, _, _] = params.output;
-        let mut maximum = 0_f32;
-        for y in 2..h - 2 {
-            for x in 2..w - 2 {
+        let width = grid.grid.extent[0];
+        let [left, top, right, bottom] = grid.encode.crop;
+        // Each cell of the window holds the mean position of its own samples,
+        // all of which lie inside the photograph.
+        for y in top..bottom {
+            for x in left..right {
+                let center = |cell: u32, origin: u32| {
+                    ((cell - origin) * divisor) as f32 + (divisor - 1) as f32 / 2.
+                };
                 let expected = [
-                    9. + (x as f32 + 0.5) * 110. / w as f32 - 0.5,
-                    7. + (y as f32 + 0.5) * 80. / h as f32 - 0.5,
+                    center(x, grid.grid.origin[0]),
+                    center(y, grid.grid.origin[1]),
                 ];
                 for axis in 0..2 {
-                    maximum = maximum
-                        .max((values[((y * w + x) * 3) as usize + axis] - expected[axis]).abs());
+                    assert_eq!(
+                        values[((y * width + x) * 3) as usize + axis],
+                        expected[axis]
+                    );
+                    assert!(expected[axis] - (divisor - 1) as f32 / 2. >= native.crop[axis] as f32);
+                    assert!(
+                        expected[axis] + (divisor - 1) as f32 / 2. < native.crop[axis + 2] as f32
+                    );
                 }
             }
         }
-        eprintln!("divisor {divisor}: maximum native registration error {maximum}");
-        // The existing photographic interpolator has sixteen fractional phases.
-        // Allow its sub-cell approximation, never a half-cell framing displacement.
-        assert!(maximum < divisor as f32 * 0.125);
     }
 }
 
@@ -168,10 +219,22 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
         let mut native = encoding(0);
         native.source[0] -= 1;
         native.crop[0] += 1;
+        let window = scale.snap(native.crop);
+        if window[0] >= window[2] || window[1] >= window[3] {
+            // No whole cell lies inside the photograph.
+            assert!(Grid::new(native, None, scale).is_err());
+            continue;
+        }
         let grid = Grid::new(native, None, scale).unwrap();
         assert_eq!(grid.grid.logical, scale.extent([4927, 3264]));
         assert!(grid.grid.extent.into_iter().all(|v| v.is_multiple_of(8)));
-        assert_eq!(grid.encode.output[..2], scale.extent([4704, 3136]));
+        assert_eq!(
+            grid.encode.output[..2],
+            [
+                (window[2] - window[0]) / divisor,
+                (window[3] - window[1]) / divisor
+            ]
+        );
         assert_eq!(grid.reduction.working_scale(), Some(scale));
         for reduction in [0.375, 0.5, 0.625, 0.75, 0.875, 1.] {
             let mut params = crate::noise::Parameters::zeroed();
@@ -215,12 +278,12 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
 #[test]
 fn native_regions_support_color_monochrome_and_camera_rotations() {
     use crate::source::{Matrix, MatrixEncoding, Metadata};
-    let mut metadata = Metadata {
-        width: 4928,
-        height: 3264,
-        rotation: 0,
-        processing_version: None,
-        properties: [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [4928, 3264],
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [(
             "ActiveImageArea".into(),
             Matrix {
@@ -231,17 +294,17 @@ fn native_regions_support_color_monochrome_and_camera_rotations() {
             },
         )]
         .into(),
-        lists: Default::default(),
-    };
+        ..Default::default()
+    });
     let mut settings = crate::render::Settings::default();
     for rotation in [0, 90, 180, 270] {
-        metadata.rotation = rotation;
+        metadata.record.extent.orientation = rotation;
         assert!(settings.regional_preview_available(&metadata));
     }
     settings.rendering = crate::render::Rendering::Monochrome;
     assert!(settings.regional_preview_available(&metadata));
     settings.rendering = crate::render::Rendering::Color;
-    settings.output_size = Some([1200, 800]);
+    settings.parameters.output_size = Some([1200, 800]);
     assert!(!settings.regional_preview_available(&metadata));
 }
 
@@ -249,7 +312,6 @@ fn native_regions_support_color_monochrome_and_camera_rotations() {
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_native() {
     use crate::{
-        inspection::Content,
         profile::{Mode, Profile},
         render::{Engine, NativePhoto, Scale, Settings},
         source::Source,
@@ -265,7 +327,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
         .render(&source, &settings, &mut Profile::default())
         .unwrap();
     let full_bytes = engine.readback_image(&full).unwrap();
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     let mut profile = Profile::new(Mode::Wall);
     let fast = engine.render(&source, &settings, &mut profile).unwrap();
     let fast_bytes = engine.readback_image(&fast).unwrap();
@@ -274,8 +336,8 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
         "submit reference column conditioning",
         "submit reference luminance ratio",
         "submit texture restoration",
-        "submit tiled ColorDQ",
-        "submit color tile projection",
+        "submit layer tile stitch",
+        "submit ColorDQ",
     ] {
         assert!(profile.host.iter().any(|s| s.stage == stage), "{stage}");
     }
@@ -291,18 +353,16 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
         crate::sidecar::encode(fast.settings()).unwrap(),
         saved_edits
     );
-    assert_eq!(fast.description().extent, {
-        let [left, top, right, bottom] = full.view().crop;
-        [right - left, bottom - top].map(|v| v.div_ceil(2))
-    });
+    // The reduced image is its frame's whole cells and shows the photograph's.
     assert_eq!(
-        fast.view().crop,
-        [
-            0,
-            0,
-            fast.description().extent[0],
-            fast.description().extent[1]
-        ]
+        {
+            let [left, top, right, bottom] = fast.view().crop;
+            [right - left, bottom - top]
+        },
+        {
+            let [left, top, right, bottom] = full.view().crop;
+            [right - left, bottom - top].map(|v| v / 2)
+        }
     );
     assert_eq!(fast.view().extent, full.view().extent.map(|v| v / 2));
     assert!(bytemuck::cast_slice::<u8, f32>(&fast_bytes)
@@ -327,8 +387,8 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
                 settings.saturation = 0.7;
                 settings.reconstruction.as_mut().unwrap().texture.fine = 0.9;
             }
-            2 => settings.working_scale = Scale::NATIVE,
-            3 => settings.working_scale = Scale::new(2).unwrap(),
+            2 => settings.parameters.working_scale = Scale::NATIVE,
+            3 => settings.parameters.working_scale = Scale::new(2).unwrap(),
             _ => {}
         }
         let mut artifacts = engine
@@ -341,9 +401,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
             )
             .unwrap()
             .unwrap();
-        let Content::Image(cached) = artifacts.remove(0).content else {
-            panic!("RGB")
-        };
+        let cached = Box::new(artifacts.remove(0).content.into_image().expect("image"));
         let fresh = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -363,17 +421,20 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
             &mut Profile::default(),
         )
         .unwrap();
-    let Content::Image(inspection) = artifacts.remove(0).content else {
-        panic!("layers")
-    };
-    let native_extent = [source.metadata.width as u32, source.metadata.height as u32];
+    let inspection = Box::new(artifacts.remove(0).content.into_image().expect("image"));
+    let native_extent = source.metadata.record.extent.stored;
     assert_eq!(inspection.description().extent, native_extent);
     settings.reconstruction.as_mut().unwrap().texture.coarse = 0.25;
     let mut profile = Profile::new(Mode::Wall);
     let dng = engine
         .render_dng_base(&source, &settings, &mut profile)
         .unwrap();
-    assert_eq!(dng.description().extent, native_extent);
+    // The base stores the image frame, not the whole sensor.
+    let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+    assert_eq!(
+        dng.description().extent,
+        [frame[2] - frame[0], frame[3] - frame[1]]
+    );
     assert!(profile
         .host
         .iter()
@@ -399,7 +460,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
             settings.reconstruction = Some(Default::default());
             settings.rendering = rendering;
             settings.despeckle = false;
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             let recipe = crate::render::recipes::merrill::technical::build(
                 &engine,
                 crate::render::recipes::RecipeInput::Original(&source),
@@ -463,7 +524,7 @@ fn speckle_inputs_share_the_requested_working_grid() {
         ] {
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.rendering = rendering;
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             settings.merrill_speckles.method = method;
             let recipe = super::super::technical::build(
                 &engine,
@@ -507,7 +568,10 @@ fn speckle_inputs_share_the_requested_working_grid() {
                         prepared: reduced, ..
                     } => {
                         assert!(divisor > 1);
-                        assert_eq!(reduced.working_scale(), Some(settings.working_scale));
+                        assert_eq!(
+                            reduced.working_scale(),
+                            Some(settings.parameters.working_scale)
+                        );
                         assert_eq!(reduced.output_extent(), prepared.params.source[..2]);
                     }
                     Operation::Highlights(highlights) => {
@@ -532,8 +596,20 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
         (180, [4416, 2700, 4716, 3000]),
         (270, [4316, 164, 4616, 464]),
     ] {
-        let region =
-            super::super::region::Prepared::new(encoding(rotation), [100, 200, 400, 500]).unwrap();
+        // Planned storage four samples around the samples the view reads.
+        let storage = [
+            expected[0] - 4 - FRAME[0],
+            expected[1] - 4 - FRAME[1],
+            expected[2] + 4 - FRAME[0],
+            expected[3] + 4 - FRAME[1],
+        ];
+        let region = super::super::region::Prepared::new(
+            encoding(rotation),
+            FRAME,
+            [100, 200, 400, 500],
+            Some(storage),
+        )
+        .unwrap();
         assert_eq!(
             region.physical,
             [
@@ -548,9 +624,22 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
         assert_eq!(region.encode.output[..2], [300, 300]);
         assert_eq!(region.encode.source[2], rotation);
     }
-    assert!(super::super::region::Prepared::new(encoding(0), [0, 0, 0, 10]).is_err());
-    assert!(super::super::region::Prepared::new(encoding(0), [0, 0, 99999, 10]).is_err());
-    let edge = super::super::region::Prepared::new(encoding(0), [0, 0, 100, 100]).unwrap();
+    assert!(super::super::region::Prepared::new(encoding(0), FRAME, [0, 0, 0, 10], None).is_err());
+    assert!(
+        super::super::region::Prepared::new(encoding(0), FRAME, [0, 0, 99999, 10], None).is_err()
+    );
+    let edge = super::super::region::Prepared::new(
+        encoding(0),
+        FRAME,
+        [0, 0, 100, 100],
+        Some([
+            108 - FRAME[0],
+            60 - FRAME[1],
+            216 - FRAME[0],
+            168 - FRAME[1],
+        ]),
+    )
+    .unwrap();
     assert_eq!(edge.encode.crop, [4, 4, 104, 104]);
     assert_eq!(edge.rgb_bounds, [4, 4, 108, 108]);
 }
@@ -559,7 +648,6 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inputs() {
     use crate::{
-        inspection::Content,
         profile::{Mode, Profile},
         render::{Engine, NativePhoto, Scale, Settings},
         source::Source,
@@ -574,13 +662,17 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
         (0, true),
     ] {
         let mut source = Source::open(root.join("blue-parking-sign.x3f")).unwrap();
-        std::sync::Arc::make_mut(&mut source.metadata).rotation = rotation;
+        std::sync::Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = rotation;
         if global_context {
             // Exercise the whole-image reduced branch on the same immutable sensor samples.
             let row = [100., 1., 0.5, 10., 0.025, 0.7, 0.5, 4., 1., 1., 0., 1.5, 1.];
             let mut rows = [row, row];
             rows[1][0] = 12800.;
             std::sync::Arc::make_mut(&mut source.metadata)
+                .calibration
                 .matrices
                 .insert(
                     "ISONoiseSettings".into(),
@@ -620,7 +712,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
             let full_bytes = engine.readback_image(&full).unwrap();
             let full_pixels: &[f32] = bytemuck::cast_slice(&full_bytes);
             let mut session = NativePhoto::new(source.clone());
-            settings.working_scale = Scale::new(2).unwrap();
+            settings.parameters.working_scale = Scale::new(2).unwrap();
             let overview = engine
                 .render_native_photo(
                     &mut session,
@@ -631,23 +723,15 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                 )
                 .unwrap()
                 .unwrap();
-            settings.working_scale = Scale::NATIVE;
+            settings.parameters.working_scale = Scale::NATIVE;
             // A central region crosses both native tile seams. A corner exercises sensor support.
             let [w, h] = full.view().extent;
             for rect in [
                 [w / 2 - 150, h / 2 - 150, w / 2 + 150, h / 2 + 150],
                 [0, 0, 200, 220],
             ] {
-                settings.preview_region = Some(rect);
-                let geometry = super::super::region::Prepared::new(
-                    crate::nodes::sensor::calibration::encode(
-                        &source.metadata,
-                        crate::color_space::ColorSpace::from_metadata(&source.metadata).unwrap(),
-                    )
-                    .unwrap(),
-                    rect,
-                )
-                .unwrap();
+                settings.parameters.preview_region = Some(rect);
+
                 let mut profile = Profile::new(Mode::Wall);
                 let artifacts = engine
                     .render_native_photo(
@@ -659,9 +743,9 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                     )
                     .unwrap()
                     .unwrap();
-                let Content::Image(detail) = &artifacts[0].content else {
-                    panic!("expected detail")
-                };
+                let detail = artifacts[0].content.image().expect("image");
+                // Where the patch's storage lies on the whole image frame.
+                let origin = detail.view().sampling.unwrap().origin;
                 assert_eq!(detail.view().extent, [rect[2] - rect[0], rect[3] - rect[1]]);
                 assert!(detail.description().extent[0] < full.description().extent[0]);
                 let bytes = engine.readback_image(detail).unwrap();
@@ -670,9 +754,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let dst = ((y * detail.description().extent[0] + x) * 3) as usize;
-                        let src = (((y + geometry.physical[1]) * full.description().extent[0]
-                            + x
-                            + geometry.physical[0])
+                        let src = (((y + origin[1]) * full.description().extent[0] + x + origin[0])
                             * 3) as usize;
                         assert_eq!(
                             &pixels[dst..dst + 3],
@@ -681,7 +763,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                         );
                     }
                 }
-                settings.preview_region = None;
+                settings.parameters.preview_region = None;
                 let mut continuation = Profile::new(Mode::Wall);
                 let artifacts = engine
                     .render_native_photo(
@@ -705,9 +787,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                     "continuation repeated prerequisites: {:?}",
                     continuation.host
                 );
-                let Content::Image(refined) = &artifacts[0].content else {
-                    panic!("expected Full")
-                };
+                let refined = artifacts[0].content.image().expect("image");
                 assert_eq!(engine.readback_image(refined).unwrap(), full_bytes);
                 assert_eq!(
                     engine.readback_image(detail).unwrap(),
@@ -724,7 +804,6 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn independent_groups_match_neutral_bypass_and_cached_refinement() {
     use crate::{
-        inspection::Content,
         profile::{Mode, Profile},
         render::{Engine, NativePhoto, Settings},
         source::Source,
@@ -806,9 +885,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(cached) = &artifacts[0].content else {
-            panic!("expected image")
-        };
+        let cached = artifacts[0].content.image().expect("image");
         assert!(
             fresh == engine.readback_image(cached).unwrap(),
             "cached groups noise={noise}, detail={detail}"
@@ -825,19 +902,12 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             );
         }
         if !noise && detail {
-            settings.preview_region = Some([1000, 900, 1300, 1200]);
+            settings.parameters.preview_region = Some([1000, 900, 1300, 1200]);
             let region = engine
-                .render(&source, &settings, &mut Profile::default())
+                .render_samples(&source, &settings, &mut Profile::default())
                 .unwrap();
-            let geometry = super::super::region::Prepared::new(
-                crate::nodes::sensor::calibration::encode(
-                    &source.metadata,
-                    crate::color_space::ColorSpace::from_metadata(&source.metadata).unwrap(),
-                )
-                .unwrap(),
-                settings.preview_region.unwrap(),
-            )
-            .unwrap();
+            // Where the patch's storage lies on the whole image frame.
+            let origin = region.view().sampling.unwrap().origin;
             let bytes = engine.readback_image(&region).unwrap();
             let full: &[f32] = bytemuck::cast_slice(&fresh);
             let pixels: &[f32] = bytemuck::cast_slice(&bytes);
@@ -845,9 +915,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             for y in y0..y1 {
                 for x in x0..x1 {
                     let dst = ((y * region.description().extent[0] + x) * 3) as usize;
-                    let src = (((y + geometry.physical[1]) * neutral.description().extent[0]
-                        + x
-                        + geometry.physical[0])
+                    let src = (((y + origin[1]) * neutral.description().extent[0] + x + origin[0])
                         * 3) as usize;
                     assert_eq!(
                         &pixels[dst..dst + 3],
@@ -856,10 +924,10 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
                     );
                 }
             }
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
         }
     }
-    settings.preview_region = None;
+    settings.parameters.preview_region = None;
     settings.exposure = 0.7;
     settings.saturation = 1.2;
     settings.tone.contrast = 0.3;
@@ -867,7 +935,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
     settings.tone_enabled = false;
     settings.sharpening_enabled = false;
     let image = engine
-        .render(&source, &settings, &mut Profile::default())
+        .render_samples(&source, &settings, &mut Profile::default())
         .unwrap();
     assert_eq!(image.settings(), &settings);
     let mut neutral = settings
@@ -885,19 +953,21 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
 fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
     use crate::render::Scale;
     let mut native = encoding(90);
-    // Thumb must retain an active edge at a half reduced pixel.
+    // The photograph starts half a cell into Thumb's grid.
     native.crop[1] += 4;
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         let grid = Grid::new(native, None, quality).unwrap();
         let divisor = quality.divisor();
         assert_eq!(grid.reduction.working_scale(), Some(quality));
         assert_eq!(grid.reduction.output_extent(), grid.grid.extent);
+        // Its whole cells are shown, turned as the camera was held.
+        let window = quality.snap(native.crop);
         assert_eq!(
             grid.encode.output[..2],
-            native.output[..2]
-                .iter()
-                .map(|v| v / divisor)
-                .collect::<Vec<_>>()
+            [
+                (window[3] - window[1]) / divisor,
+                (window[2] - window[0]) / divisor
+            ]
         );
         let mut graph = crate::graph::Graph::default();
         let source = graph.add(crate::graph::Operation::Source, &[]).unwrap();
@@ -954,7 +1024,7 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
             for divisor in [1, 2, 4, 8, 16, 64] {
                 let mut settings = Settings::new("Sunlight", "Standard");
                 settings.rendering = rendering;
-                settings.working_scale = Scale::new(divisor).unwrap();
+                settings.parameters.working_scale = Scale::new(divisor).unwrap();
                 settings.highlight_mode = HighlightMode::ColorField;
                 settings.color_field.approach = approach;
                 let result = crate::render::recipes::merrill::technical::build(
@@ -991,7 +1061,10 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
                     match &recipe.graph.nodes[output.producer].operation {
                         Operation::ReduceLayers { prepared, .. } => {
                             assert!(divisor > 1);
-                            assert_eq!(prepared.working_scale(), Some(settings.working_scale));
+                            assert_eq!(
+                                prepared.working_scale(),
+                                Some(settings.parameters.working_scale)
+                            );
                             assert_eq!(prepared.output_extent(), p.params.size[..2]);
                             assert!(matches!(prepared.signal(), pool::Signal::Rgb));
                         }
@@ -1001,4 +1074,68 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
             }
         }
     }
+}
+
+#[test]
+fn a_patch_stops_at_the_image_frame_and_the_whole_frame_shows_the_photograph() {
+    use super::super::region::Prepared;
+    let frame = [100, 60, 4830, 3210];
+    // Without a plan a patch covers the whole frame, which is how its plan is made.
+    let planning = Prepared::new(encoding(0), frame, [0, 0, 100, 100], None).unwrap();
+    assert_eq!(planning.physical, frame);
+    assert_eq!(planning.encode.crop, [12, 4, 112, 104]);
+    let sampling = planning.sampling.unwrap();
+    assert_eq!(sampling.origin, [0, 0]);
+    assert_eq!(sampling.crop, [12, 4, 4716, 3140]);
+    // A planned rectangle is counted from the frame's corner.
+    let corner =
+        Prepared::new(encoding(0), frame, [0, 0, 100, 100], Some([0, 0, 182, 174])).unwrap();
+    assert_eq!(corner.physical, [100, 60, 282, 234]);
+    assert_eq!(corner.encode.crop, [12, 4, 112, 104]);
+    assert_eq!(corner.rgb_bounds, [12, 4, 182, 174]);
+    // A plan that misses the samples the view reads is refused.
+    assert!(Prepared::new(
+        encoding(0),
+        frame,
+        [0, 0, 100, 100],
+        Some([20, 0, 182, 174])
+    )
+    .is_err());
+
+    let whole = Prepared::whole(encoding(0), frame).unwrap();
+    assert_eq!(whole.physical, frame);
+    assert_eq!(whole.encode.source[..2], [4730, 3150]);
+    assert_eq!(whole.encode.crop, [12, 4, 4716, 3140]);
+    assert_eq!(whole.rgb_bounds, whole.encode.crop);
+    assert_eq!(whole.encode.output, encoding(0).output);
+    assert_eq!(whole.to_native(), [[1., 0., 100.], [0., 1., 60.]]);
+    // A frame must contain the photograph it shows.
+    assert!(Prepared::whole(encoding(0), [120, 60, 4830, 3210]).is_err());
+    assert!(Prepared::new(encoding(0), [100, 60, 4800, 3210], [0, 0, 10, 10], None).is_err());
+}
+
+#[test]
+fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
+    // Eightfold cells with a sixteen-cell halo. The frame's edges fall inside cells.
+    let grid = Grid::new(encoding(0), None, Scale::new(8).unwrap())
+        .unwrap()
+        .with_image_frame([20, 10, 4900, 3250]);
+    assert_eq!(grid.frame_cells, Some([16 + 3, 16 + 2, 16 + 612, 16 + 406]));
+    let recipe = framed(&grid);
+    assert_eq!(recipe.params.source[..2], [609, 404]);
+    // The photograph's cells, 14..602 by 8..400 on the sensor, counted from the cut.
+    assert_eq!(recipe.params.crop, [11, 6, 599, 398]);
+    // The first kept cell covers sensor columns 24..32 and rows 16..24.
+    assert_eq!(recipe.rgb_to_native, [[8., 0., 27.5], [0., 8., 19.5]]);
+    // The input and the cut; the whole cells are not resized.
+    assert_eq!(recipe.graph.nodes.len(), 2);
+    assert_eq!(recipe.rgb_extent, [609, 404]);
+    assert_eq!(recipe.params.output[..2], [588, 392]);
+
+    // At a very coarse scale the frame's first whole cell lies inside the photograph's.
+    let coarse = Grid::new(encoding(0), None, Scale::new(128).unwrap())
+        .unwrap()
+        .with_image_frame([20, 10, 4900, 3250]);
+    assert_eq!(coarse.frame_cells.unwrap()[..2], coarse.encode.crop[..2]);
+    assert_eq!(framed(&coarse).params.crop[..2], [0, 0]);
 }

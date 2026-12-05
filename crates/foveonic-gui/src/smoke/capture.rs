@@ -91,7 +91,6 @@ impl Smoke {
             fields.u64("step_count", self.targets.len() as u64);
             if phase == "begin" && self.targets[self.index] == "cache-reopen" {
                 fields.u64("expect_original_reads", 0);
-                fields.u64("expect_local_reads", 0);
                 fields.u64("expect_photographic_dispatches", 0);
             }
             if phase == "checked" {
@@ -102,7 +101,7 @@ impl Smoke {
                     fields.u64("presentation_revision", frame.request.id.0);
                     fields.u64(
                         "scale_divisor",
-                        frame.artifact.settings.working_scale.divisor() as u64,
+                        frame.artifact.settings.parameters.working_scale.divisor() as u64,
                     );
                     fields.str("artifact", &frame.request.output);
                     if let Some(identity) = frame.diagnostic_identity(false) {

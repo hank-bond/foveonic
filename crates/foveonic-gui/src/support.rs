@@ -1,6 +1,6 @@
 //! Starts support reporting before graphics and forwards dependency warnings into the same history.
 
-use foveonic::support::{self, Config, OperationContext};
+use foveonic::support::{self, Config};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -24,7 +24,7 @@ pub fn initialize() -> foveonic::support::Application {
     foveonic::support::start_application(Config {
         directory: directory(),
         application: crate::preferences::APP_NAME.into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: foveonic::support::version_label(),
         initial_context: json!({"application_kind":"gui","build":foveonic::support::build_identity(),
             "system":{"status":"pending","os_family":std::env::consts::OS,"architecture":std::env::consts::ARCH},
             "gpu":{"status":"not selected"},"preferences":{"status":"not loaded"}}),
@@ -61,14 +61,6 @@ pub fn selected_gpu(state: &eframe::egui_wgpu::RenderState) {
         "shader_compiler":if cfg!(target_os="windows") {"DXC (packaged dynamic libraries)"} else {"backend default"},
         "capacity_source":"See system.gpu_inventory. API allocation limits are separate from physical capacity."}),
     );
-    state.device.set_device_lost_callback(|reason, message| {
-        if reason==eframe::wgpu::DeviceLostReason::Destroyed {return;}
-        support::report_error("gpu.device_lost_callback",&std::io::Error::other(message),OperationContext {
-            component:Some("GPU device".into()),phase:Some("device loss callback".into()),
-            settings:Some(json!({"reason":format!("{reason:?}"),"recent_stages":foveonic::recent_gpu_stages()})),
-            ..Default::default()
-        });
-    });
 }
 
 pub fn shutdown(runtime: foveonic::support::Application, success: bool) {

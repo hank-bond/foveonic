@@ -10,7 +10,7 @@ import subprocess
 import sys
 import uuid
 
-from native import recording_environment
+from native import recording_environment, remove_diagnostic_cache
 from file_hash import digest
 from inputs import stage_inputs
 from watch_workloads import require_quiet
@@ -108,19 +108,63 @@ def merge_reports(reports, catalog, jobs, paths):
     return report
 
 
-def select(catalog, domains, jobs, full):
+def load_catalog(path=None):
+    """The acceptance catalog. A key written twice in one object would silently keep only the last."""
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        repeated = sorted({key for key in keys if keys.count(key) > 1})
+        if repeated:
+            raise ValueError('catalog repeats a key: ' + ', '.join(repeated))
+        return dict(pairs)
+    catalog = json.loads((path or CATALOG).read_text(), object_pairs_hook=unique)
+    for job in catalog['jobs']:
+        if 'clean_start' in job and (not isinstance(job['clean_start'], str) or not job['clean_start'].strip()):
+            raise ValueError(job['id'] + ': clean_start must give the reason the job needs a new launch')
+    return catalog
+
+
+def select(catalog, domains, jobs, full, change_gate=False):
     known_domains = {p['domain'] for p in catalog['paths']}
     known_jobs = {j['id'] for j in catalog['jobs']}
-    if full and (domains or jobs):
-        raise ValueError('--full cannot be combined with selectors')
-    if not full and not domains and not jobs:
-        raise ValueError('select --domain or --job, or explicitly request --full')
+    if (len(known_jobs) != len(catalog['jobs'])
+            or len({(p['domain'], p['path']) for p in catalog['paths']}) != len(catalog['paths'])):
+        raise ValueError('catalog jobs and paths must be unique')
+    # --job may narrow --change-gate to some of its jobs.
+    selected_by_name = bool(domains or jobs) and not change_gate
+    if sum([full, change_gate, selected_by_name]) != 1 or (change_gate and domains):
+        raise ValueError('select --domain or --job, or explicitly request --full or --change-gate')
     if set(domains) - known_domains or set(jobs) - known_jobs:
         raise ValueError('unknown domain or job selector')
+    if change_gate:
+        # A gate job may narrow its release selection, such as a few slider cases.
+        gate = catalog['change_gate']['jobs']
+        if set(gate) - known_jobs:
+            raise ValueError('the change gate names an unknown job')
+        if set(jobs) - set(gate):
+            raise ValueError('--job with --change-gate must name change-gate jobs')
+        chosen = set(jobs) or set(gate)
+        paths = [p for p in catalog['paths'] if set(p['jobs']) & chosen]
+        return [{**j, **gate[j['id']]} for j in catalog['jobs'] if j['id'] in chosen], paths
     paths = [p for p in catalog['paths'] if (full and p['domain'] != 'latency') or p['domain'] in domains or set(p['jobs']) & set(jobs)]
     domain_jobs = {job for path in paths if path['domain'] in domains for job in path['jobs']}
     selected = [j for j in catalog['jobs'] if (full and j['driver'] != 'latency') or j['id'] in domain_jobs or j['id'] in jobs]
     return selected, paths
+
+
+def slider_selection(job, args):
+    """The slider runs a behavioral job selects: its declared selection, or one stripe of it."""
+    return [*job.get('selection', ['--full']), *(['--stripe', args.slider_stripe] if args.slider_stripe else [])]
+
+
+def combined_coverage(reports):
+    """One coverage for the behavioral job that several acceptance reports each ran a stripe of."""
+    from behavioral import combine_coverage
+    coverages = [result['coverage'] for path in reports for result in json.loads(Path(path).read_text())['jobs']
+                 if result.get('driver') == 'behavioral' and 'coverage' in result]
+    if len(coverages) != len(reports):
+        raise ValueError('each report needs one behavioral job with coverage')
+    coverage = combine_coverage(coverages)
+    return {'coverage': coverage, 'coverage_complete': coverage['complete_for_observed_controls'] is True}
 
 
 def command(job, args, out):
@@ -222,7 +266,7 @@ def command(job, args, out):
         require('binary', 'fixtures', 'slider_cases', 'renderer')
         cmd = [sys.executable, str(HERE / 'behavioral.py'), '--binary', str(Path(args.binary).resolve()),
                '--fixtures', str(Path(args.fixtures).resolve()), '--cases', str(Path(args.slider_cases).resolve()),
-               '--directory', str(out), '--full', '--compare-images', str(args.renderer.resolve()),
+               '--directory', str(out), *slider_selection(job, args), '--compare-images', str(args.renderer.resolve()),
                '--disk-cache-bytes', str(job.get('disk_cache_bytes', 0))]
         if args.foreground:
             cmd.append('--foreground')
@@ -230,8 +274,8 @@ def command(job, args, out):
             cmd.append('--prune-verified-images')
         if getattr(args, 'batch_image_verification', False):
             cmd.append('--batch-image-verification')
-        if getattr(args, 'reuse_slider_sessions', False):
-            cmd.append('--reuse-session')
+        if 'clean_start' in job:
+            cmd.append('--clean-start')
         if getattr(args, 'slider_workers', 1) != 1:
             cmd += ['--workers', str(args.slider_workers)]
         if getattr(args, 'slider_memory_budget_mb', None) is not None:
@@ -251,8 +295,8 @@ def execute(job, args, root):
         if job['driver'] == 'smoke':
             require_quiet()
         result['command'] = cmd
-        # Delegated runners own their children and timeouts. The direct smoke is isolated
-        # in a process group so a timeout or interruption only stops this launch.
+        # Delegated runners own their children and timeouts. On Unix the direct smoke is
+        # isolated in a process group so a timeout or interruption only stops this launch.
         log = root / (job['id'] + '.log')
         with log.open('w') as stream:
             process = subprocess.Popen(cmd, env=env, stdout=stream, stderr=subprocess.STDOUT,
@@ -265,7 +309,11 @@ def execute(job, args, root):
             except BaseException:
                 if process.poll() is not None:
                     raise
-                if job['driver'] == 'smoke':
+                if job['driver'] == 'smoke' and os.name == 'nt':
+                    # Windows has no process groups. The app is this launch's only process.
+                    process.kill()
+                    process.wait()
+                elif job['driver'] == 'smoke':
                     os.killpg(process.pid, signal.SIGTERM)
                     try:
                         process.wait(timeout=5)
@@ -276,6 +324,10 @@ def execute(job, args, root):
                     process.send_signal(signal.SIGINT)
                     process.wait()
                 raise
+            finally:
+                # Delegated runners remove their own generated namespaces.
+                if job['driver'] == 'smoke' and process.poll() is not None:
+                    remove_diagnostic_cache(env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'], env)
         result.update(returncode=code, log=str(log), evidence=str(required))
         if code != 0:
             result.update(outcome='failed', reason='runner returned nonzero')
@@ -360,6 +412,7 @@ def main():
     p.add_argument('--domain', action='append', default=[])
     p.add_argument('--job', action='append', default=[])
     p.add_argument('--full', action='store_true')
+    p.add_argument('--change-gate', action='store_true', help='run the subset declared for every change, or its --job jobs')
     p.add_argument('--list', action='store_true')
     p.add_argument('--merge', type=Path, action='append', default=[], help='merge complete disjoint acceptance reports from the same frozen execution contract')
     p.add_argument('--directory', type=Path)
@@ -380,28 +433,35 @@ def main():
     p.add_argument('--foreground', action='store_true')
     p.add_argument('--prune-verified-images',action='store_true',help='prune independently verified successful slider raw samples while retaining JSON proofs')
     p.add_argument('--batch-image-verification',action='store_true',help='verify each checked case in a finite independent fresh-graph batch')
-    p.add_argument('--reuse-slider-sessions', action='store_true', help='opt-in session reuse for the slider correctness matrix; other jobs keep their process boundaries')
     p.add_argument('--slider-workers', type=int, default=1, help='maximum concurrent isolated slider correctness groups')
+    p.add_argument('--slider-stripe', metavar='INDEX/COUNT', help="run one stripe of the slider matrix's selection")
+    p.add_argument('--combine-coverage', type=Path, nargs='+', metavar='REPORT',
+                   help='print the coverage of the stripes of one slider job that these acceptance reports ran')
     p.add_argument('--slider-memory-budget-mb', type=int, help='guarded-child admission budget for concurrent slider groups')
     p.add_argument('--timeout', type=int, default=600)
     p.add_argument('--max-memory-mb', type=int, help='guard each owned app or renderer physical footprint on macOS')
     args = p.parse_args()
     try:
+        if args.combine_coverage:
+            print(json.dumps(combined_coverage(args.combine_coverage), indent=2))
+            return
         if args.max_memory_mb is not None and args.max_memory_mb <= 0:
             raise ValueError('physical-footprint limit must be positive')
         if args.record_latency_baseline and args.latency_before is not None:
             raise ValueError('choose latency baseline recording or comparison')
-        catalog = json.loads(CATALOG.read_text())
-        jobs, paths = select(catalog, args.domain, args.job, args.full)
+        catalog = load_catalog()
+        jobs, paths = select(catalog, args.domain, args.job, args.full, args.change_gate)
         if args.merge and args.list:
             raise ValueError('--merge cannot be combined with --list')
+        if args.slider_stripe and not any(job['driver'] == 'behavioral' for job in jobs):
+            raise ValueError('--slider-stripe needs a slider job')
         if args.slider_workers < 1:
             raise ValueError('slider workers must be positive')
         if args.slider_workers > 1 or args.slider_memory_budget_mb is not None:
-            if (args.slider_workers <= 1 or not args.reuse_slider_sessions or args.foreground
+            if (args.slider_workers <= 1 or args.foreground
                     or args.slider_memory_budget_mb is None or args.slider_memory_budget_mb <= 0
-                    or not any(job['driver'] == 'behavioral' for job in jobs)):
-                raise ValueError('concurrent sliders require a slider job, background reused sessions and a positive memory budget')
+                    or not any(job['driver'] == 'behavioral' and 'clean_start' not in job for job in jobs)):
+                raise ValueError('concurrent sliders require a slider job reusing sessions, background windows and a positive memory budget')
         if args.list:
             print(json.dumps({'jobs':jobs, 'paths':paths}, indent=2))
             return

@@ -128,9 +128,16 @@ fn render(engine: &Engine, request: &Request, settings: &Settings) -> Result<()>
         .as_bytes(),
     )?;
     let source = Source::open(&request.source)?;
-    let image = engine.render(&source, settings, &mut Profile::default())?;
-    engine.device().poll(wgpu::PollType::Wait)?;
-    let bytes = engine.readback_image(&image)?;
+    settings.validate_for_camera(&source.metadata)?;
+    // A settings snapshot with a preview region renders a patch.
+    let content = engine
+        .render_artifacts(&source, settings, &["final"], &mut Profile::default())?
+        .pop()
+        .ok_or("missing final image")?
+        .content;
+    let image = content.shown().ok_or("final output is not an image")?;
+    engine.device().poll(wgpu::PollType::wait_indefinitely())?;
+    let bytes = engine.readback_image(image)?;
     let mut hasher = std::hash::DefaultHasher::new();
     hasher.write(&bytes);
     write_new(&request.golden, &bytes)?;
@@ -140,12 +147,12 @@ fn render(engine: &Engine, request: &Request, settings: &Settings) -> Result<()>
         (
             "session",
             json!({"frontend":"independent_verification","source":request.source,
-            "adapter":engine.adapter_name(),"settings":settings,"processing_quality":settings.processing_quality}),
+            "adapter":engine.adapter_name(),"settings":settings,"processing_quality":settings.parameters.processing_quality}),
         ),
         (
             "processing",
             json!({"source":request.source,"settings":settings,"execution":"fresh",
-            "effective_scale_divisor":image.settings().working_scale.divisor()}),
+            "effective_scale_divisor":image.settings().parameters.working_scale.divisor()}),
         ),
         (
             "validation",
@@ -181,7 +188,11 @@ pub fn run(path: &Path) -> Result<()> {
             Ok(engine) => {
                 // A new executor owns empty preparation and statistics, sharing
                 // only device/kernel resources with the batch's seed engine.
-                render(&engine.executor(), request, settings)
+                render(
+                    &engine.executor(foveonic::priority::Priority::Viewport),
+                    request,
+                    settings,
+                )
             }
             Err(error) => Err(error.to_string().into()),
         };

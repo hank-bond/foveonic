@@ -1,5 +1,6 @@
 //! Checks frozen Browse selection processing and destination-scoped import completion receipts.
 
+use crate::DiscardTextures as _;
 use foveonic::priority::Priority;
 #[test]
 fn unpicking_disables_process_unless_a_hidden_decision_has_changed() {
@@ -70,8 +71,8 @@ fn destination_probe_tracks_disconnect_reconnect_and_changed_paths_off_thread() 
     let path = directory.path().join("destination");
     let context = eframe::egui::Context::default();
     let engine = foveonic::render::Engine::new().unwrap();
-    let cache = std::sync::Arc::new(foveonic::decode_cache::Cache::new());
-    let mut review = super::Review::new(engine, cache, context.clone());
+    let cache = std::sync::Arc::new(foveonic::disk_cache::Cache::new());
+    let mut review = super::Review::new(engine, cache, context.clone(), None);
     let wait = |review: &mut super::Review, path: &std::path::Path, unavailable| {
         let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
         while review.destination_unavailable(&context, Some(path)) != unavailable {
@@ -79,7 +80,7 @@ fn destination_probe_tracks_disconnect_reconnect_and_changed_paths_off_thread() 
                 web_time::Instant::now() < deadline,
                 "destination probe did not settle"
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            foveonic::platform::thread::sleep(std::time::Duration::from_millis(10));
         }
     };
     wait(&mut review, &path, true);
@@ -125,7 +126,7 @@ fn import_history_hides_files_while_rendering_holds_settings_back() {
     history.save(destination.path()).unwrap();
     let context = egui::Context::default();
     let cache = Arc::new(Cache::new());
-    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone());
+    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone(), None);
     let mut browser = Browser::new(context);
     browser.import_mode = true;
     browser.files = paths.clone();
@@ -136,10 +137,10 @@ fn import_history_hides_files_while_rendering_holds_settings_back() {
     while browser.recorded_marks.get(&paths[0]) != Some(&Mark::Hidden) {
         review.update(&mut browser);
         assert!(Instant::now() < deadline, "hiding waited for rendering");
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
     assert!(!browser.recorded_marks.contains_key(&paths[1]));
-    std::thread::sleep(Duration::from_millis(100));
+    foveonic::platform::thread::sleep(Duration::from_millis(100));
     review.update(&mut browser);
     assert!(review.scanning, "settings must yield to rendering");
     drop(rendering);
@@ -147,7 +148,7 @@ fn import_history_hides_files_while_rendering_holds_settings_back() {
     while review.scanning {
         review.update(&mut browser);
         assert!(Instant::now() < deadline, "settings did not finish");
-        std::thread::sleep(Duration::from_millis(5));
+        foveonic::platform::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(review.sources.len(), 2);
 }
@@ -171,14 +172,14 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
     let fresh = tempfile::tempdir().unwrap();
     let context = egui::Context::default();
     let cache = Arc::new(Cache::new());
-    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone());
+    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone(), None);
     let mut browser = Browser::new(context);
     browser.import_mode = true;
     browser.files = vec![path.clone()];
     browser.reindex_files();
     let _rendering = cache.priority().demand(Priority::Viewport);
     review.rescan(&mut browser, Some(fresh.path()));
-    std::thread::sleep(Duration::from_millis(50));
+    foveonic::platform::thread::sleep(Duration::from_millis(50));
     review.rescan(&mut browser, Some(handled.path()));
     let deadline = Instant::now() + HIDE_LATENCY;
     while browser.recorded_marks.get(&path) != Some(&Mark::Hidden) {
@@ -187,7 +188,7 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
             Instant::now() < deadline,
             "hiding waited for an earlier scan"
         );
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -212,7 +213,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
             let folder = directory.path().join(folder);
             fs::create_dir(&folder).unwrap();
             let path = folder.join("photo.x3f");
-            fs::hard_link(&fixture, &path).unwrap();
+            link_or_copy(&fixture, &path);
             path
         })
         .collect();
@@ -221,7 +222,6 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         .map(|exposure| {
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.exposure = exposure;
-            settings.output_size = Some([80, 120]);
             settings
         })
         .collect();
@@ -236,7 +236,12 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     let engine = Engine::new().unwrap();
     let cache = Arc::new(Cache::new());
     cache.configure(Default::default());
-    let mut review = Review::new(engine.executor(), cache.clone(), context.clone());
+    let mut review = Review::new(
+        engine.executor(foveonic::priority::Priority::Viewport),
+        cache.clone(),
+        context.clone(),
+        None,
+    );
     let mut browser = Browser::new(context.clone());
     browser.files = paths.clone();
     browser.reindex_files();
@@ -267,11 +272,13 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         }
     }
     browser.set_actions(browser_actions);
-    let _ = context.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            browser.organizer(ui, Some(&paths[0]), Organizer::Icons);
-        });
-    });
+    let _ = context
+        .run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                browser.organizer(ui, Some(&paths[0]), Organizer::Icons);
+            });
+        })
+        .discard_textures();
     assert_eq!(browser.processing_selection(Some(&paths[0])), paths);
     review.rescan(&mut browser, Some(&destination));
     review.prepare_browse(&browser, Some(&paths[0]));
@@ -279,7 +286,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     while review.scanning {
         review.update(&mut browser);
         assert!(Instant::now() < deadline, "selected recipes did not load");
-        std::thread::sleep(Duration::from_millis(5));
+        foveonic::platform::thread::sleep(Duration::from_millis(5));
     }
     let mut sidecars = sidecars::Session::new(context.clone(), true, cache.clone());
     recipes[0].exposure = 1.2;
@@ -330,7 +337,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     let deadline = Instant::now() + Duration::from_secs(90);
     while review.worker.progress().running {
         assert!(Instant::now() < deadline, "Browse batch did not finish");
-        std::thread::sleep(Duration::from_millis(10));
+        foveonic::platform::thread::sleep(Duration::from_millis(10));
     }
     let progress = review.worker.progress();
     assert_eq!(progress.completed, 2);
@@ -345,8 +352,8 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     }
     for path in &paths {
         assert!(
-            cache.open_cached(path, |_| {}).is_none(),
-            "batch cache misses must not populate the browsing cache"
+            cache.selection(path).is_none(),
+            "exports must not populate the browsing cache"
         );
     }
     for (index, name) in ["photo.tiff", "photo-1.tiff"].into_iter().enumerate() {
@@ -410,4 +417,12 @@ fn stale_scan_replays_completions_without_erasing_later_picks_or_hidden_choices(
         0,
     );
     assert!(browser.recorded_marks.is_empty());
+}
+
+/// A second path to the same photograph. Hard links cannot cross
+/// filesystems, as when the temporary folder is on a separate filesystem under Linux.
+fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
+    if std::fs::hard_link(&original, path).is_err() {
+        std::fs::copy(original, path).unwrap();
+    }
 }

@@ -2,7 +2,6 @@
 
 use crate::{rendering::worker::RenderResult, App};
 use eframe::egui;
-use foveonic::render::ProcessingQuality;
 use std::path::PathBuf;
 use web_time::Instant;
 
@@ -14,7 +13,6 @@ enum Step {
     Edit(usize),
     Drag(Drag),
     ReturnFit,
-    Cleanup,
     Done,
 }
 
@@ -63,7 +61,7 @@ fn covers_demand(
 }
 
 fn set_background_completion(app: &mut App, enabled: bool) {
-    app.preferences.background_full_image_completion = enabled;
+    app.preferences.value.background_full_image_completion = enabled;
 }
 
 fn native_demand(count: usize, index: usize, step: Step) -> bool {
@@ -71,8 +69,8 @@ fn native_demand(count: usize, index: usize, step: Step) -> bool {
 }
 
 fn referenced_resources(frame: &RenderResult) -> serde_json::Value {
-    let backing = match &frame.artifact.content {
-        foveonic::inspection::Content::Image(image) => {
+    let backing = match frame.artifact.content.shown() {
+        Some(image) => {
             let description = image.description();
             serde_json::json!({"extent":description.extent,"layout":format!("{:?}",description.layout),
                 "byte_len":description.byte_len()})
@@ -97,7 +95,6 @@ pub(super) struct Driver {
     regional: Vec<bool>,
     foreground_ready: bool,
     fit_scales: Option<Vec<u32>>,
-    initial_quality: Option<ProcessingQuality>,
     drag_from: Option<egui::Pos2>,
     background_completion: Option<bool>,
     rows: Vec<serde_json::Value>,
@@ -119,7 +116,6 @@ impl Driver {
             regional: vec![false; photos],
             foreground_ready: false,
             fit_scales: None,
-            initial_quality: None,
             drag_from: None,
             background_completion: None,
             rows: Vec::new(),
@@ -149,7 +145,7 @@ impl Driver {
             Step::Zoom => self.zoom_action(),
             Step::Edit(index) => format!("exposure-{index}"),
             Step::Drag(_) => "drag".into(),
-            Step::ReturnFit | Step::Cleanup | Step::Done => "return-fit".into(),
+            Step::ReturnFit | Step::Done => "return-fit".into(),
         }
     }
 
@@ -169,7 +165,7 @@ impl Driver {
         current: bool,
         visible: Option<[u32; 4]>,
     ) {
-        if matches!(self.step, Step::Cleanup | Step::Done) {
+        if self.step == Step::Done {
             return;
         }
         let Some(index) = paths.iter().position(|path| path == &frame.request.path) else {
@@ -182,16 +178,19 @@ impl Driver {
             "source":frame.request.path,"elapsed_ms":now,"action_elapsed_ms":action_ms,
             "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
             "presentation_revision":frame.request.id,"rendition":format!("{:?}",frame.request.rendition),
-            "effective_scale":frame.artifact.settings.working_scale.divisor(),
-            "requested_region":frame.request.settings.preview_region,"actual_region":frame.artifact.settings.preview_region,
+            "processing_quality":frame.processing_quality(),
+            "effective_scale":frame.artifact.settings.parameters.working_scale.divisor(),
+            "requested_region":frame.request.settings.parameters.preview_region,"actual_region":frame.artifact.settings.parameters.preview_region,
             "available_region":frame.detail_region(),
             "exposure":frame.artifact.settings.exposure,"current":current,
             "visible_region":visible,"reuse":null,
             "referenced_resources":referenced_resources(frame)});
         self.rows.push(row.clone());
-        if let (Step::Drag(Drag::Holding(last_move)), 0, Some(region)) =
-            (self.step, index, frame.artifact.settings.preview_region)
-        {
+        if let (Step::Drag(Drag::Holding(last_move)), 0, Some(region)) = (
+            self.step,
+            index,
+            frame.artifact.settings.parameters.preview_region,
+        ) {
             // A patch that lands after the view settled must cover where it settled.
             let since = last_move.elapsed();
             let mut milestone = row.clone();
@@ -221,14 +220,14 @@ impl Driver {
         }
         if index < self.native_photo_count
             && !self.regional[index]
-            && frame.artifact.settings.preview_region.is_some()
+            && frame.artifact.settings.parameters.preview_region.is_some()
         {
             let mut milestone = row.clone();
             milestone["event"] = "regional-accepted".into();
             self.rows.push(milestone);
             self.regional[index] = true;
         }
-        if frame.artifact.settings.preview_region.is_none() {
+        if frame.artifact.settings.parameters.preview_region.is_none() {
             let mut milestone = row;
             milestone["event"] = "whole-current-accepted".into();
             self.rows.push(milestone);
@@ -255,7 +254,7 @@ impl Driver {
                 .map_or(u32::MAX, |scales| scales[index])
         };
         covers_demand(
-            frame.artifact.settings.working_scale.divisor(),
+            frame.artifact.settings.parameters.working_scale.divisor(),
             maximum,
             native,
             frame.detail_region(),
@@ -281,9 +280,10 @@ impl Driver {
             "action_elapsed_ms":self.action_started.elapsed().as_secs_f64()*1000.,
             "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
             "presentation_revision":frame.request.id,"rendition":format!("{:?}",frame.request.rendition),
-            "effective_scale":frame.artifact.settings.working_scale.divisor(),
-            "requested_region":frame.request.settings.preview_region,
-            "actual_region":frame.artifact.settings.preview_region,
+            "processing_quality":frame.processing_quality(),
+            "effective_scale":frame.artifact.settings.parameters.working_scale.divisor(),
+            "requested_region":frame.request.settings.parameters.preview_region,
+            "actual_region":frame.artifact.settings.parameters.preview_region,
             "available_region":frame.detail_region(),"visible_region":visible,
             "exposure":frame.artifact.settings.exposure,
             "referenced_resources":referenced_resources(frame),
@@ -337,7 +337,7 @@ impl Driver {
             }
             if index < self.native_photo_count
                 && !self.regional[index]
-                && frame.artifact.settings.preview_region.is_some()
+                && frame.artifact.settings.parameters.preview_region.is_some()
             {
                 self.observation("regional-observed", index, frame, Self::visible(app, path));
                 self.regional[index] = true;
@@ -424,11 +424,9 @@ impl Driver {
                 self.trace_origin_ns = foveonic::diagnostics::timestamp_at(self.started)
                     .map(|timestamp| timestamp.nanoseconds());
                 self.begin("fit-smart", app);
-                self.initial_quality = Some(app.preferences.processing_quality);
                 for path in paths {
                     app.viewports.view_mut(Some(path)).reset();
                 }
-                app.preferences.processing_quality = ProcessingQuality::Speed;
                 app.submit_photos();
                 self.step = Step::Fit;
             }
@@ -437,12 +435,12 @@ impl Driver {
                 for (index, path) in paths.iter().enumerate() {
                     let frame = app.current_image(path).ok_or("missing Smart Fit image")?;
                     let scale = app
-                        .working_scale_for(path, ProcessingQuality::Quality)
+                        .working_scale_for(path, app.preferences.value.processing_quality)
                         .ok_or("missing photo geometry")?;
                     demanded_scales[index] = scale.divisor();
                     if !crate::rendering::quality::accepts_scale(
                         scale,
-                        frame.artifact.settings.working_scale,
+                        frame.artifact.settings.parameters.working_scale,
                     ) {
                         return Err(format!(
                             "Smart Fit used an insufficient scale for {}",
@@ -557,18 +555,19 @@ impl Driver {
                         let Some(frame) = self.current(app, path, 0) else {
                             return Ok(false);
                         };
-                        let covered_by = if frame.artifact.settings.preview_region.is_some() {
-                            "patch"
-                        } else {
-                            "full-size"
-                        };
+                        let covered_by =
+                            if frame.artifact.settings.parameters.preview_region.is_some() {
+                                "patch"
+                            } else {
+                                "full-size"
+                            };
                         let visible = Self::visible(app, path);
                         self.rows.push(
                             serde_json::json!({"event":"drag-patch-current","action":"drag",
                             "elapsed_ms":self.started.elapsed().as_secs_f64()*1000.,
                             "action_elapsed_ms":self.action_started.elapsed().as_secs_f64()*1000.,
                             "since_last_move_ms":last_move.elapsed().as_secs_f64()*1000.,
-                            "covered_by":covered_by,"visible_region":visible}),
+                            "covered_by":covered_by,"visible_region":visible,"processing_quality":frame.processing_quality()}),
                         );
                         let at = self.drag_from.ok_or("drag has no start")? + DRAG_OFFSET;
                         smoke
@@ -603,31 +602,6 @@ impl Driver {
                     "elapsed_ms":self.started.elapsed().as_secs_f64()*1000.,
                     "action_elapsed_ms":self.action_started.elapsed().as_secs_f64()*1000.}),
                 );
-                app.preferences.processing_quality =
-                    self.initial_quality.ok_or("missing initial quality")?;
-                app.submit_photos();
-                self.step = Step::Cleanup;
-            }
-            Step::Cleanup if !app.view_busy() => {
-                let quality = self.initial_quality.ok_or("missing initial quality")?;
-                for (index, path) in paths.iter().enumerate() {
-                    let Some(frame) = app.current_image(path) else {
-                        return Ok(false);
-                    };
-                    let Some(settings) = app.multi_edit.settings(path) else {
-                        return Ok(false);
-                    };
-                    let Some(scale) = app.working_scale_for(path, quality) else {
-                        return Ok(false);
-                    };
-                    if frame.artifact.settings.exposure != self.model.exposures()[index]
-                        || !app.reusable_photograph(path, frame, settings)
-                        || frame.processing_quality() != quality
-                        || frame.artifact.settings.working_scale.divisor() > scale.divisor()
-                    {
-                        return Ok(false);
-                    }
-                }
                 self.step = Step::Done;
             }
             Step::Done => return Ok(true),
@@ -652,7 +626,8 @@ impl Driver {
         if index + 1 == EDITS.len() {
             // A finished full-size image covers every region, so the drag after the
             // last edit could pass without a patch. Leave full size to the earlier edits.
-            self.background_completion = Some(app.preferences.background_full_image_completion);
+            self.background_completion =
+                Some(app.preferences.value.background_full_image_completion);
             set_background_completion(app, false);
         }
         self.begin(&format!("exposure-{index}"), app);

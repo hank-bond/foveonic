@@ -34,13 +34,13 @@ fn ordinary_dp_models_share_the_operation_but_keep_their_metadata_sectors() {
         dimensions,
         values,
     };
-    let mut metadata = Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
-        properties: Default::default(),
-        lists: Default::default(),
         matrices: [
             ("CAMERAID".into(), matrix(vec![1], vec![80.])),
             (
@@ -52,33 +52,36 @@ fn ordinary_dp_models_share_the_operation_but_keep_their_metadata_sectors() {
             ),
         ]
         .into(),
-    };
+        ..Default::default()
+    });
     let original = prepare(&metadata, "Standard").unwrap();
     for camera in 80..=83 {
-        metadata.matrices.get_mut("CAMERAID").unwrap().values[0] = f64::from(camera);
+        metadata
+            .calibration
+            .matrices
+            .get_mut("CAMERAID")
+            .unwrap()
+            .values[0] = f64::from(camera);
         assert!(prepare(&metadata, "Standard").unwrap().key() == original.key());
     }
     metadata
+        .calibration
         .matrices
         .get_mut("MultiAxisTable_Standard")
         .unwrap()
         .values[1] = 2.;
     assert!(prepare(&metadata, "Standard").unwrap().key() != original.key());
-    metadata.processing_version = Some([4, 0, 0, 0]);
+    metadata.calibration.processing_version = Some([4, 0, 0, 0]);
     assert!(prepare(&metadata, "Standard").is_err());
 }
 
 #[test]
 fn stored_version_selects_sector_correction_independently_of_table_presence() {
-    let mut metadata = crate::source::Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        processing_version: None,
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
-    };
+    let mut metadata = crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        Default::default(),
+    );
     for (version, expected) in [
         ([3, 0, 2, 0], false),
         ([3, 0, 3, 65535], false),
@@ -86,7 +89,7 @@ fn stored_version_selects_sector_correction_independently_of_table_presence() {
         ([3, 1, 3, 0], true),
         ([4, 0, 1, 0], false),
     ] {
-        metadata.processing_version = Some(version);
+        metadata.calibration.processing_version = Some(version);
         assert_eq!(enabled(&metadata), expected, "{version:?}");
     }
 }

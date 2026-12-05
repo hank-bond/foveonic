@@ -13,7 +13,7 @@ import acceptance
 
 class AcceptanceTests(unittest.TestCase):
     def setUp(self):
-        self.catalog = json.loads(acceptance.CATALOG.read_text())
+        self.catalog = acceptance.load_catalog()
 
     def test_explicit_selection_and_unknown_names(self):
         with self.assertRaises(ValueError):
@@ -27,6 +27,48 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(any(j['id'] == 'scenario-browser-journey' for j in jobs))
         jobs, _ = acceptance.select(self.catalog, ['editor'], [], False)
         self.assertIn('scenario-lifecycle-journey', {job['id'] for job in jobs})
+
+    def test_change_gate_selects_its_declared_jobs_and_narrows_the_slider_matrix(self):
+        jobs, paths = acceptance.select(self.catalog, [], [], False, True)
+        self.assertEqual({job['id'] for job in jobs}, set(self.catalog['change_gate']['jobs']))
+        self.assertTrue(paths)
+        slider = next(job for job in jobs if job['driver'] == 'behavioral')
+        class Args:
+            binary = fixtures = slider_cases = renderer = Path(__file__)
+            foreground = False
+            slider_stripe = None
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd, _, _ = acceptance.command(slider, Args(), Path(tmp)/'out')
+        self.assertNotIn('--full', cmd)
+        self.assertIn('exposure-scrub', cmd)
+        for selectors in ((['startup'], []), (['startup'], ['smoke-workspace']), ([], ['smoke-browser'])):
+            with self.assertRaises(ValueError):
+                acceptance.select(self.catalog, *selectors, False, True)
+        with self.assertRaises(ValueError):
+            acceptance.select(self.catalog, [], [], True, True)
+
+    def test_jobs_narrow_the_change_gate_and_keep_its_selection(self):
+        jobs, paths = acceptance.select(self.catalog, [], ['slider-matrix'], False, True)
+        self.assertEqual([job['id'] for job in jobs], ['slider-matrix'])
+        self.assertEqual(jobs[0]['selection'], self.catalog['change_gate']['jobs']['slider-matrix']['selection'])
+        self.assertTrue(paths)
+        self.assertTrue(all('slider-matrix' in path['jobs'] for path in paths))
+
+    def test_a_repeated_change_gate_job_key_is_rejected(self):
+        text = acceptance.CATALOG.read_text().replace('"smoke-multi": {},', '"smoke-multi": {},\n      "smoke-multi": {},', 1)
+        self.assertNotEqual(text, acceptance.CATALOG.read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'catalog.json'; path.write_text(text)
+            with self.assertRaisesRegex(ValueError, 'repeats a key: smoke-multi'):
+                acceptance.load_catalog(path)
+
+    def test_duplicate_jobs_or_paths_are_rejected(self):
+        acceptance.select(self.catalog, [], [], True)
+        for key in ('jobs', 'paths'):
+            with self.subTest(key=key):
+                catalog = {**self.catalog, key: self.catalog[key] + self.catalog[key][:1]}
+                with self.assertRaisesRegex(ValueError, 'must be unique'):
+                    acceptance.select(catalog, [], [], True)
 
     def test_missing_and_partial_are_never_covered(self):
         paths = [{'domain':'x', 'path':'a', 'jobs':['one']},
@@ -47,6 +89,22 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         for path in self.catalog['paths']:
             self.assertTrue(set(path['jobs']) <= set(ids))
+
+    def test_only_jobs_depending_on_launch_or_exit_need_a_clean_start(self):
+        marked = {job['id'] for job in self.catalog['jobs'] if 'clean_start' in job}
+        self.assertEqual(marked, {job['id'] for job in self.catalog['jobs'] if job['driver'] == 'latency'}
+                         | {'scenario-initial', 'scenario-warm-disk', 'capture-save-exit', 'shutdown-pending'})
+        self.assertTrue(all(job['id'] in marked for job in self.catalog['jobs']
+                            if job.get('save_on_exit') or job.get('exit_with_pending')))
+
+    def test_clean_start_must_give_its_reason(self):
+        for value in (True, '', ' '):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                catalog = copy.deepcopy(self.catalog)
+                catalog['jobs'][0]['clean_start'] = value
+                path = Path(tmp)/'catalog.json'; path.write_text(json.dumps(catalog))
+                with self.assertRaisesRegex(ValueError, 'clean_start must give the reason'):
+                    acceptance.load_catalog(path)
 
     def test_progress_report_is_incomplete_until_all_selected_jobs_finish(self):
         paths = [{'domain':'x','path':'a','jobs':['one'],'checks':['expected state']}]
@@ -150,7 +208,7 @@ class AcceptanceTests(unittest.TestCase):
                 budget=job.get('disk_cache_bytes',0)
                 self.assertIsInstance(budget, int)
                 self.assertGreaterEqual(budget, 0)
-                if job['scenario'] in ('warm-disk','prefetched-selection'):
+                if job['scenario'] == 'warm-disk':
                     self.assertGreater(budget, 0)
             for name in ('scenario-warm-disk','latency-warm-disk-8','latency-initial-1'):
                 job=next(j for j in self.catalog['jobs'] if j['id']==name)
@@ -186,6 +244,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_behavioral_cache_defaults_to_disabled(self):
         class Args:
             foreground = False
+            slider_stripe = None
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); args=Args()
             args.binary=args.fixtures=args.slider_cases=args.renderer=root/'input'
@@ -193,14 +252,23 @@ class AcceptanceTests(unittest.TestCase):
             job=next(j for j in self.catalog['jobs'] if j['id']=='slider-matrix')
             cmd,_,_=acceptance.command(job,args,root/'out')
             self.assertEqual(cmd[cmd.index('--disk-cache-bytes')+1],'0')
-            self.assertNotIn('--reuse-session', cmd)
-            args.reuse_slider_sessions = True
-            grouped,_,_=acceptance.command(job,args,root/'grouped')
-            self.assertIn('--reuse-session', grouped)
-            args.cases = args.trace_processor = root/'input'
-            initial=next(j for j in self.catalog['jobs'] if j['id']=='scenario-initial')
-            separate,_,_=acceptance.command(initial,args,root/'initial')
-            self.assertNotIn('--reuse-session', separate)
+            self.assertNotIn('--clean-start', cmd)
+            separate,_,_=acceptance.command({**job, 'clean_start':'needs a new launch'},args,root/'separate')
+            self.assertIn('--clean-start', separate)
+
+    def test_a_slider_stripe_runs_one_stripe_of_the_declared_selection(self):
+        class Args:
+            foreground = False
+            slider_stripe = '2/10'
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); args=Args()
+            args.binary=args.fixtures=args.slider_cases=args.renderer=root/'input'
+            args.binary.touch()
+            declared = ['--fixture', 'merrill-high', '--case', 'exposure-scrub']
+            job={**next(j for j in self.catalog['jobs'] if j['id']=='slider-matrix'), 'selection': declared}
+            cmd,_,_=acceptance.command(job,args,root/'out')
+            at=cmd.index('--fixture')
+            self.assertEqual(cmd[at:at+6], [*declared, '--stripe', '2/10'])
 
     def test_smoke_records_its_isolated_launch_and_explicit_cache_budget(self):
         class Args:
@@ -239,7 +307,7 @@ class AcceptanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             job = {'id':'missing', 'driver':'scenario', 'evidence':'test'}
-            with patch.object(acceptance, 'command', return_value=([str(Path('/usr/bin/true'))], None, root/'missing.json')):
+            with patch.object(acceptance, 'command', return_value=([sys.executable, '-c', ''], None, root/'missing.json')):
                 result = acceptance.execute(job, Args(), root)
             self.assertEqual(result['outcome'], 'failed')
 

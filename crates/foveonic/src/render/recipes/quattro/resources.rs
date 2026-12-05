@@ -12,7 +12,6 @@ const MAPS_PER_CAMERA: u16 = 6;
 // Reader allocation limit. The inspected resource payloads are 184 by 116.
 const MAXIMUM_MAP_SAMPLES: usize = 256 * 256;
 
-const DEFAULT_APERTURE: f64 = 8.;
 // ScaleENC blends between resource banks at encoder positions 0 and 31.
 // Values outside that interval retain the reference's extrapolation.
 const FOCUS_ENCODER_ENDPOINT: f32 = 31.;
@@ -150,7 +149,7 @@ impl ResourceDirectory {
                 Ok(fallback)
             }
         };
-        let aperture = scalar("CaptureAperture", DEFAULT_APERTURE)? as f32;
+        let aperture = super::calibration_aperture(metadata)? as f32;
         let focus = integer(scalar("ScaleENC", 0.)?, "focus encoder")?;
         self.selected(camera, aperture, focus)
     }

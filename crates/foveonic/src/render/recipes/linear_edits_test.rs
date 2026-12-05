@@ -4,9 +4,7 @@ use crate::{
     image::Space,
     inspection::Content,
     profile::{Mode, Profile},
-    render::{
-        ControlCapabilities, Engine, NativePhoto, PhotographicMethod, Rendering, Scale, Settings,
-    },
+    render::{Engine, NativePhoto, PhotographicMethod, Rendering, Scale, Settings},
     source::Source,
 };
 use std::sync::Arc;
@@ -17,21 +15,23 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
     ] {
         for rendering in [Rendering::Color, Rendering::Monochrome] {
-            let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-            settings.processing_quality = policy;
-            settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+            let mut settings = family
+                .editing_defaults(&source.metadata.record, rendering)
+                .unwrap();
+            settings.parameters.processing_quality = policy;
+            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
             let neutral = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
             let neutral = engine.readback_image(&neutral).unwrap();
-            settings.dehaze_estimate = true;
+            settings.parameters.dehaze_estimate = true;
             let mut session = NativePhoto::new(source.clone());
             let mut automatic_pixels = None;
             let mut color = None;
@@ -63,9 +63,7 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
                     }
                     color = Some(estimate);
                 }
-                let Content::Image(image) = artifact.content else {
-                    panic!("image")
-                };
+                let image = Box::new(artifact.content.into_image().expect("image"));
                 let pixels = engine.readback_image(&image).unwrap();
                 if amount == 0. {
                     assert!(
@@ -85,6 +83,10 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
     }
 }
 
+/// Largest haze color difference, in linear sRGB, between a pooled analysis
+/// and the camera's build of the same grid.
+const SPEED_HAZE_DIFFERENCE: f32 = 0.01;
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction() {
@@ -92,12 +94,12 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = caps
-        .editing_defaults(&source.metadata, Rendering::Color)
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     settings.dehaze.amount = 35.;
     settings.dehaze.shadow = None;
     assert!(settings.regional_preview_available(&source.metadata));
@@ -105,7 +107,7 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
     ] {
-        settings.processing_quality = policy;
+        settings.parameters.processing_quality = policy;
         let mut full_extent = None;
         let mut whole_frame_analysis = std::collections::HashMap::new();
         let mut fast_pixels = None;
@@ -114,8 +116,8 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             (Scale::new(2).unwrap(), None),
             (Scale::NATIVE, Some([10, 10, 200, 200])),
         ] {
-            settings.working_scale = quality;
-            settings.preview_region = region;
+            settings.parameters.working_scale = quality;
+            settings.parameters.preview_region = region;
             let mut profile = Profile::default();
             let mut execution = Execution::default();
             let mut built = super::super::build_camera(
@@ -132,8 +134,8 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
                 let plan = engine
                     .plan_artifacts(
                         &settings,
-                        &mut built.graph,
-                        built.final_id,
+                        input,
+                        &mut built,
                         &["dehaze.analysis", "final"],
                         &mut profile,
                         &mut execution,
@@ -151,18 +153,26 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
                 engine.package_artifacts(input, &settings, &built.graph, plan, values)
             }
             .unwrap();
-            let Content::Image(image) = artifacts.pop().unwrap().content else {
-                panic!("image")
-            };
+            let image = Box::new(
+                artifacts
+                    .pop()
+                    .unwrap()
+                    .content
+                    .into_image()
+                    .expect("image"),
+            );
             let Content::Table { values, .. } = artifacts.pop().unwrap().content else {
                 panic!("analysis")
             };
             assert!(values[3] > 0., "fixture needs an Auto estimate");
             let analysis_scale = policy.guide_scale(quality);
-            if let Some(expected) = whole_frame_analysis.get(&analysis_scale) {
+            // A whole render pools its own image to a coarser analysis grid,
+            // where a patch builds that grid from the camera.
+            let pooled = region.is_none() && analysis_scale != quality;
+            if let Some(expected) = whole_frame_analysis.get(&(analysis_scale, pooled)) {
                 assert_eq!(&values, expected, "{policy:?} {quality:?} {region:?}");
             } else {
-                whole_frame_analysis.insert(analysis_scale, values);
+                whole_frame_analysis.insert((analysis_scale, pooled), values);
             }
             let extent = image.view().extent;
             if quality.is_reduced() {
@@ -180,9 +190,21 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
                 fast_pixels = Some(bytes);
             }
         }
+        let pooled_scale = policy.guide_scale(Scale::NATIVE);
+        if let Some(pooled) = whole_frame_analysis.get(&(pooled_scale, true)) {
+            let camera = &whole_frame_analysis[&(pooled_scale, false)];
+            for (pooled, camera) in pooled[..3].iter().zip(&camera[..3]) {
+                assert!(
+                    (pooled - camera).abs() < SPEED_HAZE_DIFFERENCE,
+                    "{policy:?}"
+                );
+            }
+        } else {
+            assert_eq!(policy, crate::render::ProcessingQuality::Quality);
+        }
         let mut session = NativePhoto::new(source.clone());
-        settings.working_scale = Scale::new(2).unwrap();
-        settings.preview_region = None;
+        settings.parameters.working_scale = Scale::new(2).unwrap();
+        settings.parameters.preview_region = None;
         for amount in [35., 45., 35.] {
             settings.dehaze.amount = amount;
             let mut profile = Profile::new(Mode::Wall);
@@ -190,9 +212,14 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
                 .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = artifacts.pop().unwrap().content else {
-                panic!("image")
-            };
+            let image = Box::new(
+                artifacts
+                    .pop()
+                    .unwrap()
+                    .content
+                    .into_image()
+                    .expect("image"),
+            );
             let actual = engine.readback_image(&image).unwrap();
             assert_eq!(actual == *fast_pixels.as_ref().unwrap(), amount == 35.);
             if amount == 45. {
@@ -211,11 +238,13 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata.record, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.dehaze.amount = 35.;
         let started = web_time::Instant::now();
         let mut session = NativePhoto::new(source.clone());
@@ -229,12 +258,22 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(after) = artifacts.pop().unwrap().content else {
-            panic!("image")
-        };
-        let Content::Image(before) = artifacts.pop().unwrap().content else {
-            panic!("image")
-        };
+        let after = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
+        let before = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
         let white = f64::from(after.description().linear_white);
         let expected = engine.readback_image(&after).unwrap();
         assert!(bytemuck::cast_slice::<u8, f32>(&expected)
@@ -297,7 +336,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
         drop(expected);
         // Quality analysis follows the working grid. Seed Half independently
         // so this section tests amount-only reuse, without also changing scale.
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         let mut session = NativePhoto::new(source.clone());
         let mut profile = Profile::new(Mode::Wall);
         let mut artifacts = engine
@@ -310,9 +349,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(image) = artifacts.remove(0).content else {
-            panic!("image")
-        };
+        let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
         let expected = engine.readback_image(&image).unwrap();
         drop(image);
         assert!(profile
@@ -334,9 +371,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
                 )
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = artifacts.remove(0).content else {
-                panic!("image")
-            };
+            let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
             let cached = engine.readback_image(&image).unwrap();
             if amount == 35. {
                 assert!(
@@ -367,11 +402,13 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata.record, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings
             .photographic
             .color_editor
@@ -393,9 +430,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
                 &mut Profile::default(),
             )
             .unwrap();
-        let Content::Image(reference) = artifacts.remove(0).content else {
-            panic!("image")
-        };
+        let reference = Box::new(artifacts.remove(0).content.into_image().expect("image"));
         let white = reference.description().linear_white as f64;
         let expected = engine.readback_image(&reference).unwrap();
         drop(reference);
@@ -404,7 +439,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
             .unwrap();
         let actual = engine.readback_image(&image).unwrap();
         drop(image);
-        settings.color_range_preview = None;
+        settings.parameters.color_range_preview = None;
         let statistics = super::super::estimated_white_balance(
             &engine,
             &source,
@@ -453,9 +488,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
                 )
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = result.remove(0).content else {
-                panic!("image")
-            };
+            let image = Box::new(result.remove(0).content.into_image().expect("image"));
             let cached = engine.readback_image(&image).unwrap();
             if enabled {
                 assert_eq!(cached, expected);
@@ -471,20 +504,22 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
 fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     let saved = std::env::var_os("FOVEONIC_EDIT_RECIPE")
         .map(|p| crate::sidecar::decode(&std::fs::read(p).unwrap()).unwrap());
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut s = saved
-            .clone()
-            .unwrap_or_else(|| caps.editing_defaults(&source.metadata, rendering).unwrap());
+        let mut s = saved.clone().unwrap_or_else(|| {
+            family
+                .editing_defaults(&source.metadata.record, rendering)
+                .unwrap()
+        });
         s.rendering = rendering;
         if s.white_balance.is_empty() {
-            s.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+            s.white_balance = family.default_white_balance(&source.metadata).unwrap();
         }
         if s.color_mode.is_empty() {
-            s.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+            s.color_mode = family.default_color_mode(&source.metadata).unwrap();
         }
         s.photographic.tone_method = PhotographicMethod::Universal;
         s.photographic.color_editor = crate::render::ColorEditorControls::from_lightness([
@@ -530,11 +565,9 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
                 .unwrap();
             let mut buffers = Vec::new();
             for image in a.drain(..) {
-                let Content::Image(image) = image.content else {
-                    panic!("image")
-                };
+                let image = Box::new(image.content.into_image().expect("image"));
                 assert!(matches!(image.description().space, Space::LinearRgb(_)));
-                let white = match caps.family {
+                let white = match family.id() {
                     crate::source::ProcessingFamily::Merrill => 4095,
                     crate::source::ProcessingFamily::Classic => 4096,
                     crate::source::ProcessingFamily::Quattro => 16384,
@@ -588,26 +621,23 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
             "tone bypass changes baked samples"
         );
         drop(bypass);
-        s.working_scale = Scale::new(2).unwrap();
-        s.preview_region = Some([10, 10, 200, 200]);
+        s.parameters.working_scale = Scale::new(2).unwrap();
+        s.parameters.preview_region = Some([10, 10, 200, 200]);
         let full = engine
             .render_dng_base(&source, &s, &mut Profile::default())
             .unwrap();
         assert_eq!(full.description().extent, native_extent);
         engine.readback_image(&full).unwrap();
         drop(full);
-        s.working_scale = Scale::NATIVE;
-        s.preview_region = None;
+        s.parameters.working_scale = Scale::NATIVE;
+        s.parameters.preview_region = None;
         let mut session = NativePhoto::new(source.clone());
         let render = |session: &mut NativePhoto, s: &Settings, p: &mut Profile| {
             let mut a = engine
                 .render_native_photo(session, s, &["final"], || false, p)
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = a.remove(0).content else {
-                panic!("image")
-            };
-            image
+            Box::new(a.remove(0).content.into_image().expect("image"))
         };
         let _ = render(&mut session, &s, &mut Profile::default());
         s.photographic.local_contrast = 0.31;
@@ -637,12 +667,14 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_output_sections_bypass_edits_without_changing_authored_settings() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata.record, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.photographic.tone_method = PhotographicMethod::Universal;
         settings.photographic.saturation_method = crate::render::PhotographicMethod::Universal;
         settings.photographic.brightness = 0.4;
@@ -663,9 +695,9 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
         let native_extent = expected_image.view().extent;
         let expected = engine.readback_image(&expected_image).unwrap();
         drop(expected_image);
-        settings.processing_sections.tone = false;
-        settings.processing_sections.saturation = false;
-        settings.processing_sections.sharpening = false;
+        settings.parameters.processing_sections.tone = false;
+        settings.parameters.processing_sections.saturation = false;
+        settings.parameters.processing_sections.sharpening = false;
         let output = engine
             .render_dng_base(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -685,7 +717,7 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
                 ..Default::default()
             },
         ] {
-            settings.processing_sections = sections;
+            settings.parameters.processing_sections = sections;
             let output = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap_or_else(|error| panic!("{rendering:?} {sections:?}: {error}"));
@@ -713,13 +745,13 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
 fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
-    let mut s = caps
-        .editing_defaults(&source.metadata, Rendering::Color)
+    let mut s = family
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
-    s.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    s.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    s.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    s.color_mode = family.default_color_mode(&source.metadata).unwrap();
     s.photographic.tone_method = PhotographicMethod::Reference;
     let baseline = engine.render(&source, &s, &mut Profile::default()).unwrap();
     let expected = engine.readback_image(&baseline).unwrap();
@@ -767,9 +799,7 @@ fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() 
         "grading edit rebuilt reconstruction: {:?}",
         profile.host
     );
-    let Content::Image(cached) = cached.remove(0).content else {
-        panic!("image")
-    };
+    let cached = Box::new(cached.remove(0).content.into_image().expect("image"));
     let expected = engine.readback_image(&cached).unwrap();
     drop(cached);
     let fresh = engine.render(&source, &s, &mut Profile::default()).unwrap();
@@ -791,30 +821,33 @@ fn scope_normalization_follows_declared_linear_white() {
         let image = RenderedImage {
             buffer: engine
                 .gpu
+                .test_context()
                 .upload("Synthetic linear codes", &values)
                 .unwrap(),
             description,
             view: View {
+                sampling: None,
                 crop: [0, 0, 4, 1],
                 rotation: 0,
                 extent: [4, 1],
             },
-            metadata: Arc::new(crate::source::Metadata {
-                width: 4,
-                height: 1,
-                rotation: 0,
-                processing_version: None,
-                properties: Default::default(),
-                lists: Default::default(),
-                matrices: Default::default(),
-            }),
+            metadata: Arc::new(crate::source::Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [4, 1],
+                Default::default(),
+            )),
             settings: Settings::default(),
             dehaze_basis: None,
             owner: engine.owner.clone(),
             regional: None,
         };
-        let scopes =
-            crate::scopes::analyze(&engine.gpu, &image, None, &mut Profile::default()).unwrap();
+        let scopes = crate::scopes::analyze(
+            &engine.gpu.test_context(),
+            &image,
+            None,
+            &mut Profile::default(),
+        )
+        .unwrap();
         assert_eq!(scopes.linear_white, white);
         if let Some(expected) = &expected {
             assert_eq!(&scopes.counts, expected);
@@ -828,12 +861,14 @@ fn scope_normalization_follows_declared_linear_white() {
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_reference_sharpening_bypass_matches_neutral_universal() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata.record, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.sharpen_amount = Some(1.3);
         settings.sharpening_enabled = false;
         let image = engine
@@ -873,15 +908,15 @@ fn original_unlocked_saturation_dng_reprojects_global_basic_and_advanced() {
 fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = caps
-        .editing_defaults(&source.metadata, Rendering::Color)
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     settings.photographic.color_editor.master.hue = 0.3;
     settings.white_balance_bias = crate::render::WhiteBalanceBias {
@@ -927,9 +962,7 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
             &mut Profile::default(),
         )
         .unwrap();
-    let Content::Image(reference) = artifacts.remove(0).content else {
-        panic!("image")
-    };
+    let reference = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     let white = reference.description().linear_white as f64;
     let expected = engine.readback_image(&reference).unwrap();
     drop(reference);
@@ -964,9 +997,9 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
             );
         }
     }
-    settings.working_scale = Scale::new(2).unwrap();
-    settings.preview_region = Some([10, 10, 320, 240]);
-    settings.output_size = Some([120, 80]);
+    settings.parameters.working_scale = Scale::new(2).unwrap();
+    settings.parameters.preview_region = Some([10, 10, 320, 240]);
+    settings.parameters.output_size = Some([120, 80]);
     let native = engine
         .render_dng_base(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -982,15 +1015,15 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
 fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = caps
-        .editing_defaults(&source.metadata, Rendering::Color)
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     settings.tone_enabled = false;
     settings.photographic.color_editor.master.hue = 0.4;
@@ -1025,7 +1058,7 @@ fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
             "Tone bypass must leave Color Editor active"
         );
         let mut excluded = settings.clone();
-        excluded.processing_sections.color_editor = false;
+        excluded.parameters.processing_sections.color_editor = false;
         assert_eq!(render(&excluded).0, expected);
         assert_eq!(disabled.photographic.color_editor, authored);
         assert_eq!(excluded.photographic.color_editor, authored);
@@ -1043,12 +1076,12 @@ fn original_white_balance_bias_keeps_technical_dng_samples_and_changes_editable_
 fn check_white_balance_dng(custom: bool) {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = caps
-        .editing_defaults(&source.metadata, Rendering::Color)
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     let original = engine
         .render_dng_base(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -1068,9 +1101,7 @@ fn check_white_balance_dng(custom: bool) {
         )
         .unwrap()
         .remove(0);
-    let Content::Image(baseline) = baseline.content else {
-        panic!("image")
-    };
+    let baseline = Box::new(baseline.content.into_image().expect("image"));
     let baseline_space = match baseline.description().space {
         crate::image::Space::LinearRgb(space) => space,
         _ => panic!("linear RGB"),
@@ -1104,9 +1135,7 @@ fn check_white_balance_dng(custom: bool) {
         )
         .unwrap()
         .remove(0);
-    let Content::Image(rendered) = rendered.content else {
-        panic!("image")
-    };
+    let rendered = Box::new(rendered.content.into_image().expect("image"));
     let expected = engine.readback_image(&rendered).unwrap();
     let project = appearance
         .technical_from_native()
@@ -1139,12 +1168,12 @@ fn check_white_balance_dng(custom: bool) {
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_advanced_color_builds_full_fast_and_regional_previews() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = caps
-        .editing_defaults(&source.metadata, Rendering::Color)
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     settings
         .photographic
         .color_editor
@@ -1166,10 +1195,10 @@ fn original_advanced_color_builds_full_fast_and_regional_previews() {
         if region.is_some() && !settings.regional_preview_available(&source.metadata) {
             continue;
         }
-        settings.working_scale = quality;
-        settings.preview_region = region;
+        settings.parameters.working_scale = quality;
+        settings.parameters.preview_region = region;
         let image = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let bytes = engine.readback_image(&image).unwrap();
         let pixels: &[f32] = bytemuck::cast_slice(&bytes);
@@ -1188,24 +1217,27 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let compensation =
-        crate::source::CaptureExposureCompensation::from_properties(&source.metadata.properties);
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let compensation = crate::source::CaptureExposureCompensation::from_properties(
+        &source.metadata.record.properties,
+    );
     for (rendering, method, choice) in [
         (Rendering::Color, PhotographicMethod::Reference, Both),
         (Rendering::Color, PhotographicMethod::Universal, Bracket),
         (Rendering::Monochrome, PhotographicMethod::Reference, Dial),
         (Rendering::Monochrome, PhotographicMethod::Universal, Both),
     ] {
-        let mut manual = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        manual.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        manual.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut manual = family
+            .editing_defaults(&source.metadata.record, rendering)
+            .unwrap();
+        manual.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        manual.color_mode = family.default_color_mode(&source.metadata).unwrap();
         manual.photographic.tone_method = method;
         if method == PhotographicMethod::Universal {
             manual.photographic.base_response = crate::render::BaseResponse::Natural;
         }
         manual.exposure = choice.inverse(compensation).unwrap();
-        manual.output_size = Some([320, 213]);
+        manual.parameters.output_size = Some([320, 213]);
         let baseline = engine
             .render(&source, &manual, &mut Profile::default())
             .unwrap();
@@ -1226,9 +1258,7 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
                 )
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = images.remove(0).content else {
-                panic!("photo")
-            };
+            let image = Box::new(images.remove(0).content.into_image().expect("image"));
             assert_eq!(
                 baseline,
                 engine.readback_image(&image).unwrap(),
@@ -1278,7 +1308,7 @@ fn adaptive_analysis_policy_caps_profile_targets_at_the_working_grid() {
         (ProcessingFamily::Merrill, 8, 4),
         (ProcessingFamily::Quattro, 8, 4),
     ] {
-        let thumb = ControlCapabilities::from_family(family).thumb_scale();
+        let thumb = crate::render::family(family).thumb_scale();
         for (profile, target) in [
             (BaseResponse::Natural, natural),
             (BaseResponse::Strong, strong),
@@ -1286,12 +1316,12 @@ fn adaptive_analysis_policy_caps_profile_targets_at_the_working_grid() {
             for divisor in [1, 2, 4, 8, 16, 64, 1 << 31] {
                 let mut settings = Settings::new("Sunlight", "Standard");
                 settings.photographic.base_response = profile;
-                settings.working_scale = Scale::new(divisor).unwrap();
+                settings.parameters.working_scale = Scale::new(divisor).unwrap();
                 for processing_quality in [
                     crate::render::ProcessingQuality::Quality,
                     crate::render::ProcessingQuality::Speed,
                 ] {
-                    settings.processing_quality = processing_quality;
+                    settings.parameters.processing_quality = processing_quality;
                     let analysis = super::adaptive_analysis_scale(&settings, thumb).unwrap();
                     let expected =
                         if processing_quality == crate::render::ProcessingQuality::Quality {
@@ -1306,28 +1336,34 @@ fn adaptive_analysis_policy_caps_profile_targets_at_the_working_grid() {
     }
 }
 
+/// Largest accepted change in a fitted Speed amount, each from 0 to 1,
+/// between renders that pool their analysis image from different grids.
+const SPEED_FIT_DIFFERENCE: f32 = 0.1;
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a supported X3F"]
 fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid() {
     use crate::{
         graph::Operation,
         interactive::Execution,
-        nodes::finish::adaptive_tone::{apply_with_analysis, Samples},
+        nodes::finish::adaptive_tone::{apply_response, fit_scene, Samples},
         render::BaseResponse,
     };
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
     ] {
         for rendering in [Rendering::Color, Rendering::Monochrome] {
-            let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-            settings.processing_quality = policy;
+            let mut settings = family
+                .editing_defaults(&source.metadata.record, rendering)
+                .unwrap();
+            settings.parameters.processing_quality = policy;
             settings.photographic.tone_method = PhotographicMethod::Universal;
-            settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
             for response in [BaseResponse::Natural, BaseResponse::Strong] {
                 settings.photographic.base_response = response;
                 let mut qualities: Vec<_> = [1, 2, 4, 8, 16, 64]
@@ -1339,8 +1375,8 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                 }
                 let mut expected = std::collections::HashMap::new();
                 for (quality, region) in qualities {
-                    settings.working_scale = quality;
-                    settings.preview_region = region;
+                    settings.parameters.working_scale = quality;
+                    settings.parameters.preview_region = region;
                     let mut profile = Profile::default();
                     let mut execution = Execution::default();
                     let mut built = super::super::build_camera(
@@ -1352,39 +1388,23 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         &mut execution,
                     )
                     .unwrap();
-                    let expected_scale =
-                        super::adaptive_analysis_scale(&settings, caps.thumb_scale()).unwrap();
-                    let (params, analysis_params, curve) = built
+                    let (params, curve) = built
                         .graph
                         .nodes
                         .iter()
                         .find_map(|n| match &n.operation {
-                            Operation::AdaptiveTone {
-                                params,
-                                analysis,
-                                curve,
-                                ..
-                            } => {
-                                if quality.is_reduced() && expected_scale != quality {
-                                    let alias = &built.graph.nodes
-                                        [built.graph.outputs[n.inputs[2]].producer];
-                                    let pool = &built.graph.nodes
-                                        [built.graph.outputs[alias.inputs[0]].producer];
-                                    assert!(matches!(
-                                        pool.operation,
-                                        Operation::ReduceLayers {
-                                            data: crate::graph::DataType::LinearRgb(_),
-                                            ..
-                                        }
-                                    ));
-                                    assert_eq!(
-                                        pool.inputs,
-                                        [n.inputs[0]],
-                                        "pool the same pre-tone RGB that receives the response"
-                                    );
-                                }
-                                Some((*params, *analysis, curve.clone()))
+                            Operation::AdaptiveTone { params, curve, .. } => {
+                                Some((*params, curve.clone()))
                             }
+                            _ => None,
+                        })
+                        .unwrap();
+                    let analysis_params = built
+                        .graph
+                        .nodes
+                        .iter()
+                        .find_map(|n| match &n.operation {
+                            Operation::AdaptiveToneFit { analysis, .. } => Some(*analysis),
                             _ => None,
                         })
                         .unwrap();
@@ -1393,8 +1413,8 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         let plan = engine
                             .plan_artifacts(
                                 &settings,
-                                &mut built.graph,
-                                built.final_id,
+                                input,
+                                &mut built,
                                 &[
                                     "linear.edits-input",
                                     "base-response.mask",
@@ -1420,21 +1440,35 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                     .unwrap();
                     let images: Vec<_> = artifacts
                         .into_iter()
-                        .map(|a| match a.content {
-                            Content::Image(i) => i,
-                            _ => panic!("expected image"),
-                        })
+                        .map(|a| Box::new(a.content.into_image().expect("expected image")))
                         .collect();
                     let [input, mask, analysis_rgb, analysis_mask, actual] = images.as_slice()
                     else {
                         panic!("missing inputs")
                     };
-                    assert_eq!(analysis_rgb.settings.working_scale, expected_scale);
-                    assert_eq!(analysis_mask.settings.working_scale, expected_scale);
-                    assert_eq!(input.settings.working_scale, quality);
+                    let expected_scale =
+                        super::adaptive_analysis_scale(&settings, family.thumb_scale()).unwrap();
+                    assert_eq!(
+                        analysis_rgb.settings.parameters.working_scale,
+                        expected_scale
+                    );
+                    assert_eq!(
+                        analysis_mask.settings.parameters.working_scale,
+                        expected_scale
+                    );
+                    assert_eq!(input.settings.parameters.working_scale, quality);
+                    // A main image on the fit's own grid serves the fit directly,
+                    // less any filter halo a reduced camera grid pads it with.
                     if quality == expected_scale && region.is_none() {
-                        assert_eq!(analysis_rgb.description.extent, input.description.extent);
-                        assert_eq!(analysis_rgb.buffer.identity(), input.buffer.identity());
+                        let [width, height] = analysis_rgb.description.extent;
+                        let [main_width, main_height] = input.description.extent;
+                        if [width, height] == [main_width, main_height] {
+                            assert_eq!(analysis_rgb.buffer.identity(), input.buffer.identity());
+                        } else {
+                            assert!(
+                                quality.is_reduced() && width < main_width && height < main_height
+                            );
+                        }
                     }
                     let gpu = engine.test_gpu();
                     let bytes = gpu.readback(&analysis_rgb.buffer).unwrap();
@@ -1456,58 +1490,76 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                     };
                     let mask_cells = pack(mask);
                     let analysis_cells = pack(analysis_mask);
-                    let replay = apply_with_analysis(
-                        gpu,
-                        Samples {
-                            rgb: &input.buffer,
-                            mask: &mask_cells,
-                        },
+                    let fitted = fit_scene(
+                        &gpu,
                         Samples {
                             rgb: &analysis_rgb.buffer,
                             mask: &analysis_cells,
                         },
                         &curve,
-                        params,
                         analysis_params,
                         &mut Profile::default(),
                     )
                     .unwrap();
+                    let replay = apply_response(
+                        &gpu,
+                        Samples {
+                            rgb: &input.buffer,
+                            mask: &mask_cells,
+                        },
+                        &fitted,
+                        &curve,
+                        params,
+                        &mut Profile::default(),
+                    )
+                    .unwrap();
                     assert!(
-                        gpu.readback(&replay.rgb).unwrap() == gpu.readback(&actual.buffer).unwrap(),
+                        gpu.readback(&replay).unwrap() == gpu.readback(&actual.buffer).unwrap(),
                         "inspection replay changed RGB output"
                     );
-                    let fit = gpu.readback(&replay.amounts).unwrap();
+                    let fit = gpu.readback(&fitted).unwrap();
                     let sample = (bytes, guide, analysis_params.key(), fit);
-                    // A pooled Fit derives from this working RGB. A directly reconstructed
-                    // analysis grid can still match native patch and whole requests.
-                    let pooled_from =
-                        (quality.is_reduced() && quality != expected_scale).then_some(quality);
-                    let identity = (expected_scale, pooled_from);
-                    if let Some((rgb, mask, key, fit)) = expected.get(&identity) {
-                        assert_eq!(
-                            &sample.0, rgb,
+                    assert!(bytemuck::cast_slice::<u8, f32>(
+                        &gpu.readback(&actual.buffer).unwrap()
+                    )
+                    .iter()
+                    .all(|v| v.is_finite()));
+                    let Some((rgb, mask, key, fit)) = expected.get(&expected_scale) else {
+                        expected.insert(expected_scale, sample);
+                        continue;
+                    };
+                    if policy == crate::render::ProcessingQuality::Quality {
+                        assert!(
+                            &sample.0 == rgb,
                             "analysis RGB changed at {quality:?} {region:?}"
                         );
-                        assert_eq!(
-                            &sample.1, mask,
+                        assert!(
+                            &sample.1 == mask,
                             "analysis guide changed at {quality:?} {region:?}"
                         );
                         assert!(
                             sample.2 == *key,
                             "analysis parameters changed at {quality:?} {region:?}"
                         );
-                        assert_eq!(
-                            &sample.3, fit,
+                        assert!(
+                            &sample.3 == fit,
                             "fitted amounts changed at {quality:?} {region:?}"
                         );
                     } else {
-                        expected.insert(identity, sample);
+                        // Speed pools the analysis image from each render's own
+                        // grid, so the fits are close but not the same numbers.
+                        let amounts = |fit: &[u8]| -> [f32; 3] {
+                            bytemuck::cast_slice::<u8, f32>(fit)[..3]
+                                .try_into()
+                                .unwrap()
+                        };
+                        for (actual, first) in amounts(&sample.3).into_iter().zip(amounts(fit)) {
+                            assert!(
+                                (actual - first).abs() < SPEED_FIT_DIFFERENCE,
+                                "fitted amount moved from {first} to {actual} at {quality:?} {region:?}"
+                            );
+                        }
                     }
-                    assert!(bytemuck::cast_slice::<u8, f32>(
-                        &gpu.readback(&actual.buffer).unwrap()
-                    )
-                    .iter()
-                    .all(|v| v.is_finite()));
                 }
             }
         }
@@ -1519,17 +1571,17 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
 fn original_reference_saturation_policy_changes_all_families_and_invalidates_cached_output() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
-    for name in ["sunlit-red-flower.x3f", "sd15.x3f", "dp3-quattro.x3f"] {
+    for name in ["sunlit-red-flower.x3f", "sd15.x3f", "dp2-quattro.x3f"] {
         let source = Arc::new(Source::open(root.join(name)).unwrap());
-        let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-        let mut settings = caps
-            .editing_defaults(&source.metadata, Rendering::Color)
+        let family = crate::render::family_of(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         settings.photographic.saturation_method = PhotographicMethod::Reference;
         settings.saturation = 2.;
-        settings.output_size = Some([400, 400]);
+        settings.parameters.output_size = Some([400, 400]);
         let mut session = NativePhoto::new(source.clone());
         let mut outputs = Vec::new();
         for protect in [false, true, false] {
@@ -1544,9 +1596,14 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
                 )
                 .unwrap()
                 .unwrap();
-            let Content::Image(image) = artifacts.pop().unwrap().content else {
-                panic!("image")
-            };
+            let image = Box::new(
+                artifacts
+                    .pop()
+                    .unwrap()
+                    .content
+                    .into_image()
+                    .expect("image"),
+            );
             outputs.push(engine.readback_image(&image).unwrap());
         }
         assert_ne!(
@@ -1609,11 +1666,31 @@ fn application_guide_mapping_preserves_sensor_phase_and_quarter_turns() {
 }
 
 #[test]
+fn pooled_frame_keeps_whole_cells_and_centers_them_between_native_pixels() {
+    use super::{guide_mapping, pooled_frame};
+    // An odd frame: the left cell starts inside the border and the last column is partial.
+    let (bounds, to_native) = pooled_frame([5, 8, 31, 23], [[1., 0., 0.], [0., 1., 0.]], 4);
+    assert_eq!(bounds, [2, 2, 7, 5]);
+    assert_eq!(to_native, [[4., 0., 1.5], [0., 4., 1.5]]);
+    // The mapping holds through an offset and a quarter turn.
+    for main in [
+        [[1., 0., 928.], [0., 1., 112.]],
+        [[0., 2., 64.], [-2., 0., 1023.]],
+    ] {
+        let (_, pooled) = pooled_frame([0, 0, 64, 64], main, 8);
+        assert_eq!(
+            guide_mapping(main, pooled).unwrap(),
+            [[0.125, 0., -0.4375, 0.], [0., 0.125, -0.4375, 0.]]
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires GPU, FOVEONIC_FINISH_SOURCE and optional FOVEONIC_FINISH_SETTINGS snapshot"]
 fn original_dynamic_range_guide_reuses_across_moving_sections() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = if let Some(path) = std::env::var_os("FOVEONIC_FINISH_SETTINGS") {
         serde_json::from_slice::<crate::profile::RenderSettingsSnapshot>(
             &std::fs::read(path).unwrap(),
@@ -1621,22 +1698,23 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
         .unwrap()
         .into_settings()
     } else {
-        caps.editing_defaults(&source.metadata, Rendering::Color)
+        family
+            .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap()
     };
     if settings.white_balance.is_empty() {
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     settings.photographic.tone_method = PhotographicMethod::Universal;
     settings.tonal_ranges.shadows = 0.5;
     settings.tonal_ranges.highlights = -0.5;
-    settings.working_scale = Scale::NATIVE;
-    settings.output_size = None;
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.output_size = None;
     assert!(settings.regional_preview_available(&source.metadata));
-    let extent = crate::render::native_extent(&source.metadata).unwrap();
+    let extent = source.metadata.record.extent.shown();
     assert!(extent[0] >= 1024 && extent[1] >= 512);
     let origin = [(extent[0] - 1024) / 2, (extent[1] - 512) / 2];
     let engine = Engine::test_executor();
@@ -1644,11 +1722,11 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
     ] {
-        settings.processing_quality = policy;
+        settings.parameters.processing_quality = policy;
         for whole_first in [false, true] {
             let mut session = NativePhoto::new(source.clone());
             if whole_first {
-                settings.preview_region = None;
+                settings.parameters.preview_region = None;
                 engine
                     .render_native_photo(
                         &mut session,
@@ -1663,7 +1741,7 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
             for step in 0..4 {
                 let x = origin[0] + step * 128;
                 let region = [x, origin[1], x + 512, origin[1] + 512];
-                settings.preview_region = Some(region);
+                settings.parameters.preview_region = Some(region);
                 let mut profile = Profile::new(Mode::Wall);
                 let mut artifacts = engine
                     .render_native_photo(
@@ -1675,21 +1753,107 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
                     )
                     .unwrap()
                     .unwrap();
-                let Content::Image(image) = artifacts.remove(0).content else {
-                    panic!("image")
-                };
-                assert_eq!(image.settings().preview_region, Some(region));
+                let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
+                assert_eq!(image.settings().parameters.preview_region, Some(region));
                 let built_guide = profile
                     .host
                     .iter()
                     .any(|timing| timing.stage == "submit tonal brightness mask");
+                // A Speed whole render pools its guide from its own pixels,
+                // which a patch cannot reuse.
+                let shares_whole =
+                    whole_first && policy == crate::render::ProcessingQuality::Quality;
                 assert_eq!(
                     built_guide,
-                    step == 0 && !whole_first,
+                    step == 0 && !shares_whole,
                     "Dynamic Range must build its guide once, then reuse it while moving: {:?}",
                     profile.host
                 );
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR containing example photographs"]
+fn classic_dng_bakes_a_spatial_edit_into_the_photograph_alone() {
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let engine = Engine::test_executor();
+    // One photograph stored from the sensor's origin and one stored from row four.
+    for name in ["sd14.x3f", "sd10.x3f"] {
+        let source = Arc::new(Source::open(root.join(name)).unwrap());
+        let family = crate::render::family_of(&source.metadata).unwrap();
+        assert_eq!(family.id(), crate::source::ProcessingFamily::Classic);
+        let mut plain = family
+            .editing_defaults(&source.metadata.record, Rendering::Color)
+            .unwrap();
+        plain.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        plain.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        plain.photographic.tone_method = PhotographicMethod::Universal;
+        let mut edited = plain.clone();
+        edited.tonal_ranges.shadows = 0.5;
+        let photograph = source.metadata.record.extent.shown();
+        let [plain, edited] = [&plain, &edited].map(|settings| {
+            let base = engine
+                .render_dng_base(&source, settings, &mut Profile::default())
+                .unwrap();
+            assert_eq!(base.description().extent, photograph, "{name}");
+            assert_eq!(
+                base.view().crop,
+                [0, 0, photograph[0], photograph[1]],
+                "{name}"
+            );
+            engine.readback_image(&base).unwrap()
+        });
+        assert!(plain != edited, "{name}");
+    }
+}
+
+/// A guide larger than the main image, on its lattice turned by each quarter
+/// turn and at twice the native step, places the main image where every main
+/// sample meets the guide sample at the same native position.
+#[test]
+fn a_colour_guide_window_places_each_sample_on_a_turned_lattice() {
+    let native = |map: [[f64; 3]; 2], [x, y]: [u32; 2]| {
+        map.map(|[a, b, t]| a * f64::from(x) + b * f64::from(y) + t)
+    };
+    let main_extent = [10, 7];
+    let at = [5, 3];
+    for (linear, guide_extent) in [
+        ([[1., 0.], [0., 1.]], [40, 30]),
+        ([[0., 1.], [-1., 0.]], [30, 40]),
+        ([[-1., 0.], [0., -1.]], [40, 30]),
+        ([[0., -1.], [1., 0.]], [30, 40]),
+        ([[0., 2.], [-2., 0.]], [30, 40]),
+    ] {
+        let guide = [
+            [linear[0][0], linear[0][1], 101.],
+            [linear[1][0], linear[1][1], 57.],
+        ];
+        let [ox, oy] = native(guide, at);
+        let main = [
+            [linear[0][0], linear[0][1], ox],
+            [linear[1][0], linear[1][1], oy],
+        ];
+        let window = super::grid_window(guide, guide_extent, main, main_extent).unwrap();
+        assert_eq!(window, [5, 3, 15, 10], "{linear:?}");
+        for y in 0..main_extent[1] {
+            for x in 0..main_extent[0] {
+                assert_eq!(
+                    native(main, [x, y]),
+                    native(guide, [window[0] + x, window[1] + y]),
+                    "{linear:?}, sample {x}, {y}"
+                );
+            }
+        }
+        // Half a guide step apart, or reaching past the guide, there is no window.
+        let mut shifted = main;
+        shifted[0][2] += 0.5 * (linear[0][0] + linear[0][1]);
+        shifted[1][2] += 0.5 * (linear[1][0] + linear[1][1]);
+        assert_eq!(
+            super::grid_window(guide, guide_extent, shifted, main_extent),
+            None
+        );
+        assert_eq!(super::grid_window(guide, [14, 9], main, main_extent), None);
     }
 }

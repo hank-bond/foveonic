@@ -1,4 +1,4 @@
-//! Reuses active-edit GPU inputs and bounded repair preparation while preserving earlier images.
+//! Reuses active-edit GPU inputs while preserving earlier images.
 
 use crate::{
     diagnostics::{self, Category},
@@ -45,7 +45,8 @@ impl NativePhoto {
             cache_gpu_bytes: self.cached_bytes(),
             cache_structure_bytes: (containers + retained.bytes() - payloads) as u64,
             parameter_payload_bytes: payloads as u64,
-            preparation_bytes: self.cached_preparation_bytes() as u64,
+            // Native preparation belongs to the engine's store.
+            preparation_bytes: 0,
             output_parameters: self.cache.parameter_resources(),
         }
     }
@@ -55,7 +56,6 @@ impl NativePhoto {
         self.source.retained_source_bytes()
             + self.source.metadata.retained_bytes()
             + self.owner_bytes()
-            + self.cached_preparation_bytes() as u64
             + containers as u64
             + retained.bytes() as u64
     }
@@ -74,9 +74,6 @@ impl NativePhoto {
             self.source.metadata.clone(),
             self.source.metadata.retained_bytes() as usize,
         );
-        if let Some(repair) = &self.cache.repair {
-            retained.owner(repair.prepared.clone(), repair.bytes);
-        }
         self.owner_bytes() + self.cache.account_keys(retained) as u64
     }
     pub fn new(source: impl Into<Arc<Source>>) -> Self {
@@ -106,10 +103,6 @@ impl NativePhoto {
     pub fn cached_bytes(&self) -> u64 {
         self.cache.bytes()
     }
-    /// Logical CPU bytes retained for prepared repair, excluding allocator overhead.
-    pub fn cached_preparation_bytes(&self) -> usize {
-        self.cache.repair.as_ref().map_or(0, |entry| entry.bytes)
-    }
     /// These identities help replace pending requests. Processing stages still
     /// decide which parameter changes invalidate their own results.
     pub fn changed_parameters(&self, settings: &Settings) -> Vec<&'static str> {
@@ -130,12 +123,18 @@ impl Settings {
         }
         changed!(self.dehaze.amount != next.dehaze.amount, "dehaze-amount");
         changed!(self.dehaze.shadow != next.dehaze.shadow, "dehaze-shadow");
-        changed!(self.working_scale != next.working_scale, "working-scale");
-        changed!(self.preview_region != next.preview_region, "preview-region");
+        changed!(
+            self.parameters.working_scale != next.parameters.working_scale,
+            "working-scale"
+        );
+        changed!(
+            self.parameters.preview_region != next.parameters.preview_region,
+            "preview-region"
+        );
         changed!(self.rendering != next.rendering, "rendering");
         changed!(self.photographic != next.photographic, "photographic");
         changed!(
-            self.adaptive_tone_tuning != next.adaptive_tone_tuning,
+            self.parameters.adaptive_tone_tuning != next.parameters.adaptive_tone_tuning,
             "adaptive-tone-limits"
         );
         changed!(self.monochrome.mix != next.monochrome.mix, "mono-mix");
@@ -239,10 +238,13 @@ impl Settings {
             self.tonal_ranges.whites != next.tonal_ranges.whites,
             "tonal-whites"
         );
-        changed!(self.output_size != next.output_size, "output-size");
+        changed!(
+            self.parameters.output_size != next.parameters.output_size,
+            "output-size"
+        );
         changed!(self.rotation != next.rotation, "rotation");
         changed!(
-            self.tiff_color_space != next.tiff_color_space,
+            self.parameters.tiff_color_space != next.parameters.tiff_color_space,
             "tiff-color-space"
         );
         changed!(self.tone_enabled != next.tone_enabled, "tone-enabled");
@@ -332,11 +334,6 @@ struct Entry {
     value: Value,
     used: u64,
 }
-struct RepairSlot {
-    threshold: crate::nodes::sensor::repair::Threshold,
-    prepared: Arc<crate::nodes::sensor::camera_repair::Prepared>,
-    bytes: usize,
-}
 
 /// One of the images a working photo produces. Each restarts from its own
 /// stages: a detail patch computes its own at full size, and renders
@@ -376,7 +373,6 @@ pub(crate) struct Cache {
     diagnostic_id: std::sync::OnceLock<u64>,
     owner: Option<Arc<()>>,
     source: Option<crate::source::SourceOrigin>,
-    repair: Option<RepairSlot>,
     planned: PlannedRecipe,
     identities: HashMap<u64, Vec<Weak<Version>>>,
     counter: u64,
@@ -484,25 +480,6 @@ impl Cache {
             })
             .collect()
     }
-    const REPAIR_LIMIT: usize = 4 * 1024 * 1024;
-
-    fn retain_repair(
-        &mut self,
-        threshold: crate::nodes::sensor::repair::Threshold,
-        prepared: &Arc<crate::nodes::sensor::camera_repair::Prepared>,
-    ) {
-        let bytes = prepared
-            .retained_bytes()
-            .and_then(|n| n.checked_add(2 * std::mem::size_of::<usize>()))
-            .and_then(|n| n.checked_add(std::mem::size_of::<Option<RepairSlot>>()));
-        self.repair = bytes
-            .filter(|&n| n <= Self::REPAIR_LIMIT)
-            .map(|bytes| RepairSlot {
-                threshold,
-                prepared: prepared.clone(),
-                bytes,
-            });
-    }
     pub(crate) fn bind(&mut self, owner: &Arc<()>) {
         if self
             .owner
@@ -537,7 +514,7 @@ impl Cache {
                     .iter()
                     .any(|prior| prior.value.buffer.shares_storage(&entry.value.buffer))
             })
-            .map(|(_, entry)| entry.value.buffer.size())
+            .map(|(_, entry)| entry.value.buffer.capacity())
             .sum()
     }
     fn diagnostic_source(&self, fields: &mut diagnostics::Fields<'_>) {
@@ -604,7 +581,7 @@ impl Cache {
             "cache.checkpoint.evicted",
             reason,
             &entry.version,
-            entry.value.buffer.size(),
+            entry.value.buffer.capacity(),
             entry.value.buffer.identity(),
         );
     }
@@ -1000,7 +977,7 @@ impl Cache {
         {
             entry.used = self.frame;
             let allocation = entry.value.buffer.identity();
-            let bytes = entry.value.buffer.size();
+            let bytes = entry.value.buffer.capacity();
             self.observe_checkpoint(
                 "cache.checkpoint.admitted",
                 "existing-version",
@@ -1020,7 +997,7 @@ impl Cache {
             "cache.checkpoint.admitted",
             "new-version",
             &entry.version,
-            entry.value.buffer.size(),
+            entry.value.buffer.capacity(),
             entry.value.buffer.identity(),
         );
     }
@@ -1073,6 +1050,11 @@ impl Cache {
             edit: edit_use.is_some(),
         };
         self.produced.insert(image, produced);
+        self.release_unproduced();
+    }
+    /// Release every version no image produced and no sensor data holds.
+    /// After GPU work failed this drops what it wrote, which never ran.
+    pub(crate) fn release_unproduced(&mut self) {
         for index in (0..self.entries.len()).rev() {
             let generation = self.entries[index].version.generation;
             if !self.sensor_data.contains(&generation)
@@ -1093,10 +1075,28 @@ impl Cache {
         })
     }
     /// What the optional versions hold, counting shared storage more than once.
+    #[cfg(test)]
     pub(crate) fn optional_bytes(&self) -> u64 {
         self.optional()
-            .map(|(_, entry)| entry.value.buffer.size())
+            .map(|(_, entry)| entry.value.buffer.capacity())
             .sum()
+    }
+    /// What the optional versions other than the finishing input hold.
+    pub(crate) fn optional_bytes_besides_finishing_input(&self) -> u64 {
+        self.optional()
+            .filter(|(_, entry)| !self.is_finishing_input(entry.version.generation))
+            .map(|(_, entry)| entry.value.buffer.capacity())
+            .sum()
+    }
+    /// Whether this version is the current recipe's finishing input: where
+    /// camera stages end and every finishing edit restarts.
+    fn is_finishing_input(&self, generation: u64) -> bool {
+        self.planned.primary.iter().any(|name| {
+            self.planned
+                .versions
+                .get(name)
+                .is_some_and(|version| version.generation == generation)
+        })
     }
     fn is_restart_input(&self, generation: u64) -> bool {
         self.produced
@@ -1107,9 +1107,14 @@ impl Cache {
     /// input. Versions the current recipe does not use go first, then its least
     /// useful and least recently used. Sensor data is never removed, so
     /// pressure cannot silently turn a photo into a source miss.
-    pub(crate) fn trim_optional(&mut self) -> bool {
+    /// The finishing input goes only when `finishing_input` allows it.
+    /// Returns an upper bound of the bytes it freed, or None when nothing was optional.
+    pub(crate) fn trim_optional(&mut self, finishing_input: bool) -> Option<u64> {
         let candidate = self
             .optional()
+            .filter(|(_, entry)| {
+                finishing_input || !self.is_finishing_input(entry.version.generation)
+            })
             .max_by_key(|(_, entry)| {
                 (
                     self.current_priority(entry.version.generation)
@@ -1118,10 +1123,19 @@ impl Cache {
                 )
             })
             .map(|(index, _)| index);
-        let Some(index) = candidate else { return false };
+        let index = candidate?;
+        let freed = self.removal_bound(index);
         self.remove_entry(index, "optional-version");
         self.prune_identities();
-        true
+        Some(freed)
+    }
+    /// What removing an entry can free: its storage and the storage's own
+    /// bookkeeping, and at most every recipe and bookkeeping byte this cache holds.
+    fn removal_bound(&self, index: usize) -> u64 {
+        let mut retained = crate::recipe::RetainedBytes::default();
+        let keys = self.account_keys(&mut retained);
+        let buffer = &self.entries[index].value.buffer;
+        buffer.capacity() + (buffer.owned_cpu_bytes() + keys + retained.bytes()) as u64
     }
     fn restart_input(&self) -> Option<usize> {
         self.entries.iter().position(|entry| {
@@ -1133,17 +1147,17 @@ impl Cache {
     pub(crate) fn restart_use(&self) -> Option<u64> {
         self.restart_input().map(|_| self.restart_use)
     }
-    pub(crate) fn drop_restart_input(&mut self) -> bool {
-        let Some(index) = self.restart_input() else {
-            return false;
-        };
+    /// Returns an upper bound of the bytes it freed, or None when no restart input is held.
+    pub(crate) fn drop_restart_input(&mut self) -> Option<u64> {
+        let index = self.restart_input()?;
+        let freed = self.removal_bound(index);
         let generation = self.entries[index].version.generation;
         self.remove_entry(index, "shared-restart-recency");
         for image in self.produced.values_mut() {
             image.restart.remove(&generation);
         }
         self.prune_identities();
-        true
+        Some(freed)
     }
     pub(crate) fn finish(&mut self) {
         self.prune_identities();
@@ -1152,7 +1166,6 @@ impl Cache {
     /// inputs, while the initial empty owner carries no speculative native frames.
     pub(crate) fn finish_sensor_data(&mut self) -> bool {
         let required = std::mem::take(&mut self.planned.sensor_data);
-        self.repair = None;
         self.planned = PlannedRecipe::default();
         self.finish();
         let retained = required.iter().all(|generation| {
@@ -1176,6 +1189,33 @@ impl std::fmt::Display for Superseded {
     }
 }
 impl std::error::Error for Superseded {}
+#[cfg(test)]
+impl Cache {
+    /// A cache that holds `values` for these outputs of `graph`, so a test can
+    /// run an operation on inputs it chose.
+    pub(crate) fn holding(graph: &Graph, values: Vec<(usize, Value)>) -> Self {
+        let mut cache = Self::default();
+        for (id, value) in values {
+            cache.counter += 1;
+            let version = Arc::new(Version {
+                recipe: Recipe::for_output(graph, id, &[]),
+                generation: cache.counter,
+                parents: Vec::new(),
+            });
+            cache
+                .planned
+                .versions
+                .insert(graph.outputs[id].cache_name(), version.clone());
+            cache.entries.push(Entry {
+                version,
+                value,
+                used: 0,
+            });
+        }
+        cache
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Execution<'a> {
     pub cache: Option<&'a mut Cache>,
@@ -1184,27 +1224,6 @@ pub(crate) struct Execution<'a> {
     pub progress: Option<&'a dyn Fn(crate::render::RenderProgress)>,
 }
 impl Execution<'_> {
-    pub(crate) fn prepare_repair(
-        &mut self,
-        metadata: &crate::source::Metadata,
-        threshold: crate::nodes::sensor::repair::Threshold,
-    ) -> crate::source::Result<Arc<crate::nodes::sensor::camera_repair::Prepared>> {
-        self.check()?;
-        if let Some(entry) = self.cache.as_ref().and_then(|cache| cache.repair.as_ref()) {
-            if entry.threshold == threshold {
-                return Ok(entry.prepared.clone());
-            }
-        }
-        let prepared = Arc::new(crate::nodes::sensor::camera_repair::prepare(
-            metadata, threshold,
-        )?);
-        self.check()?;
-        if let Some(cache) = &mut self.cache {
-            cache.retain_repair(threshold, &prepared);
-        }
-        Ok(prepared)
-    }
-
     pub fn check(&self) -> crate::source::Result<()> {
         if self.cancel.is_some_and(|cancel| cancel()) {
             Err(Box::new(Superseded))
@@ -1277,7 +1296,10 @@ mod tests {
                 working_scale: crate::render::Scale::NATIVE,
                 view: None,
                 view_baked: false,
-                buffer: gpu.upload("Cache probe fixture", &[1_f32; 3]).unwrap(),
+                buffer: gpu
+                    .test_context()
+                    .upload("Cache probe fixture", &[1_f32; 3])
+                    .unwrap(),
                 description: None,
             },
             used: 17,
@@ -1319,6 +1341,7 @@ mod tests {
         changed_view.set_view(
             view_root,
             crate::image::View {
+                sampling: None,
                 crop: [1, 0, 64, 64],
                 rotation: 0,
                 extent: [63, 64],
@@ -1348,6 +1371,7 @@ mod tests {
             graph.set_view(
                 root,
                 crate::image::View {
+                    sampling: None,
                     crop: [left, 0, 64, 64],
                     rotation: 0,
                     extent: [64 - left, 64],
@@ -1365,89 +1389,6 @@ mod tests {
         cache.plan(&changed, &[root]).unwrap();
         assert_ne!(cache.planned.versions["sensor.layers"].generation, original);
     }
-    #[test]
-    fn repair_slot_is_bounded_and_reset_for_another_engine() {
-        use crate::nodes::sensor::{camera_repair::Prepared, repair::Threshold};
-        let mut cache = Cache::default();
-        let first_owner = Arc::new(());
-        let second_owner = Arc::new(());
-        cache.bind(&first_owner);
-        let small = Arc::new(Prepared::default());
-        cache.retain_repair(Threshold::Camera, &small);
-        let slot = cache.repair.as_ref().unwrap();
-        assert!(Arc::ptr_eq(&slot.prepared, &small));
-        assert!(slot.bytes <= Cache::REPAIR_LIMIT);
-        cache.bind(&first_owner);
-        assert!(Arc::ptr_eq(
-            &cache.repair.as_ref().unwrap().prepared,
-            &small
-        ));
-        let oversized = Arc::new(Prepared::oversized_for_test());
-        cache.retain_repair(Threshold::Manual(0), &oversized);
-        assert!(cache.repair.is_none());
-        assert_eq!(Arc::strong_count(&oversized), 1);
-        cache.retain_repair(Threshold::Camera, &small);
-        cache.bind(&second_owner);
-        assert!(cache.repair.is_none());
-    }
-
-    #[test]
-    fn repair_slot_error_and_cancel_preserve_valid_entry() {
-        use crate::nodes::sensor::{camera_repair::Prepared, repair::Threshold};
-        let mut cache = Cache::default();
-        let saved = Arc::new(Prepared::default());
-        cache.retain_repair(Threshold::Camera, &saved);
-        let metadata = crate::source::Metadata {
-            width: 1,
-            height: 1,
-            rotation: 0,
-            processing_version: None,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        };
-        let mut execution = Execution {
-            cache: Some(&mut cache),
-            ..Execution::default()
-        };
-        let hit = execution
-            .prepare_repair(&metadata, Threshold::Camera)
-            .unwrap();
-        assert!(Arc::ptr_eq(&hit, &saved));
-        let error = execution
-            .prepare_repair(&metadata, Threshold::Manual(16))
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("badness"));
-        assert!(Arc::ptr_eq(
-            &execution
-                .cache
-                .as_ref()
-                .unwrap()
-                .repair
-                .as_ref()
-                .unwrap()
-                .prepared,
-            &saved
-        ));
-        let cancel = || true;
-        execution.cancel = Some(&cancel);
-        assert!(execution
-            .prepare_repair(&metadata, Threshold::Camera)
-            .is_err());
-        assert!(Arc::ptr_eq(
-            &execution
-                .cache
-                .as_ref()
-                .unwrap()
-                .repair
-                .as_ref()
-                .unwrap()
-                .prepared,
-            &saved
-        ));
-    }
-
     fn graph_for_detail(amount: f32) -> (Graph, usize) {
         use crate::{graph::Operation as O, noise::Parameters};
         use bytemuck::Zeroable;
@@ -1589,7 +1530,10 @@ mod tests {
         let checkpoints = cache.plan(&graph, &[root]).unwrap();
         let value = Value {
             view_baked: false,
-            buffer: gpu.upload("restart input", &[1_f32; 3]).unwrap(),
+            buffer: gpu
+                .test_context()
+                .upload("restart input", &[1_f32; 3])
+                .unwrap(),
             description: None,
             working_scale: crate::render::Scale::NATIVE,
             view: None,
@@ -1601,10 +1545,13 @@ mod tests {
         let identities = cache.planned.versions.len();
         let restart = cache.planned.restart.clone();
         assert_eq!(cache.entries.len(), 4);
-        assert!(cache.trim_optional(), "the session hint is optional");
+        assert!(
+            cache.trim_optional(true).is_some(),
+            "the session hint is optional"
+        );
         assert_eq!(cache.entries.len(), 3);
         assert!(
-            !cache.trim_optional(),
+            !cache.trim_optional(true).is_some(),
             "restart inputs leave only through the recency pass"
         );
         assert_eq!(cache.planned.versions.len(), identities);
@@ -1684,23 +1631,15 @@ mod tests {
         let O::Texture { params, .. } = graph.nodes[detail_node].operation else {
             unreachable!()
         };
-        let color = graph
-            .add(
-                O::TiledColor {
-                    params,
-                    color: crate::nodes::sensor::calibration::ColorParams::zeroed(),
-                    space: C::Srgb,
-                },
-                &[detail],
-            )
-            .unwrap();
+        let layers = graph.add(O::StitchLayers { params }, &[detail]).unwrap();
         let rgb = graph
             .add(
-                O::ProjectColorTiles {
-                    params,
+                O::Color {
+                    params: crate::nodes::sensor::calibration::ColorParams::zeroed(),
+                    rectangle: None,
                     space: C::Srgb,
                 },
-                &[color],
+                &[layers],
             )
             .unwrap();
         let signal = graph
@@ -1815,24 +1754,41 @@ mod tests {
                 &[original_mask],
             )
             .unwrap();
-        let finish = |detail| O::ResidualFinish {
-            params: residual_finish::Params::new([16, 16], detail, 0., 0, 0., 0.).unwrap(),
-            with_mask: true,
-        };
+        let params = |scale| residual_finish::Params::new([16, 16], scale, 0., 0, 0., 0.).unwrap();
         let root = graph
-            .add(finish(1.), &[reconstructed, residual, mask])
+            .add(
+                O::ResidualDetail(params(1.)),
+                &[reconstructed, residual, mask],
+            )
             .unwrap();
+        let finished = graph
+            .add(
+                O::ResidualRgb {
+                    params: params(1.),
+                    wait_for_reconstruction: false,
+                },
+                &[reconstructed, residual],
+            )
+            .unwrap();
+        let rgb_only = graph.required(&[finished]).unwrap();
+        assert!(rgb_only[reconstructed] && rgb_only[residual]);
+        assert!(!rgb_only[mask] && !rgb_only[original_mask] && !rgb_only[root]);
+        let inspection = graph.required(&[root]).unwrap();
+        assert!(inspection[mask] && inspection[original_mask] && !inspection[finished]);
         let mut cache = Cache::default();
         let frontier = cache.plan(&graph, &[root]).unwrap();
         assert_eq!(frontier, vec![rgb, blue, mask]);
-        let previous = cache.planned.versions["residual.rgb"].generation;
-        graph.nodes[graph.outputs[root].producer].operation = finish(1.2);
+        let previous = cache.planned.versions["reconstruction.detail"].generation;
+        graph.nodes[graph.outputs[root].producer].operation = O::ResidualDetail(params(1.2));
         // A detail edit can use the initial checkpoints before reconstruction.
         assert_eq!(
             cache.plan(&graph, &[root]).unwrap(),
             vec![reconstructed, residual, mask]
         );
-        assert_ne!(cache.planned.versions["residual.rgb"].generation, previous);
+        assert_ne!(
+            cache.planned.versions["reconstruction.detail"].generation,
+            previous
+        );
         graph.nodes[graph.outputs[reconstructed].producer].operation = O::BlueGuidedReconstruct(
             Arc::new(blue_guided_reconstruct::Prepared::new([8, 8], 0.5, [0.; 3], None).unwrap()),
         );
@@ -1924,7 +1880,10 @@ mod tests {
     #[ignore = "requires a GPU"]
     fn cached_aliases_count_one_allocation() {
         let gpu = crate::gpu::Gpu::test_executor();
-        let buffer = gpu.upload("cache alias", &[0_f32; 16]).unwrap();
+        let buffer = gpu
+            .test_context()
+            .upload("cache alias", &[0_f32; 16])
+            .unwrap();
         let value = Value {
             view_baked: false,
             buffer,
@@ -1948,7 +1907,7 @@ mod tests {
                 used: 0,
             },
         ];
-        assert_eq!(cache.bytes(), value.buffer.size());
+        assert_eq!(cache.bytes(), value.buffer.capacity());
     }
 
     #[test]
@@ -2000,7 +1959,10 @@ mod tests {
             "finish.base",
             &Value {
                 view_baked: false,
-                buffer: gpu.upload("retained edit input", &[0.3_f32; 3]).unwrap(),
+                buffer: gpu
+                    .test_context()
+                    .upload("retained edit input", &[0.3_f32; 3])
+                    .unwrap(),
                 description: None,
                 working_scale: crate::render::Scale::NATIVE,
                 view: None,

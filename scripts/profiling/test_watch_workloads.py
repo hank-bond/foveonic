@@ -51,5 +51,16 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual(report['other_workloads'], [{'pid':11,'executable':'rustc'}])
 
 
+class TasklistTests(unittest.TestCase):
+    def test_windows_rows_give_pids_and_names_without_the_extension(self):
+        from watch_workloads import is_workload_executable, tasklist_processes
+        output = ('"foveonic-gui.exe","4242","Console","1","123,456 K"\n'
+                  '"foveonic-ef1b7166103d7e92.exe","7","Console","1","9 K"\n'
+                  '\nINFO: No tasks are running which match the specified criteria.\n')
+        processes = tasklist_processes(output)
+        self.assertEqual(processes, [(4242, 'foveonic-gui'), (7, 'foveonic-ef1b7166103d7e92')])
+        self.assertTrue(all(is_workload_executable(name) for _, name in processes))
+
+
 if __name__ == '__main__':
     unittest.main()

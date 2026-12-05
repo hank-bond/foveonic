@@ -2,9 +2,8 @@
 use super::*;
 use crate::render::Engine;
 use crate::{
-    inspection::Content,
     profile::Profile,
-    render::{ControlCapabilities, NativePhoto, PhotographicMethod, Rendering, Scale},
+    render::{NativePhoto, PhotographicMethod, Rendering, Scale},
     source::{ProcessingFamily, Source},
 };
 use std::sync::Arc;
@@ -42,11 +41,13 @@ fn tone_selection_bypasses_inactive_controls_without_overwriting_them() {
 fn gpu_tone_method_ignores_inactive_edits_in_the_rendered_result() {
     let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata.record, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         for method in [Method::Reference, Method::Universal] {
             settings.photographic.tone_method = method;
             let baseline = engine
@@ -81,9 +82,7 @@ fn session_image(
         .render_native_photo(session, settings, &["final"], || false, profile)
         .unwrap()
         .unwrap();
-    let Content::Image(image) = artifacts.remove(0).content else {
-        panic!("expected image")
-    };
+    let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     *image
 }
 
@@ -94,12 +93,12 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = caps
-        .editing_defaults(&source.metadata, Rendering::Color)
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
-    settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     settings.photographic.tone_method = PhotographicMethod::Universal;
     for response in [BaseResponse::Natural, BaseResponse::Strong] {
         settings.photographic.base_response = response;
@@ -109,18 +108,22 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
             settings.exposure = edit as f32 * 0.35;
             settings.photographic.local_contrast = edit as f32 * 0.2;
             settings.tonal_ranges.shadows = edit as f32 * 0.15;
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             let full = engine
-                .render(&source, &settings, &mut Profile::default())
+                .render_samples(&source, &settings, &mut Profile::default())
                 .unwrap();
             let full_bytes = engine.readback_image(&full).unwrap();
             let [w, h] = full.uncropped_view().extent;
             for [x, y] in [[0, 0], [w / 2 + 3, h / 2 + 5], [w - 321, h - 239]] {
                 let rect = [x, y, x + 321, y + 239];
-                settings.preview_region = Some(rect);
+                settings.parameters.preview_region = Some(rect);
                 let region =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
-                assert_eq!(region.settings.preview_region, Some(rect), "Whole fallback");
+                assert_eq!(
+                    region.settings.parameters.preview_region,
+                    Some(rect),
+                    "Whole fallback"
+                );
                 assert_eq!(region.view().extent, [321, 239]);
                 let [l, t, r, b] = region.view().crop;
                 let crop_extent = if region.view().rotation.is_multiple_of(180) {
@@ -158,18 +161,16 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = capabilities
-            .editing_defaults(&source.metadata, rendering)
+        let mut settings = family
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         if settings.white_balance.is_empty() {
-            settings.white_balance = capabilities
-                .default_white_balance(&source.metadata)
-                .unwrap();
+            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         }
         if settings.color_mode.is_empty() {
-            settings.color_mode = capabilities.default_color_mode(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         }
         settings.rendering = rendering;
         settings.validate_for_camera(&source.metadata).unwrap();
@@ -258,8 +259,8 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
             );
         }
         // Neutral spatial edits preserve the established technical DNG base.
-        let ordinary = capabilities
-            .editing_defaults(&source.metadata, rendering)
+        let ordinary = family
+            .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.tone = ordinary.tone;
         settings.saturation = ordinary.saturation;
@@ -275,7 +276,7 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
             "DNG boundary"
         );
         drop(dng);
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -299,13 +300,23 @@ fn view_pixel(image: &crate::image::RenderedImage, bytes: &[u8], x: u32, y: u32)
         .unwrap()
 }
 
+/// Accepted differences, in tone-mapped units from 0 to 1, between a Speed
+/// patch and the Speed whole render of the same pixels. On four maintained
+/// photographs the largest observed means were 0.0011 inside the frame and
+/// 0.019 at a corner, and the largest single difference was 0.054 on a
+/// specular highlight. Corners differ most because the two guides see
+/// different amounts of sensor border.
+const SPEED_INTERIOR_MEAN_DIFFERENCE: f64 = 0.002;
+const SPEED_CORNER_MEAN_DIFFERENCE: f64 = 0.03;
+const SPEED_MAXIMUM_DIFFERENCE: f32 = 0.1;
+
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
 fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
@@ -315,11 +326,13 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                 crate::render::BaseResponse::Camera,
                 crate::render::BaseResponse::Natural,
             ] {
-                let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-                settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-                settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+                let mut settings = family
+                    .editing_defaults(&source.metadata.record, rendering)
+                    .unwrap();
+                settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+                settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
                 settings.photographic.tone_method = PhotographicMethod::Universal;
-                settings.processing_quality = policy;
+                settings.parameters.processing_quality = policy;
                 settings.photographic.base_response = response;
                 settings.tonal_ranges.blacks = 0.23;
                 settings.tonal_ranges.whites = -1.;
@@ -333,13 +346,14 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                 let [width, height] = whole.view().extent;
                 let check_region = |region: &crate::image::RenderedImage, rect: [u32; 4]| {
                     assert_eq!(
-                        region.settings().preview_region,
+                        region.settings().parameters.preview_region,
                         Some(rect),
                         "Whole fallback"
                     );
                     assert_eq!(region.view().extent, [321, 239]);
                     let bytes = engine.readback_image(region).unwrap();
                     let mut maximum = 0_f32;
+                    let mut total = 0_f64;
                     for y in 0..239 {
                         for x in 0..321 {
                             for (actual, expected) in view_pixel(region, &bytes, x, y)
@@ -347,13 +361,30 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                                 .zip(view_pixel(&whole, &whole_bytes, x + rect[0], y + rect[1]))
                             {
                                 assert!(actual.is_finite() && expected.is_finite());
-                                maximum = maximum.max((actual - expected).abs());
+                                let difference = (actual - expected).abs();
+                                maximum = maximum.max(difference);
+                                total += f64::from(difference);
                             }
                         }
                     }
+                    let mean = total / f64::from(321 * 239 * 3);
+                    // A Speed patch builds its whole-photo images from the
+                    // camera, while a Speed whole render pools them. They are
+                    // close but not the same pixels.
+                    let pooled = policy == crate::render::ProcessingQuality::Speed;
+                    let corner = rect[0] == 0 || rect[2] == width;
+                    let mean_limit = if corner {
+                        SPEED_CORNER_MEAN_DIFFERENCE
+                    } else {
+                        SPEED_INTERIOR_MEAN_DIFFERENCE
+                    };
                     assert!(
-                        maximum < 0.0001,
-                        "Adaptive/HDR {policy:?}/{rendering:?}/{response:?} region {rect:?}: {maximum}"
+                        if pooled {
+                            mean < mean_limit && maximum < SPEED_MAXIMUM_DIFFERENCE
+                        } else {
+                            maximum < 0.0001
+                        },
+                        "Adaptive/HDR {policy:?}/{rendering:?}/{response:?} region {rect:?}: maximum {maximum}, mean {mean}"
                     );
                     bytes
                 };
@@ -367,23 +398,23 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                     width / 2 + 324,
                     height / 2 + 244,
                 ];
-                settings.preview_region = Some(first_rect);
+                settings.parameters.preview_region = Some(first_rect);
                 let first =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
                 let first_bytes = check_region(&first, first_rect);
                 for [x, y] in [[0, 0], [width - 321, height - 239]] {
                     let rect = [x, y, x + 321, y + 239];
-                    settings.preview_region = Some(rect);
+                    settings.parameters.preview_region = Some(rect);
                     let region =
                         session_image(&engine, &mut session, &settings, &mut Profile::default());
                     check_region(&region, rect);
                 }
-                settings.preview_region = None;
+                settings.parameters.preview_region = None;
                 let continuation =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
                 assert_eq!(continuation.view(), whole.view());
                 assert!(engine.readback_image(&continuation).unwrap() == whole_bytes);
-                settings.preview_region = Some(first_rect);
+                settings.parameters.preview_region = Some(first_rect);
                 let revisited =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
                 check_region(&revisited, first_rect);
@@ -395,21 +426,83 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
 
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure() {
+    use crate::profile::Mode;
+    let source =
+        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let engine = Engine::test_executor();
+    let caps = crate::render::family_of(&source.metadata).unwrap();
+    for policy in [
+        crate::render::ProcessingQuality::Quality,
+        crate::render::ProcessingQuality::Speed,
+    ] {
+        let mut settings = caps
+            .editing_defaults(&source.metadata.record, Rendering::Color)
+            .unwrap();
+        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.photographic.tone_method = PhotographicMethod::Universal;
+        settings.photographic.base_response = crate::render::BaseResponse::Natural;
+        settings.parameters.processing_quality = policy;
+        // Tonal Ranges builds its own whole-photo branch on a patch. That
+        // branch must share the main render's fit rather than add one.
+        settings.tonal_ranges.shadows = 0.3;
+        assert!(settings.regional_preview_available(&source.metadata));
+        let stages = |settings: &Settings, session: &mut NativePhoto| {
+            let mut profile = Profile::new(Mode::Gpu);
+            session_image(&engine, session, settings, &mut profile);
+            profile.gpu
+        };
+        let fits = |stages: &[crate::profile::Timing]| {
+            stages
+                .iter()
+                .filter(|t| t.stage == "adaptive tone joint histogram")
+                .count()
+        };
+        let fitted = |stages: &[crate::profile::Timing]| fits(stages) > 0;
+        settings.parameters.preview_region = None;
+        let whole = stages(&settings, &mut NativePhoto::new(source.clone()));
+        assert_eq!(
+            fits(&whole),
+            1,
+            "{policy:?} whole render ran more than one fit"
+        );
+        let mut session = NativePhoto::new(source.clone());
+        settings.parameters.preview_region = Some([400, 300, 721, 539]);
+        let first = stages(&settings, &mut session);
+        assert_eq!(fits(&first), 1, "{policy:?} patch ran more than one fit");
+        let applied = |stages: &[crate::profile::Timing]| {
+            stages
+                .iter()
+                .any(|t| t.stage.starts_with("adaptive tone") && t.stage.ends_with("gains"))
+        };
+
+        settings.parameters.preview_region = Some([900, 700, 1221, 939]);
+        let pan = stages(&settings, &mut session);
+        assert!(applied(&pan), "{policy:?} pan did not apply the response");
+        assert!(!fitted(&pan), "{policy:?} pan repeated the scene fit");
+
+        settings.exposure = -0.2;
+        let edit = stages(&settings, &mut session);
+        assert!(fitted(&edit), "{policy:?} Exposure did not refit");
+    }
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
 fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = capabilities
-        .editing_defaults(&source.metadata, Rendering::Color)
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
-        settings.white_balance = capabilities
-            .default_white_balance(&source.metadata)
-            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = capabilities.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     settings.photographic.color_editor = crate::render::ColorEditorControls::from_lightness([
         0.2,
@@ -440,19 +533,19 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
     let full_bytes = engine.readback_image(&full).unwrap();
     let [w, h] = full.view().extent;
     let mut session = NativePhoto::new(source.clone());
-    settings.working_scale = Scale::new(2).unwrap();
+    settings.parameters.working_scale = Scale::new(2).unwrap();
     let overview = session_image(&engine, &mut session, &settings, &mut Profile::default());
     engine
         .view_texture(&overview, None, &mut Profile::default())
         .unwrap();
     drop(overview);
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     for (index, [x, y]) in [[0, 0], [w / 2, h / 2], [w - 320, h - 240]]
         .into_iter()
         .enumerate()
     {
         let rect = [x, y, x + 320, y + 240];
-        settings.preview_region = Some(rect);
+        settings.parameters.preview_region = Some(rect);
         let region = session_image(&engine, &mut session, &settings, &mut Profile::default());
         assert_eq!(region.view().extent, [320, 240]);
         let bytes = engine.readback_image(&region).unwrap();
@@ -482,7 +575,7 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
             sum / count as f64
         );
         if index == 0 {
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             let mut profile = Profile::new(crate::profile::Mode::Wall);
             let continuation = session_image(&engine, &mut session, &settings, &mut profile);
             assert!(
@@ -499,17 +592,17 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
             );
         }
     }
-    if source.metadata.processing_family().unwrap() == ProcessingFamily::Merrill {
-        settings.preview_region = None;
+    if source.metadata.record.family == ProcessingFamily::Merrill {
+        settings.parameters.preview_region = None;
         settings.tonal_ranges = Default::default();
         settings.photographic.local_contrast = 0.;
         let full = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let bytes = engine.readback_image(&full).unwrap();
-        settings.preview_region = Some([w / 2, h / 2, w / 2 + 320, h / 2 + 240]);
+        settings.parameters.preview_region = Some([w / 2, h / 2, w / 2 + 320, h / 2 + 240]);
         let region = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let small = engine.readback_image(&region).unwrap();
         assert!(
@@ -529,17 +622,71 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
 }
 
 #[test]
+#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+fn gpu_monochrome_color_editor_regions_match_whole_pixels() {
+    // A Monochrome patch keeps more filter context than the color guide's patch.
+    let source =
+        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let engine = Engine::test_executor();
+    let capabilities = crate::render::family_of(&source.metadata).unwrap();
+    let mut basic = capabilities
+        .editing_defaults(&source.metadata.record, Rendering::Monochrome)
+        .unwrap();
+    basic.parameters.processing_quality = crate::render::ProcessingQuality::Quality;
+    basic.color_editor_enabled = true;
+    basic.photographic.color_editor =
+        crate::render::ColorEditorControls::from_lightness([0.4, 0., 0., -0.3, 0., 0., 0., 0.]);
+    // An Advanced range alone, with no other spatial edit reserving context.
+    let mut advanced = basic.clone();
+    advanced.photographic.color_editor = Default::default();
+    advanced
+        .photographic
+        .color_editor
+        .advanced
+        .push(Default::default());
+    advanced.photographic.color_editor.advanced.ranges[0]
+        .adjustment
+        .lightness = 0.4;
+    advanced.sharpening_enabled = false;
+    for mut settings in [basic, advanced] {
+        let full = engine
+            .render(&source, &settings, &mut Profile::default())
+            .unwrap();
+        let full_bytes = engine.readback_image(&full).unwrap();
+        let [w, h] = full.view().extent;
+        for [x, y] in [[0, 0], [w / 2, h / 2], [w - 320, h - 240]] {
+            settings.parameters.preview_region = Some([x, y, x + 320, y + 240]);
+            let region = engine
+                .render_samples(&source, &settings, &mut Profile::default())
+                .unwrap();
+            let bytes = engine.readback_image(&region).unwrap();
+            for yy in 0..240 {
+                for xx in 0..320 {
+                    assert_eq!(
+                        view_pixel(&region, &bytes, xx, yy),
+                        view_pixel(&full, &full_bytes, x + xx, y + yy),
+                        "Monochrome Color Editor region at {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a Merrill X3F"]
 fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let mut canonical_guide = None;
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = caps.editing_defaults(&source.metadata, rendering).unwrap();
-        settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        let mut settings = family
+            .editing_defaults(&source.metadata.record, rendering)
+            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
         let plain = engine
             .render_dng_base(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -565,9 +712,7 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
             .unwrap();
         let mut buffers = Vec::new();
         for artifact in artifacts.drain(..) {
-            let Content::Image(image) = artifact.content else {
-                panic!("image")
-            };
+            let image = Box::new(artifact.content.into_image().expect("image"));
             buffers.push(engine.readback_image(&image).unwrap());
         }
         if let Some(guide) = &canonical_guide {
@@ -643,7 +788,7 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
         settings.color_editor_enabled = true;
         if rendering == Rendering::Color {
             settings.tone_enabled = true;
-            settings.working_scale = Scale::new(2).unwrap();
+            settings.parameters.working_scale = Scale::new(2).unwrap();
             let image = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
@@ -655,10 +800,11 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
             let dng = engine
                 .render_dng_base(&source, &settings, &mut Profile::default())
                 .unwrap();
-            assert_eq!(
-                dng.description().extent,
-                [source.metadata.width as u32, source.metadata.height as u32]
-            );
+            assert_eq!(dng.description().extent, {
+                // A Merrill base stores its image frame, not the whole sensor.
+                let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+                [frame[2] - frame[0], frame[3] - frame[1]]
+            });
         }
     }
 }
@@ -669,17 +815,15 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
     let source =
         Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
     let engine = Engine::test_executor();
-    let capabilities = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut settings = capabilities
-        .editing_defaults(&source.metadata, Rendering::Color)
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = family
+        .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     if settings.white_balance.is_empty() {
-        settings.white_balance = capabilities
-            .default_white_balance(&source.metadata)
-            .unwrap();
+        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = capabilities.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
     settings.crop.bounds = [0.12, 0.17, 0.89, 0.92];
     let mut session = NativePhoto::new(source.clone());
@@ -720,7 +864,7 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
             },
         ] {
             settings.rotation = rotation;
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             assert!(settings.regional_preview_available(&source.metadata));
             let whole = session_image(&engine, &mut session, &settings, &mut Profile::default());
             let camera = whole.uncropped_view().extent;
@@ -735,10 +879,10 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
                     window[0] + x + 128,
                     window[1] + y + 96,
                 ];
-                settings.preview_region = Some(rect);
+                settings.parameters.preview_region = Some(rect);
                 let detail =
                     session_image(&engine, &mut session, &settings, &mut Profile::default());
-                assert_eq!(detail.settings().preview_region, Some(rect));
+                assert_eq!(detail.settings().parameters.preview_region, Some(rect));
                 assert_eq!(detail.view().extent, [128, 96]);
                 let (tile, tile_pitch) = read(&detail);
                 let sample = |bytes: &[u8], offset| {
@@ -775,10 +919,10 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
             }
         }
     }
-    settings.output_size = Some([320, 240]);
-    settings.preview_region = Some([10, 10, 128, 96]);
+    settings.parameters.output_size = Some([320, 240]);
+    settings.parameters.preview_region = Some([10, 10, 128, 96]);
     assert!(!settings.regional_preview_available(&source.metadata));
     let resized = session_image(&engine, &mut session, &settings, &mut Profile::default());
-    assert!(resized.settings().preview_region.is_none());
+    assert!(resized.settings().parameters.preview_region.is_none());
     assert_eq!(resized.view().extent, [320, 240]);
 }

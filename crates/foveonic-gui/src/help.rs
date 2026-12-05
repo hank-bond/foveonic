@@ -521,7 +521,7 @@ pub fn inspection(name: &str) -> Option<&'static str> {
             "The color image after the extra ColorDQ color cleanup, before final tone adjustments. Merrill texture restoration is already included. Compare fine color texture with color.rgb."
         }
         "reconstruction.rgb" => {
-            "The reconstructed color image projected from its processing tiles. Merrill includes the selected Noise and Detail adjustments before this projection. Exposure, the final tone curve, saturation, and sharpening have not yet been applied."
+            "The reconstructed color image, after the selected Noise and Detail adjustments, color conversion, and any ColorDQ cleanup. Exposure, the final tone curve, saturation, and sharpening have not yet been applied."
         }
         "detail.signal" => {
             "A diagnostic view of fine brightness variation used by the detail processing. Middle gray means no variation. Lighter and darker marks show bright and dark detail. It can contain grain as well as real texture, and is not the finished photo or an exact preview of the Detail slider."
@@ -580,31 +580,33 @@ mod tests {
     fn quattro_inspection_catalogues_have_help_before_and_after_metadata_loads() {
         use foveonic::source::{Matrix, MatrixEncoding, Metadata, ProcessingFamily};
         let settings = foveonic::render::Settings::default();
-        for output in foveonic::inspection::image_outputs_with_family(
-            &settings,
-            None,
-            Some(ProcessingFamily::Quattro),
-        ) {
+        for output in
+            foveonic::inspection::image_outputs(&settings, ProcessingFamily::Quattro, None)
+        {
             assert!(inspection(output.name).is_some(), "{}", output.name);
         }
         let mut seen = std::collections::HashSet::new();
         for camera in [80., 81., 82., 83., 40., 41.] {
-            let metadata = Metadata {
-                width: if camera == 41. { 6656 } else { 5888 },
-                height: if camera == 41. {
-                    4480
-                } else if camera == 40. {
-                    3776
-                } else {
-                    3672
-                },
-                rotation: 0,
+            let metadata = Metadata::synthetic(
+                foveonic::source::ProcessingFamily::Quattro,
+                [
+                    if camera == 41. { 6656 } else { 5888 },
+                    if camera == 41. {
+                        4480
+                    } else if camera == 40. {
+                        3776
+                    } else {
+                        3672
+                    },
+                ],
+                [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+            )
+            .calibrated(foveonic::source::Calibration {
                 processing_version: Some(if camera == 41. {
                     [4, 0, 1, 0]
                 } else {
                     [3, 1, 2, 0]
                 }),
-                properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
                 matrices: [
                     ("CAMERAID", vec![camera]),
                     ("CamsysVersion", vec![0., 3., 2.]),
@@ -625,8 +627,12 @@ mod tests {
                 })
                 .collect(),
                 lists: [("ColorShadingGainRatio".into(), Default::default())].into(),
-            };
-            for output in foveonic::inspection::image_outputs(&settings, Some(&metadata)) {
+            });
+            for output in foveonic::inspection::image_outputs(
+                &settings,
+                metadata.record.family,
+                Some(&metadata),
+            ) {
                 assert!(
                     inspection(output.name).is_some(),
                     "camera {camera}: {}",
@@ -677,7 +683,11 @@ mod tests {
         settings.saturation = 1.2;
         settings.sharpen_amount = Some(1.);
         settings.reconstruction = Some(Default::default());
-        for output in foveonic::inspection::image_outputs(&settings, None) {
+        for output in foveonic::inspection::image_outputs(
+            &settings,
+            foveonic::source::ProcessingFamily::Merrill,
+            None,
+        ) {
             assert!(inspection(output.name).is_some(), "{}", output.name);
         }
     }
@@ -717,16 +727,16 @@ mod tests {
 #[test]
 fn classic_inspection_stages_have_help_and_layer_components() {
     use foveonic::source::{Matrix, MatrixEncoding, Metadata};
-    let mut metadata = Metadata {
-        processing_version: None,
-        width: 2304,
-        height: 1531,
-        rotation: 0,
-        properties: [
+    let mut metadata = Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Classic,
+        [2304, 1531],
+        [
             ("CAMMODEL".into(), "SIGMA SD10".into()),
             ("ISO".into(), "100".into()),
         ]
         .into(),
+    )
+    .calibrated(foveonic::source::Calibration {
         matrices: [(
             "ChromaBlur".into(),
             Matrix {
@@ -737,13 +747,15 @@ fn classic_inspection_stages_have_help_and_layer_components() {
             },
         )]
         .into(),
-        lists: Default::default(),
-    };
+        ..Default::default()
+    });
     let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
     for iso in ["100", "400"] {
-        metadata.properties.insert("ISO".into(), iso.into());
-        for output in foveonic::inspection::image_outputs(&settings, Some(&metadata)) {
+        metadata.record.properties.insert("ISO".into(), iso.into());
+        for output in
+            foveonic::inspection::image_outputs(&settings, metadata.record.family, Some(&metadata))
+        {
             assert!(inspection(output.name).is_some(), "{}", output.name);
             if output.name.ends_with("layers") {
                 assert_eq!(output.channels, foveonic::inspection::Channels::Layers);

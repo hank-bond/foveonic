@@ -5,7 +5,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -143,7 +143,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -153,7 +153,7 @@ pub(crate) fn apply(
     if input.size() != bytes {
         return Err("histogram bilateral input geometry mismatch".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let ranges = gpu.upload("Quantized bilateral ranges", &prepared.ranges)?;
     let weights = gpu.upload("Quantized bilateral weights", &prepared.weights)?;
     let adaptive = gpu.upload("Scalar adaptive blend", &prepared.adaptive)?;

@@ -11,7 +11,12 @@ fn capture(path: PathBuf) -> (Capture, Properties) {
         ("SH_DESC".into(), "1/60".into()),
     ]);
     (
-        Capture::from_properties(path, &properties).unwrap(),
+        Capture::from_record(
+            path,
+            &foveonic::source::MetadataSummary::new(properties.clone(), Default::default())
+                .unwrap(),
+        )
+        .unwrap(),
         properties,
     )
 }
@@ -29,7 +34,9 @@ fn offline_dataset_retains_shared_readouts_and_replaces_changed_identity() {
     let (restored, error) = Dataset::load(Some(dir.path()), &[]);
     assert!(error.is_none());
     assert_eq!(restored.captures.as_slice(), std::slice::from_ref(&capture));
-    let rows = crate::metadata::property_rows(&restored.properties[&capture.path]);
+    let saved = &restored.properties[&capture.path];
+    let rows =
+        crate::metadata::capture_rows(&foveonic::source::CaptureFacts::from_properties(saved));
     assert!(rows.contains(&("Shutter", "1/60".into())));
     assert!(restored.missing_metadata().is_empty());
     let mut changed = capture.clone();
@@ -65,7 +72,7 @@ fn stale_availability_cannot_enable_training_for_a_changed_dataset() {
     tx.send((0, BTreeSet::new())).unwrap();
     status.invalidate();
     // Refresh first consumes the old result, then queues a check for this generation.
-    let cache = Arc::new(foveonic::decode_cache::Cache::default());
+    let cache = Arc::new(foveonic::disk_cache::Cache::default());
     status.refresh(&[], &cache, &egui::Context::default());
     assert!(!status.ready());
     assert!(status.missing.is_empty());

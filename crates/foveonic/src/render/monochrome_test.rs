@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     image::{Layout, Space},
-    inspection::{Artifact, Content},
+    inspection::Artifact,
     profile::Mode,
 };
 
@@ -18,13 +18,11 @@ fn settings() -> Settings {
     let mut s = Settings::new("Sunlight", "Vivid");
     s.rendering = Rendering::Monochrome;
     s.monochrome.mix = [0., 0., 1.];
-    s.output_size = Some([80, 120]);
+    s.parameters.output_size = Some([80, 120]);
     s
 }
 fn image(artifact: Artifact) -> RenderedImage {
-    let Content::Image(image) = artifact.content else {
-        panic!("expected an image")
-    };
+    let image = Box::new(artifact.content.into_image().expect("image"));
     *image
 }
 fn session_image(engine: &Engine, session: &mut NativePhoto, settings: &Settings) -> RenderedImage {
@@ -78,7 +76,10 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
     let engine = Engine::test_executor();
     for rotation in [0, 90, 180, 270] {
         let mut source = Source::open(path).unwrap();
-        Arc::make_mut(&mut source.metadata).rotation = rotation;
+        Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = rotation;
         let mut session = NativePhoto::new(source);
         for noise in [0, 2] {
             let mut settings = Settings::new("Sunlight", "Standard");
@@ -91,21 +92,25 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
             let expected = engine.readback_image(&full).unwrap();
             let [width, height] = full.view().extent;
             for [x, y] in [[0, 0], [width / 2, height / 2], [width - 480, height - 320]] {
-                settings.preview_region = Some([x, y, x + 480, y + 320]);
+                settings.parameters.preview_region = Some([x, y, x + 480, y + 320]);
                 let tile = session_image(&engine, &mut session, &settings);
                 assert_eq!(tile.view().extent, [480, 320]);
-                assert_eq!(tile.description().extent, [480, 320]);
+                // The patch is stored on its planned rectangle and shows its
+                // crop of it.
+                let [left, top, ..] = tile.view().crop.map(|v| v as usize);
+                let stored = tile.description().extent[0] as usize;
                 let bytes = engine.readback_image(&tile).unwrap();
-                for (row, actual) in bytes.as_chunks::<{ 480 * 12 }>().0.iter().enumerate() {
+                for row in 0..320 {
+                    let at = ((top + row) * stored + left) * 12;
                     let start = (((y as usize + row) * width as usize + x as usize) * 3) * 4;
                     assert_eq!(
-                        actual,
+                        &bytes[at..at + 480 * 12],
                         &expected[start..start + 480 * 12],
                         "regional monochrome at {x},{y}, noise {noise}"
                     );
                 }
             }
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             let completed = session_image(&engine, &mut session, &settings);
             same(
                 &engine.readback_image(&completed).unwrap(),
@@ -477,11 +482,11 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
         Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap(),
     );
     let engine = Engine::test_executor();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
-    let mut s = caps
-        .editing_defaults(&source.metadata, Rendering::Monochrome)
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut s = family
+        .editing_defaults(&source.metadata.record, Rendering::Monochrome)
         .unwrap();
-    s.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+    s.white_balance = family.default_white_balance(&source.metadata).unwrap();
     s.monochrome.mix = [0., 0., 1.];
     let mut session = NativePhoto::new(source.clone());
     let mut last = None;

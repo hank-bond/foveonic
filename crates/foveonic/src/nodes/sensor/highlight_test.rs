@@ -11,15 +11,11 @@ fn values(v: &serde_json::Value) -> Vec<f64> {
         .collect()
 }
 fn threshold_metadata() -> Metadata {
-    let mut metadata = Metadata {
-        processing_version: None,
-        width: 64,
-        height: 128,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
-    };
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [64, 128],
+        Default::default(),
+    );
     for (name, values) in [
         ("ActiveImageArea", vec![8., 34., 48., 64.]),
         ("DarkShieldColRange", vec![0., 2., 56., 63.]),
@@ -27,7 +23,7 @@ fn threshold_metadata() -> Metadata {
         ("SatMapG", vec![8192.]),
         ("SatMapB", vec![8192.]),
     ] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             name.into(),
             Matrix {
                 encoding: MatrixEncoding::Uint32,
@@ -37,6 +33,7 @@ fn threshold_metadata() -> Metadata {
             },
         );
     }
+    metadata.redescribe();
     metadata
 }
 
@@ -44,7 +41,7 @@ fn threshold_metadata() -> Metadata {
 fn threshold_offsets_scale_only_camera_threshold_and_preserve_reference_defaults() {
     let mut metadata = threshold_metadata();
     for (net, expected) in [(0., 7000_f32), (1.71_f32, 6370.), (2.5, 4000.)] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             "ExpNet".into(),
             Matrix {
                 encoding: MatrixEncoding::Float32,
@@ -83,6 +80,7 @@ fn threshold_offsets_scale_only_camera_threshold_and_preserve_reference_defaults
 fn donor_budget_uses_the_working_extent_and_preserves_quality() {
     use crate::render::{Scale, WorkingGrid};
 
+    const LIMIT: u32 = 1 << 20;
     let mut native = Prepared::default();
     native.params.extent = [2049, 2048];
     native.params.area = [2, 2, 2046, 2045];
@@ -92,17 +90,17 @@ fn donor_budget_uses_the_working_extent_and_preserves_quality() {
         ([2048, 2048], 2),
         ([2049, 2048], 4),
     ] {
-        assert_eq!(donor_step(extent, ProcessingQuality::Speed), step);
-        assert_eq!(donor_step(extent, ProcessingQuality::Quality), 1);
+        assert_eq!(donor_step(extent, Some(LIMIT)), step);
+        assert_eq!(donor_step(extent, None), 1);
     }
     let reduced = WorkingGrid::new([2049, 2048], Scale::new(4).unwrap(), 1).unwrap();
-    let speed = native.clone().on_grid(None, ProcessingQuality::Speed);
-    let quality = native.clone().on_grid(None, ProcessingQuality::Quality);
+    let speed = native.clone().with_donor_limit(Some(LIMIT));
+    let quality = native.clone();
     assert_ne!(speed.key(), quality.key());
     assert_eq!(speed.processing_params().donor_step, 4);
     assert_eq!(speed.processing_params().donor_columns, 513);
-    let reduced_speed = speed.on_grid(Some(reduced), ProcessingQuality::Speed);
-    let reduced_quality = native.on_grid(Some(reduced), ProcessingQuality::Quality);
+    let reduced_speed = speed.on_grid(Some(reduced));
+    let reduced_quality = native.on_grid(Some(reduced));
     assert_eq!(reduced_speed.processing_params().donor_step, 1);
     assert_eq!(reduced_speed.processing_params().donor_columns, 513);
     assert_eq!(reduced_speed.key(), reduced_quality.key());
@@ -111,7 +109,7 @@ fn donor_budget_uses_the_working_extent_and_preserves_quality() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let [w, h] = [65u32, 47u32];
     let mut flags = vec![0; (w * h) as usize];
     let clipped = (w * 20 + 20) as usize;
@@ -121,11 +119,12 @@ fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
             extent: [w, h],
             area: [2, 2, w - 3, h - 3],
             value: [7000., 0., 0., 0.],
-            donor_step: 4,
+            donor_step: 0,
             donor_columns: 0,
         },
-        flags: Some(flags.into()),
+        flags: Some(pack_clipping(&flags).into()),
         grid: None,
+        donor_limit: None,
     };
     let samples: Vec<f32> = (0..w * h)
         .flat_map(|p| {
@@ -134,8 +133,10 @@ fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
         })
         .collect();
     let input = gpu.upload("Donor sampling fixture", &samples).unwrap();
-    for step in [4, 1] {
-        prepared.params.donor_step = step;
+    // 300 sites puts 65 x 47 on a step of 4; no limit uses every pixel.
+    for (limit, step) in [(Some(300), 4), (None, 1)] {
+        prepared.donor_limit = limit;
+        assert_eq!(prepared.processing_params().donor_step, step);
         let restored = apply(
             &gpu,
             Some(&input),
@@ -161,20 +162,21 @@ fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let count = 64 * 128;
     let mut prepared = Prepared {
         grid: None,
+        donor_limit: None,
         params: Params {
             extent: [64, 128],
-            donor_step: 1,
+            donor_step: 0,
             donor_columns: 0,
             area: [8, 2, 48, 97],
             value: [5500., 1., 0., 0.],
         },
         // No valid blue donors: the correction table stays empty, making the
         // expected brightness blend independent of the donor implementation.
-        flags: Some(vec![7; count as usize].into()),
+        flags: Some(pack_clipping(&vec![7; count as usize]).into()),
     };
     let mut reference_density = None;
     {
@@ -218,7 +220,7 @@ fn gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let around = |value: f32| {
         [
             f32::from_bits(value.to_bits() - 1),
@@ -289,7 +291,7 @@ fn donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let rgb: Vec<f32> = (0..8192)
         .flat_map(|i| {
             let red = if i % 16 != 0 {
@@ -404,31 +406,31 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
 
 #[test]
 fn camera_saturation_maps_preserve_original_positions_and_validate_coverage() {
-    let mut m = Metadata {
-        processing_version: None,
-        width: 8,
-        height: 8,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
-    };
+    let mut m = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [8, 8],
+        Default::default(),
+    );
     let matrix = |values: Vec<f64>| Matrix {
         encoding: MatrixEncoding::Uint32,
         representation: "u32",
         dimensions: vec![values.len()],
         values,
     };
-    m.matrices
+    m.calibration
+        .matrices
         .insert("SatMapR".into(), matrix(vec![1., 2., 61.]));
-    m.matrices
+    m.calibration
+        .matrices
         .insert("SatMapFullG".into(), matrix(vec![2., 7.]));
-    m.matrices.insert("SatMapB".into(), matrix(vec![64.]));
+    m.calibration
+        .matrices
+        .insert("SatMapB".into(), matrix(vec![64.]));
     let flags = saturation(&m).unwrap();
     assert_eq!(&flags[..8], &[0, 4, 6, 0, 0, 0, 0, 2]);
-    m.matrices.get_mut("SatMapR").unwrap().values[2] = 60.;
+    m.calibration.matrices.get_mut("SatMapR").unwrap().values[2] = 60.;
     assert!(saturation(&m).is_err());
-    m.matrices.remove("SatMapR");
+    m.calibration.matrices.remove("SatMapR");
     assert!(saturation(&m).is_err());
 }
 #[test]
@@ -443,8 +445,8 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
         .join("sunlit-red-flower.x3f");
     let mut source = Source::open(path).unwrap();
     let metadata = std::sync::Arc::make_mut(&mut source.metadata);
-    metadata.lists.clear(); // No WB/color choices are needed to inspect original flags.
-    metadata.matrices.remove("BadnessTable");
+    metadata.calibration.lists.clear(); // No WB/color choices are needed to inspect original flags.
+    metadata.calibration.matrices.remove("BadnessTable");
     let settings = Settings::new("missing WB", "missing mode");
     let engine = Engine::new().unwrap();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
@@ -473,12 +475,11 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
         image.description.layout,
         crate::image::Layout::Scalar32Float
     );
-    let gpu = Gpu::from_device(
+    let gpu = crate::gpu::Gpu::from_device(
         engine.device().clone(),
         engine.queue().clone(),
         "test".into(),
-    )
-    .unwrap();
+    );
     let before = gpu.readback(image.buffer()).unwrap();
     let values = bytemuck::cast_slice::<u8, f32>(&before);
     assert!(values.iter().all(|v| (0. ..=1.).contains(v)));
@@ -515,9 +516,10 @@ fn gpu_highlight_restoration_matches_native_saturation_and_density() {
         .collect();
     let p = Prepared {
         grid: None,
+        donor_limit: None,
         params: Params {
             extent: [w, h],
-            donor_step: 1,
+            donor_step: 0,
             donor_columns: 0,
             area: values(&f["area"])
                 .into_iter()
@@ -527,9 +529,9 @@ fn gpu_highlight_restoration_matches_native_saturation_and_density() {
                 .unwrap(),
             value: [5500., 1., 0., 0.],
         },
-        flags: Some(flags.into()),
+        flags: Some(pack_clipping(&flags).into()),
     };
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     {
         let samples: Vec<_> = values(&f["input"]).into_iter().map(|v| v as f32).collect();
         let input = gpu.upload("Immutable highlight fixture", &samples).unwrap();
@@ -565,11 +567,24 @@ fn gpu_highlight_restoration_matches_native_saturation_and_density() {
 #[test]
 fn reduced_sensor_padding_keeps_highlight_halo_inside_the_original() {
     let mut metadata = threshold_metadata();
-    metadata.matrices.get_mut("ActiveImageArea").unwrap().values[3] = 110.;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("ActiveImageArea")
+        .unwrap()
+        .values[3] = 110.;
+    metadata.redescribe();
     let prepared = prepare(&metadata, None).unwrap();
     assert_eq!(prepared.params.area, [8, 2, 48, 125]);
-    metadata.matrices.get_mut("ActiveImageArea").unwrap().values[3] = 128.;
-    assert!(prepare(&metadata, None).is_err());
+    // A photograph that passes the stored rows has no window, so no record.
+    metadata
+        .calibration
+        .matrices
+        .get_mut("ActiveImageArea")
+        .unwrap()
+        .values[3] = 128.;
+    let stored = metadata.record.extent.stored;
+    assert!(crate::nodes::sensor::merrill_areas::window(&metadata, stored).is_err());
 }
 
 #[test]
@@ -579,7 +594,7 @@ fn preview_original_clipping_survives_averaging() {
         nodes::sensor::pool,
         render::{Scale, WorkingGrid},
     };
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [64u32, 64u32];
     let count = 64 * 64;
     for divisor in [2, 4, 8, 16] {
@@ -618,13 +633,14 @@ fn preview_original_clipping_survives_averaging() {
             let recovery = Prepared {
                 params: Params {
                     extent: [64, 64],
-                    donor_step: 1,
+                    donor_step: 0,
                     donor_columns: 0,
                     area: [2, 2, 61, 61],
                     value: [20000., 0., 0., 0.],
                 },
-                flags: Some(flags.into()),
+                flags: Some(pack_clipping(&flags).into()),
                 grid: Some(grid),
+                donor_limit: None,
             };
             let actual = apply(
                 &gpu,
@@ -660,11 +676,15 @@ fn preview_original_clipping_survives_averaging() {
 fn original_clipping_projects_runs_points_partial_cells_and_halos() {
     use crate::render::{Scale, WorkingGrid};
     let mut m = threshold_metadata();
-    m.width = 63;
-    m.height = 127;
-    let count = m.width * m.height;
+    m.record.extent.stored[0] = 63;
+    m.record.extent.stored[1] = 127;
+    let count = m.width() * m.height();
     for c in ["R", "G", "B"] {
-        m.matrices.get_mut(&format!("SatMap{c}")).unwrap().values = vec![count as f64];
+        m.calibration
+            .matrices
+            .get_mut(&format!("SatMap{c}"))
+            .unwrap()
+            .values = vec![count as f64];
     }
     let points = [0usize, 3, 62, 65, 16 * 63 + 17, count - 1];
     let mut runs = Vec::new();
@@ -674,9 +694,9 @@ fn original_clipping_projects_runs_points_partial_cells_and_halos() {
         start = p + 1;
     }
     runs.push((count - start) as f64);
-    m.matrices.get_mut("SatMapR").unwrap().values = runs;
-    m.matrices.remove("SatMapB");
-    m.matrices.insert(
+    m.calibration.matrices.get_mut("SatMapR").unwrap().values = runs;
+    m.calibration.matrices.remove("SatMapB");
+    m.calibration.matrices.insert(
         "SatMapFullB".into(),
         Matrix {
             encoding: MatrixEncoding::Uint32,
@@ -692,9 +712,11 @@ fn original_clipping_projects_runs_points_partial_cells_and_halos() {
             .unwrap()
             .with_halo(4)
             .unwrap();
-        let actual = clipping(&m, Some(grid)).unwrap();
+        let packed = clipping(&m, Some(grid)).unwrap();
+        let cells = (grid.extent[0] * grid.extent[1]) as usize;
+        let actual: Vec<u32> = (0..cells).map(|cell| clipping_at(&packed, cell)).collect();
         let mut expected = vec![0u32; actual.len()];
-        for (y, row) in native.chunks(m.width).enumerate() {
+        for (y, row) in native.chunks(m.width()).enumerate() {
             for (x, &flag) in row.iter().enumerate() {
                 let xx = x as u32 / divisor + grid.origin[0];
                 let yy = y as u32 / divisor + grid.origin[1];

@@ -15,7 +15,7 @@ fn validates_sparse_context_and_finite_controls() {
 #[test]
 #[ignore = "requires GPU"]
 fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent: [u32; 2] = [256, 128];
     let n = (extent[0] * extent[1]) as usize;
     let noise = [1., 0., 0., 1., 0., 0., 1., 0., 0.];
@@ -67,7 +67,7 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
             } else {
                 prepared
             };
-            let start = gpu.activity();
+            let start = gpu.executor().activity();
             let complete = apply(
                 &gpu,
                 &input_rgb,
@@ -80,7 +80,7 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
                 &mut Profile::default(),
             )
             .unwrap();
-            let full_activity = gpu.activity().since(start);
+            let full_activity = gpu.executor().activity().since(start);
             let expected_rgb = gpu.readback(&complete.rgb).unwrap();
             let expected_blue = gpu.readback(complete.blue.as_ref().unwrap()).unwrap();
             let expected_defects = gpu.readback(complete.defects.as_ref().unwrap()).unwrap();
@@ -118,7 +118,7 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
                     defects: false,
                 },
             ] {
-                let start = gpu.activity();
+                let start = gpu.executor().activity();
                 let output = apply(
                     &gpu,
                     &input_rgb,
@@ -128,7 +128,7 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
                     &mut Profile::default(),
                 )
                 .unwrap();
-                let activity = gpu.activity().since(start);
+                let activity = gpu.executor().activity().since(start);
                 assert_eq!(
                     activity.dispatches,
                     if rgb_only {
@@ -176,7 +176,7 @@ fn complete_ordinary_hi_wrapper_matches_native_planes_and_defects() {
     let directory = std::path::PathBuf::from(std::env::var("SPARSE_REPAIR_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = [
@@ -273,7 +273,7 @@ fn complete_original_hi_wrapper_matches_native_boundary() {
     assert_eq!(receipt["registers"]["x4"], 0);
     assert_eq!(receipt["registers"]["x5"], 1);
     assert_eq!(receipt["registers"]["x6"], 0);
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let load = |name: &str| {
         let bytes = std::fs::read(directory.join(format!("sparse-input-{name}.f32"))).unwrap();
         gpu.upload(
@@ -332,7 +332,7 @@ fn rgb_only_sparse_repair_matches_reference_workers() {
     let root = std::path::PathBuf::from(std::env::var_os("LOW_REPAIR_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
-    let gpu = crate::gpu::Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in manifest["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = [

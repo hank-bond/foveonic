@@ -24,7 +24,8 @@ impl<'a> Route<'a> {
             monochrome: settings.is_monochrome(),
             repair: settings.repair.is_some(),
             despeckle: settings.despeckle,
-            filtering: settings.processing_sections.noise && settings.reconstruction.is_some(),
+            filtering: settings.parameters.processing_sections.noise
+                && settings.reconstruction.is_some(),
             highlights: settings.highlight_restoration,
         }
     }
@@ -97,13 +98,12 @@ mod tests {
     };
 
     fn metadata(entries: &[(&str, &[f64])]) -> Metadata {
-        Metadata {
-            processing_version: None,
-            width: 1,
-            height: 1,
-            rotation: 0,
-            properties: [("ISO".into(), "100".into())].into(),
-            lists: Default::default(),
+        Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [1, 1],
+            [("ISO".into(), "100".into())].into(),
+        )
+        .calibrated(crate::source::Calibration {
             matrices: entries
                 .iter()
                 .map(|(name, values)| {
@@ -118,7 +118,8 @@ mod tests {
                     )
                 })
                 .collect(),
-        }
+            ..Default::default()
+        })
     }
 
     #[test]

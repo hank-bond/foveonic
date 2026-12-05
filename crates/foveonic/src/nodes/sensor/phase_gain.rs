@@ -3,10 +3,10 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -27,8 +27,8 @@ struct Axis {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    map: Vec<f32>,
-    axes: Vec<Axis>,
+    map: Shared<f32>,
+    axes: Shared<Axis>,
 }
 
 impl Prepared {
@@ -56,8 +56,8 @@ impl Prepared {
                 shape: [extent[0], extent[1], map_extent[0], map_extent[1]],
                 controls: [threshold, 0., 0., 0.],
             },
-            map,
-            axes,
+            map: map.into(),
+            axes: axes.into(),
         })
     }
 
@@ -66,7 +66,13 @@ impl Prepared {
     }
 
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.map).slice(&self.axes)
+        Key::pod(&self.params)
+            .join(self.map.key())
+            .join(self.axes.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.map.account(retained);
+        self.axes.account(retained);
     }
 }
 
@@ -105,7 +111,7 @@ fn axis(source: u32, destination: u32) -> Vec<Axis> {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -115,7 +121,7 @@ pub(crate) fn apply(
         return Err("phase gain input does not match its extent".into());
     }
     let mut output = gpu.storage("Phase gain corrected blue", input.size())?;
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let map = gpu.upload("Phase gain map", &prepared.map)?;
     let axes = gpu.upload("Phase gain resize axes", &prepared.axes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

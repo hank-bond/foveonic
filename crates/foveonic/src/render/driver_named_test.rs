@@ -21,7 +21,10 @@ fn assert_outputs_match(
         assert_eq!(expected.name, name);
         assert_eq!(observed.settings, expected.settings);
         assert_eq!(observed.dehaze_estimate, expected.dehaze_estimate);
-        assert_eq!(observed.metadata.properties, expected.metadata.properties);
+        assert_eq!(
+            observed.metadata.record.properties,
+            expected.metadata.record.properties
+        );
         let (Content::Image(actual), Content::Image(expected)) =
             (&observed.content, &expected.content)
         else {
@@ -43,7 +46,7 @@ fn native_named_outputs_match_ordinary_order_samples_and_warm_root_changes() {
     let engine = Engine::new().unwrap();
     let source = fixture();
     let mut settings = settings();
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     settings.reconstruction.as_mut().unwrap().chroma = 1;
     let mut ordinary = NativePhoto::new(source.clone());
     let mut working = WorkingSet::new();
@@ -121,7 +124,7 @@ fn native_named_failure_and_submitted_cancel_preserve_attempts_profile_and_exact
     let engine = Engine::new().unwrap();
     let source = fixture();
     let mut settings = settings();
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     settings.reconstruction.as_mut().unwrap().chroma = 1;
     let names = ["color-dq.rgb", "color.rgb"];
     let mut working = WorkingSet::new();

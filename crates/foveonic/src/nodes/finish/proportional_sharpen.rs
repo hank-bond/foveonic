@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -86,7 +86,7 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     rgb: &ReadGuard,
     detail: &ReadGuard,
     prepared: &Prepared,
@@ -98,7 +98,7 @@ pub(crate) fn apply(
         return Err("proportional sharpening input geometry mismatch".into());
     }
     let mut output = gpu.storage("Proportional sharpening", rgb.size())?;
-    let params = gpu.uniform(&prepared.params);
+    let params = gpu.uniform(&prepared.params)?;
     let table = gpu.upload("Adaptive sharpening amounts", &prepared.table)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

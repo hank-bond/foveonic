@@ -83,6 +83,9 @@ pub struct WorkPlan {
     /// with finished images may lose its working photo under memory pressure.
     /// Its next render reloads it.
     pub eviction_protected: Vec<Target>,
+    /// A photo is shown or loading, whether or not it has work. Storage kept
+    /// from earlier renders serves its next render.
+    pub open: bool,
 }
 impl WorkPlan {
     pub fn task(&self, target: &Target) -> Option<&Arc<Task>> {
@@ -149,6 +152,8 @@ pub struct RenderCoordinator {
     protected_in_use: Vec<Target>,
     scopes: Option<Arc<ScopeTask>>,
     pick: Option<Arc<PickTask>>,
+    /// A photo is shown or loading, as the last reconciliation stated.
+    open: bool,
 }
 impl RenderCoordinator {
     fn id(&mut self) -> TaskId {
@@ -170,6 +175,7 @@ impl RenderCoordinator {
     /// image in use, a loading photo keeps its work, a history photo keeps only
     /// finished images, and all other work stops.
     pub fn reconcile(&mut self, photos: &Photos, in_use: &[RenderRequest]) {
+        self.open = !photos.planned.is_empty() || !photos.loading.is_empty();
         self.protected_in_use = in_use
             .iter()
             .filter(|request| photos.eviction_protected.contains(&request.path))
@@ -284,7 +290,7 @@ impl RenderCoordinator {
         });
         crate::timing::task(&task.stamp, "desired", || {
             json!({"nominal_scale":task.request.preview_scale.divisor(),"preview_scale":format!("{:?}",task.request.preview_scale),
-            "output":task.request.output,"settings":task.request.settings,"preview_region":task.request.settings.preview_region,"pixel_reuse":compatible})
+            "output":task.request.output,"settings":task.request.settings,"preview_region":task.request.settings.parameters.preview_region,"pixel_reuse":compatible})
         });
         if let Some(index) = existing {
             let entry = &mut self.desired[index];
@@ -331,6 +337,7 @@ impl RenderCoordinator {
                 .collect(),
             scopes: self.scopes.clone(),
             pick: self.pick.clone(),
+            open: self.open,
             eviction_protected: self
                 .protected_in_use
                 .iter()

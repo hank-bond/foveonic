@@ -12,15 +12,51 @@ fn pooling_covers_partial_cells_at_every_power_of_two() {
     }
     assert!(Prepared::new([64, 48], 3, Signal::Rgb).is_err());
     assert!(Prepared::new([0, 48], 2, Signal::Rgb).is_err());
-    for bounds in [[2, 0, 2, 3], [0, 2, 3, 1], [0, 0, 6, 4], [0, 0, 4, 6]] {
-        assert!(Prepared::rgb_region([5, 5], bounds, 2).is_err());
-    }
+}
+
+#[test]
+fn a_windowed_pool_keeps_whole_cells_from_the_windows_first_sample() {
+    let pool = Prepared::window([64, 48], [5, 3, 60, 44], 8, Signal::Rgb).unwrap();
+    // 55 by 41 samples hold 6 by 5 whole cells; the rest is left out.
+    assert_eq!(pool.logical_extent(), [6, 5]);
+    assert_eq!(pool.output_extent(), [6, 5]);
+    assert_eq!(pool.start[..2], [5, 3]);
+    assert!(Prepared::window([64, 48], [5, 3, 12, 44], 8, Signal::Rgb).is_err());
+    assert!(Prepared::window([64, 48], [5, 3, 65, 44], 8, Signal::Rgb).is_err());
+    assert!(Prepared::window([64, 48], [5, 3, 5, 44], 8, Signal::Rgb).is_err());
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn a_windowed_pool_reads_no_sample_outside_its_window() {
+    let gpu = Context::test();
+    let (width, height, window, divisor) = (16_u32, 12_u32, [3, 2, 14, 11], 4);
+    // Inside the window every sample is 1; outside, a value that would show in any mean.
+    let values: Vec<u32> = (0..width * height)
+        .map(|i| {
+            let (x, y) = (i % width, i / width);
+            let inside = x >= window[0] && x < window[2] && y >= window[1] && y < window[3];
+            (if inside { 1_f32 } else { 1000. }).to_bits()
+        })
+        .collect();
+    let input = gpu.upload("Pool source", &values).unwrap();
+    let pool = Prepared::window([width, height], window, divisor, Signal::Blue)
+        .unwrap()
+        .with_extent([8, 8])
+        .unwrap()
+        .with_origin([2, 2]);
+    let output = apply(&gpu, &input, &pool, &mut Profile::default()).unwrap();
+    let bytes = gpu.readback(&output).unwrap();
+    // Two by two cells, and the halo around them repeats them.
+    assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
+        .iter()
+        .all(|value| *value == 1.));
 }
 
 #[test]
 #[ignore = "requires GPU"]
 fn pooling_preserves_means_coverage_and_source() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for divisor in [2, 4, 8] {
         for signal in [Signal::Rgb, Signal::Blue, Signal::Mask, Signal::Flags] {
             let p = Prepared::new([16, 16], divisor, signal).unwrap();
@@ -78,32 +114,12 @@ fn pooling_preserves_means_coverage_and_source() {
             );
         }
     }
-    let rgb = |v: f32| [v, -v, 2. * v];
-    let pixels: Vec<_> = (0..6)
-        .flat_map(|y| {
-            (0..8).map(move |x| {
-                if (1..6).contains(&x) && (1..4).contains(&y) {
-                    rgb((10 * y + x) as f32)
-                } else {
-                    [f32::NAN; 3]
-                }
-            })
-        })
-        .collect();
-    let input = gpu.upload("Offset valid RGB rectangle", &pixels).unwrap();
-    let bounded = Prepared::rgb_region([8, 6], [1, 1, 6, 4], 2).unwrap();
-    let output = apply(&gpu, &input, &bounded, &mut Profile::default()).unwrap();
-    let bytes = gpu.readback(&output).unwrap();
-    assert_eq!(
-        bytemuck::cast_slice::<u8, [f32; 3]>(&bytes),
-        [16.5, 18.5, 20., 31.5, 33.5, 35.].map(rgb)
-    );
 }
 
 #[test]
 #[ignore = "requires GPU"]
 fn partial_cells_and_halos_replicate_completed_means_and_flag_unions() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for extent in [[1, 1], [17, 13]] {
         for divisor in [1, 2, 4, 16, 64, 1 << 31] {
             for signal in [Signal::Rgb, Signal::Blue, Signal::Mask, Signal::Flags] {
@@ -208,7 +224,7 @@ fn partial_cells_and_halos_replicate_completed_means_and_flag_unions() {
 #[test]
 #[ignore = "requires a GPU"]
 fn full_quattro_extreme_partial_cell_is_replicated_into_halo() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [2944, 1836];
     for split in [false, true] {
         let source: Vec<f32> = (0..extent[1])
@@ -245,7 +261,7 @@ fn full_quattro_extreme_partial_cell_is_replicated_into_halo() {
 #[test]
 #[ignore = "requires GPU"]
 fn full_quattro_rgb_extreme_cell_preserves_balanced_mean_and_halo() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [2944, 1836];
     let source: Vec<f32> = (0..extent[1])
         .flat_map(|y| {
@@ -281,6 +297,7 @@ fn pooling_maps_each_component_frame_with_its_own_origin() {
         .unwrap()
         .with_origin([2, 3]);
     let view = crate::image::View {
+        sampling: None,
         crop: [3, 5, 31, 35],
         rotation: 90,
         extent: [30, 28],
@@ -288,16 +305,8 @@ fn pooling_maps_each_component_frame_with_its_own_origin() {
     assert_eq!(
         prepared.map_view(view),
         crate::image::View {
+            sampling: None,
             crop: [2, 4, 10, 12],
-            rotation: 90,
-            extent: [8, 7]
-        }
-    );
-    let bounded = Prepared::rgb_region([33, 35], view.crop, 4).unwrap();
-    assert_eq!(
-        bounded.map_view(view),
-        crate::image::View {
-            crop: [0, 0, 7, 8],
             rotation: 90,
             extent: [8, 7]
         }
@@ -322,7 +331,7 @@ fn area_noise_and_signed_rounding_follow_the_working_grid() {
 #[test]
 #[ignore = "requires GPU"]
 fn signed_area_means_round_once_without_negative_bias() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for extent in [[8, 8], [9, 7]] {
         let pixels: Vec<f32> = (0..extent[1])
             .flat_map(|y| {
@@ -354,7 +363,7 @@ fn signed_area_means_round_once_without_negative_bias() {
 #[test]
 #[ignore = "requires GPU"]
 fn a_sensor_spike_reaches_one_logical_cell_with_one_dispatch() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [17_u32, 13];
     for point in [[0, 0], [7, 5], [16, 12]] {
         let mut pixels = vec![100_f32; (extent[0] * extent[1] * 3) as usize];
@@ -367,9 +376,9 @@ fn a_sensor_spike_reaches_one_logical_cell_with_one_dispatch() {
                 .with_extent(logical.map(|v| v + 6))
                 .unwrap()
                 .with_origin([3, 3]);
-            let before = gpu.activity();
+            let before = gpu.executor().activity();
             let output = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-            let activity = gpu.activity().since(before);
+            let activity = gpu.executor().activity().since(before);
             assert_eq!(activity.dispatches, 1);
             assert_eq!(
                 activity.storage_bytes,

@@ -1,45 +1,20 @@
 //! Checks that restored and unsaved edits survive reloading, failures, and shutdown.
 
 use super::*;
-use std::fs;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
-use web_time::Instant;
+use crate::DiscardTextures as _;
+use foveonic::source::MetadataSummary;
+use std::{
+    fs,
+    sync::atomic::{AtomicU64, Ordering},
+};
+use web_time::{Duration, Instant};
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-#[test]
-fn idle_recipe_snapshot_uses_requested_then_saved_then_camera_defaults_without_io() {
-    let path = PathBuf::from("unavailable-card/photo.x3f");
-    let saved = Settings {
-        exposure: 1.,
-        ..Default::default()
-    };
-    let requested = Settings {
-        exposure: -1.,
-        ..Default::default()
-    };
-    let selection = || {
-        serde_json::from_value(serde_json::json!({
-            "properties":{}, "settings":saved, "thumbnail":null, "original_checksum":0,
-        }))
-        .unwrap()
-    };
-    let mut recipes = CachedRecipes {
-        defaults: Default::default(),
-        enabled: true,
-        recent: Default::default(),
-    };
-    assert_eq!(recipes.resolve(&path, selection()).unwrap(), saved);
-    recipes.recent.insert(path.clone(), requested.clone());
-    assert_eq!(recipes.resolve(&path, selection()).unwrap(), requested);
-    recipes.recent.clear();
-    recipes.enabled = false;
-    assert_eq!(
-        recipes.resolve(&path, selection()).unwrap(),
-        Settings::default()
-    );
+/// A photo's settings when the user has no default recipe.
+fn capture_defaults(summary: MetadataSummary) -> foveonic::source::Result<Settings> {
+    foveonic::render::RecipeDefaults::default().for_record(&summary)
 }
+
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
@@ -75,7 +50,7 @@ fn load(session: &mut Session, path: &std::path::Path) -> Settings {
             Instant::now() < deadline,
             "recipe resolution did not complete"
         );
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
 }
 fn failure(session: &mut Session) {
@@ -93,19 +68,20 @@ fn settle_saves(session: &mut Session) {
 fn wait(session: &mut Session, message: &str, done: impl Fn(&Session) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
+        session.commit(false);
         session.receive();
         if done(session) {
             return;
         }
         assert!(Instant::now() < deadline, "{message}");
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
 }
 fn session(enabled: bool) -> Session {
     Session::new(
         egui::Context::default(),
         enabled,
-        Arc::new(foveonic::decode_cache::Cache::new()),
+        Arc::new(foveonic::disk_cache::Cache::new()),
     )
 }
 
@@ -208,6 +184,38 @@ fn restore_per_photo_choices_and_do_not_write_just_by_viewing() {
 }
 
 #[test]
+fn a_drag_across_photos_writes_each_recipe_once_it_ends() {
+    let directory = Directory::new();
+    let paths = [directory.input("a.x3f"), directory.input("b.x3f")];
+    let mut session = session(true);
+    let mut settings = load(&mut session, &paths[0]);
+    for step in 1..=100 {
+        settings.exposure = step as f32 * 0.01;
+        for path in &paths {
+            session.apply(path.clone(), settings.clone());
+        }
+        session.commit(true);
+    }
+    assert!(session.store.pending.0.lock().unwrap().saves.is_empty());
+    for path in &paths {
+        assert!(matches!(
+            sidecar::load(path).unwrap(),
+            sidecar::Saved::Missing
+        ));
+        assert_eq!(session.requested_settings(path), Some(&settings));
+    }
+    session.commit(false);
+    assert!(session.held.is_empty());
+    settle_saves(&mut session);
+    for path in &paths {
+        assert_eq!(
+            sidecar::load(path).unwrap().settings(),
+            Some(settings.clone())
+        );
+    }
+}
+
+#[test]
 fn latest_edits_survive_reloading_and_orderly_shutdown() {
     let directory = Directory::new();
     let a = directory.input("a.x3f");
@@ -221,7 +229,10 @@ fn latest_edits_survive_reloading_and_orderly_shutdown() {
     let mut b_settings = load(&mut session, &b);
     b_settings.saturation = 1.7;
     session.apply(b.clone(), b_settings.clone());
-    // A save may still be in flight. The reload must see the latest edit.
+    // The reload must see the latest edit while it waits for the drag to end
+    // and while its save may still be in flight.
+    assert_eq!(load(&mut session, &a), a_settings);
+    session.commit(false);
     assert_eq!(load(&mut session, &a), a_settings);
     drop(session);
     assert_eq!(sidecar::load(&a).unwrap().settings(), Some(a_settings));
@@ -236,12 +247,7 @@ fn batch_recipes_retain_latest_browse_edits_after_save_and_freeze_independently(
     let mut settings = load(&mut session, &path);
     settings.exposure = 0.7;
     session.apply(path.clone(), settings.clone());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !session.unsaved.is_empty() {
-        session.receive();
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    settle_saves(&mut session);
     assert_eq!(session.requested_settings(&path), Some(&settings));
     let frozen = session.requested_settings(&path).unwrap().clone();
     settings.exposure = 1.4;
@@ -290,16 +296,23 @@ fn smoke_sessions_neither_read_nor_write_fixture_recipes() {
 }
 
 #[test]
-fn fresh_merrill_capture_defaults_enable_noise_before_rendering() {
+fn fresh_capture_defaults_enable_noise_before_rendering() {
     for model in [
+        "SIGMA SD9",
+        "SIGMA SD14",
+        "SIGMA DP2",
         "SIGMA DP1 Merrill",
         "SIGMA DP2 Merrill",
         "SIGMA DP3 Merrill",
         "SIGMA SD1 Merrill",
     ] {
-        let fresh = capture_defaults(MetadataSummary::from_properties(
-            [("CAMMODEL".into(), model.into())].into(),
-        ))
+        let fresh = capture_defaults(
+            MetadataSummary::new(
+                [("CAMMODEL".into(), model.into())].into(),
+                Default::default(),
+            )
+            .unwrap(),
+        )
         .unwrap();
         assert_eq!(fresh.reconstruction, Some(Default::default()), "{model}");
     }
@@ -310,7 +323,7 @@ fn fresh_merrill_capture_defaults_enable_noise_before_rendering() {
 fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
     let directory = Directory::new();
     let path = directory.input("merrill.x3f");
-    fs::hard_link(std::env::var_os("MERRILL_X3F").unwrap(), &path).unwrap();
+    link_or_copy(std::env::var_os("MERRILL_X3F").unwrap(), &path);
     let mut session = session(true);
     let mut settings = load(&mut session, &path);
     assert!(settings.reconstruction.is_some());
@@ -343,11 +356,24 @@ fn fresh_capture_defaults_follow_the_recorded_adjustments() {
         ("X3F_ADJUSTMENT_SHARPNESS".into(), "-1".into()),
     ]
     .into();
-    let fresh = capture_defaults(MetadataSummary::from_properties(properties)).unwrap();
+    let fresh =
+        capture_defaults(MetadataSummary::new(properties, Default::default()).unwrap()).unwrap();
     assert_eq!(fresh.exposure, 0.75);
     assert_eq!(fresh.tone.contrast, -0.5);
     assert_eq!(fresh.saturation, 1.5);
     assert_eq!(fresh.sharpen_amount, None);
+}
+
+#[test]
+fn a_recorded_exposure_beyond_the_quattro_range_opens_at_its_limit() {
+    let properties = [
+        ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+        ("X3F_ADJUSTMENT_EXPOSURE".into(), "3".into()),
+    ]
+    .into();
+    let fresh =
+        capture_defaults(MetadataSummary::new(properties, Default::default()).unwrap()).unwrap();
+    assert_eq!(fresh.exposure, 2.);
 }
 
 #[test]
@@ -362,15 +388,19 @@ fn neutral_saved_recipe_is_not_reinitialized_from_capture() {
 
 #[test]
 fn fresh_monochrome_marks_select_monochrome_saved_tones() {
-    let settings = capture_defaults(foveonic::source::MetadataSummary::from_properties(
-        [
-            ("CAMMODEL".into(), "SIGMA sd Quattro".into()),
-            ("X3F_MARK_BITS".into(), "2".into()),
-            ("X3F_ADJUSTMENT_EXPOSURE".into(), "0.75".into()),
-            ("X3F_ADJUSTMENT_MONO_EXPOSURE".into(), "-0.5".into()),
-        ]
-        .into(),
-    ))
+    let settings = capture_defaults(
+        foveonic::source::MetadataSummary::new(
+            [
+                ("CAMMODEL".into(), "SIGMA sd Quattro".into()),
+                ("X3F_MARK_BITS".into(), "2".into()),
+                ("X3F_ADJUSTMENT_EXPOSURE".into(), "0.75".into()),
+                ("X3F_ADJUSTMENT_MONO_EXPOSURE".into(), "-0.5".into()),
+            ]
+            .into(),
+            Default::default(),
+        )
+        .unwrap(),
+    )
     .unwrap();
     assert!(settings.is_monochrome());
     assert_eq!(settings.exposure, -0.5);
@@ -378,15 +408,19 @@ fn fresh_monochrome_marks_select_monochrome_saved_tones() {
 
 #[test]
 fn fresh_capture_defaults_read_the_recorded_mixture() {
-    let fresh = capture_defaults(foveonic::source::MetadataSummary::from_properties(
-        [
-            ("CAMMODEL".into(), "SIGMA sd Quattro".into()),
-            ("X3F_ADJUSTMENT_MONO_MIX_RED".into(), "10813".into()),
-            ("X3F_ADJUSTMENT_MONO_MIX_GREEN".into(), "10813".into()),
-            ("X3F_ADJUSTMENT_MONO_MIX_BLUE".into(), "11142".into()),
-        ]
-        .into(),
-    ))
+    let fresh = capture_defaults(
+        foveonic::source::MetadataSummary::new(
+            [
+                ("CAMMODEL".into(), "SIGMA sd Quattro".into()),
+                ("X3F_ADJUSTMENT_MONO_MIX_RED".into(), "10813".into()),
+                ("X3F_ADJUSTMENT_MONO_MIX_GREEN".into(), "10813".into()),
+                ("X3F_ADJUSTMENT_MONO_MIX_BLUE".into(), "11142".into()),
+            ]
+            .into(),
+            Default::default(),
+        )
+        .unwrap(),
+    )
     .unwrap();
     assert_eq!(
         fresh.monochrome.mix,
@@ -406,7 +440,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     let mut session = Session::new(
         egui::Context::default(),
         true,
-        Arc::new(foveonic::decode_cache::Cache::new()),
+        Arc::new(foveonic::disk_cache::Cache::new()),
     );
     session.resolve_settings(std::slice::from_ref(&a));
     session.resolve_settings(std::slice::from_ref(&b));
@@ -418,7 +452,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
             break replies;
         }
         assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     };
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].path, b);
@@ -488,4 +522,39 @@ fn a_recipe_that_cannot_be_read_opens_with_defaults_and_is_not_replaced() {
     drop(session);
     fs::set_permissions(&recipe, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(sidecar::load(&input).unwrap().settings(), Some(saved));
+}
+
+#[test]
+fn files_wait_only_while_a_button_is_held_in_a_focused_window() {
+    let ctx = egui::Context::default();
+    let at = egui::pos2(10., 10.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let frame = |focused, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            focused,
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_pass(input, |_| {}).discard_textures();
+        ctx.input(edit_in_progress)
+    };
+    assert!(!frame(true, vec![egui::Event::PointerMoved(at)]));
+    assert!(frame(true, vec![button(true)]), "pressed");
+    assert!(frame(true, vec![]), "still held on a later frame");
+    assert!(!frame(false, vec![]), "held, but the window lost focus");
+    assert!(frame(true, vec![]), "focus returned mid-drag");
+    assert!(!frame(true, vec![button(false)]), "released");
+}
+
+/// A second path to the same photograph. Hard links cannot cross
+/// filesystems, as when the temporary folder is on a separate filesystem under Linux.
+fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
+    if std::fs::hard_link(&original, path).is_err() {
+        std::fs::copy(original, path).unwrap();
+    }
 }

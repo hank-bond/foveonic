@@ -658,19 +658,15 @@ mod tests {
                 self.inner.seek(pos)
             }
         }
-        let metadata = crate::source::Metadata {
-            width: 1,
-            height: 1,
-            rotation: 0,
-            processing_version: None,
-            properties: [
+        let metadata = crate::source::Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [1, 1],
+            [
                 ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
                 ("ISO".into(), "200".into()),
             ]
             .into(),
-            matrices: Default::default(),
-            lists: Default::default(),
-        };
+        );
         let tiff = crate::capture_metadata::Capture::new(&metadata)
             .payload(
                 [1, 1],

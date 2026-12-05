@@ -141,14 +141,12 @@ fn four_jobs_preserve_exact_outputs_and_report_progress_only_after_shared_comple
                 Err(error) => job.outcome = Some(Err(error)),
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in &mut jobs {
             let Some(execution) = &mut job.execution else {
                 continue;
             };
-            execution.complete_tick(&engine, waited, &|event| {
-                job.progress.borrow_mut().push(event)
-            });
+            execution.complete_tick(waited, &|event| job.progress.borrow_mut().push(event));
             if let Some(outcome) = job.outcome.take() {
                 let output = image(
                     job.execution
@@ -240,14 +238,12 @@ fn cancelled_peer_retries_without_source_while_unchanged_peer_commits() {
                 Err(error) => job.outcome = Some(Err(error)),
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in &mut jobs {
             let Some(execution) = &mut job.execution else {
                 continue;
             };
-            execution.complete_tick(&engine, waited, &|event| {
-                job.progress.borrow_mut().push(event)
-            });
+            execution.complete_tick(waited, &|event| job.progress.borrow_mut().push(event));
             if let Some(outcome) = job.outcome.take() {
                 let result = job
                     .execution
@@ -306,8 +302,8 @@ fn native_key(photo: u64) -> PhotoKey {
 
 fn native_base() -> Settings {
     let mut base = settings();
-    base.working_scale = crate::render::Scale::NATIVE;
-    base.preview_region = Some([600, 600, 800, 800]);
+    base.parameters.working_scale = crate::render::Scale::NATIVE;
+    base.parameters.preview_region = Some([600, 600, 800, 800]);
     base
 }
 
@@ -360,12 +356,10 @@ fn finish_jobs(
                 assert_eq!(job.progress.borrow().len(), progress_before);
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in jobs.iter_mut() {
             if let Some(execution) = &mut job.execution {
-                execution.complete_tick(engine, waited, &|stage| {
-                    job.progress.borrow_mut().push(stage)
-                });
+                execution.complete_tick(waited, &|stage| job.progress.borrow_mut().push(stage));
             }
             if let Some(outcome) = job.outcome.take() {
                 let rendered = job
@@ -391,19 +385,22 @@ fn native_regions_width_one_and_two_match_ordinary_pixels_and_geometry() {
         crate::render::ProcessingQuality::Speed,
     ] {
         let mut base = native_base();
-        base.processing_quality = quality;
+        base.parameters.processing_quality = quality;
         let mut same_region = base.clone();
         same_region.exposure = 0.5;
         same_region.reconstruction.as_mut().unwrap().chroma = 1;
         let mut panned = same_region.clone();
-        panned.preview_region = Some([900, 700, 1100, 900]);
+        panned.parameters.preview_region = Some([900, 700, 1100, 900]);
         let requests = [same_region, panned];
         let expected: Vec<_> = requests
             .iter()
             .map(|request| {
                 let mut ordinary = warm_native(&engine, &source, &base);
                 let output = native_image(&engine, &mut ordinary, request);
-                assert_eq!(output.settings.preview_region, request.preview_region);
+                assert_eq!(
+                    output.settings.parameters.preview_region,
+                    request.parameters.preview_region
+                );
                 (
                     engine.readback_image(&output).unwrap(),
                     output.description,
@@ -455,8 +452,8 @@ fn native_regions_width_one_and_two_match_ordinary_pixels_and_geometry() {
                 assert_eq!(output.description, expected[index].1);
                 assert_eq!(output.view, expected[index].2);
                 assert_eq!(
-                    output.settings.preview_region,
-                    requests[index].preview_region
+                    output.settings.parameters.preview_region,
+                    requests[index].parameters.preview_region
                 );
             }
             working.clear().unwrap();
@@ -522,12 +519,10 @@ fn native_cancelled_submission_retires_claim_and_preserves_peer_and_retry() {
                 );
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in &mut jobs {
             if let Some(execution) = &mut job.execution {
-                execution.complete_tick(&engine, waited, &|event| {
-                    job.progress.borrow_mut().push(event)
-                });
+                execution.complete_tick(waited, &|event| job.progress.borrow_mut().push(event));
             }
             if let Some(outcome) = job.outcome.take() {
                 let result = job
@@ -686,7 +681,7 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
         let resources = engine.execution_memory_resources(&working, &frontend, &executions);
         let mut buffers = working
             .memory_buffers()
-            .map(|buffer| (buffer.identity().0, buffer.size()))
+            .map(|buffer| (buffer.identity().0, buffer.capacity()))
             .collect::<std::collections::HashMap<_, _>>();
         for (index, execution) in executions.iter().enumerate() {
             for buffer in execution.recipe.traversal.buffers() {
@@ -695,11 +690,11 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
                     .any(|cached| cached.shares_storage(buffer));
                 cache_shared[index] |= retained;
                 cursor_only_seen |= !retained;
-                buffers.insert(buffer.identity().0, buffer.size());
+                buffers.insert(buffer.identity().0, buffer.capacity());
             }
         }
         for output in &displayed {
-            buffers.insert(output.buffer.identity().0, output.buffer.size());
+            buffers.insert(output.buffer.identity().0, output.buffer.capacity());
         }
         assert_eq!(resources.gpu_bytes, buffers.values().sum::<u64>());
         assert_eq!(resources.reserved_bytes, 257);
@@ -750,14 +745,12 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
                 Err(error) => job.outcome = Some(Err(error)),
             }
         }
-        let waited = tick.complete(true).unwrap();
+        let waited = tick.complete(engine.last_submission()).unwrap();
         for job in &mut jobs {
             job.execution
                 .as_mut()
                 .unwrap()
-                .complete_tick(&engine, waited, &|stage| {
-                    job.progress.borrow_mut().push(stage)
-                });
+                .complete_tick(waited, &|stage| job.progress.borrow_mut().push(stage));
         }
     }
     assert!(
@@ -787,4 +780,73 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
         engine.memory_resources(&working, &frontend),
     );
     working.clear().unwrap();
+}
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_photographs_render_charges_every_allocation_and_profiles_its_peak_by_owner() {
+    // A fresh device, so its books hold only this test.
+    let engine = Engine::new().unwrap();
+    // wgpu's own count of live buffers checks the books independently.
+    let live = || {
+        engine.wait_for_submitted_work().unwrap();
+        let buffers = engine.gpu.live_buffers() as isize;
+        (buffers, engine.gpu.memory_totals().charges as isize)
+    };
+    let before = live();
+    let source = fixture();
+    let settings = settings();
+    let mut photo = session(&engine, &source, &settings);
+    let mut profile = Profile::new(crate::profile::Mode::Wall);
+    let output = image(
+        engine
+            .render_reduced_photo(&mut photo, &settings, &["final"], || false, &mut profile)
+            .unwrap(),
+    );
+    assert_eq!(output.buffer.owner().category(), "output");
+    let after = live();
+    assert_eq!(after.0 - before.0, after.1 - before.1);
+    let peak = profile
+        .gpu_memory
+        .iter()
+        .map(|graph| graph.report.peak_bytes)
+        .max();
+    assert!(peak >= Some(output.buffer.capacity()));
+    for graph in &profile.gpu_memory {
+        let report = &graph.report;
+        for owner in &report.owners {
+            assert!(
+                matches!(
+                    owner.category,
+                    "node" | "output" | "spare" | "upload-cache" | "upload-staging" | "readback"
+                ),
+                "a render allocation outside its nodes: {owner:?}"
+            );
+        }
+        assert_eq!(
+            report.owners.iter().map(|o| o.at_peak_bytes).sum::<u64>(),
+            report.peak_bytes
+        );
+    }
+    let totals = engine.gpu.memory_totals();
+    assert_eq!(totals.counted_by_owners, totals.held + totals.in_flight);
+    assert_eq!(totals.in_flight_by_owners, totals.in_flight);
+    assert_eq!(totals.counted_by_charges, totals.held + totals.in_flight);
+    assert_eq!(totals.in_flight_by_charges, totals.in_flight);
+    assert_eq!(
+        totals.created - totals.freed,
+        totals.held + totals.in_flight
+    );
+
+    drop((output, photo));
+    engine.release_reuse_storage();
+    engine.wait_for_submitted_work().unwrap();
+    let totals = engine.gpu.memory_totals();
+    assert_eq!((totals.held, totals.in_flight), (0, 0), "{totals:?}");
+    assert_eq!(totals.created, totals.freed);
+    assert_eq!(
+        live(),
+        (before.0, 0),
+        "every buffer the render made is gone"
+    );
 }

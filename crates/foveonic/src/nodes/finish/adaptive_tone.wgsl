@@ -2,8 +2,8 @@
 // Compile the two application sampling contracts separately.
 override SAME_GRID_APPLICATION: bool = false;
 struct Context {
-    shape: vec4<u32>,
-    sampling: vec4<u32>, // guide cell step, gain-anchor step, dense analysis, same-grid mapped application
+    shape: vec4<u32>, // RGB extent, analysis lattice
+    sampling: vec4<u32>, // guide cell step, gain-anchor step, reserved, same-grid mapped application
     bounds: vec4<u32>,
     luma: vec4<f32>,
     values: vec4<f32>, // nominal white, HDR pivot, profile strength, Exposure gain
@@ -22,10 +22,15 @@ struct Context {
 @group(0) @binding(6) var<storage, read_write> chosen: array<f32>;
 @group(0) @binding(7) var<storage, read_write> gains_out: array<f32>;
 @group(0) @binding(10) var<storage, read> reference: array<f32>;
-@group(0) @binding(11) var<storage, read> initial: array<f32>;
+// Three five-float responses from the scene fit. Application reads only this result.
+@group(0) @binding(11) var<storage, read> fitted: array<f32>;
 
 const BIN_COUNT: u32 = 4096u;
 const CANDIDATES: u32 = 96u;
+const REFINE_TRIALS: u32 = 29u;
+const FITTED_SELECTED: u32 = 0u;
+const FITTED_REFERENCE: u32 = 5u;
+const FITTED_INITIAL: u32 = 10u;
 fn pixel(p: vec2<u32>) -> vec3<f32> {
     let i = (p.y * context.shape.x + p.x) * 3u;
     return vec3<f32>(source_rgb[i], source_rgb[i+1u], source_rgb[i+2u]);
@@ -68,7 +73,6 @@ fn tone(ev: f32) -> f32 {
     return select(12.92 * value, 1.055 * pow(max(value,0.0), 1.0/2.4)-0.055, value > 0.0031308);
 }
 fn analysis_point(id: vec2<u32>) -> vec2<u32> {
-    if context.sampling.z != 0u { return context.bounds.xy + id; }
     return context.bounds.xy + min(vec2<u32>((vec2<f32>(id)+0.5) * vec2<f32>(context.bounds.zw-context.bounds.xy) / vec2<f32>(context.shape.zw)), context.bounds.zw-context.bounds.xy-1u);
 }
 @compute @workgroup_size(8,8)
@@ -93,17 +97,13 @@ fn histogram(@builtin(global_invocation_id) id: vec3<u32>) {
     // A cross-scale structure proxy, not a calibrated noise or HVS model.
     let structure = clamp(sqrt(max(dot(g2,g8),0.0))/0.3,0.0,1.0);
     atomicAdd(&counts[slot],1u);
-    // Keep all dense contributions. A working frame can exceed 2^32/1024 pixels.
-    let contribution = u32(round(structure*1024.0));
-    let previous = atomicAdd(&counts[BIN_COUNT+slot], contribution);
-    if previous > 0xffffffffu - contribution {
-        atomicAdd(&counts[2u*BIN_COUNT+slot], 1u);
-    }
+    // The lattice holds 2^16 samples, so these sums stay far below 2^32.
+    atomicAdd(&counts[BIN_COUNT+slot], u32(round(structure*1024.0)));
 }
 fn reference_amounts() -> vec4<f32> {
     return vec4<f32>(0.0,reference[0],reference[1],reference[2]);
 }
-fn trial_count() -> u32 { return select(CANDIDATES,29u,context.analysis.z>0.0); }
+fn trial_count() -> u32 { return select(CANDIDATES,REFINE_TRIALS,context.analysis.z>0.0); }
 fn adjustment(id: u32) -> vec4<f32> {
     if context.analysis.z>0.0 {
         if id==27u { return reference_amounts(); }
@@ -122,46 +122,75 @@ fn capped(amounts:vec4<f32>,caps:vec4<f32>)->vec4<f32> {
 fn displayed(light: f32, base: f32, amounts: vec4<f32>) -> f32 {
     return tone(light + log2(max(hdr_gain(light-context.values.y,base-context.values.y,amounts),1e-8)));
 }
-fn global_score(amounts: vec4<f32>, strength: f32) -> f32 {
+// Each candidate's score sums thousands of independent terms. One workgroup
+// scores one candidate: every lane sums a fixed stride of terms, then a tree
+// adds the lanes. The order depends only on term indices, so it is the same
+// for every section and Whole render.
+const SCORE_LANES: u32 = 256u;
+var<workgroup> score_sums: array<vec4<f32>, SCORE_LANES>;
+var<workgroup> score_peaks: array<vec4<f32>, SCORE_LANES>;
+// Adds the lanes' sums and keeps their largest peaks. Every lane must call it;
+// the result is in element 0.
+fn reduce_score_lanes(lane: u32) {
+    for(var stride=SCORE_LANES/2u;stride>0u;stride/=2u) {
+        workgroupBarrier();
+        if lane<stride {
+            score_sums[lane] += score_sums[lane+stride];
+            score_peaks[lane] = max(score_peaks[lane],score_peaks[lane+stride]);
+        }
+    }
+    workgroupBarrier();
+}
+// One histogram bin's loss factor and sample count. Empty bins return zero count.
+fn global_term(slot: u32, amounts: vec4<f32>, strength: f32) -> vec2<f32> {
     let floor_target = mix(0.055,0.08,strength);
     let ceiling = mix(0.96,0.92,strength);
+    let n = f32(atomicLoad(&counts[slot]));
+    if n == 0.0 { return vec2<f32>(0.0); }
+    let structure = f32(atomicLoad(&counts[BIN_COUNT+slot]))/(n*1024.0);
+    let base = -12.0+(f32(slot/64u)+0.5)/4.0;
+    let residual = -1.0+(f32((slot/8u)%8u)+0.5)/4.0;
+    let peak_offset = f32(slot%8u)*0.5;
+    let light = base+residual;
+    let gain_ev = log2(max(hdr_gain(light-context.values.y,base-context.values.y,amounts),1e-8));
+    let before = tone(light);
+    let after = tone(light+gain_ev);
+    let peak_after = tone(light+peak_offset+gain_ev);
+    let dark_loss = pow(max(0.0,(floor_target-after)/floor_target),2.0)*structure;
+    let clip_loss = pow(max(0.0,(peak_after-ceiling)/(1.0-ceiling)),2.0)*(0.15+structure);
+    let delta = 0.04+0.12*structure;
+    let contrast_before = max(0.0,tone(light+delta)-tone(light-delta));
+    let contrast_after = max(0.0,displayed(light+delta,base,amounts)-displayed(light-delta,base,amounts));
+    let threshold = mix(0.006,0.01,strength);
+    let visible_loss = pow(max(0.0,1.0-contrast_after/threshold),2.0)*structure;
+    let contrast_loss = pow(max(0.0,1.0-contrast_after/max(contrast_before,threshold)),2.0)*structure;
+    let useful_middle = smoothstep(0.08,0.2,before)*(1.0-smoothstep(0.7,0.95,before));
+    let middle_loss = gain_ev*gain_ev*useful_middle*mix(0.25,0.10,strength);
+    let shadow_risk = max(gain_ev,0.0)*max(gain_ev,0.0)*(1.0-structure)*0.03;
+    return vec2<f32>(4.0*dark_loss+3.0*clip_loss+visible_loss+0.5*contrast_loss+middle_loss+shadow_risk, n);
+}
+// Every lane of the workgroup must call it and receives the score.
+fn global_score(amounts: vec4<f32>, strength: f32, lane: u32) -> f32 {
     var score = 0.0;
     var total = 0.0;
-    for(var slot=0u;slot<BIN_COUNT;slot++) {
-        let n = f32(atomicLoad(&counts[slot]));
-        if n == 0.0 { continue; }
-        let structure_sum = f32(atomicLoad(&counts[2u*BIN_COUNT+slot]))*4294967296.0 + f32(atomicLoad(&counts[BIN_COUNT+slot]));
-        let structure = structure_sum/(n*1024.0);
-        let base = -12.0+(f32(slot/64u)+0.5)/4.0;
-        let residual = -1.0+(f32((slot/8u)%8u)+0.5)/4.0;
-        let peak_offset = f32(slot%8u)*0.5;
-        let light = base+residual;
-        let gain_ev = log2(max(hdr_gain(light-context.values.y,base-context.values.y,amounts),1e-8));
-        let before = tone(light);
-        let after = tone(light+gain_ev);
-        let peak_after = tone(light+peak_offset+gain_ev);
-        let dark_loss = pow(max(0.0,(floor_target-after)/floor_target),2.0)*structure;
-        let clip_loss = pow(max(0.0,(peak_after-ceiling)/(1.0-ceiling)),2.0)*(0.15+structure);
-        let delta = 0.04+0.12*structure;
-        let contrast_before = max(0.0,tone(light+delta)-tone(light-delta));
-        let contrast_after = max(0.0,displayed(light+delta,base,amounts)-displayed(light-delta,base,amounts));
-        let threshold = mix(0.006,0.01,strength);
-        let visible_loss = pow(max(0.0,1.0-contrast_after/threshold),2.0)*structure;
-        let contrast_loss = pow(max(0.0,1.0-contrast_after/max(contrast_before,threshold)),2.0)*structure;
-        let useful_middle = smoothstep(0.08,0.2,before)*(1.0-smoothstep(0.7,0.95,before));
-        let middle_loss = gain_ev*gain_ev*useful_middle*mix(0.25,0.10,strength);
-        let shadow_risk = max(gain_ev,0.0)*max(gain_ev,0.0)*(1.0-structure)*0.03;
-        score += n*(4.0*dark_loss+3.0*clip_loss+visible_loss+0.5*contrast_loss+middle_loss+shadow_risk);
-        total += n;
+    for(var slot=lane;slot<BIN_COUNT;slot+=SCORE_LANES) {
+        let term = global_term(slot,amounts,strength);
+        score += term.y*term.x;
+        total += term.y;
     }
-    score = score/max(total,1.0)+0.003*dot(amounts,amounts);
-    return score;
+    score_sums[lane] = vec4<f32>(score,total,0.0,0.0);
+    score_peaks[lane] = vec4<f32>(0.0);
+    reduce_score_lanes(lane);
+    let sums = score_sums[0];
+    workgroupBarrier();
+    return sums.x/max(sums.y,1.0)+0.003*dot(amounts,amounts);
 }
-@compute @workgroup_size(4)
-fn fit(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= CANDIDATES { return; }
-    let amounts = adjustment(id.x);
-    candidates[id.x] = vec4<f32>(global_score(amounts,context.values.z),amounts.yzw);
+@compute @workgroup_size(SCORE_LANES)
+fn fit(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    if group.x >= CANDIDATES { return; }
+    let amounts = adjustment(group.x);
+    let score = global_score(amounts,context.values.z,lane);
+    if lane == 0u { candidates[group.x] = vec4<f32>(score,amounts.yzw); }
 }
 @compute @workgroup_size(1)
 fn select_fit() {
@@ -182,13 +211,13 @@ fn select_fit() {
     chosen[0]=amounts.y; chosen[1]=amounts.z; chosen[2]=amounts.w;
     chosen[3]=best; chosen[4]=neutral_score;
 }
-@compute @workgroup_size(4)
-fn refine(@builtin(global_invocation_id) id:vec3<u32>) {
-    if id.x>=trial_count() { return; }
-    let amounts=adjustment(id.x);
-    var score=global_score(amounts,context.values.z);
-    if context.analysis.w>0.5 { score+=regional_score(amounts,context.values.z); }
-    candidates[id.x]=vec4<f32>(score,amounts.yzw);
+@compute @workgroup_size(SCORE_LANES)
+fn refine(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    if group.x>=trial_count() { return; }
+    let amounts=adjustment(group.x);
+    var score=global_score(amounts,context.values.z,lane);
+    if context.analysis.w>0.5 { score+=regional_score(amounts,context.values.z,lane); }
+    if lane == 0u { candidates[group.x]=vec4<f32>(score,amounts.yzw); }
 }
 fn guide_ev(point:vec2<i32>)->f32 {
     if SAME_GRID_APPLICATION {
@@ -226,6 +255,9 @@ fn rescue_black(point:vec2<u32>,light:f32,base:f32,amounts:vec4<f32>,gain:f32)->
     let amount=min(context.limits.w,desired/available)*confidence;
     return gain*(1.0+amount*available);
 }
+fn fitted_amounts(offset: u32) -> vec4<f32> {
+    return vec4<f32>(0.0,fitted[offset],fitted[offset+1u],fitted[offset+2u]);
+}
 @compute @workgroup_size(8,8)
 fn adaptive_gain(@builtin(global_invocation_id) id: vec3<u32>) {
     let step = context.sampling.y;
@@ -238,15 +270,15 @@ fn adaptive_gain(@builtin(global_invocation_id) id: vec3<u32>) {
     } }
     let light = log2(max(brightness/(f32(step*step)*context.values.x),exp2(-16.0)));
     let base = application_guide(vec2<f32>(point))*8.0-8.0;
-    let amounts=capped(vec4<f32>(0.0,chosen[0],chosen[1],chosen[2]),context.limits);
+    let amounts=capped(fitted_amounts(FITTED_SELECTED),context.limits);
     var gain=hdr_gain(light-context.values.y,base-context.values.y,amounts);
     let transition=smoothstep(0.20,0.35,tone(light));
     if transition<1.0 {
         let caps=select(context.limits,min(context.limits,context.natural_limits),context.values.z>0.5);
-        let anchor=capped(reference_amounts(),caps);
+        let anchor=capped(fitted_amounts(FITTED_REFERENCE),caps);
         var floor_gain=hdr_gain(light-context.values.y,base-context.values.y,anchor);
         if context.values.z>0.5 {
-            let global_amounts=capped(vec4<f32>(0.0,initial[0],initial[1],initial[2]),caps);
+            let global_amounts=capped(fitted_amounts(FITTED_INITIAL),caps);
             let global_gain=hdr_gain(light-context.values.y,base-context.values.y,global_amounts);
             floor_gain=max(floor_gain,mix(global_gain,floor_gain,transition));
         }

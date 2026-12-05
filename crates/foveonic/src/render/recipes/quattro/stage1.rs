@@ -1,8 +1,15 @@
 //! Prepares Quattro and Tiger two-pass noise controls and exposure-guided filtering.
 
-use crate::source::{MatrixEncoding, Metadata, Result};
+use crate::{
+    render::ProcessingQuality,
+    source::{MatrixEncoding, Metadata, Result},
+};
+use std::sync::LazyLock;
 
 const MAXIMUM_NOISE_STEP: u8 = 4;
+const ADAPTIVE_FILTER_ISO: u32 = 400;
+const FILTER_RADII: [u32; 2] = [5, 15];
+const SPEED_COARSE_RADIUS: u32 = 10;
 const REFERENCE_ISO: f64 = 100.;
 const MAXIMUM_STRENGTH_FIT_ISO: f64 = 6400.;
 
@@ -107,13 +114,22 @@ pub(super) fn prepare(metadata: &Metadata, chroma_step: u8) -> Result<Stage1Cont
 }
 
 fn estimated_iso(metadata: &Metadata, capture_iso: f64, iso_gain: f32) -> Result<u32> {
-    let aperture = photographic_property(metadata, "APERTURE")?;
     let shutter = photographic_property(metadata, "SHUTTER")?;
-    let mut reference_ev =
-        ((aperture * aperture / shutter).ln() - f64::from(iso_gain.ln())) / std::f64::consts::LN_2;
-    if !reference_ev.is_finite() {
-        reference_ev = 0.;
-    }
+    let aperture = match metadata.record.properties.get("APERTURE") {
+        Some(_) => Some(photographic_property(metadata, "APERTURE")?),
+        None => super::recorded_aperture(metadata)?
+            .map(|v| positive(v, "recorded aperture"))
+            .transpose()?,
+    };
+    // Without any recorded aperture, use the same zero reference EV as for a
+    // nonfinite result.
+    let reference_ev = aperture
+        .map(|aperture| {
+            ((aperture * aperture / shutter).ln() - f64::from(iso_gain.ln()))
+                / std::f64::consts::LN_2
+        })
+        .filter(|ev| ev.is_finite())
+        .unwrap_or(0.);
     let mean = ambient_mean(metadata)?;
     let [code_origin, ev_per_code, ev_at_origin] = AMBIENT_EV_MAPPING;
     let actual_ev = (mean - code_origin) * ev_per_code + ev_at_origin;
@@ -178,6 +194,7 @@ fn ambient_mean(metadata: &Metadata) -> Result<f64> {
 
 fn photographic_property(metadata: &Metadata, name: &str) -> Result<f64> {
     let value = metadata
+        .record
         .properties
         .get(name)
         .ok_or_else(|| format!("missing capture {name}"))?
@@ -222,40 +239,37 @@ const FILTER_VARIANCE_MIX: [f64; 9] = [
     0.10021776990222239,
 ];
 
-/// Prepares the two-pass numerical filter. Its input must be the complete
-/// preprocessing result; extraction or HLP calibration alone is insufficient.
-pub(super) fn prepare_filter(
-    metadata: &Metadata,
-    chroma_step: u8,
-) -> Result<crate::nodes::color::two_scale_noise::Prepared> {
-    numerical(&prepare(metadata, chroma_step)?)
-}
-
+/// Filtering receives the complete preprocessing result, including highlight restoration.
 pub(super) fn prepare_filter_on_grid(
     metadata: &Metadata,
     chroma_step: u8,
     grid: super::WorkingGrid,
+    quality: ProcessingQuality,
 ) -> Result<crate::nodes::color::two_scale_noise::Prepared> {
-    if grid.is_native() {
-        return prepare_filter(metadata, chroma_step);
-    }
     let mut controls = prepare(metadata, chroma_step)?;
+    if grid.is_native() {
+        return numerical_scaled(&controls, 1, 1., quality);
+    }
     let sampling = super::color_scale(metadata, grid);
     let energy = super::pool_noise_energy(controls.extent, sampling);
     controls.extent = super::color_grid(metadata, grid)?.extent;
-    numerical_scaled(&controls, sampling.divisor(), energy)
-}
-
-fn numerical(controls: &Stage1Controls) -> Result<crate::nodes::color::two_scale_noise::Prepared> {
-    numerical_scaled(controls, 1, 1.)
+    numerical_scaled(&controls, sampling.divisor(), energy, quality)
 }
 
 fn numerical_scaled(
     controls: &Stage1Controls,
     divisor: u32,
     energy: f64,
+    quality: ProcessingQuality,
 ) -> Result<crate::nodes::color::two_scale_noise::Prepared> {
     use crate::nodes::color::{rgb_prefilter, two_scale_noise};
+    let adaptive = controls.estimated_iso >= ADAPTIVE_FILTER_ISO;
+    let shorten_coarse =
+        quality == ProcessingQuality::Speed && !adaptive && !controls.long_exposure;
+    let mut radii = FILTER_RADII.map(|radius| radius.div_ceil(divisor).max(1));
+    if shorten_coarse {
+        radii[1] = radii[1].min(SPEED_COARSE_RADIUS);
+    }
     let iteration = |index: usize| -> Result<rgb_prefilter::Prepared> {
         let (intensity, range) = conditioning(
             if index == 0 { 0.3 } else { 0.75 },
@@ -267,7 +281,7 @@ fn numerical_scaled(
             controls.extent.map(|v| v / 2)
         };
         let scale = if index == 0 { 1. } else { 0.25 };
-        rgb_prefilter::Prepared::new(
+        let prepared = rgb_prefilter::Prepared::new(
             extent,
             controls.white_balance,
             FILTER_NOISE_MODEL.map(|v| (v * energy) * scale),
@@ -275,19 +289,22 @@ fn numerical_scaled(
             intensity,
             range,
             2047. / (8. / controls.bilateral_strengths[index]),
-            (if index == 0 { 5_u32 } else { 15 })
-                .div_ceil(divisor)
-                .max(1),
-        )
+            radii[index],
+        )?;
+        Ok(if index == 1 && divisor == 1 && shorten_coarse {
+            prepared.with_checkerboard_taps()
+        } else {
+            prepared
+        })
     };
     // The recipe supplies the selected caller's highlight-preservation gains.
     let prepared = two_scale_noise::Prepared::new(
         iteration(0)?,
         iteration(1)?,
-        brightness(),
+        BRIGHTNESS.clone(),
         controls.highlight_preservation,
     )?;
-    if controls.estimated_iso < 400 {
+    if !adaptive {
         return Ok(prepared);
     }
     // The wrapper undoes the Double WB noise scaling before edge guidance.
@@ -314,7 +331,13 @@ fn numerical_scaled(
     )
 }
 
-pub(super) fn conditioning(cutoff: f32, special: bool) -> (Vec<f32>, Vec<f32>) {
+// These tables depend on nothing a photo or edit changes. Building them for
+// every Quattro edit would cost tens of thousands of `powf` calls.
+static ORDINARY_INTENSITY: LazyLock<Vec<f32>> = LazyLock::new(|| intensity(false));
+static LONG_EXPOSURE_INTENSITY: LazyLock<Vec<f32>> = LazyLock::new(|| intensity(true));
+static BRIGHTNESS: LazyLock<Vec<f32>> = LazyLock::new(brightness);
+
+fn intensity(special: bool) -> Vec<f32> {
     let (multiplier, slope) = if special {
         (5., 0.00034760847_f32)
     } else {
@@ -327,6 +350,15 @@ pub(super) fn conditioning(cutoff: f32, special: bool) -> (Vec<f32>, Vec<f32>) {
         })
         .collect();
     intensity.push(multiplier + 1.);
+    intensity
+}
+
+pub(super) fn conditioning(cutoff: f32, special: bool) -> (Vec<f32>, Vec<f32>) {
+    let intensity = if special {
+        LONG_EXPOSURE_INTENSITY.clone()
+    } else {
+        ORDINARY_INTENSITY.clone()
+    };
     let range = (0..2048)
         .map(|index| {
             let value = (index as f32 * -0.0039081583_f32).exp();

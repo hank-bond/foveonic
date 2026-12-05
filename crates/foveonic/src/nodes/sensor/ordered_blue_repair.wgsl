@@ -224,6 +224,14 @@ fn ordered_blue_repair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(wo
         }
         return;
     }
+    // Dark offsets read only their own neighbourhood, so each lane takes a job.
+    if params.shape.z == 1u {
+        if slot < params.controls.z {
+            let job = jobs[params.controls.y+slot];
+            dark_offset(vec2<i32>(i32(job.y), i32(job.x)), job.z);
+        }
+        return;
+    }
     let job_index = group.y*(params.counts.z/64u)+group.x;
     if job_index >= params.controls.z { return; }
     if lane == 0u { shared_job = jobs[params.controls.y+job_index]; }
@@ -231,9 +239,6 @@ fn ordered_blue_repair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(wo
     let p = vec2<i32>(i32(job.y), i32(job.x));
     if params.shape.z == 0u {
         directional(p, lane);
-    }
-    else if params.shape.z == 1u {
-        if lane == 0u { dark_offset(p, job.z); }
     }
     else {
         general(p, lane);

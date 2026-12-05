@@ -51,19 +51,16 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
     let pixels = floats(&fixture["input"]);
     let engine = Engine::test_executor();
     let directory = Directory::new();
-    let metadata = Arc::new(crate::source::Metadata {
-        processing_version: None,
-        width: 12,
-        height: 10,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    });
+    let metadata = Arc::new(crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [12, 10],
+        Default::default(),
+    ));
     for space in [ColorSpace::Srgb, ColorSpace::AdobeRgb] {
         let mut image = RenderedImage {
             buffer: engine
                 .gpu
+                .test_context()
                 .upload("TIFF reference resize fixture", &pixels)
                 .unwrap(),
             description: Description {
@@ -74,6 +71,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
                 space: Space::ToneMappedRgb(space),
             },
             view: View {
+                sampling: None,
                 crop: [3, 3, 9, 8],
                 rotation: 0,
                 extent: [6, 5],
@@ -89,7 +87,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
             image.view.extent = std::array::from_fn(|i| case["target"][i].as_u64().unwrap() as u32);
             let expected = floats(&case["pixels"]);
             for destination in TiffColorSpace::ALL {
-                image.settings.tiff_color_space = Some(destination);
+                image.settings.parameters.tiff_color_space = Some(destination);
                 let path = directory
                     .0
                     .join(format!("{space:?}-{index}-{destination:?}.tiff"));
@@ -131,6 +129,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
             }
         }
         image.view = View {
+            sampling: None,
             crop: [0, 0, 12, 10],
             rotation: 0,
             extent: [3, 2],
@@ -138,10 +137,11 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
         image.settings.rendering = Rendering::Monochrome;
         image.buffer = engine
             .gpu
+            .test_context()
             .upload("Neutral mono resize", &vec![0.25_f32; 12 * 10 * 3])
             .unwrap();
         for destination in TiffColorSpace::ALL {
-            image.settings.tiff_color_space = Some(destination);
+            image.settings.parameters.tiff_color_space = Some(destination);
             let path = directory
                 .0
                 .join(format!("mono-{space:?}-{destination:?}.tiff"));

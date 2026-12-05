@@ -13,6 +13,24 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Loupe {
     path: Option<PathBuf>,
     geometry: Option<Geometry>,
+    last_pointer: Option<egui::Pos2>,
+    moved: bool,
+}
+
+impl Loupe {
+    pub(crate) fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
+    }
+
+    fn observe_pointer(&mut self, pointer: egui::Pos2) {
+        if self
+            .last_pointer
+            .is_some_and(|previous| previous != pointer)
+        {
+            self.moved = true;
+        }
+        self.last_pointer = Some(pointer);
+    }
 }
 
 /// Whether the lens can place this image over the view: same geometry, quality
@@ -31,6 +49,7 @@ fn coverage(frame: &RenderResult) -> [u32; 4] {
     frame
         .artifact
         .settings
+        .parameters
         .preview_region
         .unwrap_or_else(|| frame.request.settings.crop.pixels(frame.uncropped_extent()))
 }
@@ -65,7 +84,12 @@ impl App {
                 (
                     smart::contains(coverage(frame), visible),
                     matching::same_authored_edits(&frame.request.settings, settings),
-                    !frame.artifact.settings.working_scale.is_reduced(),
+                    !frame
+                        .artifact
+                        .settings
+                        .parameters
+                        .working_scale
+                        .is_reduced(),
                     frame.request.id,
                 )
             })
@@ -110,6 +134,7 @@ impl App {
         }
         self.loupe.geometry = None;
         let Some(gesture) = gesture else { return };
+        self.loupe.observe_pointer(gesture.pointer);
         let Some(canvas) = crate::photo_tools::viewport_rect(ui.ctx()) else {
             return;
         };
@@ -120,7 +145,7 @@ impl App {
             gesture.pointer,
             [0.5, 0.5],
             [0, 0, 1, 1],
-            self.preferences.loupe,
+            self.preferences.value.loupe,
             ui.ctx().pixels_per_point(),
             canvas,
         ) {
@@ -144,7 +169,7 @@ impl App {
         let Some(extent) = self
             .multi_edit
             .metadata(&gesture.path)
-            .and_then(|metadata| foveonic::render::native_extent(&metadata).ok())
+            .map(|metadata| metadata.record.extent.shown())
             .or_else(|| {
                 layers
                     .iter()
@@ -164,7 +189,7 @@ impl App {
             gesture.pointer,
             focus,
             window,
-            self.preferences.loupe,
+            self.preferences.value.loupe,
             ui.ctx().pixels_per_point(),
             canvas,
         ) else {
@@ -188,5 +213,23 @@ impl App {
             self.srgb_target,
         );
         self.loupe.geometry = Some(geometry);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loupe_marks_moved_only_after_pointer_changes_within_a_gesture() {
+        let mut loupe = Loupe::default();
+        assert!(!loupe.take_moved());
+        loupe.observe_pointer(egui::pos2(10., 20.));
+        assert!(!loupe.take_moved());
+        loupe.observe_pointer(egui::pos2(10., 20.));
+        assert!(!loupe.take_moved());
+        loupe.observe_pointer(egui::pos2(14., 20.));
+        assert!(loupe.take_moved());
+        assert!(!loupe.take_moved());
     }
 }

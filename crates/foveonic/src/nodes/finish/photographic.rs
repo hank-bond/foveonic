@@ -60,9 +60,6 @@ impl Sharpening {
         }
         Ok(())
     }
-    pub(crate) fn support(self, scale: f32) -> u32 {
-        (GAUSSIAN_SUPPORT_SIGMAS * self.radius * scale).ceil() as u32 + 1
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]

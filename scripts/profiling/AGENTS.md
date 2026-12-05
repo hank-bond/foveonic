@@ -34,6 +34,7 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[pipeline_benchmark.py](./pipeline_benchmark.py)** Record a render run from any revision and compare two runs by case for timing and pixel changes.
 - **[prepare_inputs.py](./prepare_inputs.py)** Resolve tracked test recipes and explicit photo aliases into portable runner inputs.
 - **[process_memory.py](./process_memory.py)** Identify owned macOS processes and guard their OS-accounted physical footprint.
+- **[render_fingerprints.py](./render_fingerprints.py)** Render the same cases with two revisions and compare their floating samples and exported TIFFs.
 - **[render_matrix.py](./render_matrix.py)** Record exact rendered samples across an explicit camera and preview matrix.
 - **[resources.py](./resources.py)** Sample settled macOS memory at explicit boundaries in an owned headless render run.
 - **[results.py](./results.py)** Report shared preview-scale assertions and exact image comparisons across test drivers.
@@ -41,6 +42,7 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[scenario_checks.py](./scenario_checks.py)** Check declared scenario actions and intended edits independently of image replay.
 - **[scenarios.py](./scenarios.py)** Run declared real-app diagnostic scenarios with isolated inputs and shared Perfetto artifacts.
 - **[slider_sessions.py](./slider_sessions.py)** Run finite slider correctness groups in one owned app, then check each case after exit.
+- **[smoothness.py](./smoothness.py)** Record and compare portable UI hitching, single/multi-edit consistency, and GPU saturation.
 - **[summarize.py](./summarize.py)** Summarize declared aggregate benchmark JSON; native SDK captures use trace_analysis.py.
 - **[trace_analysis.py](./trace_analysis.py)** Query real Perfetto captures for loss, scenario correctness and shared-clock latency.
 - **[verified_images.py](./verified_images.py)** Remove only rehashed raw samples from complete successful GUI slider cases.

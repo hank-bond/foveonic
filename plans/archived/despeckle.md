@@ -48,3 +48,5 @@ The owner supplied the logo artwork, preserved in [`crates/foveonic-gui/assets/`
 - Workspace tests, GPU tests, Clippy, and builds pass. Metadata/test fixtures use the reference implementation's diagnostic library from an audited source snapshot based on `e47af35`.
 
 Highlight restoration and fuller native camera-record repairs remain separate work. General caching and performance parallelization should preserve ordered correction if pursued.
+
+Found later (owner, 0.6.0 review): a bright magenta speckle near the speaker in a dark DP3 capture is a two-pixel native cluster at row 1981, columns 3343–3344, present before calibration and multiscale filtering. Camera metadata lists one member but not its neighbour. The immediate-ring detector keeps the cluster because each point sees another bright neighbour, so Reference and Compact Size 3 keep it and Compact Size 5 removes it. It is not a denoiser regression.

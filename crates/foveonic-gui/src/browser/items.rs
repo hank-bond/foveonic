@@ -1,11 +1,10 @@
 //! Paints aspect-preserving browser images and shared selectable metadata rows with star controls.
 
-use super::{query::Field, Browser, Mark, STATUS_GUTTER, STATUS_INSET};
+use super::{query::Field, Browser, Mark};
 use eframe::egui;
 use std::path::Path;
 
 const IMAGE_MARGIN: f32 = 6.;
-const GRID_STATUS_INSET: f32 = 7.;
 pub(super) const PICK_BORDER: egui::Color32 = egui::Color32::from_rgb(103, 190, 126);
 const CAPTION_HEIGHT: f32 = 36.;
 const CAPTION_LINE: f32 = 18.;
@@ -38,7 +37,7 @@ impl ListColumns {
             .filter(|(field, _)| self.ratings || *field != Field::Rating)
     }
     pub fn width(&self) -> f32 {
-        LIST_LEAD + self.columns().map(|(_, width)| width).sum::<f32>() + STATUS_GUTTER
+        LIST_LEAD + self.columns().map(|(_, width)| width).sum::<f32>()
     }
     fn name_gutter(&self) -> f32 {
         if self.import {
@@ -103,7 +102,8 @@ impl Browser {
             let properties = self
                 .records
                 .get(path)
-                .map(|entry| crate::metadata::property_rows(&entry.summary.properties))
+                .and_then(|entry| entry.summary.as_ref())
+                .map(|summary| crate::metadata::record_rows(summary))
                 .unwrap_or_default();
             for (index, field) in COLUMNS.into_iter().enumerate() {
                 if field != Field::Rating {
@@ -190,14 +190,6 @@ impl Browser {
                     egui::StrokeKind::Inside,
                 );
             }
-            self.cache_badge(
-                ui,
-                path,
-                egui::pos2(
-                    rect.right() - GRID_STATUS_INSET,
-                    rect.bottom() - STATUS_INSET,
-                ),
-            );
             self.file_menu(&response, path);
             return response.on_hover_text(self.file_help(path));
         }
@@ -209,7 +201,7 @@ impl Browser {
         self.stars(ui, path, rating);
         let caption = egui::Rect::from_min_max(
             egui::pos2(rect.left() + IMAGE_MARGIN, rect.bottom() - CAPTION_LINE),
-            egui::pos2(rect.right() - STATUS_GUTTER, rect.bottom()),
+            egui::pos2(rect.right() - IMAGE_MARGIN, rect.bottom()),
         );
         ui.painter().with_clip_rect(caption).text(
             caption.center(),
@@ -217,11 +209,6 @@ impl Browser {
             path.file_stem().unwrap_or_default().to_string_lossy(),
             egui::FontId::proportional(CAPTION_FONT),
             egui::Color32::LIGHT_GRAY,
-        );
-        self.cache_badge(
-            ui,
-            path,
-            egui::pos2(rect.right() - STATUS_INSET, caption.center().y),
         );
         self.file_menu(&response, path);
         response.on_hover_text(self.file_help(path))
@@ -242,7 +229,7 @@ impl Browser {
             );
             let response = ui.interact(
                 cell,
-                ui.id().with(("list column", field.label())),
+                ui.scope_id().with(("list column", field.label())),
                 egui::Sense::click(),
             );
             if response.hovered() {
@@ -309,7 +296,8 @@ impl Browser {
         let properties = self
             .records
             .get(path)
-            .map(|entry| crate::metadata::property_rows(&entry.summary.properties))
+            .and_then(|entry| entry.summary.as_ref())
+            .map(|summary| crate::metadata::record_rows(summary))
             .unwrap_or_default();
         let mut left = rect.left() + LIST_LEAD;
         for (field, width) in columns.columns() {
@@ -343,7 +331,6 @@ impl Browser {
             }
             left += width;
         }
-        self.cache_badge(ui, path, rect.right_center() - egui::vec2(STATUS_INSET, 0.));
         self.file_menu(&response, path);
         response.on_hover_text(self.file_help(path))
     }
@@ -390,6 +377,7 @@ fn background(ui: &egui::Ui, response: &egui::Response, selected: bool, active: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
 
     #[test]
     fn columns_fit_offscreen_values_and_refresh_when_metadata_or_review_controls_change() {
@@ -398,43 +386,51 @@ mod tests {
         browser.files = (0..60)
             .map(|index| format!("image-{index}.x3f").into())
             .collect();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let initial = browser.list_columns(ui);
-                let path =
-                    std::path::PathBuf::from("a-much-longer-filename-outside-the-visible-rows.x3f");
-                browser.files[59] = path.clone();
-                browser.records.insert(
-                    path,
-                    super::super::query::Entry::new(
-                        foveonic::source::MetadataSummary::from_properties(
-                            std::collections::BTreeMap::from([(
-                                "ISO".into(),
-                                "12345678901234567890".into(),
-                            )]),
+        let _ = ctx
+            .run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let initial = browser.list_columns(ui);
+                    let path = std::path::PathBuf::from(
+                        "a-much-longer-filename-outside-the-visible-rows.x3f",
+                    );
+                    browser.files[59] = path.clone();
+                    browser.records.insert(
+                        path,
+                        super::super::query::Entry::new(
+                            Some(
+                                foveonic::source::MetadataSummary::new(
+                                    std::collections::BTreeMap::from([
+                                        // The widest ISO a capture can record.
+                                        ("ISO".into(), u32::MAX.to_string()),
+                                        ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+                                    ]),
+                                    Default::default(),
+                                )
+                                .unwrap(),
+                            ),
+                            None,
+                            Default::default(),
                         ),
-                        None,
-                        Default::default(),
-                    ),
-                );
-                browser.query_dirty = true;
-                browser.apply_query();
-                let updated = browser.list_columns(ui);
-                assert!(updated.widths[0] > initial.widths[0]);
-                assert!(updated.widths[2] > initial.widths[2]);
-                assert_eq!(updated.widths[3..], initial.widths[3..]);
+                    );
+                    browser.query_dirty = true;
+                    browser.apply_query();
+                    let updated = browser.list_columns(ui);
+                    assert!(updated.widths[0] > initial.widths[0]);
+                    assert!(updated.widths[2] > initial.widths[2]);
+                    assert_eq!(updated.widths[3..], initial.widths[3..]);
 
-                browser.import_mode = true;
-                let import = browser.list_columns(ui);
-                assert_eq!(
-                    import.widths[0],
-                    updated.widths[0] + super::super::review::MARK_GUTTER
-                );
-                browser.show_ratings = true;
-                let ratings = browser.list_columns(ui);
-                assert!(ratings.width() > import.width());
-                assert_eq!(ratings.widths, import.widths);
-            });
-        });
+                    browser.import_mode = true;
+                    let import = browser.list_columns(ui);
+                    assert_eq!(
+                        import.widths[0],
+                        updated.widths[0] + super::super::review::MARK_GUTTER
+                    );
+                    browser.show_ratings = true;
+                    let ratings = browser.list_columns(ui);
+                    assert!(ratings.width() > import.width());
+                    assert_eq!(ratings.widths, import.widths);
+                });
+            })
+            .discard_textures();
     }
 }

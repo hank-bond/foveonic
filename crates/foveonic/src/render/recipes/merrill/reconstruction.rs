@@ -19,6 +19,9 @@ pub(super) struct Request<'a> {
     pub space: crate::color_space::ColorSpace,
     pub preview: Option<&'a preview::Grid>,
     pub region: Option<&'a region::Prepared>,
+    /// The rectangle is a patch that may move, so whole-sensor results it
+    /// reuses are kept for the session.
+    pub patch: bool,
     pub directional_banding: bool,
     pub view: crate::image::View,
 }
@@ -70,6 +73,7 @@ pub(super) fn append(
             prepared_controls,
         )
     })?;
+    let patch = request.patch;
     let params = if let Some(grid) = request.preview {
         grid.noise(native_params)?
     } else if let Some(region) = request.region {
@@ -80,7 +84,7 @@ pub(super) fn append(
     let base_inputs = if params.uses_global_context() {
         let context = graph.add(Operation::NoiseContext(params.full_frame()), &[calibrated])?;
         let edges = graph.named_output(context, "noise.global-edges")?;
-        if request.region.is_some() {
+        if patch {
             graph.retain_for_session(context);
             graph.retain_for_session(edges);
         }
@@ -91,9 +95,7 @@ pub(super) fn append(
     let base = graph.add(Operation::NoiseBase(params), &base_inputs)?;
     // Whole-image context has its own coarse inspection grid. NoiseBase
     // projects every image port back to this camera-owned sensor frame.
-    for id in graph.nodes[graph.outputs[base].producer].outputs.clone() {
-        graph.set_view(id, request.view);
-    }
+    show(graph, base, request.view);
     checkpoint!();
     let native_columns = if effects.noise {
         profile.measure("prepare column cuts", || {
@@ -124,9 +126,12 @@ pub(super) fn append(
                 request.preview.map(|grid| grid.grid),
             )?),
         )?;
-        if request.region.is_some() {
+        if patch {
             graph.retain_for_session(bands);
-
+        }
+        // Bands cover the whole sensor's tiles. Select a rectangle's tiles
+        // only when it does not keep them all.
+        if request.region.is_some() && column_params.window != native_columns.window {
             graph.add(
                 Operation::DirectionalBanding {
                     stage: crate::nodes::color::directional_banding::Stage::Window,
@@ -151,11 +156,13 @@ pub(super) fn append(
             &[calibrated],
         )?
     };
+    show(graph, conditioned, request.view);
     checkpoint!();
     let inspected = |name| request.names.contains(&name);
     let inspect_pattern = inspected("detail.ratio") || inspected("pattern.mask");
     let ratio = if effects.strength[2] != 0. || inspect_pattern || inspected("detail.raw-ratio") {
         let ratio = graph.add(Operation::Ratio(params), &[conditioned, base])?;
+        show(graph, ratio, request.view);
         checkpoint!();
         let prepared = profile.measure("prepare pattern recipe", || {
             crate::noise::pattern_parameters(request.source.metadata(), params)
@@ -165,6 +172,7 @@ pub(super) fn append(
         if blends || inspect_pattern {
             let seed = graph.named_output(base, "noise.pattern-seed-tiles")?;
             let pattern = graph.add(Operation::Pattern { params, prepared }, &[ratio, seed])?;
+            show(graph, pattern, request.view);
             checkpoint!();
             Some(if blends { pattern } else { ratio })
         } else {
@@ -174,8 +182,7 @@ pub(super) fn append(
         None
     };
     let (color, mode) = prepare_color(profile)?;
-    let mut active =
-        crate::nodes::sensor::calibration::rectangle(request.source.metadata(), "ActiveImageArea")?;
+    let mut active = request.source.metadata().record.extent.window;
     if let Some(grid) = request.preview {
         active = grid.grid.bounds(active);
     }
@@ -183,7 +190,7 @@ pub(super) fn append(
         crate::nodes::color::texture::Color::new(color.matrix, request.space, active)?;
     let prepared = crate::nodes::color::texture::Prepared::new(
         controls,
-        request.settings.working_scale.factor(),
+        request.settings.parameters.working_scale.factor(),
         texture_color,
     )?;
     let mut texture_inputs = vec![conditioned];
@@ -194,6 +201,7 @@ pub(super) fn append(
         texture_inputs.push(ratio.ok_or("missing luminance conditioning")?);
     }
     let restored = graph.add(Operation::Texture { params, prepared }, &texture_inputs)?;
+    show(graph, restored, request.view);
     checkpoint!();
     Ok(Some(Reconstructed {
         params,
@@ -201,6 +209,16 @@ pub(super) fn append(
         color,
         mode,
     }))
+}
+
+/// Show the photograph from every output of the node that produced `id`.
+/// Outputs stitched from tiles, or converted from a rectangle of the stored
+/// layers, cover the requested rectangle and not the stored sensor whose view
+/// they would otherwise inherit.
+pub(super) fn show(graph: &mut Graph, id: usize, view: crate::image::View) {
+    for output in graph.nodes[graph.outputs[id].producer].outputs.clone() {
+        graph.set_view(output, view);
+    }
 }
 
 /// Freeze both Fine axes before fitting residual Coarse, with independent measurement keys.

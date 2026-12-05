@@ -33,7 +33,7 @@ fn single_and_general_match_independent_fixtures() {
             .map(|v| f32::from_le_bytes(*v))
             .collect()
     };
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu
         .upload("Chroma fixture input", &read("input.f32"))
         .unwrap();
@@ -72,7 +72,7 @@ fn single_and_general_match_independent_fixtures() {
         };
         let output = apply(
             &gpu,
-            &input,
+            input.clone(),
             &mask,
             &prepared,
             stage,
@@ -112,7 +112,7 @@ fn full_ordered_passes_match_actual_native_boundary() {
             .map(|v| f32::from_le_bytes(*v))
             .collect()
     };
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for (name, stage) in [("single", Stage::Single), ("general", Stage::General)] {
         let c = &controls[name];
         let w = c["input"]["rgb"]["extent"][0].as_u64().unwrap() as u32;
@@ -163,7 +163,7 @@ fn full_ordered_passes_match_actual_native_boundary() {
         let mask = gpu.upload("Actual chroma mask", &mask).unwrap();
         let output = apply(
             &gpu,
-            &input,
+            input.clone(),
             &mask,
             &prepared,
             stage,
@@ -259,14 +259,14 @@ fn directional_contrast_reduces_channels_after_neighbor_terms() {
         false,
     )
     .unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let input = gpu.upload("Directional tie patch", &values).unwrap();
     let mask = gpu
         .upload("Directional tie mask", &vec![0_u32; 144])
         .unwrap();
     let output = apply(
         &gpu,
-        &input,
+        input.clone(),
         &mask,
         &prepared,
         Stage::Single,
@@ -303,7 +303,7 @@ fn batches_preserve_neighbor_and_duplicate_dependencies() {
 #[ignore = "requires GPU"]
 fn parallel_batches_match_serial_record_order_exactly() {
     let extent = [40, 40];
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let values: Vec<f32> = (0..40 * 40 * 3)
         .map(|i| ((i * 73 + i * i * 7) % 4093) as f32 * 0.125)
         .collect();
@@ -347,7 +347,7 @@ fn parallel_batches_match_serial_record_order_exactly() {
         let run = |prepared: &Prepared| {
             let output = apply(
                 &gpu,
-                &input,
+                input.clone(),
                 &mask,
                 prepared,
                 stage,

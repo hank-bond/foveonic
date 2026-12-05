@@ -3,11 +3,14 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
 };
+
+/// The detail signal is a separable five-tap filter (root_detail.wgsl).
+pub(crate) const SIGNAL_SUPPORT: u32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
@@ -82,7 +85,7 @@ pub(crate) struct Output {
     pub detail: ReadGuard,
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -93,7 +96,7 @@ pub(crate) fn apply(
     let mut mono = gpu.storage("Root-space weighted mono", pixels * 4)?;
     let mut vertical = gpu.storage("Signed detail first pass", pixels * 4)?;
     let mut detail = gpu.storage("Signed detail", pixels * 4)?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let tables = gpu.upload("Root and green response tables", &p.tables)?;
     let groups = [w.div_ceil(8), h.div_ceil(8)];
     let mut trace = gpu.trace(profile.mode.gpu(), 3);

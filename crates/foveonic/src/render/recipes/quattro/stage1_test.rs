@@ -10,16 +10,17 @@ fn metadata() -> Metadata {
         dimensions: vec![values.len()],
         values,
     };
-    Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
-        processing_version: Some([3, 1, 2, 0]),
-        properties: [
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        [
             ("APERTURE".into(), "2.8".into()),
             ("SHUTTER".into(), (1. / 60.).to_string()),
         ]
         .into(),
+    )
+    .calibrated(crate::source::Calibration {
+        processing_version: Some([3, 1, 2, 0]),
         matrices: [
             ("CAMERAID".into(), matrix(vec![81.])),
             ("CamsysVersion".into(), matrix(vec![0., 4., 3.])),
@@ -41,7 +42,7 @@ fn metadata() -> Metadata {
             PropertyList::new(vec![("Sunlight".into(), "SunlightWBGain".into())]).unwrap(),
         )]
         .into(),
-    }
+    })
 }
 
 #[test]
@@ -59,6 +60,37 @@ fn explicit_midpoint_selects_two_pass_strengths_and_source_white_balance() {
 }
 
 #[test]
+fn manual_lens_uses_the_effective_aperture_the_camera_records() {
+    // A long exposure gives a negative reference EV, so the aperture changes the estimate.
+    let exposure = |aperture: Option<&str>, effective: Option<f64>| {
+        let mut m = metadata();
+        m.record.properties.insert("SHUTTER".into(), "100".into());
+        m.record.properties.remove("APERTURE");
+        if let Some(aperture) = aperture {
+            m.record
+                .properties
+                .insert("APERTURE".into(), aperture.into());
+        }
+        if let Some(effective) = effective {
+            m.calibration.matrices.insert(
+                "EffectiveAperture".into(),
+                Matrix {
+                    encoding: MatrixEncoding::Float32,
+                    representation: "f64",
+                    dimensions: vec![1],
+                    values: vec![effective],
+                },
+            );
+        }
+        prepare(&m, 2).unwrap().estimated_iso
+    };
+    let at_f8 = exposure(Some("8"), None);
+    assert!(at_f8 > 100);
+    assert_eq!(exposure(None, Some(8.)), at_f8);
+    assert_eq!(exposure(None, None), 100);
+}
+
+#[test]
 fn chroma_steps_select_each_reference_strength_pair() {
     for (step, expected) in [[1., 1.5], [0.5, 1.], [0.1, 0.5], [0.05, 0.1], [0.02, 0.06]]
         .into_iter()
@@ -73,14 +105,18 @@ fn chroma_steps_select_each_reference_strength_pair() {
 fn rejects_unproved_routes_and_missing_photographic_inputs() {
     let chroma_step = 2;
     let mut m = metadata();
-    m.processing_version = Some([4, 0, 1, 0]);
+    m.calibration.processing_version = Some([4, 0, 1, 0]);
     assert!(prepare(&m, chroma_step).is_err());
     let mut m = metadata();
-    m.properties.remove("SHUTTER");
+    m.record.properties.remove("SHUTTER");
     assert!(prepare(&m, chroma_step).is_err());
     assert!(prepare(&metadata(), 5).is_err());
     let mut m = metadata();
-    m.matrices.get_mut("CaptureShutter").unwrap().values[0] = 1e9;
+    m.calibration
+        .matrices
+        .get_mut("CaptureShutter")
+        .unwrap()
+        .values[0] = 1e9;
     let controls = prepare(&m, chroma_step).unwrap();
     assert!(controls.long_exposure);
     assert_eq!(controls.bilateral_strengths, [0.05, 0.007]);
@@ -104,9 +140,21 @@ fn prepares_original_dp2_controls_without_captured_request_fields() {
 fn complete_numerical_preparation_tracks_the_selected_chroma_control() {
     let metadata = metadata();
     let chroma_step = 2;
-    let first = prepare_filter(&metadata, chroma_step).unwrap();
+    let first = prepare_filter_on_grid(
+        &metadata,
+        chroma_step,
+        crate::render::Scale::NATIVE,
+        ProcessingQuality::Quality,
+    )
+    .unwrap();
     assert_eq!(first.extent(), [2944, 1836]);
-    let second = prepare_filter(&metadata, 3).unwrap();
+    let second = prepare_filter_on_grid(
+        &metadata,
+        3,
+        crate::render::Scale::NATIVE,
+        ProcessingQuality::Quality,
+    )
+    .unwrap();
     assert!(first.key() != second.key());
 }
 
@@ -115,8 +163,18 @@ fn ordinary_dp_models_use_their_own_white_balance_with_shared_noise_controls() {
     let chroma_step = 2;
     for camera in 80..=83 {
         let mut metadata = metadata();
-        metadata.matrices.get_mut("CAMERAID").unwrap().values[0] = f64::from(camera);
-        metadata.matrices.get_mut("SunlightWBGain").unwrap().values[0] = f64::from(camera) / 40.;
+        metadata
+            .calibration
+            .matrices
+            .get_mut("CAMERAID")
+            .unwrap()
+            .values[0] = f64::from(camera);
+        metadata
+            .calibration
+            .matrices
+            .get_mut("SunlightWBGain")
+            .unwrap()
+            .values[0] = f64::from(camera) / 40.;
         let controls = prepare(&metadata, chroma_step).unwrap();
         assert_eq!(controls.extent, [2944, 1836]);
         assert_eq!(
@@ -130,9 +188,19 @@ fn ordinary_dp_models_use_their_own_white_balance_with_shared_noise_controls() {
 #[test]
 fn sd_ambient_map_uses_integer_sample_positions_and_versioned_sources() {
     let mut metadata = metadata();
-    metadata.matrices.get_mut("CAMERAID").unwrap().values[0] = 40.;
-    metadata.matrices.get_mut("CamsysVersion").unwrap().values = vec![1., 0., 1.];
-    metadata.matrices.insert(
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CAMERAID")
+        .unwrap()
+        .values[0] = 40.;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CamsysVersion")
+        .unwrap()
+        .values = vec![1., 0., 1.];
+    metadata.calibration.matrices.insert(
         "AESensorValueAmbient256".into(),
         Matrix {
             encoding: MatrixEncoding::Uint8,
@@ -143,10 +211,20 @@ fn sd_ambient_map_uses_integer_sample_positions_and_versioned_sources() {
     );
     // Independent native fixed-map probe uses this ramp to exercise every row.
     assert_eq!(ambient_mean(&metadata).unwrap(), 2495. / 77.);
-    metadata.matrices.get_mut("CamsysVersion").unwrap().values = vec![0., 9., 9.];
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CamsysVersion")
+        .unwrap()
+        .values = vec![0., 9., 9.];
     assert_eq!(ambient_mean(&metadata).unwrap(), 120.);
-    metadata.matrices.get_mut("CamsysVersion").unwrap().values = vec![1., 0., 0.];
-    metadata.matrices.insert(
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CamsysVersion")
+        .unwrap()
+        .values = vec![1., 0., 0.];
+    metadata.calibration.matrices.insert(
         "AESensorValueAmbient".into(),
         Matrix {
             encoding: MatrixEncoding::Int16,
@@ -163,8 +241,11 @@ fn selected_balance_adjusts_gains_without_changing_recorded_balance() {
     let mut metadata = metadata();
     let mut shade = metadata.matrices["SunlightWBGain"].clone();
     shade.values = vec![2., 2., 4.];
-    metadata.matrices.insert("ShadeWBGain".into(), shade);
-    metadata.lists.insert(
+    metadata
+        .calibration
+        .matrices
+        .insert("ShadeWBGain".into(), shade);
+    metadata.calibration.lists.insert(
         "WhiteBalanceGains".into(),
         PropertyList::new(vec![
             ("Sunlight".into(), "SunlightWBGain".into()),
@@ -213,15 +294,16 @@ fn original_tiger_stage1_preparation_and_two_pass_boundary_match() {
     assert_eq!(bytes.len(), 160 * 160 * 3 * 4);
     let gpu = crate::gpu::Gpu::new().unwrap();
     let input = gpu
+        .test_context()
         .upload(
             "Native Tiger Stage1 original-data crop",
             bytemuck::cast_slice::<u8, f32>(&bytes),
         )
         .unwrap();
     let output = crate::nodes::color::two_scale_noise::apply(
-        &gpu,
+        &gpu.test_context(),
         &input,
-        &numerical(&controls).unwrap(),
+        &numerical_scaled(&controls, 1, 1., ProcessingQuality::Quality).unwrap(),
         &mut Default::default(),
     )
     .unwrap();
@@ -245,16 +327,21 @@ fn small_noise_grids_preserve_all_strength_steps_and_native_controls() {
     use super::super::WorkingGrid;
     let metadata = metadata();
     for step in 0..=4 {
-        let full = prepare_filter(&metadata, step).unwrap();
-        assert!(
-            full.key()
-                == prepare_filter_on_grid(&metadata, step, WorkingGrid::NATIVE)
-                    .unwrap()
-                    .key()
+        let full = prepare_filter_on_grid(
+            &metadata,
+            step,
+            WorkingGrid::NATIVE,
+            ProcessingQuality::Quality,
+        )
+        .unwrap();
+        assert_eq!(
+            full.extent(),
+            super::super::calibration::color_extent(&metadata).unwrap()
         );
         for divisor in [2, 4, 8, 16, 64, 1 << 31] {
             let scale = WorkingGrid::new(divisor).unwrap();
-            let prepared = prepare_filter_on_grid(&metadata, step, scale).unwrap();
+            let prepared =
+                prepare_filter_on_grid(&metadata, step, scale, ProcessingQuality::Quality).unwrap();
             assert_eq!(
                 prepared.extent(),
                 super::super::color_grid(&metadata, scale).unwrap().extent

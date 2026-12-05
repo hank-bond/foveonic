@@ -209,7 +209,7 @@ impl Parameters {
 
 pub(crate) fn column_parameters(metadata: &Metadata, mut p: Parameters) -> Result<Parameters> {
     let dark = metadata.fixed::<4>("DarkShieldTop")?;
-    let active = crate::nodes::sensor::calibration::rectangle(metadata, "ActiveImageArea")?;
+    let active = metadata.record.extent.window;
     if [dark[0], dark[2]]
         .iter()
         .any(|v| !v.is_finite() || v.fract() != 0. || !(0. ..u32::MAX as f64).contains(v))
@@ -231,7 +231,7 @@ pub(crate) fn banding_parameters(
     controls: crate::render::MerrillBandingControls,
     grid: Option<crate::render::WorkingGrid>,
 ) -> Result<super::directional_banding::Prepared> {
-    let native = [metadata.width as u32, metadata.height as u32];
+    let native = metadata.record.extent.stored;
     if native.contains(&0) {
         return Err("invalid native banding extent".into());
     }
@@ -241,7 +241,7 @@ pub(crate) fn banding_parameters(
     // the extent check in column_parameters, not a processing allocation.
     full.tile[..2].copy_from_slice(&native);
     let column = column_parameters(metadata, full)?.column_area;
-    let mut active = crate::nodes::sensor::calibration::rectangle(metadata, "ActiveImageArea")?;
+    let mut active = metadata.record.extent.window;
     if let Some(grid) = grid {
         active = grid.filter_bounds(active);
         p.column_area = grid.filter_bounds(column);
@@ -290,6 +290,7 @@ pub(crate) fn pattern_parameters(
         capture
     } else {
         metadata
+            .record
             .properties
             .get("ISO")
             .ok_or("missing pattern capture ISO")?
@@ -394,6 +395,7 @@ pub(crate) fn processing_gain(metadata: &Metadata) -> Result<(f32, f32)> {
         capture
     } else {
         metadata
+            .record
             .properties
             .get("ISO")
             .ok_or("missing capture ISO")?
@@ -422,11 +424,13 @@ fn effective_iso(metadata: &Metadata, wb: [f64; 3]) -> Result<f32> {
     let f = |key, default| scalar(metadata, key, default, MatrixEncoding::Float32);
     let (capture, gain) = processing_gain(metadata)?;
     let aperture = metadata
+        .record
         .properties
         .get("APERTURE")
         .ok_or("missing aperture")?
         .parse::<f64>()?;
     let shutter = metadata
+        .record
         .properties
         .get("SHUTTER")
         .ok_or("missing shutter")?
@@ -566,7 +570,7 @@ fn recipe(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Recipe> {
 pub(crate) fn prepare(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Parameters> {
     controls.validate()?;
     let controls = controls.base_controls();
-    let (w, h) = (metadata.width as u32, metadata.height as u32);
+    let [w, h] = metadata.record.extent.stored;
     if !w.is_multiple_of(4) || !h.is_multiple_of(4) || w < 512 || h < 512 {
         return Err(
             "Merrill noise filtering requires four-by-four tiles with 64-pixel context".into(),
@@ -619,19 +623,7 @@ pub(crate) fn prepare(metadata: &Metadata, wb: &str, controls: Controls) -> Resu
         model[0][c] *= gain * gain;
         model[1][c] *= gain;
     }
-    let active = crate::nodes::sensor::calibration::rectangle(metadata, "ActiveImageArea")?;
-    let cols = metadata.fixed::<4>("DarkShieldColRange")?;
-    let area = [
-        cols[1] as u32 + 6,
-        active[1].saturating_sub(32),
-        (cols[2] as u32)
-            .checked_sub(8)
-            .ok_or("noise working right underflow")?,
-        (active[3] + 32).min(h),
-    ];
-    if area[0] >= area[2] || area[1] >= area[3] || area[2] > w || area[3] > h {
-        return Err("invalid noise working rectangle".into());
-    }
+    let area = crate::nodes::sensor::merrill_areas::frame(metadata)?;
     let weights = wb.map(|v| (1. / (v * 3.)) as f32);
     let original_scale = (mixed[2] as f32) * luminance[2];
     let mut reconstruction_scale =

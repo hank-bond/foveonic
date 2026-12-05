@@ -1,6 +1,7 @@
 """Check declared native scenario inputs, isolated environment and owned-process cleanup portably."""
 
 from contextlib import nullcontext
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from scenarios import application_result, check_export, finish_trial, prefetched_assertions, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown
+from scenarios import argument_parser, validated_inputs, application_result, check_background_overlap, check_export, finish_trial, run, run_trial, scenario_environment, selected_cases, selection_setup_assertions, shutdown_assertions, validate_shutdown
 from results import include_assertions
 
 
@@ -19,25 +20,28 @@ class ScenarioTests(unittest.TestCase):
         quiet=patch('scenarios.require_quiet',return_value={'monotonic_ns':1,'potential_workloads':[]})
         self.quiet=quiet.start();self.addCleanup(quiet.stop)
 
-    def test_prefetched_setup_and_all_warm_edits_match_declared_recipes(self):
-        inputs = [{'staged_source': path, 'settings': {'exposure': value}}
-                  for path, value in [('a', 0.), ('b', 0.5)]]
-        def step(index, action, values):
-            result = {'step':index, 'action':action, 'photos':[
-                {'source':path, 'settings':{'exposure':value, 'exposure_auto':False}}
-                for path, value in zip(('a', 'b'), values)]}
-            if action == 'prepare-demand-grid': result['exposure_delta'] = 0.125
-            return result
-        steps = [step(1,'initial-selection',(0.,0.5)), step(2,'prepare-demand-grid',(0.125,0.625)),
-                 step(3,'warm-edit',(0.375,0.875)), step(4,'warm-edit',(0.125,0.625))]
-        def outcome(rows):
-            return prefetched_assertions({'steps':rows}, inputs, 2)[0]['outcome']
-        self.assertEqual(outcome(steps), 'passed')
-        self.assertEqual(outcome(steps[:1] + steps[2:]), 'failed')
-        self.assertEqual(outcome(steps[:-1]), 'failed')
-        altered = json.loads(json.dumps(steps))
-        altered[1]['photos'][1]['settings']['exposure'] = 0.5
-        self.assertEqual(outcome(altered), 'failed')
+    def test_background_overlap_needs_the_edit_delivered_while_the_batch_progresses(self):
+        def background(**changes):
+            delivery = {'requests_at_edit':[3, 4], 'requests':[7, 8], 'exposures':[0.25, 0.75],
+                        'expected_exposures':[0.25, 0.75], 'batch_running':True, 'batch_completed':0}
+            delivery.update(changes.pop('delivery', {}))
+            value = {'background_at_edit':{'running':True, 'decisions_saved':True,
+                                           'exposure_control':{'enabled':True}},
+                     'edit_delivery':delivery, 'batch_completed_after_delivery':1}
+            value.update(changes)
+            return value
+        self.assertEqual(check_background_overlap(background())['outcome'], 'passed')
+        # An earlier render still shown, or an image at the old exposure, is not the edit.
+        for delivery in [{'requests':[3, 8]}, {'exposures':[0., 0.75]}, {'requests':[]}]:
+            result = check_background_overlap(background(delivery=delivery))
+            self.assertEqual(result['outcome'], 'failed')
+            self.assertIn('foreground edit', result['failure'])
+        # A batch that had stopped, or made no progress afterwards, did not overlap.
+        for changes in [{'delivery':{'batch_running':False}}, {'batch_completed_after_delivery':0},
+                        {'edit_delivery':None}]:
+            result = check_background_overlap(background(**changes))
+            self.assertEqual(result['outcome'], 'failed')
+            self.assertIn('progress after', result['failure'])
 
     def test_selection_grid_setup_checks_recipes_and_complete_action_sequence(self):
         inputs = [{'staged_source':path,'settings':{'exposure':value}}
@@ -63,6 +67,23 @@ class ScenarioTests(unittest.TestCase):
         altered[1]['exposure_delta'] = 0.25
         self.assertEqual(outcome(altered), 'failed')
 
+    def test_slider_drag_repeats_default_to_one_drag_and_image_checks_need_one(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); binary=root/'app'; binary.write_bytes(b'app'); cases=root/'cases.json'
+            for name in ('a.x3f','b.x3f'): (root/name).write_bytes(name.encode())
+            cases.write_text(json.dumps([{'source':str(root/name),'settings':{'exposure':0.0,'exposure_auto':False}}
+                                         for name in ('a.x3f','b.x3f')]))
+            def args(*extra):
+                return argument_parser().parse_args(['--binary',str(binary),'--cases',str(cases),
+                                                     '--directory',str(root/'out'),'--mode','off',*extra])
+            for scenario,repeats in (('slider-drag',1),('warm-edit',5)):
+                parsed=args('--scenario',scenario); validated_inputs(parsed)
+                self.assertEqual(parsed.repeats,repeats)
+            parsed=args('--scenario','slider-drag','--repeats','3'); validated_inputs(parsed)
+            self.assertEqual(parsed.repeats,3)
+            with self.assertRaisesRegex(ValueError,'one drag'):
+                validated_inputs(args('--scenario','slider-drag','--repeats','3','--compare-images',str(binary)))
+
     def test_pending_shutdown_options_and_manual_recipe_validation(self):
         args=SimpleNamespace(scenario='initial', folder_mode='browse', save_on_exit=True,
                              exit_with_pending=True, mode='wall', compare_images=None)
@@ -79,6 +100,9 @@ class ScenarioTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate_shutdown(args,cases[:1])
         args.scenario='background-edit';args.exit_with_pending=False
         with self.assertRaises(ValueError):validate_shutdown(args,cases)
+        args.scenario='browser-journey'
+        with self.assertRaisesRegex(ValueError,'import mode'):validate_shutdown(args,cases)
+        args.folder_mode='import';validate_shutdown(args,cases)
 
     def test_pending_shutdown_requires_proof_and_latest_saved_sidecars(self):
         import struct
@@ -104,20 +128,19 @@ class ScenarioTests(unittest.TestCase):
             (root/'foveonic'/'0.x3f.foveonic.json').unlink()
             self.assertEqual(shutdown_assertions(native,inputs)[1]['outcome'],'failed')
 
-    def test_export_is_decoded_and_its_extent_checked(self):
-        import struct
+    @unittest.skipUnless(importlib.util.find_spec('PIL'), 'export decoding needs Pillow from the shared test environment')
+    def test_export_is_decoded_and_its_extent_and_pixels_checked(self):
+        from PIL import Image
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);image=root/'export.tiff';image.write_bytes(b'encoded image')
-            decoded=root/'decoded.png'
-            def decode(*_args, **_kwargs):
-                decoded.write_bytes(b'\x89PNG\r\n\x1a\n'+struct.pack('>I',13)+b'IHDR'+struct.pack('>II',640,480))
-                return SimpleNamespace(returncode=0,stderr='')
-            with patch('scenarios.platform.system',return_value='Darwin'), patch('scenarios.subprocess.run',side_effect=decode):
-                self.assertEqual(check_export(image,[640,480],decoded)['outcome'],'passed')
-                self.assertEqual(check_export(image,[640,481],decoded)['outcome'],'failed')
-            with patch('scenarios.platform.system',return_value='Darwin'), patch('scenarios.subprocess.run',return_value=SimpleNamespace(returncode=1,stderr='damaged TIFF')):
-                self.assertEqual(check_export(image,[640,480],decoded)['outcome'],'failed')
-            self.assertEqual(check_export(root/'missing',[640,480],decoded)['outcome'],'failed')
+            root=Path(temporary);image=root/'export.tiff'
+            Image.linear_gradient('L').resize((640,480)).convert('RGB').save(image)
+            self.assertEqual(check_export(image,[640,480])['outcome'],'passed')
+            self.assertEqual(check_export(image,[640,481])['outcome'],'failed')
+            uniform=root/'uniform.tiff';Image.new('RGB',(640,480),(9,9,9)).save(uniform)
+            self.assertEqual(check_export(uniform,[640,480])['failure'],'every exported pixel has the same value')
+            damaged=root/'damaged.tiff';damaged.write_bytes(image.read_bytes()[:4096])
+            self.assertEqual(check_export(damaged,[640,480])['outcome'],'failed')
+            self.assertEqual(check_export(root/'missing',[640,480])['outcome'],'failed')
 
     def test_trace_behavior_and_missing_evidence_reach_the_shared_result(self):
         with tempfile.TemporaryDirectory() as temporary:

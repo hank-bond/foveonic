@@ -29,5 +29,5 @@ fn color_editor_map(@builtin(global_invocation_id) id: vec3<u32>) {
     // A common chroma gate protects nearly neutral subjects, including master edits.
     let chroma_gate=smoothstep(0.,NEUTRAL_CHROMA_LIMIT,(hi-lo)/max(hi,floor_value))*fade;
     let hs=(adjustment.xy/max(hi-lo,floor_value)+p.master.xy)*chroma_gate;
-    store_adjustment(i,vec3(hs,gain));
+    store_adjustment(i,vec3(hs,gain),log_brightness(rgb(i)));
 }

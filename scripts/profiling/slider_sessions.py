@@ -201,6 +201,7 @@ def run_group(requests, directory, fixture, *, cohort=None):
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
+        scenarios.remove_diagnostic_cache(cache_namespace, env)
         contention = ({'checked': False, 'uncontended': None, 'samples': 0, 'other_workloads': []}
                       if args.no_monitor else scenarios.concurrent_workloads(
                           directory/'workloads.jsonl', owned_pids=[process.pid]))

@@ -36,7 +36,7 @@ fn complete_phase_correction_matches_independent_fixtures() {
     let directory = std::path::PathBuf::from(std::env::var("PHASE_GAIN_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = [
@@ -107,7 +107,7 @@ fn profile_original_cell_extraction_and_phase_gain() {
     let mut source = std::fs::read(receipt["source"].as_str().unwrap()).unwrap();
     source.truncate(width as usize * height as usize * 24);
     let map = std::fs::read(gain.join("c81-original-map.f32")).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu
         .upload(
             "Original packed phase cells",

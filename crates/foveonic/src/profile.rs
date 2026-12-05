@@ -23,6 +23,8 @@ pub struct GpuActivity {
     pub upload_bytes: u64,
     pub uniform_bytes: u64,
     pub storage_bytes: u64,
+    /// The part of `storage_bytes` served from recycled storage.
+    pub reused_bytes: u64,
     pub allocations: u64,
     pub dispatches: u64,
     pub submissions: u64,
@@ -38,6 +40,7 @@ impl GpuActivity {
             upload_bytes: self.upload_bytes - before.upload_bytes,
             uniform_bytes: self.uniform_bytes - before.uniform_bytes,
             storage_bytes: self.storage_bytes - before.storage_bytes,
+            reused_bytes: self.reused_bytes - before.reused_bytes,
             allocations: self.allocations - before.allocations,
             dispatches: self.dispatches - before.dispatches,
             submissions: self.submissions - before.submissions,
@@ -110,13 +113,13 @@ impl From<&crate::render::Settings> for RenderSettingsSnapshot {
     fn from(settings: &crate::render::Settings) -> Self {
         Self {
             settings: settings.clone(),
-            working_scale: settings.working_scale,
-            processing_quality: settings.processing_quality,
-            preview_region: settings.preview_region,
-            color_range_preview: settings.color_range_preview,
-            dehaze_estimate: settings.dehaze_estimate,
-            processing_sections: settings.processing_sections,
-            adaptive_tone_tuning: settings.adaptive_tone_tuning,
+            working_scale: settings.parameters.working_scale,
+            processing_quality: settings.parameters.processing_quality,
+            preview_region: settings.parameters.preview_region,
+            color_range_preview: settings.parameters.color_range_preview,
+            dehaze_estimate: settings.parameters.dehaze_estimate,
+            processing_sections: settings.parameters.processing_sections,
+            adaptive_tone_tuning: settings.parameters.adaptive_tone_tuning,
         }
     }
 }
@@ -124,13 +127,16 @@ impl From<&crate::render::Settings> for RenderSettingsSnapshot {
 impl RenderSettingsSnapshot {
     pub fn into_settings(self) -> crate::render::Settings {
         crate::render::Settings {
-            working_scale: self.working_scale,
-            processing_quality: self.processing_quality,
-            preview_region: self.preview_region,
-            color_range_preview: self.color_range_preview,
-            dehaze_estimate: self.dehaze_estimate,
-            processing_sections: self.processing_sections,
-            adaptive_tone_tuning: self.adaptive_tone_tuning,
+            parameters: crate::render::RenderParameters {
+                working_scale: self.working_scale,
+                processing_quality: self.processing_quality,
+                preview_region: self.preview_region,
+                color_range_preview: self.color_range_preview,
+                dehaze_estimate: self.dehaze_estimate,
+                processing_sections: self.processing_sections,
+                adaptive_tone_tuning: self.adaptive_tone_tuning,
+                ..self.settings.parameters
+            },
             ..self.settings
         }
     }
@@ -214,9 +220,32 @@ pub struct GraphObservation {
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct BoundaryMemory {
     pub graph_bytes: u64,
-    pub scratch_bytes: u64,
     pub cache_bytes: u64,
     pub union_bytes: u64,
+}
+
+/// Who else held an input that a node would otherwise have rewritten in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyReason {
+    /// Another node of this graph reads the input afterwards.
+    LaterReader,
+    /// The planner keeps the input so edits can restart from it.
+    Checkpoint,
+    /// The caller asked for the input as an output.
+    Requested,
+    /// The session cache holds the input without planning a restart from it.
+    Cached,
+    /// No graph reader, target or cache explains the other owner.
+    Unexplained,
+}
+
+/// A full copy a node made because it could not rewrite its input.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ForcedCopy {
+    pub stage: &'static str,
+    pub bytes: u64,
+    pub reason: CopyReason,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -300,8 +329,19 @@ pub struct Profile {
     pub nodes: Vec<NodeObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub graphs: Vec<GraphObservation>,
-    pub scratch_allocations: u32,
-    pub scratch_reuses: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<ForcedCopy>,
+    /// GPU memory by owner over each graph's execution.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gpu_memory: Vec<GraphMemory>,
+}
+
+/// GPU memory by owner while one graph ran. Every executor on the device is
+/// included, so work running beside the graph counts too.
+#[derive(Debug, serde::Serialize)]
+pub struct GraphMemory {
+    pub graph_id: u64,
+    pub report: crate::gpu_memory::MemoryReport,
 }
 
 impl Profile {
@@ -312,8 +352,15 @@ impl Profile {
             self.host.capacity() * size_of::<Timing>()
                 + self.gpu.capacity() * size_of::<Timing>()
                 + self.nodes.capacity() * size_of::<NodeObservation>()
-                + self.graphs.capacity() * size_of::<GraphObservation>(),
+                + self.graphs.capacity() * size_of::<GraphObservation>()
+                + self.copies.capacity() * size_of::<ForcedCopy>()
+                + self.gpu_memory.capacity() * size_of::<GraphMemory>(),
         );
+        for graph in &self.gpu_memory {
+            retained.add_bytes(
+                graph.report.owners.capacity() * size_of::<crate::gpu_memory::OwnerBytes>(),
+            );
+        }
         for node in &self.nodes {
             retained.add_bytes(node.outputs.capacity() * size_of::<NodeOutput>());
             for output in &node.outputs {

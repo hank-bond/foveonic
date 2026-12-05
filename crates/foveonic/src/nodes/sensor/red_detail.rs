@@ -3,11 +3,14 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
 };
+
+/// A five-tap horizontal filter, then mixing of neighbouring columns (red_detail.wgsl).
+pub(crate) const SUPPORT: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -19,7 +22,7 @@ pub struct Params {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &Params,
     profile: &mut Profile,
@@ -36,7 +39,7 @@ pub(crate) fn apply(
         "Red detail output",
         u64::from(width) * u64::from(height) * 12,
     )?;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         Kernel::RedDetailHorizontal,

@@ -27,11 +27,13 @@ Run performance checks serially on a quiet host. Correctness slider groups may r
 - **[mod.rs](./mod.rs)** Captures opt-in native workspace checks and the recipe-driven README image using isolated real GPU frames.
 - **[motion.rs](./motion.rs)** Drives a timed pointer path across native input frames without slowing the path when drawing stalls.
 - **[multi_edit.rs](./multi_edit.rs)** Exercises bounded multi-photo selection, edits and retained image delivery.
+- **[person_input.rs](./person_input.rs)** Keeps a person's pointer and keyboard input out of a running check.
 - **[rotate.rs](./rotate.rs)** Keeps rotation smoke gestures, readiness and assertions with their capture steps.
 - **[scenarios.rs](./scenarios.rs)** Runs declared native diagnostic cases through the existing application and capture controller.
 - **[screenshot.rs](./screenshot.rs)** Loads the fixed README screenshot recipe and defines its capture steps.
 - **[selection.rs](./selection.rs)** Drives and observes a bounded viewport selection journey during held delivery.
 - **[slider.rs](./slider.rs)** Drives and records a real multi-photo slider gesture in a native scenario.
+- **[smoothness.rs](./smoothness.rs)** Drives timed pan, zoom and loupe motion both idle and under active GPU compute to measure UI hitching.
 - **[source_loading.rs](./source_loading.rs)** Proves a ready photo can be edited and rendered while another source load is held.
 - **[transitions.rs](./transitions.rs)** Runs replayable transitions through the existing native scenario.
 

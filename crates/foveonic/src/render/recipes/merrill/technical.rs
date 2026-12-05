@@ -32,18 +32,20 @@ pub(super) fn build(
     execution: &mut Execution<'_>,
 ) -> Result<Prepared> {
     let space = ColorSpace::from_metadata(source.metadata())?;
-    let mut params = calibration::encode(source.metadata(), space)?;
+    let mut params = super::encode(source.metadata(), space)?;
     let native_params = params;
     // Working scale sets sensor sampling. Native DNG requests select identity sampling.
-    let preview = (settings.working_scale.is_reduced()
+    let image_frame = crate::nodes::sensor::merrill_areas::frame(source.metadata())?;
+    let preview = (settings.parameters.working_scale.is_reduced()
         && mode.is_some()
-        && settings.preview_region.is_none())
+        && settings.parameters.preview_region.is_none())
     .then(|| {
         preview::Grid::new(
             params,
             settings.processing_output_size(),
-            settings.working_scale,
+            settings.parameters.working_scale,
         )
+        .map(|grid| grid.with_image_frame(image_frame))
     })
     .transpose()?;
     if let Some(grid) = &preview {
@@ -53,37 +55,30 @@ pub(super) fn build(
         params.output[..2].copy_from_slice(&size);
     }
     let region = settings
+        .parameters
         .preview_region
         .filter(|_| mode.is_some() && (names == ["final"] || names == ["linear.base"]))
         .map(|rect| {
-            let shared = super::super::linear_edits::support(settings);
-            if shared > 0 || settings.is_monochrome() {
-                let alignment =
-                    if settings.adaptive_tone_active() || !settings.tonal_ranges.is_neutral() {
-                        crate::nodes::finish::tone_equalizer::GUIDE_ALIGNMENT
-                    } else {
-                        1
-                    };
-                region::Prepared::with_finish_support(
-                    params,
-                    rect,
-                    shared + region::FINISH_SUPPORT + super::monochrome::support(settings),
-                    alignment,
-                )
-            } else {
-                region::Prepared::new(params, rect)
-            }
+            region::Prepared::new(params, image_frame, rect, settings.parameters.patch_storage)
         })
         .transpose()?;
-    if let Some(region) = &region {
-        params = region.encode;
-    }
-    engine.check_extent([params.output[0], params.output[1]])?;
+    // A moved patch reuses whole-sensor results that a whole render does not keep.
+    let patch = region.is_some();
+    // A whole native render hands RGB its image frame, as a patch hands its
+    // rectangle of it, through the same cut. A reduced grid hands over the
+    // frame's whole cells. Until the cut, outputs lie on the stored sensor.
+    let region = match region {
+        None if preview.is_none() => Some(region::Prepared::whole(params, image_frame)?),
+        region => region,
+    };
+    let mut rgb_to_native = [[1., 0., 0.], [0., 1., 0.]];
+    let output = region.as_ref().map_or(params.output, |r| r.encode.output);
+    engine.check_extent([output[0], output[1]])?;
     let policy = native_layers::Policy::new(
         settings,
         mode.is_some()
             && (names == ["final"] || names == ["linear.base"])
-            && settings.working_scale.is_native(),
+            && settings.parameters.working_scale.is_native(),
     );
     let (recipe, highlights, calibration_gains, sensor_codes, multiscale, guarded_rows) =
         match native_layers::build(
@@ -122,10 +117,11 @@ pub(super) fn build(
             execution.check()?;
             if requested(&graph, names) {
                 return Ok(Prepared::Requested(BuiltRecipe {
+                    sampling: None,
                     graph,
                     final_id: calibrated,
                     params,
-                    rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
+                    rgb_to_native,
                     rgb_extent: [params.source[0], params.source[1]],
                     rgb_bounds: params.crop,
                 }));
@@ -166,6 +162,7 @@ pub(super) fn build(
             source.metadata(),
             settings,
             BuiltRecipe {
+                sampling: None,
                 graph,
                 final_id: calibrated,
                 params,
@@ -181,7 +178,12 @@ pub(super) fn build(
             speckles,
             region.as_ref(),
         )? {
-            Prepared::Linear(recipe, mode, _) => Ok(Prepared::Linear(recipe, mode, preview)),
+            Prepared::Linear(mut recipe, mode, _) => {
+                if let Some(cells) = preview.as_ref().and_then(|grid| grid.frame_cells) {
+                    recipe.cut(cells)?;
+                }
+                Ok(Prepared::Linear(recipe, mode, preview))
+            }
             requested => Ok(requested),
         };
     }
@@ -198,24 +200,11 @@ pub(super) fn build(
     }
     let noise_controls = settings.merrill_reconstruction();
     if let Some(region) = &region {
-        graph.retain_for_session(calibrated);
-        if noise_controls.is_none() {
-            calibrated = graph.add(
-                Operation::ImageRegion {
-                    prepared: crate::nodes::finish::image_region::Prepared::new(
-                        [
-                            source.metadata().width as u32,
-                            source.metadata().height as u32,
-                        ],
-                        region.physical,
-                        3,
-                    )?,
-                    data: crate::graph::DataType::CalibratedLayers,
-                    output: "region.calibrated",
-                },
-                &[calibrated],
-            )?;
+        if patch {
+            graph.retain_for_session(calibrated);
         }
+        params = region.encode;
+        rgb_to_native = region.to_native();
     }
     let prepare_color =
         |profile: &mut Profile| -> Result<(calibration::ColorParams, color_mode::Settings)> {
@@ -228,9 +217,7 @@ pub(super) fn build(
             let mut color = profile.measure("prepare color matrix", || {
                 calibration::color(source.metadata(), &settings.white_balance, &mode)
             })?;
-            if preview.is_some() || region.is_some() {
-                color.source[..2].copy_from_slice(&params.source[..2]);
-            }
+            color.source[..2].copy_from_slice(&params.source[..2]);
             Ok((color, mode))
         };
     let (reconstruction, color, mode) = if let Some(controls) = noise_controls {
@@ -242,6 +229,7 @@ pub(super) fn build(
                 space,
                 preview: preview.as_ref(),
                 region: region.as_ref(),
+                patch,
                 directional_banding: directional_banding_selected,
                 view: super::super::camera_view(params),
             },
@@ -255,10 +243,11 @@ pub(super) fn build(
         match result {
             None => {
                 return Ok(Prepared::Requested(BuiltRecipe {
+                    sampling: None,
                     graph,
                     final_id: calibrated,
                     params,
-                    rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
+                    rgb_to_native,
                     rgb_extent: [params.source[0], params.source[1]],
                     rgb_bounds: params.crop,
                 }));
@@ -274,24 +263,44 @@ pub(super) fn build(
         let (color, mode) = prepare_color(profile)?;
         (None, color, mode)
     };
-    let mut linear = if let Some((params, restored)) = reconstruction {
-        graph.add(
-            Operation::TiledColor {
-                params,
-                color,
-                space,
-            },
-            &[restored],
-        )?
+    // A whole or patch render shows the photograph from its rectangle at every
+    // output from here on. Nothing later frames a DNG base.
+    let framed = region.as_ref().map(region::Prepared::view);
+    // Restored tiles become one layer image first, so color conversion and
+    // ColorDQ run once on whole images whether or not reconstruction ran.
+    let layers = if let Some((params, restored)) = reconstruction {
+        let layers = graph.add(Operation::StitchLayers { params }, &[restored])?;
+        if let Some(view) = framed {
+            reconstruction::show(&mut graph, layers, view);
+        }
+        if patch {
+            graph.mark_patch_input(layers);
+        }
+        finish!();
+        layers
     } else {
-        graph.add(
-            Operation::Color {
-                params: color,
-                space,
-            },
-            &[calibrated],
-        )?
+        calibrated
     };
+    // Without reconstruction the layers still cover the stored sensor, and
+    // color conversion reads the rectangle from them.
+    let rectangle = match (&region, reconstruction) {
+        (Some(region), None) => Some(region.physical),
+        _ => None,
+    };
+    let mut linear = graph.add(
+        Operation::Color {
+            params: color,
+            rectangle,
+            space,
+        },
+        &[layers],
+    )?;
+    if let Some(view) = framed {
+        reconstruction::show(&mut graph, linear, view);
+    }
+    if patch && rectangle.is_some() {
+        graph.mark_patch_input(linear);
+    }
     finish!();
     if settings.color_dq_selected() {
         let gain = if let Some(gain) = settings.color_dq_gain {
@@ -314,23 +323,46 @@ pub(super) fn build(
         let table = profile.measure("prepare ColorDQ", || {
             color_dq::prepare(source.metadata(), gain)
         })?;
-        linear = if let Some((params, _)) = reconstruction {
-            graph.add(
-                Operation::TiledColorDq {
-                    params,
-                    table,
-                    space,
-                },
-                &[linear],
-            )?
-        } else {
-            graph.add(Operation::ColorDq { table, space }, &[linear])?
-        };
+        linear = graph.add(Operation::ColorDq { table, space }, &[linear])?;
+        if let Some(view) = framed {
+            reconstruction::show(&mut graph, linear, view);
+        }
         finish!();
     }
-    if let Some((params, _)) = reconstruction {
-        linear = graph.add(Operation::ProjectColorTiles { params, space }, &[linear])?;
+    if reconstruction.is_some() {
+        linear = graph.add(
+            Operation::ImageAlias {
+                dehaze_basis: None,
+                data: crate::graph::DataType::LinearRgb(space),
+                output: "reconstruction.rgb",
+            },
+            &[linear],
+        )?;
         finish!();
+    }
+    // A reduced grid still pads the stored sensor; keep its image frame.
+    if let Some(grid) = &preview {
+        if let Some(cells) = grid.frame_cells {
+            // Outputs before the cut keep the identity mapping; the cut starts
+            // from the grid's mapping.
+            let mut framed = BuiltRecipe {
+                sampling: None,
+                graph,
+                final_id: linear,
+                params,
+                rgb_to_native: grid.grid.native_mapping(),
+                rgb_extent: [params.source[0], params.source[1]],
+                rgb_bounds: params.crop,
+            };
+            framed.cut(cells)?;
+            BuiltRecipe {
+                graph,
+                final_id: linear,
+                params,
+                rgb_to_native,
+                ..
+            } = framed;
+        }
     }
     if !settings.neutralize_shadows.is_neutral() {
         linear = graph.add(
@@ -348,7 +380,7 @@ pub(super) fn build(
             if region.is_some() {
                 1.
             } else {
-                settings.working_scale.factor()
+                settings.parameters.working_scale.factor()
             },
         );
         let guide = graph.add(
@@ -370,7 +402,7 @@ pub(super) fn build(
     // Final sharpening uses the actual reconstructed RGB, independently of
     // denoising and texture restoration. Inspection can request it without sharpening.
     let signal = if settings.sharpen_selected() || names.contains(&"detail.signal") {
-        let scale = settings.working_scale.factor();
+        let scale = settings.parameters.working_scale.factor();
         let signal = graph.add(Operation::SharpSignal { space, scale }, &[linear])?;
         finish!();
         Some(signal)
@@ -391,22 +423,12 @@ pub(super) fn build(
         graph,
         final_id: linear,
         params,
-        rgb_to_native: preview.as_ref().map_or_else(
-            || {
-                let origin = region
-                    .as_ref()
-                    .map_or([0, 0], |r| [r.physical[0], r.physical[1]]);
-                [
-                    [1., 0., f64::from(origin[0])],
-                    [0., 1., f64::from(origin[1])],
-                ]
-            },
-            |grid| grid.grid.native_mapping(),
-        ),
+        rgb_to_native,
         rgb_extent: [params.source[0], params.source[1]],
         rgb_bounds: region
             .as_ref()
             .map_or(params.crop, |region| region.rgb_bounds),
+        sampling: region.as_ref().and_then(|region| region.sampling),
     };
     Ok(Prepared::Linear(recipe, mode, preview))
 }

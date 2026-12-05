@@ -133,17 +133,8 @@ fn node_observations_distinguish_executed_cached_and_pruned_outputs() {
             node.memory_after_publication,
             node.memory_after_retirement,
         ] {
-            assert!(
-                memory.union_bytes
-                    >= memory
-                        .graph_bytes
-                        .max(memory.scratch_bytes)
-                        .max(memory.cache_bytes)
-            );
-            assert!(
-                memory.union_bytes
-                    <= memory.graph_bytes + memory.scratch_bytes + memory.cache_bytes
-            );
+            assert!(memory.union_bytes >= memory.graph_bytes.max(memory.cache_bytes));
+            assert!(memory.union_bytes <= memory.graph_bytes + memory.cache_bytes);
         }
     }
     assert!(wall
@@ -204,10 +195,10 @@ fn session_node_phases_preserve_work_and_exact_pixels() {
     let mut outputs = Vec::new();
     let mut activities = Vec::new();
     for mode in [Mode::Off, Mode::Wall] {
-        let engine = engine.executor();
+        let engine = engine.executor(crate::priority::Priority::Viewport);
         let mut session = crate::interactive::NativePhoto::new(source.clone());
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = crate::render::Scale::new(8).unwrap();
+        settings.parameters.working_scale = crate::render::Scale::new(8).unwrap();
         engine
             .render_native_photo(
                 &mut session,
@@ -282,9 +273,9 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
     let mut base = Settings::new("Sunlight", "Standard");
     base.photographic.tone_method = crate::render::PhotographicMethod::Universal;
     base.photographic.base_response = crate::render::BaseResponse::Natural;
-    crate::render::ControlCapabilities::from_metadata(&source.metadata)
+    crate::render::family_of(&source.metadata)
         .unwrap()
-        .apply_capture_defaults(&mut base, &source.metadata)
+        .apply_capture_defaults(&mut base, &source.metadata.record)
         .unwrap();
     let mut exposure = base.clone();
     exposure.exposure = 0.25;
@@ -306,7 +297,7 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
         }
         engine
             .device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         session
     };
@@ -324,7 +315,7 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
         .unwrap();
     engine
         .device()
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     let expected_activity = engine.gpu_activity().since(before);
     let Content::Image(image) = artifacts.remove(0).content else {
@@ -361,7 +352,7 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
         .unwrap();
     engine
         .device()
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     assert_eq!(
         serde_json::to_value(engine.gpu_activity().since(before)).unwrap(),

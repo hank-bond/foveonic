@@ -10,6 +10,7 @@ use eframe::egui;
 use foveonic::platform::sync::Condvar;
 use foveonic::platform::sync::Mutex;
 use foveonic::{
+    image::Shown,
     inspection::{Artifact, Content},
     priority::Priority,
     profile::Profile,
@@ -31,17 +32,15 @@ pub(super) enum JobTarget {
     Render(Target),
     Pick,
     Scopes,
-    Prepare,
 }
 
 pub(super) enum Work {
     Render(RenderWork),
     Pick(Arc<PickTask>),
     Scopes(Arc<ScopeTask>),
-    Prepare(Arc<super::PreparationConfig>),
 }
 
-/// Picks, scopes and idle preparation follow the planned renders of their tier.
+/// Picks and scopes follow the planned renders of their tier.
 const AFTER_PLAN: usize = usize::MAX;
 /// A planned task's rank: patches before whole images. Tasks of one kind share
 /// a rank, so the queue serves a group's photos in turn. A rank per photo
@@ -78,12 +77,25 @@ impl Job for WorkJob {
     fn rank(&self) -> usize {
         self.rank
     }
+    /// Patches come before whole frames: a whole image does not take the room
+    /// a patch is waiting for. Picks and scopes do not wait.
+    fn waits_behind(&self, ahead: &Self) -> bool {
+        match (&self.work, &ahead.work) {
+            (Work::Render(this), Work::Render(ahead)) => {
+                !this.task.request.detail && ahead.task.request.detail
+            }
+            _ => false,
+        }
+    }
 }
 
 pub(super) struct RenderWork {
     task: Arc<Task>,
     /// The reduced working photo's sensor data was stale. Prepare it again from the file.
     refresh: bool,
+    /// The task's time in the queue was logged. A job that waits for its
+    /// original or for room starts several times and logs it once.
+    queue_logged: bool,
     started: Option<Box<Started>>,
 }
 
@@ -92,7 +104,6 @@ struct Started {
     metadata: Arc<Metadata>,
     origin: foveonic::source::SourceOrigin,
     settings: Settings,
-    defaults_errors: Vec<String>,
     edit: Vec<&'static str>,
     input: Option<&'static str>,
     began: Instant,
@@ -105,12 +116,10 @@ pub(super) struct WorkerHost {
     pub(super) presented: Presentation,
     pub(super) target: MemoryTarget,
     pub(super) pending_images: Vec<crate::memory::PendingImage>,
-    preparation: super::preparation::Preparation,
-    preparation_exhausted: Option<super::preparation::Exhausted>,
     pub(super) sources: crate::rendering::source_loader::Handle,
     slot: Slot,
     tx: crate::channels::Sender<Update>,
-    cache: Arc<foveonic::decode_cache::Cache>,
+    cache: Arc<foveonic::disk_cache::Cache>,
     progress: crate::progress::Tracker,
     memory_updates: Arc<Mutex<MemoryStatus>>,
     context: egui::Context,
@@ -128,11 +137,16 @@ pub(super) struct WorkerHost {
     pub(super) disconnected: bool,
     /// A job finished since the last trim, so memory may need restoring to the target.
     finished_since_trim: bool,
+    /// The last synced plan held a photo.
+    photo_open: bool,
+    /// The plan stopped holding any photo since the last trim.
+    emptied: bool,
     /// The working photo each target last rendered from, kept while it is loaded.
     rendered_from: HashMap<crate::rendering::coordinator::Target, PhotoKey>,
-    image_cache: foveonic::render::ImageCache,
     #[cfg(test)]
     pub(super) observations: Arc<super::Checks>,
+    #[cfg(test)]
+    asked_to_trim: bool,
 }
 
 impl WorkerHost {
@@ -141,12 +155,11 @@ impl WorkerHost {
         sources: crate::rendering::source_loader::Handle,
         slot: Slot,
         tx: crate::channels::Sender<Update>,
-        cache: Arc<foveonic::decode_cache::Cache>,
+        cache: Arc<foveonic::disk_cache::Cache>,
         progress: crate::progress::Tracker,
         memory_updates: Arc<Mutex<MemoryStatus>>,
         context: egui::Context,
         diagnostic_work: super::diagnostics::Service,
-        image_cache: foveonic::render::ImageCache,
         #[cfg(test)] observations: Arc<super::Checks>,
     ) -> Self {
         Self {
@@ -154,8 +167,6 @@ impl WorkerHost {
             presented: Presentation::default(),
             target: MemoryTarget::default(),
             pending_images: Vec::new(),
-            preparation: Default::default(),
-            preparation_exhausted: None,
             sources,
             slot,
             tx,
@@ -172,9 +183,12 @@ impl WorkerHost {
             observed: Default::default(),
             disconnected: false,
             finished_since_trim: false,
-            image_cache,
+            photo_open: false,
+            emptied: false,
             #[cfg(test)]
             observations,
+            #[cfg(test)]
+            asked_to_trim: false,
         }
     }
 
@@ -187,15 +201,12 @@ impl WorkerHost {
         self.resubmit.clear();
     }
 
-    pub(super) fn reset_preparation(&mut self) {
-        self.preparation = Default::default();
-        self.preparation_exhausted = None;
-    }
-
     /// Submit new or changed work from the current plan and drop work it no longer wants.
     pub(super) fn sync(&mut self, scheduler: &mut Scheduler<WorkJob>) {
         let state = self.slot.0.lock().unwrap();
         let plan = state.plan.clone();
+        self.emptied |= self.photo_open && !plan.open;
+        self.photo_open = plan.open;
         let photos = &self.photos;
         self.rendered_from
             .retain(|target, _| photos.id(&target.path).is_some());
@@ -216,10 +227,6 @@ impl WorkerHost {
                 .scopes
                 .as_ref()
                 .is_some_and(|current| current.id == scopes.id),
-            Work::Prepare(config) => state
-                .preparation
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, config)),
         });
         // Queued renders take their place in the new plan without losing
         // whether they wait for an original or were deferred.
@@ -253,6 +260,7 @@ impl WorkerHost {
                     work: Work::Render(RenderWork {
                         task: task.clone(),
                         refresh: false,
+                        queue_logged: false,
                         started: None,
                     }),
                 });
@@ -289,25 +297,6 @@ impl WorkerHost {
                 });
             }
         }
-        if let Some(config) = state.preparation.clone() {
-            let window = self.cache.preparation_window();
-            let exhausted = self
-                .preparation_exhausted
-                .as_ref()
-                .is_some_and(|done| done.covers(&config, &window));
-            if !exhausted
-                && !scheduler
-                    .queued()
-                    .any(|job| job.target == JobTarget::Prepare)
-            {
-                scheduler.submit(WorkJob {
-                    target: JobTarget::Prepare,
-                    purpose: Purpose::Speculative,
-                    rank: AFTER_PLAN,
-                    work: Work::Prepare(config),
-                });
-            }
-        }
         self.observed = (
             plan.clone(),
             state.source.as_ref().map(|source| source.path.clone()),
@@ -340,6 +329,17 @@ impl WorkerHost {
         );
     }
 
+    /// Whether a trim is owed though no job finished: another thread asked
+    /// for one, as an export does when it ends, or the last photo closed.
+    pub(super) fn take_trim_request(&mut self) -> bool {
+        let asked = std::mem::take(&mut self.slot.0.lock().unwrap().trim);
+        #[cfg(test)]
+        {
+            self.asked_to_trim |= asked;
+        }
+        std::mem::take(&mut self.emptied) || asked
+    }
+
     /// Trim to the target and publish memory status after a job finishes or while
     /// nothing is admitted. Protection is refreshed first, so a photo loaded during
     /// this tick is already protected.
@@ -363,6 +363,15 @@ impl WorkerHost {
             memory_snapshot("before_trim", resources, target, working);
         }
         let (_, trim) = scheduler.release_cache(inventory.reservation(), target);
+        // Spare storage and cached uploads serve the next render. With no
+        // photo shown or loading and nothing left to run, nothing would reuse
+        // them.
+        if !plan.open
+            && scheduler.admitted().next().is_none()
+            && scheduler.queued().next().is_none()
+        {
+            scheduler.engine().release_reuse_storage();
+        }
         let (_, working) = scheduler.engine_and_working();
         self.photos.prune(working);
         memory_snapshot("after_trim", trim.resources, target, working);
@@ -380,6 +389,14 @@ impl WorkerHost {
         };
         if freed {
             scheduler.memory_changed();
+        }
+        // A trim that another thread asked for began after the request, so
+        // it saw everything published before the request.
+        #[cfg(test)]
+        if std::mem::take(&mut self.asked_to_trim) {
+            self.observations
+                .trims
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
         if changed {
             if crate::timing::enabled() {
@@ -431,7 +448,15 @@ impl WorkerHost {
             "execution_started",
             || serde_json::json!({"has_pixel_seed":task.seed.is_some(), "speculative":task.speculative}),
         );
-        crate::timing::worker_started(request.id.0, task.queued_at, began);
+        if !std::mem::replace(&mut render.queue_logged, true) {
+            crate::timing::worker_started(request.id.0, task.queued_at, began);
+            #[cfg(test)]
+            self.observations
+                .queue_logs
+                .lock()
+                .unwrap()
+                .push(task.stamp.clone());
+        }
         engine.set_noise_calibration(request.calibration.clone());
         if let Some(composed) = self.presented.prepare(request, &self.cache)? {
             reporter.loaded(foveonic::source::LoadStage::Decoded);
@@ -440,13 +465,12 @@ impl WorkerHost {
                 completed: 1,
                 total: 1,
             });
-            let (settings, defaults_errors) =
+            let settings =
                 resolve_settings(request, &composed.metadata, Some(composed.working_scale))?;
             let started = Started {
                 metadata: composed.metadata.clone(),
                 origin: composed.origin.clone(),
                 settings,
-                defaults_errors,
                 edit: Vec::new(),
                 input: None,
                 began,
@@ -517,10 +541,10 @@ impl WorkerHost {
         };
         self.rendered_from.insert(task.stamp.target.clone(), key);
         reporter.loaded(foveonic::source::LoadStage::Decoded);
-        let (mut settings, defaults_errors) = resolve_settings(request, &metadata, None)?;
+        let mut settings = resolve_settings(request, &metadata, None)?;
         if let Some(quality) = composition_quality {
-            settings.working_scale = quality;
-            settings.preview_region = None;
+            settings.parameters.working_scale = quality;
+            settings.parameters.preview_region = None;
         }
         if let Some(loaded) = reduced_loaded {
             let slot = self.slot.clone();
@@ -563,8 +587,13 @@ impl WorkerHost {
         let root = request.output.clone();
         let input = if request.comparison {
             Some(
-                foveonic::inspection::comparison_input(&settings, &root, Some(&metadata))
-                    .ok_or("selected output has no operation-input comparison")?,
+                foveonic::inspection::comparison_input(
+                    &settings,
+                    metadata.record.family,
+                    &root,
+                    Some(&metadata),
+                )
+                .ok_or("selected output has no operation-input comparison")?,
             )
         } else {
             None
@@ -575,7 +604,6 @@ impl WorkerHost {
             metadata,
             origin,
             settings: settings.clone(),
-            defaults_errors,
             edit,
             input,
             began,
@@ -617,7 +645,7 @@ impl WorkerHost {
         let view_before = crate::timing::enabled().then(|| engine.gpu_activity());
         let comparison = if let Some(input) = started.input {
             let baseline = artifacts.pop().ok_or("missing comparison input")?;
-            let Content::Image(image) = baseline.content else {
+            let Some(image) = baseline.content.shown() else {
                 return Err("comparison input must be an image".into());
             };
             let _span = crate::timing::Span::new(request.id.0, "comparison_view_prepare_host");
@@ -626,35 +654,46 @@ impl WorkerHost {
                 texture: if let Some(display) = &reused_display {
                     display.comparison.as_ref().unwrap().texture.clone()
                 } else {
-                    Arc::new(engine.view_texture(&image, None, &mut profile)?)
+                    Arc::new(engine.view_texture(image, None, &mut profile)?)
                 },
             })
         } else {
             None
         };
         let artifact = artifacts.pop().ok_or("missing requested artifact")?;
-        let Content::Image(image) = &artifact.content else {
+        let Some(image) = artifact.content.shown() else {
             return Err(
                 "GUI inspection requires a visual image buffer; node-data diagnostics are deferred"
                     .into(),
             );
         };
-        let native_extent = if root == "final" {
-            foveonic::render::native_extent(&artifact.metadata)?
-        } else {
-            image.uncropped_view().extent
+        // Patches are of the final photograph.
+        let native_extent = match &artifact.content {
+            Content::Image(whole) if root != "final" => whole.uncropped_view().extent,
+            _ => artifact.metadata.record.extent.shown(),
         };
         let texture = {
             let _span = crate::timing::Span::new(request.id.0, "view_prepare_host");
             if let Some(display) = &reused_display {
                 display.texture.clone()
             } else {
-                let uncropped = request.framing_preview.then(|| image.without_composition());
-                Arc::new(engine.view_texture(
-                    uncropped.as_ref().unwrap_or(image.as_ref()),
-                    None,
-                    &mut profile,
-                )?)
+                // The crop and rotation plane shows a whole render uncomposed.
+                let uncropped = match &artifact.content {
+                    Content::Image(whole) if request.framing_preview => {
+                        Some(whole.without_composition())
+                    }
+                    _ => None,
+                };
+                let shown: &dyn Shown = match &uncropped {
+                    Some(uncropped) => uncropped,
+                    None => image,
+                };
+                // See `Engine::display_texture` for why only a lone photograph is half float.
+                Arc::new(if root == "final" && comparison.is_none() {
+                    engine.display_texture(shown, None, &mut profile)?
+                } else {
+                    engine.view_texture(shown, None, &mut profile)?
+                })
             }
         };
         if comparison
@@ -663,10 +702,8 @@ impl WorkerHost {
         {
             return Err("comparison views have different geometry".into());
         }
-        if reused_display.is_none() {
-            let _span = crate::timing::Span::new(request.id.0, "view_completion_wait");
-            engine.wait_for_submitted_work()?;
-        }
+        // The UI samples the texture on the same ordered queue, so the display
+        // pass needs no completion wait here.
         if let Some(before) = view_before {
             foveonic::diagnostics::event(
                 foveonic::diagnostics::Category::Presentation,
@@ -706,7 +743,6 @@ impl WorkerHost {
     ) {
         let request = &task.request;
         self.served.insert(task.stamp.clone());
-        let defaults_errors = started.map_or(&[][..], |started| &started.defaults_errors);
         let result = result.map_err(|error| {
             foveonic::support::report_error(
                 "render.execute",
@@ -724,14 +760,7 @@ impl WorkerHost {
                     ..Default::default()
                 },
             );
-            if defaults_errors.is_empty() {
-                error.to_string()
-            } else {
-                format!(
-                    "{error}; {}. Choose a preset in Processing.",
-                    defaults_errors.join("; ")
-                )
-            }
+            error.to_string()
         });
         let result = match result {
             Ok(Some(image)) => RenderOutcome::Rendered(Box::new(image)),
@@ -744,9 +773,9 @@ impl WorkerHost {
             || request.settings.clone(),
             |started| started.settings.clone(),
         );
-        settings.working_scale = Scale::NATIVE;
-        settings.preview_region = None;
-        settings.dehaze_estimate = false;
+        settings.parameters.working_scale = Scale::NATIVE;
+        settings.parameters.preview_region = None;
+        settings.parameters.dehaze_estimate = false;
         let prepare_defaults = matches!(
             task.stamp.target.purpose,
             crate::rendering::request::Purpose::Current
@@ -787,7 +816,7 @@ impl WorkerHost {
         crate::timing::task(
             &task.stamp,
             "reply_ready",
-            || serde_json::json!({"mailbox":"image_replies","capacity":2}),
+            || serde_json::json!({"mailbox":"image_replies","capacity":crate::rendering::REPLY_SLOTS}),
         );
         if self
             .tx
@@ -906,49 +935,6 @@ impl WorkerHost {
         Start::Finished
     }
 
-    fn start_prepare(
-        &mut self,
-        engine: &mut Engine,
-        working: &mut WorkingSet,
-        config: &Arc<super::PreparationConfig>,
-    ) -> Start {
-        let mut reservation = memory_inventory(
-            &self.presented,
-            &self.target,
-            &mut self.pending_images,
-            &self.slot,
-        )
-        .reservation()
-        .clone();
-        reservation.merge(&self.image_cache.reservation());
-        let slot = self.slot.clone();
-        let pending = || {
-            let state = slot.0.lock().unwrap();
-            state.stop
-                || state.clear
-                || state.memory.is_some()
-                || state
-                    .preparation
-                    .as_ref()
-                    .is_none_or(|current| !Arc::ptr_eq(current, config))
-        };
-        let window = self.cache.preparation_window();
-        if !self.preparation.run_one(
-            config,
-            &self.cache,
-            engine,
-            working,
-            &mut self.photos,
-            &reservation,
-            self.target.bytes,
-            &pending,
-        ) {
-            self.preparation_exhausted =
-                Some(super::preparation::Exhausted::new(config.clone(), window));
-        }
-        Start::Finished
-    }
-
     fn defer(&self, stamp: &Stamp) {
         crate::timing::task(
             stamp,
@@ -971,7 +957,7 @@ impl WorkerHost {
         match &job.work {
             Work::Render(render) => Some(&render.task.request.path),
             Work::Pick(pick) => Some(&pick.request.path),
-            Work::Scopes(_) | Work::Prepare(_) => None,
+            Work::Scopes(_) => None,
         }
     }
 }
@@ -1060,10 +1046,6 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
                     self.disconnected = true;
                 }
                 Start::Finished
-            }
-            Work::Prepare(config) => {
-                let config = config.clone();
-                self.start_prepare(engine, working, &config)
             }
         }
     }

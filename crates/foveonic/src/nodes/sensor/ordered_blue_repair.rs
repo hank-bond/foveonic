@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -197,7 +197,7 @@ pub(crate) struct Output {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prior_mask: Option<&ReadGuard>,
     prepared: &Prepared,
@@ -233,15 +233,16 @@ pub(crate) fn apply(
             u32::from(prepared.params.shape[2] == Stage::General as u32),
         ];
         // Repair candidates cooperate within one workgroup per ordered job.
-        // Initialization and mask marking still assign one item to each lane.
-        let groups = if phase == 2 {
+        // Initialization, mask marking and dark offsets assign one item to each lane.
+        let cooperative = prepared.params.shape[2] != Stage::DarkOffsets as u32;
+        let groups = if phase == 2 && cooperative {
             count
         } else {
             count.div_ceil(64)
         };
-        let groups_x = groups.min(gpu.device.limits().max_compute_workgroups_per_dimension);
+        let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
         params.counts[2] = groups_x * 64;
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
             Kernel::OrderedBlueRepair,
             &mut [

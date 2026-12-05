@@ -121,15 +121,13 @@ pub(super) fn show(
     settings: &Settings,
     range_preview: &mut Option<usize>,
     metadata: Option<&Metadata>,
-    summary: Option<&foveonic::source::MetadataSummary>,
+    summary: &foveonic::source::MetadataSummary,
     order: &mut Vec<EditingSection>,
     menus: &mut crate::editor::Menus<'_>,
 ) -> bool {
-    let exposure = super::capture_exposure(summary);
-    let rotation = metadata
-        .map(|m| m.rotation)
-        .or_else(|| summary?.properties.get("ROTATION")?.parse().ok())
-        .unwrap_or(0);
+    let exposure = Some(super::capture_exposure(summary));
+    let family = foveonic::render::family(summary.family);
+    let rotation = summary.extent.orientation;
     let mut changed = common::rendering(ui, settings);
     let mono = settings.is_monochrome();
     changed |= common::color_mode(ui, settings, metadata, !mono);
@@ -152,16 +150,13 @@ pub(super) fn show(
             ui,
             settings,
             metadata,
-            foveonic::render::ControlCapabilities::from_family(
-                foveonic::source::ProcessingFamily::Merrill,
-            )
-            .white_balance_active(settings),
+            family.white_balance_active(settings),
         ),
         EditingSection::Mix => {
             let mut mix = settings.monochrome.mix;
             crate::mixer::show(ui, &mut mix)
         }
-        EditingSection::Tone => common::tone(ui, settings, exposure),
+        EditingSection::Tone => common::tone(ui, settings, family, exposure),
         EditingSection::Saturation => super::saturation::show(ui, settings),
         EditingSection::ColorEditor => super::color_editor::show(ui, settings, &mut *range_preview),
         EditingSection::Noise => {
@@ -180,13 +175,7 @@ pub(super) fn show(
                     settings.monochrome.texture,
                 )
             } else {
-                let controls = settings
-                    .reconstruction
-                    .unwrap_or(foveonic::noise::Controls {
-                        noise_enabled: false,
-                        detail_enabled: false,
-                        ..Default::default()
-                    });
+                let controls = settings.reconstruction.unwrap_or_default();
                 detail(
                     ui,
                     "/reconstruction",
@@ -309,6 +298,7 @@ fn corrections(ui: &mut egui::Ui, settings: &Settings) -> bool {
 #[cfg(test)]
 mod mixed_tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn highlight_method_mixed_label_ignores_inactive_color_field_preference() {
         for color_field in [false, true] {
@@ -326,20 +316,22 @@ mod mixed_tests {
                 vec![a.clone(), b.clone()],
                 vec![a, b],
             );
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 1400.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        corrections(ui, &active);
-                    });
-                },
-            );
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 1400.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            corrections(ui, &active);
+                        });
+                    },
+                )
+                .discard_textures();
             let labels: Vec<_> = output
                 .shapes
                 .iter()

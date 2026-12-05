@@ -84,16 +84,16 @@ impl RenderRequest {
     /// Apply processing geometry to camera-resolved settings without changing
     /// authored controls or the workspace preview policy.
     pub fn apply_preview(&self, settings: &mut Settings, metadata: &Metadata) -> Result<()> {
-        settings.working_scale = self.nominal_working_scale();
-        if settings.working_scale.is_reduced() {
-            settings.working_scale = camera_preview_scale(self.preview_scale, metadata)?;
+        settings.parameters.working_scale = self.nominal_working_scale();
+        if settings.parameters.working_scale.is_reduced() {
+            settings.parameters.working_scale = camera_preview_scale(self.preview_scale, metadata)?;
         }
         if self.photographic_preview() && self.detail {
             // Detail is sampled in native image coordinates, independently of final output sizing.
-            settings.output_size = None;
+            settings.parameters.output_size = None;
         }
         if !self.photographic_preview() || !settings.regional_preview_available(metadata) {
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
         }
         Ok(())
     }
@@ -103,17 +103,16 @@ impl RenderRequest {
     pub fn accepts_scale(&self, scale: Scale, metadata: &Metadata) -> Result<bool> {
         let mut settings = self.settings.clone();
         self.apply_preview(&mut settings, metadata)?;
-        Ok(super::quality::accepts_scale(settings.working_scale, scale))
+        Ok(super::quality::accepts_scale(
+            settings.parameters.working_scale,
+            scale,
+        ))
     }
 }
 
-/// Foreground requests and idle preparation use the same camera scale policy.
-/// Camera interpretation remains owned by the processing capabilities.
+/// The camera family owns how a preview scale applies to its photos.
 pub(crate) fn camera_preview_scale(scale: Scale, metadata: &Metadata) -> Result<Scale> {
-    Ok(super::quality::camera_scale(
-        scale,
-        metadata.processing_family()?,
-    ))
+    Ok(super::quality::camera_scale(scale, metadata.record.family))
 }
 
 #[cfg(test)]

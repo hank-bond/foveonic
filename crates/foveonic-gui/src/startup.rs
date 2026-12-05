@@ -59,6 +59,14 @@ impl Window {
         use egui::ViewportCommand as Command;
         let mut commands = vec![
             Command::Resizable(self.workspace.resizable.unwrap_or(true)),
+            // On Wayland, winit's `set_resizable(false)` stores the compact size
+            // as the maximum and `set_resizable(true)` re-applies it. A larger
+            // minimum is then a fatal protocol error, so clear the maximum first.
+            Command::MaxInnerSize(
+                self.workspace
+                    .max_inner_size
+                    .unwrap_or(egui::Vec2::INFINITY),
+            ),
             Command::MinInnerSize(self.workspace.min_inner_size.unwrap_or_default()),
             Command::InnerSize(
                 self.workspace
@@ -69,10 +77,15 @@ impl Window {
         if let Some(position) = self.workspace_position {
             commands.push(Command::OuterPosition(position));
         }
-        commands.extend([
-            Command::Maximized(self.workspace.maximized.unwrap_or(false)),
-            Command::Fullscreen(self.workspace.fullscreen.unwrap_or(false)),
-        ]);
+        // The compact window is created neither maximized nor fullscreen.
+        // Unsetting either mode anyway makes KWin answer with the compact size,
+        // which replaces the workspace size requested above.
+        if self.workspace.maximized == Some(true) {
+            commands.push(Command::Maximized(true));
+        }
+        if self.workspace.fullscreen == Some(true) {
+            commands.push(Command::Fullscreen(true));
+        }
         commands
     }
     fn restore(&mut self, context: &egui::Context) {
@@ -89,8 +102,40 @@ impl Window {
                 )
             });
         }
+        self.fit(context, |outer| {
+            work_area(context.pixels_per_point(), outer)
+        });
         for command in self.commands() {
             context.send_viewport_cmd(command);
+        }
+    }
+    /// Keep the workspace inside the monitor area that the taskbar leaves free.
+    /// Eframe and winit place windows against the whole monitor.
+    fn fit(
+        &mut self,
+        context: &egui::Context,
+        work_area: impl FnOnce(egui::Rect) -> Option<egui::Rect>,
+    ) {
+        let frame = context.input(|input| {
+            let viewport = input.viewport();
+            Some(viewport.outer_rect?.size() - viewport.inner_rect?.size())
+        });
+        let (Some(frame), Some(position), Some(inner_size)) =
+            (frame, self.workspace_position, self.workspace.inner_size)
+        else {
+            return;
+        };
+        let outer = egui::Rect::from_min_size(position, inner_size + frame);
+        let Some(area) = work_area(outer) else {
+            return;
+        };
+        let fitted = fit_within(outer, area);
+        self.workspace_position = Some(fitted.min);
+        self.workspace.inner_size = Some(fitted.size() - frame);
+        // On a screen smaller than the minimum window, the free area wins so the
+        // whole window stays clear of the taskbar.
+        if let Some(minimum) = self.workspace.min_inner_size {
+            self.workspace.min_inner_size = Some(minimum.min(area.size() - frame));
         }
     }
     fn observe_size(&mut self, size: Option<egui::Vec2>) {
@@ -101,6 +146,66 @@ impl Window {
     fn preserve(&self, storage: &mut dyn eframe::Storage) {
         storage.set_string(WINDOW_STORAGE_KEY, self.saved.clone());
     }
+}
+
+/// Shrink a window that is larger than the area, then move it inside.
+/// Fractional scales leave `area.max - size` a rounding error from `area.min`,
+/// so the top-left wins rather than clamping between crossed bounds.
+fn fit_within(window: egui::Rect, area: egui::Rect) -> egui::Rect {
+    let size = window.size().min(area.size());
+    let min = window.min.min(area.max - size).max(area.min);
+    egui::Rect::from_min_size(min, size)
+}
+
+/// The free area, in points, of the monitor nearest to a window rectangle.
+/// Tests supply their own area so results do not depend on the test machine's monitor.
+#[cfg(all(target_os = "windows", not(test)))]
+fn work_area(pixels_per_point: f32, window: egui::Rect) -> Option<egui::Rect> {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+    };
+    let pixels = |points: f32| (points * pixels_per_point).round() as i32;
+    let window = RECT {
+        left: pixels(window.left()),
+        top: pixels(window.top()),
+        right: pixels(window.right()),
+        bottom: pixels(window.bottom()),
+    };
+    let empty = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut monitor = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        rcMonitor: empty,
+        rcWork: empty,
+        dwFlags: 0,
+    };
+    // SAFETY: both pointers refer to live locals, and `cbSize` states the
+    // size of the structure the call fills.
+    let found = unsafe {
+        GetMonitorInfoW(
+            MonitorFromRect(&window, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        )
+    };
+    let points = |pixels: i32| pixels as f32 / pixels_per_point;
+    let work = monitor.rcWork;
+    (found != 0).then(|| {
+        egui::Rect::from_min_max(
+            egui::pos2(points(work.left), points(work.top)),
+            egui::pos2(points(work.right), points(work.bottom)),
+        )
+    })
+}
+
+/// Placement on other platforms is unchanged.
+#[cfg(any(not(target_os = "windows"), test))]
+fn work_area(_pixels_per_point: f32, _window: egui::Rect) -> Option<egui::Rect> {
+    None
 }
 
 /// The native hook receives the already restored and monitor-clamped workspace.
@@ -116,9 +221,10 @@ pub fn compact_window(workspace: egui::ViewportBuilder) -> egui::ViewportBuilder
 pub(crate) struct Inputs {
     pub context: egui::Context,
     pub render_state: egui_wgpu::RenderState,
-    pub preferences: preferences::Preferences,
+    pub preferences: preferences::AppSettings,
     pub target: display::Target,
     pub path: Option<PathBuf>,
+    pub surface_gate: display::SurfaceGate,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -150,11 +256,11 @@ impl<T: foveonic::platform::MaybeSend + 'static> Preparation<T> {
     }
     fn start_if_ready(
         &mut self,
-        presented: bool,
+        window_settled: bool,
         recorder_ready: bool,
         context: &egui::Context,
     ) -> Result<(), String> {
-        if !presented || !recorder_ready {
+        if !window_settled || !recorder_ready {
             return Ok(());
         }
         let Some(work) = self.work.take() else {
@@ -214,7 +320,10 @@ pub(crate) struct Observations {
     requested: bool,
     pending: Mutex<Vec<Observation>>,
     presented: AtomicBool,
+    occluded: AtomicBool,
     attached: AtomicBool,
+    recording_paint: AtomicBool,
+    paint_samples: Mutex<Vec<egui_wgpu::PaintTiming>>,
 }
 impl Observations {
     pub fn new(began: Instant) -> Arc<Self> {
@@ -223,8 +332,25 @@ impl Observations {
             requested: timing::requested_mode().is_some(),
             pending: Mutex::new(Vec::new()),
             presented: AtomicBool::new(false),
+            occluded: AtomicBool::new(false),
             attached: AtomicBool::new(false),
+            recording_paint: AtomicBool::new(false),
+            paint_samples: Mutex::new(Vec::new()),
         })
+    }
+    pub(crate) fn start_paint_recording(&self) {
+        self.paint_samples.lock().unwrap().clear();
+        self.recording_paint.store(true, Ordering::Release);
+    }
+    pub(crate) fn drain_paint_timings(&self) -> Vec<egui_wgpu::PaintTiming> {
+        if !self.recording_paint.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        std::mem::take(&mut *self.paint_samples.lock().unwrap())
+    }
+    pub(crate) fn stop_paint_recording(&self) -> Vec<egui_wgpu::PaintTiming> {
+        self.recording_paint.store(false, Ordering::Release);
+        std::mem::take(&mut *self.paint_samples.lock().unwrap())
     }
     pub(super) fn record(&self, name: &'static str, started: Instant, finished: Instant) {
         if self.requested && !self.attached.load(Ordering::Acquire) {
@@ -247,8 +373,16 @@ impl Observations {
         };
         self.record(name, value.started, value.finished);
     }
+    /// The surface had no frame to give because the window cannot be seen,
+    /// for example behind the macOS lock screen.
+    pub fn occluded(&self) {
+        self.occluded.store(true, Ordering::Release);
+    }
     pub fn paint(&self, value: egui_wgpu::PaintTiming) {
         timing::paint_stage(value);
+        if self.recording_paint.load(Ordering::Acquire) {
+            self.paint_samples.lock().unwrap().push(value);
+        }
         if matches!(value.stage, egui_wgpu::PaintStage::Present)
             && value.viewport == egui::ViewportId::ROOT
             && !self.presented.swap(true, Ordering::AcqRel)
@@ -267,14 +401,15 @@ impl Observations {
             return;
         }
         for value in self.pending.lock().unwrap().drain(..) {
-            if let (Some(start), Some(end)) = (
-                trace::timestamp_at(value.started),
-                trace::timestamp_at(value.finished),
-            ) {
-                trace::interval(trace::Category::Ui, value.name, start, end, |fields| {
+            trace::elapsed_interval(
+                trace::Category::Ui,
+                value.name,
+                value.started,
+                value.finished,
+                |fields| {
                     fields.str("measurement", "host_elapsed");
-                });
-            }
+                },
+            );
         }
     }
 }
@@ -331,7 +466,6 @@ pub(crate) struct Startup {
     display: display::Host,
     window: Window,
     icons: [egui::TextureHandle; 2],
-    preferences: preferences::Preferences,
     capture: Capture,
     observations: Arc<Observations>,
 }
@@ -342,6 +476,7 @@ impl Startup {
         mut capture: Capture,
         observations: Arc<Observations>,
         workspace: egui::ViewportBuilder,
+        surface_gate: display::SurfaceGate,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         observations.record(
             "startup.entry_to_app_creator",
@@ -364,8 +499,8 @@ impl Startup {
         let display = display::Host::new(cc)?;
         let window = Window::new(workspace, cc.storage);
         let icons = crate::icon::startup_icons(&cc.egui_ctx);
-        let preferences = preferences::Preferences::load(cc.storage);
-        foveonic::support::update_context("preferences", preferences.support_context());
+        let preferences = preferences::AppSettings::load();
+        foveonic::support::update_context("preferences", preferences.value.support_context());
         widgets::install_style(&cc.egui_ctx);
         if crate::smoke::screenshot_active() {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
@@ -379,9 +514,10 @@ impl Startup {
         let inputs = Inputs {
             context: cc.egui_ctx.clone(),
             render_state: rs.clone(),
-            preferences: preferences.clone(),
+            preferences,
             target: display.target,
             path,
+            surface_gate,
         };
         let observed = observations.clone();
         let preparation = Preparation::new(move |progress| {
@@ -417,7 +553,6 @@ impl Startup {
             display,
             window,
             icons,
-            preferences,
             capture,
             observations,
         })
@@ -430,16 +565,12 @@ impl eframe::App for Startup {
         }
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if let Some(app) = &mut self.app {
-            app.save(storage);
-        } else {
-            self.preferences.save(storage);
-        }
         if self.app.is_none() || self.window.resizing_from.is_some() {
             self.window.preserve(storage);
         }
     }
-    fn update(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let context = &ui.ctx().clone();
         self.window.place(context);
         let display_error = self
             .display
@@ -465,15 +596,19 @@ impl eframe::App for Startup {
             }
             app.activity
                 .observe_reported(crate::activity::Origin::Display, display_error);
-            app.update(context, frame);
+            app.ui(ui, frame);
             return;
         }
         self.capture.controller().poll(context);
         self.observations.flush();
         if self.error.is_none() {
+            // An occluded window presents nothing, so it has nothing to wait for.
+            // eframe's browser painter reports no paint stages, and the page
+            // has already placed the canvas.
             if let Err(error) = self.preparation.start_if_ready(
-                // The browser painter does not report its first presented frame.
-                cfg!(target_arch = "wasm32") || self.observations.presented.load(Ordering::Acquire),
+                cfg!(target_arch = "wasm32")
+                    || self.observations.presented.load(Ordering::Acquire)
+                    || self.observations.occluded.load(Ordering::Acquire),
                 !self.capture.controller().starting(),
                 context,
             ) {
@@ -486,6 +621,7 @@ impl eframe::App for Startup {
                         // Control observations are thread-local and must start on the UI thread.
                         app.enable_smoke_automation();
                         app.diagnostics = self.capture.take();
+                        app.attach_smoke_observations(self.observations.clone());
                         app.startup_ready = Some(Instant::now());
                         self.window.restore(context);
                         self.app = Some(app);
@@ -498,29 +634,30 @@ impl eframe::App for Startup {
                 }
             }
         }
-        self.show_loading(context);
+        self.show_loading(ui);
     }
 }
 
 impl Startup {
-    fn show_loading(&self, context: &egui::Context) {
+    fn show_loading(&self, ui: &mut egui::Ui) {
         let progress = *self.preparation.progress.lock().unwrap();
-        loading_panel(context, &self.icons, progress, self.error.as_deref());
+        loading_panel(ui, &self.icons, progress, self.error.as_deref());
         if self.error.is_none() {
-            context.request_repaint_after(Duration::from_millis(16));
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
     }
 }
 
 fn loading_panel(
-    context: &egui::Context,
+    ui: &mut egui::Ui,
     icons: &[egui::TextureHandle; 2],
     progress: Progress,
     error: Option<&str>,
 ) {
+    let context = &ui.ctx().clone();
     egui::CentralPanel::default()
-        .frame(egui::Frame::central_panel(&context.style()).inner_margin(24))
-        .show(context, |ui| {
+        .frame(egui::Frame::central_panel(&context.global_style()).inner_margin(24))
+        .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 24.;
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let icon = &icons[usize::from(context.theme() == egui::Theme::Dark)];

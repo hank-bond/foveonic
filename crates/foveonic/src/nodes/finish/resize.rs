@@ -3,7 +3,7 @@
 // Kernel preparation and 16.16 crop mapping are adapted with owner permission
 // from the reference implementation's resizing.rs at e47af35.
 use crate::{
-    gpu::{Binding::Read, Binding::Write, Gpu, Kernel, ReadGuard},
+    gpu::{Binding::Read, Binding::Write, Context, Kernel, ReadGuard},
     nodes::sensor::calibration::EncodeParams,
     profile::Profile,
     source::Result,
@@ -17,6 +17,9 @@ mod tests;
 const PHASES: usize = 16;
 const TAPS: usize = 4;
 const ANGLE: f64 = f64::from_bits(0x4009_21f9_f01b_866e);
+/// The workgroup declared in resize.wgsl, which a kernel test checks.
+pub(crate) const WORKGROUP_WIDTH: u32 = 16;
+pub(crate) const WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -27,14 +30,19 @@ struct Mapping {
 
 struct Prepared {
     mapping: Mapping,
-    coefficients: Vec<f32>,
+    scales: Option<[f64; 2]>,
+}
+
+fn validate_scales(sx: f64, sy: f64) -> Result<()> {
+    if [sx, sy].iter().any(|v| !v.is_finite() || *v <= 0.) {
+        return Err("invalid photographic resize scales".into());
+    }
+    Ok(())
 }
 
 // These are geometric tables only. Photographic samples never leave the GPU.
 fn coefficients(sx: f64, sy: f64) -> Result<Vec<f32>> {
-    if [sx, sy].iter().any(|v| !v.is_finite() || *v <= 0.) {
-        return Err("invalid photographic resize scales".into());
-    }
+    validate_scales(sx, sy)?;
     let radial = (sx / sy) > 0.9 && (sx / sy) < 1.1;
     let mut values = vec![0.; PHASES * PHASES * TAPS * TAPS];
     if radial {
@@ -147,6 +155,8 @@ impl Prepared {
             }
             let scale = |axis: usize| 1. / f64::from(rows[0][axis].hypot(rows[1][axis]));
             let fixed = |v: f32| (f64::from(v) * 65536.).round() as i32;
+            let scales = [scale(0), scale(1)];
+            validate_scales(scales[0], scales[1])?;
             return Ok(Some(Self {
                 mapping: Mapping {
                     origin: [fixed(rows[0][2]), fixed(rows[1][2]), 0, 0],
@@ -157,7 +167,7 @@ impl Prepared {
                         fixed(rows[1][1]),
                     ],
                 },
-                coefficients: coefficients(scale(0), scale(1))?,
+                scales: Some(scales),
             }));
         }
         let crop = [right - left, bottom - top];
@@ -199,18 +209,60 @@ impl Prepared {
             _ => unreachable!(),
         };
         let direct = scales == [1., 1.];
+        if !direct {
+            validate_scales(scales[0], scales[1])?;
+        }
         Ok(Some(Self {
             mapping: Mapping {
                 origin: [x, y, i32::from(direct), 0],
                 increments,
             },
-            coefficients: if direct {
-                vec![0.]
-            } else {
-                coefficients(scales[0], scales[1])?
-            },
+            scales: (!direct).then_some(scales),
         }))
     }
+
+    fn build_coefficients(&self) -> Result<Vec<f32>> {
+        match self.scales {
+            Some([sx, sy]) => coefficients(sx, sy),
+            None => Ok(vec![0.]),
+        }
+    }
+}
+
+/// The source rectangle whose samples reach `output`: each output sample
+/// reads a 4x4 block around its mapped position, clamped to the source. None
+/// means the whole source: no rectangle was asked for, or the resize reads
+/// its input unchanged.
+pub(crate) fn input_bounds(
+    params: &EncodeParams,
+    output: Option<[u32; 4]>,
+) -> Result<Option<[u32; 4]>> {
+    let (Some([x0, y0, x1, y1]), Some(prepared)) = (output, Prepared::new(params)?) else {
+        return Ok(None);
+    };
+    if x0 >= x1 || y0 >= y1 {
+        return Err("invalid photographic resize region".into());
+    }
+    let Mapping { origin, increments } = prepared.mapping;
+    let direct = origin[2] != 0;
+    let mut bounds = [u32::MAX, u32::MAX, 0, 0];
+    for (x, y) in [(x0, y0), (x1 - 1, y0), (x0, y1 - 1), (x1 - 1, y1 - 1)] {
+        for axis in 0..2 {
+            let fixed = i64::from(origin[axis])
+                + i64::from(x) * i64::from(increments[axis])
+                + i64::from(y) * i64::from(increments[axis + 2]);
+            let sample = fixed >> 16;
+            let (first, end) = if direct {
+                (sample, sample + 1)
+            } else {
+                (sample - 1, sample + TAPS as i64 - 1)
+            };
+            let size = i64::from(params.source[axis]);
+            bounds[axis] = bounds[axis].min(first.clamp(0, size - 1) as u32);
+            bounds[axis + 2] = bounds[axis + 2].max(end.clamp(1, size) as u32);
+        }
+    }
+    Ok(Some(bounds))
 }
 
 /// Reserve the allocating branch without constructing its CPU coefficient table.
@@ -229,7 +281,7 @@ pub(crate) fn allocation(
 
 /// Materialize only resized exports. Native-size encoding retains its exact old path.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &EncodeParams,
     profile: &mut Profile,
@@ -244,20 +296,27 @@ pub(crate) fn apply(
         return Err("photographic resize requires packed floating RGB".into());
     }
     let [ow, oh, _, _] = params.output;
-    let groups = [ow.div_ceil(8), oh.div_ceil(8)];
+    let groups = [ow.div_ceil(WORKGROUP_WIDTH), oh.div_ceil(WORKGROUP_HEIGHT)];
     if groups
         .iter()
-        .any(|&n| n > gpu.device.limits().max_compute_workgroups_per_dimension)
+        .any(|&n| n > gpu.limits().max_compute_workgroups_per_dimension)
     {
         return Err("photographic resize exceeds GPU dispatch limits".into());
     }
-    let mut output = gpu.storage(
+    let mut output = gpu.output_storage(
         "Resized photographic RGB",
         u64::from(ow) * u64::from(oh) * 12,
     )?;
-    let uniform = gpu.uniform(params);
-    let mapping = gpu.uniform(&prepared.mapping);
-    let weights = gpu.upload("Photographic resize phases", &prepared.coefficients)?;
+    let uniform = gpu.uniform(params)?;
+    let mapping = gpu.uniform(&prepared.mapping)?;
+    let key = prepared
+        .scales
+        .map_or([0, 0], |[sx, sy]| [sx.to_bits(), sy.to_bits()]);
+    let weights = gpu.cached_upload(key, "Photographic resize phases", || {
+        profile.measure("prepare photographic resize", || {
+            prepared.build_coefficients()
+        })
+    })?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::OutputResize,

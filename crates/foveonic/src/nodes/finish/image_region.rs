@@ -1,7 +1,7 @@
 //! Copies a rectangular numerical signal on the GPU while preserving every component bit.
 
 use crate::{
-    gpu::{Gpu, ReadGuard},
+    gpu::{Context, ReadGuard},
     recipe::Key,
     source::Result,
 };
@@ -75,10 +75,6 @@ pub struct Window {
     pub(crate) output: Option<[u32; 4]>,
 }
 impl Window {
-    pub(crate) fn storage(self) -> Option<[u32; 4]> {
-        self.output.or(self.input)
-    }
-
     pub(crate) fn key(self, key: Key) -> Key {
         match self.output {
             Some(bounds) => key.with(&bounds),
@@ -111,6 +107,12 @@ impl Window {
 /// oriented output dimensions when removing only its surrounding support.
 pub(crate) fn map_view(mut view: crate::image::View, bounds: [u32; 4]) -> crate::image::View {
     let original = view.crop;
+    if let Some(sampling) = &mut view.sampling {
+        sampling.origin = [
+            sampling.origin[0] + bounds[0],
+            sampling.origin[1] + bounds[1],
+        ];
+    }
     view.crop = [
         original[0].max(bounds[0]).min(bounds[2]) - bounds[0],
         original[1].max(bounds[1]).min(bounds[3]) - bounds[1],
@@ -132,14 +134,15 @@ pub(crate) fn map_view(mut view: crate::image::View, bounds: [u32; 4]) -> crate:
     view
 }
 
-pub(crate) fn apply(gpu: &Gpu, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
     let pixel_bytes = u64::from(prepared.components) * std::mem::size_of::<f32>() as u64;
     if input.size() != u64::from(prepared.source[0]) * u64::from(prepared.source[1]) * pixel_bytes {
         return Err("numerical region input geometry mismatch".into());
     }
     let [width, height] = prepared.extent();
     let row_bytes = u64::from(width) * pixel_bytes;
-    let mut output = gpu.storage("Regional numerical signal", row_bytes * u64::from(height))?;
+    let mut output =
+        gpu.output_storage("Regional numerical signal", row_bytes * u64::from(height))?;
     gpu.copy_ranges(
         input,
         output.write(),
@@ -199,6 +202,7 @@ mod tests {
                 [72, 79]
             };
             let view = crate::image::View {
+                sampling: None,
                 crop: [103, 69, 182, 141],
                 rotation,
                 extent,

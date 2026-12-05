@@ -30,9 +30,12 @@ read_when: "Read first when entering the repository."
 - Use Rust for core code. Supporting scripts may use Python.
 - For export-validator warning decisions and justifications, consult [the capture EXIF checks](./crates/foveonic/tests/common/capture_exif.rs).
 - Follow the [test-input reproducibility contract](./docs/specs/performance-diagnostics.md#reproducible-test-inputs) when adding or changing maintained tests.
+- Match checks to the work in hand. While a piece of work is in progress, run the unit tests, lints and the focused GPU or original-file tests for the code it touches. Run the full ignored-test plan and the native GUI suites once the work is far enough along to need that coverage, not after each small change.
+- Get the independent review before the long checks, so its fixes are covered by one run.
 - Before a release, run all maintained correctness tests, including GPU/original-file checks and native GUI acceptance suites, using the [test inventory](./docs/testing-coverage.md). Workspace unit tests alone are insufficient. Record skipped, unavailable and failed checks explicitly and discuss unresolved release blockers with the owner.
 - Before publishing each release, compare the previous published app and the candidate for latency and memory on matched hardware, inputs, recipes, cache policy and display geometry. Follow the [release performance checks](./docs/releases.md#compare-performance-before-publication). `acceptance.py --full` excludes latency jobs. Run the latency domain separately, sample memory outside latency runs, and review per-workflow regressions and unavailable comparisons before publication. Passing correctness checks does not establish acceptable performance.
-- Test the actual packaged release app on macOS and an interactive Windows desktop through startup, photographic rendering and the native GUI smoke checks. `--help` exits before graphics initialization and does not establish GUI coverage. Do not increase the tested application's stack to hide a failure.
+- Platform priority (owner): we care about the app not being broken on Windows, but we only care about it being optimized for Mac and Linux. Windows gets correctness and smoke coverage, not timing or Windows-specific optimization work.
+- Test the actual packaged release app on macOS, an interactive Windows desktop and a Linux desktop through startup, photographic rendering and the native GUI smoke checks. `--help` exits before graphics initialization and does not establish GUI coverage. Do not increase the tested application's stack to hide a failure.
 - Preserve attribution when importing code.
 - When replacing a choice, migrate existing callers and documents to the selected approach. Add compatibility paths only when requested.
 
@@ -42,7 +45,9 @@ Read the applicable specifications and selected plan before implementation. Foll
 
 Follow [`docs/contributing.md`](./docs/contributing.md) when writing comments, documentation, or source summaries. Keep `AGENTS.md` focused on operating instructions and `README.md` concise as the human entry point.
 
-Record agreed requirements in `docs/specs/`. Use small plans to track implementation progress, discoveries, and corrected assumptions. Capture project-specific knowledge from owner discussions and implementation experience.
+Host-specific notes, such as the owner's test machines and how to reach and use them, live in the main checkout's git-ignored `.local/environment/`. Read them before using another machine and record what you learn there, not in the repository.
+
+Record agreed requirements in `docs/specs/`. Use small plans to track implementation progress, discoveries, and corrected assumptions ([where planning lives](./docs/contributing.md#where-planning-lives)). Capture project-specific knowledge from owner discussions and implementation experience.
 
 After changing indexed documents or source summaries, regenerate indexes and run the checks in [`docs/contributing.md`](./docs/contributing.md#run-checks). Keep handwritten guidance outside generated markers.
 
@@ -54,5 +59,6 @@ After changing indexed documents or source summaries, regenerate indexes and run
 - **[plans/](./plans/AGENTS.md)** Small implementation plans track actionable steps, progress, discoveries, and checks.
 - **[crates/](./crates/AGENTS.md)** Rust workspace crates carry their own source instructions and indexes.
 - **[scripts/](./scripts/AGENTS.md)** Supporting tools provide reproducible external measurements without becoming part of photographic processing.
+- **[site/](./site/AGENTS.md)** The static foveonic.app website is a placeholder that links to releases and source.
 
 <!-- INDEX:END -->

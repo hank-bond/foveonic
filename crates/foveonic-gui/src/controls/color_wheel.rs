@@ -204,6 +204,7 @@ fn draw_wheel(ui: &mut egui::Ui, mut range: Option<&mut AdvancedColorRange>, sid
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn dragging_a_hue_boundary_through_red_preserves_the_opposite_boundary() {
         let ctx = egui::Context::default();
@@ -232,22 +233,24 @@ mod tests {
             (0.2, vec![egui::Event::PointerMoved(end)]),
             (0.3, vec![button(end, false)]),
         ] {
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(400., 400.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        show(ui, &mut range);
-                    });
-                },
-            );
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 400.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            show(ui, &mut range);
+                        });
+                    },
+                )
+                .discard_textures();
         }
         assert!((range.hue - 7.5).abs() < 0.01, "{range:?}");
         assert!((range.width - 65.).abs() < 0.01, "{range:?}");

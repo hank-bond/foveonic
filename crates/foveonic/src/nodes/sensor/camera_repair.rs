@@ -5,7 +5,7 @@
 //! and clusters.rs at e47af35. Original sensor data and metadata remain immutable.
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     nodes::sensor::repair::Threshold,
     profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
@@ -39,35 +39,20 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
-    /// Logical CPU retention including the object and all vector capacities.
-    /// Allocator bookkeeping and allocation rounding are not included.
-    pub(crate) fn retained_bytes(&self) -> Option<usize> {
-        let mut bytes = std::mem::size_of::<Self>();
-        macro_rules! add_capacity {
-            ($values:expr, $item:ty) => {
-                bytes = bytes.checked_add(
-                    $values
-                        .capacity()
-                        .checked_mul(std::mem::size_of::<$item>())?,
-                )?;
-            };
+    /// Adds the vector capacities, the tables this preparation holds.
+    pub(crate) fn account(&self, retained: &mut crate::recipe::RetainedBytes) {
+        fn table<T>(values: &Vec<T>) -> usize {
+            values.capacity() * std::mem::size_of::<T>()
         }
-        add_capacity!(self.records, [u32; 2]);
-        add_capacity!(self.repair_order, u32);
-        add_capacity!(self.phases, [u32; 2]);
-        add_capacity!(self.clusters, Cluster);
-        add_capacity!(self.cluster_batches, [u32; 2]);
-        add_capacity!(self.members, [u32; 4]);
-        add_capacity!(self.masks, u32);
-        Some(bytes)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn oversized_for_test() -> Self {
-        Self {
-            records: vec![[0; 2]; 4 * 1024 * 1024 / 8 + 1],
-            ..Self::default()
-        }
+        retained.add_bytes(
+            table(&self.records)
+                + table(&self.repair_order)
+                + table(&self.phases)
+                + table(&self.clusters)
+                + table(&self.cluster_batches)
+                + table(&self.members)
+                + table(&self.masks),
+        );
     }
     pub(crate) fn key(&self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.params)
@@ -78,6 +63,14 @@ impl Prepared {
             .slice(&self.cluster_batches)
             .slice(&self.members)
             .slice(&self.masks)
+    }
+}
+
+/// Names the one input of `prepare` besides the photograph.
+pub(crate) fn key(threshold: Threshold) -> crate::recipe::Key {
+    match threshold {
+        Threshold::Camera => crate::recipe::Key::pod(&[0_u32, 0]),
+        Threshold::Manual(value) => crate::recipe::Key::pod(&[1, value]),
     }
 }
 
@@ -99,8 +92,8 @@ pub(crate) fn prepare(metadata: &Metadata, threshold: Threshold) -> Result<Prepa
     {
         return Err("invalid bad-red noise model".into());
     }
-    if metadata.width > u16::MAX as usize
-        || metadata.height > u16::MAX as usize
+    if metadata.width() > u16::MAX as usize
+        || metadata.height() > u16::MAX as usize
         || model.values.iter().any(|v| !(*v as f32).is_finite())
     {
         return Err("unsupported bad-red geometry or noise model".into());
@@ -202,17 +195,41 @@ fn prepare_cluster_batches(p: &mut Prepared) {
     p.clusters = clusters;
 }
 
+// The 64-bit golden-ratio multiplier.
+const PIXEL_HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
+// Brings the well-mixed high bits of the product down to where the map
+// reads its bucket index.
+const PIXEL_HASH_ROTATION: u32 = 26;
+
+/// Hashes a pixel index with one multiplication. Nine lookups per record
+/// through the default hasher took most of a fresh render's preparation. A
+/// table over every pixel was faster on macOS and slower on Windows.
+#[derive(Default)]
+struct PixelHasher(u64);
+impl std::hash::Hasher for PixelHasher {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("pixel indexes hash as u32")
+    }
+    fn write_u32(&mut self, pixel: u32) {
+        self.0 = u64::from(pixel).wrapping_mul(PIXEL_HASH_MULTIPLIER);
+    }
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(PIXEL_HASH_ROTATION)
+    }
+}
+
 // Nearby pixel repairs can read each other's writes, including repeated centers.
 // Distant centers can run together when their radius-one neighborhoods are disjoint.
 fn prepare_phases(p: &mut Prepared) {
     let w = p.params.source[0];
     let h = p.params.source[1];
-    let mut levels = std::collections::HashMap::<u32, usize>::new();
+    let count = p.params.selection[2] as usize;
+    let mut levels = std::collections::HashMap::<u32, usize, _>::with_capacity_and_hasher(
+        count,
+        std::hash::BuildHasherDefault::<PixelHasher>::default(),
+    );
     let mut phases = Vec::<Vec<u32>>::new();
-    for (index, r) in p.records[..p.params.selection[2] as usize]
-        .iter()
-        .enumerate()
-    {
+    for (index, r) in p.records[..count].iter().enumerate() {
         let x = r[0] % w;
         let y = r[0] / w;
         if ((r[1] >> 8) & 15) < p.params.selection[0]
@@ -343,7 +360,7 @@ fn prepare_clusters(
 }
 
 fn select_bad_reds(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &crate::gpu::ReadGuard,
     records: &mut crate::gpu::ReadGuard,
     uniform: &crate::gpu::ReadGuard,
@@ -409,7 +426,7 @@ fn select_bad_reds(
 }
 
 fn correct_lists(
-    gpu: &Gpu,
+    gpu: &Context,
     records: &crate::gpu::ReadGuard,
     output: &mut crate::gpu::ReadGuard,
     uniform: &crate::gpu::ReadGuard,
@@ -419,7 +436,7 @@ fn correct_lists(
     if !p.repair_order.is_empty() {
         let order = gpu.upload("Dependency-safe camera repair phases", &p.repair_order)?;
         for phase in &p.phases {
-            let batch = gpu.uniform(&[phase[0], phase[1], 0, 0]);
+            let batch = gpu.uniform(&[phase[0], phase[1], 0, 0])?;
             gpu.dispatch(
                 Kernel::CameraRepair,
                 &mut [
@@ -449,16 +466,16 @@ fn correct_lists(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &crate::gpu::ReadGuard,
-    input: &crate::gpu::ReadGuard,
+    input: crate::gpu::ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
-    let mut output = gpu.storage("Complete camera repaired layers", input.size())?;
-    gpu.copy(input, output.write(), input.size());
+    // The repairs are sparse, so the rest of the image is the input unchanged.
+    let mut output = gpu.own_or_copy(input, "Complete camera repaired layers")?;
     let mut records = gpu.upload("Main JPEG and detected repair records", &p.records)?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let mut trace = gpu.trace(
         profile.mode.gpu(),
         (p.phases.len() + p.cluster_batches.len()) as u32 + 6,
@@ -470,7 +487,7 @@ pub(crate) fn apply(
         let members = gpu.upload("Stable quality ordered cluster members", &p.members)?;
         let mut masks = gpu.upload("Cluster known and channel masks", &p.masks)?;
         for &[first, count] in &p.cluster_batches {
-            let uniform = gpu.uniform(&[p.params.source[0], p.params.source[1], first, 0]);
+            let uniform = gpu.uniform(&[p.params.source[0], p.params.source[1], first, 0])?;
             gpu.dispatch(
                 Kernel::ClusterRepair,
                 &mut [

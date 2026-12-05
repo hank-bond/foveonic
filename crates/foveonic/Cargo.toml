@@ -9,7 +9,7 @@ publish = false
 arrayvec = { version = "0.7", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-wgpu = "25"
+wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 crc32fast = "1"
 tiff = "0.10"
@@ -35,9 +35,22 @@ pollster = "0.4"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 time = { version = "0.3", features = ["wasm-bindgen"] }
 # Spike: marking browser GPU handles Send and Sync is sound only without worker threads.
-wgpu = { version = "25", features = ["naga-ir", "fragile-send-sync-non-atomic-wasm"] }
-naga = { version = "25", features = ["wgsl-in"] }
+wgpu = { version = "30", features = ["naga-ir", "fragile-send-sync-non-atomic-wasm"] }
+# Color Field kernels reflect their resource use from WGSL at run time.
+naga = { version = "30", features = ["wgsl-in"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.61.3", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Registry"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Registry"] }
 
+# The device memory readers query wgpu's backend objects through the same
+# bindings wgpu uses.
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+ash = { version = "0.38", default-features = false, features = ["std"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
+
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The process footprint, which counts Metal memory, for the memory accounting check.
+libc = "0.2"

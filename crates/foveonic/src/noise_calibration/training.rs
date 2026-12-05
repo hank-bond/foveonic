@@ -8,7 +8,7 @@ use super::{
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Gpu, Kernel, Owner, ReadGuard,
     },
     nodes::sensor::{calibration, noise_model, shield_noise},
     source::{Result, Source},
@@ -47,9 +47,9 @@ fn floats(bytes: Vec<u8>) -> Vec<f32> {
         .map(|v| f32::from_le_bytes(*v))
         .collect()
 }
-fn black_levels(gpu: &Gpu, original: &ReadGuard, source: &Source) -> Result<ReadGuard> {
+fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<ReadGuard> {
     let params = calibration::black(&source.metadata)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut histogram = gpu.storage("Cap black histogram", 3 * 4096 * 4)?;
     let mut black = gpu.storage("Cap black levels", 12)?;
     let mut trace = gpu.trace(false, 2);
@@ -77,7 +77,7 @@ fn black_levels(gpu: &Gpu, original: &ReadGuard, source: &Source) -> Result<Read
     Ok(black)
 }
 fn measure_profiles(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &ReadGuard,
     black: &ReadGuard,
     params: Params,
@@ -89,7 +89,7 @@ fn measure_profiles(
         params.source[..2].try_into().unwrap(),
         regions,
     )?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut profiles = gpu.storage(
         "Active cap profiles",
         2 * u64::from(params.source[3]) * 3 * 4,
@@ -146,12 +146,13 @@ struct GroupMeasurements {
     frames: Vec<FrameProfiles>,
 }
 fn measure_group(
-    gpu: &Gpu,
+    executor: &Gpu,
     condition: &Condition,
     paths: &[PathBuf],
     progress: &mut impl FnMut(TrainingProgress),
     cancelled: &impl Fn() -> bool,
 ) -> Result<GroupMeasurements> {
+    let gpu = &executor.context(Owner::Calibration);
     let mut frames = Vec::new();
     let mut running: Option<(ReadGuard, ReadGuard, Params)> = None;
     for (index, path) in paths.iter().enumerate() {
@@ -167,10 +168,10 @@ fn measure_group(
             path: path.clone(),
             source: e,
         })?;
-        if Condition::from_properties(&source.metadata.properties)? != *condition {
+        if Condition::from_record(&source.metadata.record)? != *condition {
             return Err(format!("Capture identity or exposure changed: {}", path.display()).into());
         }
-        let extent = [source.metadata.width as u32, source.metadata.height as u32];
+        let extent = source.metadata.record.extent.stored;
         let regions = shield_noise::Regions::from_metadata(&source.metadata)?;
         let active = regions.active;
         let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
@@ -206,7 +207,7 @@ fn measure_group(
                 }
             })?,
         );
-        let uniform = gpu.uniform(params);
+        let uniform = gpu.uniform(params)?;
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
             Kernel::CapAccumulate,
@@ -221,7 +222,7 @@ fn measure_group(
             &mut trace,
         );
         gpu.finish_capture_trace(&trace)?;
-        gpu.wait_for_submitted_work()?;
+        executor.wait_for_submitted_work()?;
     }
     if cancelled() {
         return Err("Calibration training cancelled".into());
@@ -235,7 +236,7 @@ fn measure_group(
     })
 }
 fn detect_defects(
-    gpu: &Gpu,
+    gpu: &Context,
     condition: &Condition,
     measurements: &GroupMeasurements,
 ) -> Result<Option<SensorDefects>> {
@@ -243,7 +244,7 @@ fn detect_defects(
         return Ok(None);
     };
     let params = &measurements.params;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut count = gpu.storage("Persistent cap defect count", 4)?;
     let mut records = gpu.storage(
         "Persistent cap defects",
@@ -299,7 +300,9 @@ pub(crate) fn train(
     let mut defects = Vec::new();
     for (condition, paths) in groups {
         let measurements = measure_group(gpu, &condition, &paths, &mut progress, &cancelled)?;
-        if let Some(map) = detect_defects(gpu, &condition, &measurements)? {
+        if let Some(map) =
+            detect_defects(&gpu.context(Owner::Calibration), &condition, &measurements)?
+        {
             defects.push(map);
         }
         fitter.observe(&condition, &measurements.frames)?;
@@ -348,7 +351,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn cap_moments_distinguish_persistent_defects_from_one_frame_outliers() {
-        let gpu = Gpu::test_executor();
+        let gpu = Context::test();
         let extent = [40u32, 32u32];
         let length = (extent[0] * extent[1]) as usize;
         let bytes = length as u64 * 12;
@@ -380,7 +383,7 @@ mod tests {
             }
             params.source[2] = i + 1;
             let original = gpu.upload("Test cap", &samples).unwrap();
-            let uniform = gpu.uniform(&params);
+            let uniform = gpu.uniform(&params).unwrap();
             gpu.dispatch(
                 Kernel::CapAccumulate,
                 &mut [
@@ -400,7 +403,7 @@ mod tests {
         assert!(average[0..3].iter().all(|v| v.abs() < 1e-5));
         assert!(variance[0..3].iter().all(|v| (*v - 28.).abs() < 1e-4));
         assert_eq!(average[persistent as usize * 3 + 1], 40.);
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params).unwrap();
         let original = gpu.upload("Last cap", &last).unwrap();
         let mut profiles = gpu
             .storage("Test line profiles", u64::from(extent[0]) * 2 * 12)

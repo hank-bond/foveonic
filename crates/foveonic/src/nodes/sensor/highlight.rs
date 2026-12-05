@@ -5,9 +5,8 @@
 //! and preprocess.rs at e47af35, including the owner's existing highlight changes.
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     profile::Profile,
-    render::ProcessingQuality,
     source::{MatrixEncoding, Metadata, Result},
 };
 #[repr(C)]
@@ -15,6 +14,7 @@ use crate::{
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Params {
     pub extent: [u32; 2],
+    /// Set from the working extent and donor limit when processing.
     pub donor_step: u32,
     pub donor_columns: u32,
     pub area: [u32; 4],
@@ -27,13 +27,15 @@ pub(crate) struct Prepared {
     /// Original camera evidence is materialized on this grid only when needed.
     pub flags: Option<crate::recipe::Shared<u32>>,
     pub grid: Option<crate::render::WorkingGrid>,
+    /// At most this many donor sites, sampled on a power-of-two grid; None uses every site.
+    pub donor_limit: Option<u32>,
 }
-const SPEED_DONOR_TARGET: u32 = 1 << 20;
 
-fn donor_step([width, height]: [u32; 2], quality: ProcessingQuality) -> u32 {
+/// The smallest power-of-two sampling step that keeps the donor sites within `limit`.
+fn donor_step([width, height]: [u32; 2], limit: Option<u32>) -> u32 {
     let mut step = 1;
-    if quality == ProcessingQuality::Speed {
-        while width.div_ceil(step) * height.div_ceil(step) > SPEED_DONOR_TARGET {
+    if let Some(limit) = limit {
+        while width.div_ceil(step) * height.div_ceil(step) > limit {
             step *= 2;
         }
     }
@@ -41,13 +43,7 @@ fn donor_step([width, height]: [u32; 2], quality: ProcessingQuality) -> u32 {
 }
 
 impl Prepared {
-    pub(crate) fn on_grid(
-        mut self,
-        grid: Option<crate::render::WorkingGrid>,
-        quality: ProcessingQuality,
-    ) -> Self {
-        let extent = grid.map_or(self.params.extent, |g| g.extent);
-        self.params.donor_step = donor_step(extent, quality);
+    pub(crate) fn on_grid(mut self, grid: Option<crate::render::WorkingGrid>) -> Self {
         self.grid = grid;
         if grid.is_some() {
             // Materialized flags belong to the previous grid. Rebuild lazily
@@ -56,8 +52,14 @@ impl Prepared {
         }
         self
     }
+    pub(crate) fn with_donor_limit(mut self, limit: Option<u32>) -> Self {
+        self.donor_limit = limit;
+        self
+    }
+    /// The limit itself is not keyed: grids small enough to use every donor share a key.
     pub(crate) fn sampling_key(&self) -> crate::recipe::Key {
-        let mut key = crate::recipe::Key::pod(&self.params);
+        let mut key = crate::recipe::Key::pod(&self.params)
+            .with(&donor_step(self.extent(), self.donor_limit));
         if let Some(grid) = self.grid {
             key = key
                 .with(&grid.scale.divisor())
@@ -66,11 +68,14 @@ impl Prepared {
         }
         key
     }
+    fn extent(&self) -> [u32; 2] {
+        self.grid.map_or(self.params.extent, |grid| grid.extent)
+    }
     fn processing_params(&self) -> Params {
         let mut params = self.params;
+        let [width, height] = self.extent();
+        params.extent = [width, height];
         if let Some(grid) = self.grid {
-            let [width, height] = grid.extent;
-            params.extent = grid.extent;
             let [l, t, r, b] = self.params.area;
             let bounds = grid.bounds([l, t, r + 1, b + 1]);
             let radius = (2. * grid.scale.factor()).round().max(1.) as u32;
@@ -88,7 +93,8 @@ impl Prepared {
             params.value[2] = radius as f32;
             params.value[3] = 1.;
         }
-        params.donor_columns = params.extent[0].div_ceil(params.donor_step);
+        params.donor_step = donor_step([width, height], self.donor_limit);
+        params.donor_columns = width.div_ceil(params.donor_step);
         params
     }
     pub(crate) fn key(&self) -> crate::recipe::Key {
@@ -112,9 +118,66 @@ fn unsigned(v: f64) -> Result<u32> {
         Ok(v as u32)
     }
 }
+/// One word per pixel, for tests that compare maps directly.
 #[cfg(test)]
 fn saturation(metadata: &Metadata) -> Result<Vec<u32>> {
-    clipping(metadata, None)
+    let packed = clipping(metadata, None)?;
+    Ok((0..metadata.width() * metadata.height())
+        .map(|pixel| clipping_at(&packed, pixel))
+        .collect())
+}
+
+/// Clipping flags hold four bits per pixel, eight pixels per word with the
+/// first pixel in the low bits. Red, green and blue clipping are the values
+/// 4, 2 and 1. A word per pixel made a Merrill map 64 MB, and uploading it
+/// cost 10–18 ms per full-size render.
+const CLIPPING_PIXELS_PER_WORD: usize = 8;
+const CLIPPING_BITS: usize = 4;
+const CLIPPED_CHANNELS: u32 = 7;
+const CLIPPING_FIELD: u32 = 15;
+
+/// The layout as shader code: the word that holds a pixel's flags, and the
+/// flags within it. Each shader that reads a clipping map is compiled with
+/// this, so the layout is stated here alone.
+pub(crate) fn clipping_wgsl() -> String {
+    format!(
+        "fn clipping_word(pixel: u32) -> u32 {{ return pixel / {CLIPPING_PIXELS_PER_WORD}u; }}\n\
+         fn clipping_flags(word: u32, pixel: u32) -> u32 {{\n\
+             return (word >> ((pixel % {CLIPPING_PIXELS_PER_WORD}u) * {CLIPPING_BITS}u)) & {CLIPPED_CHANNELS}u;\n\
+         }}\n"
+    )
+}
+
+/// The words of a packed clipping map over this many pixels.
+pub(crate) fn clipping_words(pixels: usize) -> usize {
+    pixels.div_ceil(CLIPPING_PIXELS_PER_WORD)
+}
+/// The bytes of a packed clipping map over this many pixels.
+pub(crate) fn clipping_bytes(pixels: u64) -> u64 {
+    clipping_words(pixels as usize) as u64 * 4
+}
+/// The clipped channels of one pixel in a packed clipping map.
+pub(crate) fn clipping_at(flags: &[u32], pixel: usize) -> u32 {
+    let shift = pixel % CLIPPING_PIXELS_PER_WORD * CLIPPING_BITS;
+    (flags[pixel / CLIPPING_PIXELS_PER_WORD] >> shift) & CLIPPED_CHANNELS
+}
+/// Replaces one pixel's clipped channels in a packed clipping map.
+fn set_clipping(flags: &mut [u32], pixel: usize, channels: u32) {
+    let shift = pixel % CLIPPING_PIXELS_PER_WORD * CLIPPING_BITS;
+    let word = &mut flags[pixel / CLIPPING_PIXELS_PER_WORD];
+    *word = *word & !(CLIPPING_FIELD << shift) | (channels & CLIPPED_CHANNELS) << shift;
+}
+fn mark_clipping(flags: &mut [u32], pixel: usize, channel: u32) {
+    set_clipping(flags, pixel, clipping_at(flags, pixel) | channel);
+}
+/// Packs one word per pixel, for tests that write clipping by hand.
+#[cfg(test)]
+pub(crate) fn pack_clipping(dense: &[u32]) -> Vec<u32> {
+    let mut flags = vec![0; clipping_words(dense.len())];
+    for (pixel, &channels) in dense.iter().enumerate() {
+        set_clipping(&mut flags, pixel, channels);
+    }
+    flags
 }
 
 /// Clipping is immutable camera metadata. Decode runs directly onto their
@@ -124,17 +187,16 @@ pub(crate) fn clipping(
     grid: Option<crate::render::WorkingGrid>,
 ) -> Result<Vec<u32>> {
     let count = metadata
-        .width
-        .checked_mul(metadata.height)
+        .width()
+        .checked_mul(metadata.height())
         .ok_or("saturation geometry overflow")?;
-    let extent = grid.map_or([metadata.width as u32, metadata.height as u32], |g| {
-        g.extent
-    });
-    let mut flags = vec![0_u32; extent[0] as usize * extent[1] as usize];
+    let extent = grid.map_or(metadata.record.extent.stored, |g| g.extent);
+    let cells = extent[0] as usize * extent[1] as usize;
+    let mut flags = vec![0_u32; clipping_words(cells)];
     let mut mark = |mut begin: usize, end: usize, bit: u32| {
         if let Some(grid) = grid {
             let d = grid.scale.divisor() as usize;
-            let width = metadata.width;
+            let width = metadata.width();
             while begin < end {
                 let row = begin / width;
                 let stop = end.min((row + 1) * width);
@@ -142,14 +204,14 @@ pub(crate) fn clipping(
                 let first = begin % width / d + grid.origin[0] as usize;
                 let last = (stop - 1) % width / d + grid.origin[0] as usize + 1;
                 let offset = y * extent[0] as usize;
-                for flag in &mut flags[offset + first..offset + last] {
-                    *flag |= bit;
+                for cell in offset + first..offset + last {
+                    mark_clipping(&mut flags, cell, bit);
                 }
                 begin = stop;
             }
         } else {
-            for flag in &mut flags[begin..end] {
-                *flag |= bit;
+            for pixel in begin..end {
+                mark_clipping(&mut flags, pixel, bit);
             }
         }
     };
@@ -202,7 +264,8 @@ pub(crate) fn clipping(
             for x in 0..extent[0] {
                 let sx = x.saturating_sub(grid.origin[0]).min(grid.logical[0] - 1) + grid.origin[0];
                 let sy = y.saturating_sub(grid.origin[1]).min(grid.logical[1] - 1) + grid.origin[1];
-                flags[(y * extent[0] + x) as usize] = flags[(sy * extent[0] + sx) as usize];
+                let channels = clipping_at(&flags, (sy * extent[0] + sx) as usize);
+                set_clipping(&mut flags, (y * extent[0] + x) as usize, channels);
             }
         }
     }
@@ -252,36 +315,29 @@ fn prepare_description(
 ) -> Result<Prepared> {
     validate_threshold(threshold_ev)?;
     let count = metadata
-        .width
-        .checked_mul(metadata.height)
+        .width()
+        .checked_mul(metadata.height())
         .ok_or("highlight geometry overflow")?;
-    if metadata.width < 5 || metadata.height < 5 || count > u32::MAX as usize / 3 {
+    if metadata.width() < 5 || metadata.height() < 5 || count > u32::MAX as usize / 3 {
         return Err("unsupported highlight geometry".into());
     }
-    if flags.as_ref().is_some_and(|flags| flags.len() != count) {
+    if flags
+        .as_ref()
+        .is_some_and(|flags| flags.len() != clipping_words(count))
+    {
         return Err("original saturation map has the wrong sensor extent".into());
     }
-    let active = super::calibration::rectangle(metadata, "ActiveImageArea")?;
-    let columns = metadata.fixed::<4>("DarkShieldColRange")?;
-    let top = active[1];
-    let bottom = active[3];
-    let left = unsigned(columns[1])?;
-    let right = unsigned(columns[2])?;
-    let mut area = [
-        left.checked_add(6).ok_or("highlight left overflow")?,
-        top.saturating_sub(32).max(2),
-        right.checked_sub(8).ok_or("highlight right underflow")?,
-        bottom.checked_add(32).ok_or("highlight bottom overflow")?,
-    ];
+    let mut area = super::merrill_areas::frame(metadata)?;
     // Reduced captures leave less padding. Keep the work region inside the
     // sensor while reserving the kernel’s two-pixel halo.
-    area[3] = area[3].min(metadata.height as u32 - 3);
+    area[1] = area[1].max(2);
+    area[3] = area[3].min(metadata.height() as u32 - 3);
     if area[0] < 2
         || area[1] < 2
         || area[0] > area[2]
         || area[1] > area[3]
-        || area[2] as usize + 2 >= metadata.width
-        || area[3] as usize + 2 >= metadata.height
+        || area[2] as usize + 2 >= metadata.width()
+        || area[3] as usize + 2 >= metadata.height()
     {
         return Err("invalid highlight work rectangle".into());
     }
@@ -303,13 +359,14 @@ fn prepare_description(
     let threshold = ramp.mul_add(3000., 4000.) as f32 * threshold_ev.unwrap_or(0.).exp2();
     Ok(Prepared {
         params: Params {
-            extent: [metadata.width as u32, metadata.height as u32],
-            donor_step: 1,
-            donor_columns: metadata.width as u32,
+            extent: metadata.record.extent.stored,
+            donor_step: 0,
+            donor_columns: 0,
             area,
             value: [threshold, 0., 0., 0.],
         },
         grid: None,
+        donor_limit: None,
         flags: if deferred {
             None
         } else {
@@ -330,21 +387,20 @@ pub(crate) fn materialize(
         Some(flags) => flags,
         None => clipping(metadata, description.grid)?.into(),
     };
-    let [width, height] = description
-        .grid
-        .map_or(description.params.extent, |g| g.extent);
-    if flags.len() != width as usize * height as usize {
+    let [width, height] = description.extent();
+    if flags.len() != clipping_words(width as usize * height as usize) {
         return Err("original saturation map has the wrong sensor extent".into());
     }
     Ok(Prepared {
         params: description.params,
         flags: Some(flags),
         grid: description.grid,
+        donor_limit: description.donor_limit,
     })
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: Option<&crate::gpu::ReadGuard>,
     p: &Prepared,
     want_density: bool,
@@ -353,7 +409,7 @@ pub(crate) fn apply(
     let params = p.processing_params();
     let [width, height] = params.extent;
     let size = u64::from(width) * u64::from(height) * 4;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let original = gpu.upload(
         "Original camera clipping flags",
         p.flags

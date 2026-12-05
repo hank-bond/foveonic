@@ -29,6 +29,11 @@ pub trait Job {
     fn rank(&self) -> usize {
         0
     }
+    /// Whether this job waits while `ahead`, which did not fit beside the
+    /// admitted jobs, waits for room. Whole images wait behind a patch.
+    fn waits_behind(&self, _ahead: &Self) -> bool {
+        false
+    }
 }
 
 /// What starting a job needs next.
@@ -111,6 +116,12 @@ pub struct Scheduler<J: Job> {
     admitted: Vec<Admitted<J>>,
     image_cache: ImageCache,
     widest: usize,
+    #[cfg(test)]
+    abandoned: u64,
+    /// Targets retried once after GPU memory ran out or their GPU work did
+    /// not run. They run alone, and another such failure fails them. A
+    /// target leaves when its job ends.
+    retried: Vec<J::Target>,
 }
 
 impl<J: Job> Scheduler<J> {
@@ -124,6 +135,9 @@ impl<J: Job> Scheduler<J> {
             admitted: Vec::new(),
             image_cache,
             widest: 0,
+            #[cfg(test)]
+            abandoned: 0,
+            retried: Vec::new(),
         }
     }
 
@@ -144,29 +158,64 @@ impl<J: Job> Scheduler<J> {
     /// The one way memory is released. Cached images go first, oldest first,
     /// then the working set in its trimming order, until held memory is at most
     /// `limit` or only what jobs and eviction-protected photos need is left.
+    /// Below the target, eviction-protected photos keep their finishing
+    /// inputs: their next finishing edits restart from them.
     /// Returns host memory plus the cached images that remain, and the trim.
     pub fn release_cache(
         &mut self,
         retained: &MemoryReservation,
         limit: u64,
     ) -> (MemoryReservation, MemoryTrim) {
-        let held = loop {
-            let held = self.with_cached_images(retained.clone());
-            let total = self
+        self.release_down_to(retained, limit, self.target_bytes)
+    }
+
+    /// After the GPU ran out of memory: the device is short, which the target
+    /// does not describe, so eviction-protected photos' finishing inputs go
+    /// too.
+    fn release_for_gpu_shortage(&mut self, retained: &MemoryReservation) {
+        self.release_down_to(retained, 0, 0);
+    }
+
+    fn release_down_to(
+        &mut self,
+        retained: &MemoryReservation,
+        limit: u64,
+        target_bytes: u64,
+    ) -> (MemoryReservation, MemoryTrim) {
+        let walk = |scheduler: &Self| {
+            let held = scheduler.with_cached_images(retained.clone());
+            let total = scheduler
                 .engine
-                .memory_resources(&self.working, &held)
+                .memory_resources(&scheduler.working, &held)
                 .total_bytes;
-            if total <= limit || !self.image_cache.drop_oldest() {
-                break held;
-            }
+            (held, total)
         };
-        let trim = self.engine.trim_memory(&mut self.working, limit, &held);
+        let mut walked = walk(self);
+        super::memory::bounded_trim(
+            self,
+            &mut walked,
+            limit,
+            |(_, total)| *total,
+            walk,
+            |scheduler| scheduler.image_cache.drop_oldest(),
+        );
+        let (held, _) = walked;
+        // Dropped image storage returns as spare, which the trim counts.
+        let trim = self
+            .engine
+            .release_memory(&mut self.working, limit, target_bytes, &held);
         (held, trim)
     }
 
+    /// Only a larger target can let a deferred job fit; a smaller one retires
+    /// running jobs instead (`retire_overflow`). The app restates the target
+    /// after every delivered frame, so an unchanged one must not retry them.
     pub fn set_target(&mut self, target_bytes: u64) {
+        let grew = target_bytes > self.target_bytes;
         self.target_bytes = target_bytes;
-        self.memory_changed();
+        if grew {
+            self.memory_changed();
+        }
     }
 
     /// Working photos that trimming never evicts.
@@ -187,6 +236,13 @@ impl<J: Job> Scheduler<J> {
     /// The most jobs that have stepped together in one tick, for performance tests.
     pub fn widest(&self) -> usize {
         self.widest
+    }
+
+    /// Executions begun and then set aside because they did not fit. Each
+    /// one costs building the job's graph.
+    #[cfg(test)]
+    pub(crate) fn abandoned(&self) -> u64 {
+        self.abandoned
     }
 
     pub fn is_idle(&self) -> bool {
@@ -219,6 +275,10 @@ impl<J: Job> Scheduler<J> {
     /// through `Host::interruption`.
     pub fn retain_queued(&mut self, keep: impl FnMut(&J) -> bool) {
         self.queue.retain(keep);
+        let (queue, admitted) = (&self.queue, &self.admitted);
+        self.retried.retain(|target| {
+            queue.contains(target) || admitted.iter().any(|a| a.job.target() == target)
+        });
     }
 
     /// Drop every queued and admitted job without delivering them.
@@ -233,6 +293,7 @@ impl<J: Job> Scheduler<J> {
             );
         }
         self.queue.clear();
+        self.retried.clear();
     }
 
     /// Run one tick. Returns false when nothing could run.
@@ -241,6 +302,8 @@ impl<J: Job> Scheduler<J> {
         let Some(tier) = self.best_tier() else {
             return progressed;
         };
+        // The tick's submissions are admitted at its tier.
+        self.engine.gpu.set_tier(tier);
         let lower = self
             .admitted
             .iter()
@@ -256,7 +319,16 @@ impl<J: Job> Scheduler<J> {
         if self.admitted.is_empty() {
             return progressed;
         }
+        // Viewport work rests from when its tick ends too, so a long step
+        // does not use the rest up. A tick that steps nothing arms nothing.
+        let viewport = tier == Priority::Viewport;
+        if viewport {
+            self.engine.priority().viewport_worked();
+        }
         self.step_all(host);
+        if viewport {
+            self.engine.priority().viewport_worked();
+        }
         true
     }
 
@@ -281,8 +353,8 @@ impl<J: Job> Scheduler<J> {
         changed
     }
 
-    /// The highest tier with queued or admitted work.
-    fn best_tier(&self) -> Option<Priority> {
+    /// The highest tier with queued or admitted work, which the next tick runs.
+    pub fn best_tier(&self) -> Option<Priority> {
         self.queue
             .best_tier()
             .into_iter()
@@ -299,17 +371,18 @@ impl<J: Job> Scheduler<J> {
         let mut progressed = false;
         loop {
             let full = self.width_cap.is_some_and(|cap| self.admitted.len() >= cap)
-                || self
-                    .admitted
-                    .iter()
-                    .any(|admitted| admitted.job.exclusive());
+                || self.admitted.iter().any(|admitted| {
+                    admitted.job.exclusive() || self.retried.contains(admitted.job.target())
+                });
             if full {
                 return progressed;
             }
             let (admitted, working) = (&self.admitted, &self.working);
+            let short = &self.retried;
             let Some(next) = self.queue.next(tier, |queued| {
                 let job = &queued.job;
                 host.ready(working, job, queued.waiting)
+                    && (admitted.is_empty() || !short.contains(job.target()))
                     && !admitted.iter().any(|admitted| {
                         admitted.job.target() == job.target()
                             || job.photo().is_some() && admitted.job.photo() == job.photo()
@@ -376,7 +449,15 @@ impl<J: Job> Scheduler<J> {
                 self.settle_cancelled(queued, host);
                 return true;
             }
+            Err(error) if self.retries_once(&*error, queued.job.target()) => {
+                self.queue.put_back(queued);
+                if error.is::<crate::gpu::OutOfGpuMemory>() {
+                    self.release_for_gpu_shortage(&host.retained());
+                }
+                return false;
+            }
             Err(error) => {
+                self.forget_retry(queued.job.target());
                 host.finish(&mut self.engine, queued.job, Outcome::Failed(error));
                 return true;
             }
@@ -534,14 +615,15 @@ impl<J: Job> Scheduler<J> {
             }
         }
         // A finished job's results must be complete before they are delivered.
-        // Several jobs keep the GPU busy by themselves, so only a job running
-        // alone leaves its step in flight.
-        let settle = self.admitted.len() > 1
-            || self
-                .admitted
-                .iter()
-                .any(|admitted| admitted.outcome.is_some());
-        let waited = tick.complete(settle);
+        // Jobs that finish together wait once, for their own work only, and
+        // ongoing steps stay in flight.
+        let finished = self
+            .admitted
+            .iter()
+            .filter(|admitted| admitted.outcome.is_some())
+            .filter_map(|admitted| admitted.execution.last_submission())
+            .max();
+        let waited = tick.complete(finished);
         for admitted in &mut self.admitted {
             match &waited {
                 Ok(waited) => {
@@ -549,7 +631,7 @@ impl<J: Job> Scheduler<J> {
                     let host = &*host;
                     admitted
                         .execution
-                        .complete_tick(&self.engine, *waited, &|stage| host.progress(job, stage));
+                        .complete_tick(*waited, &|stage| host.progress(job, stage));
                 }
                 Err(error) => admitted.outcome = Some(Err(error.to_string().into())),
             }
@@ -565,6 +647,19 @@ impl<J: Job> Scheduler<J> {
             if outcome.is_err() && host.interruption(&admitted.job) == Interruption::Yield {
                 host.yielded(&admitted.job);
                 self.requeue(admitted, false);
+            } else if outcome
+                .as_ref()
+                .is_err_and(|error| self.retries_once(&**error, admitted.job.target()))
+            {
+                if outcome
+                    .as_ref()
+                    .is_err_and(|error| error.is::<crate::gpu::OutOfGpuMemory>())
+                {
+                    // The failed execution still guards its photo, so releasing
+                    // cache first keeps the photo the retry needs.
+                    self.release_for_gpu_shortage(&host.retained());
+                }
+                self.requeue(admitted, false);
             } else {
                 self.finish(admitted, outcome, host);
             }
@@ -574,11 +669,27 @@ impl<J: Job> Scheduler<J> {
     fn finish(&mut self, admitted: Admitted<J>, outcome: Result<()>, host: &mut impl Host<J>) {
         let Admitted {
             job,
+            order,
             execution,
             mut profile,
             ..
         } = admitted;
         let rendered = execution.finish(&self.engine, &mut self.working, outcome, &mut profile);
+        // Work that did not run is found when the job retires its work, here.
+        // Its stages are already released, so it goes back as it came.
+        if let Err(error) = &rendered {
+            if self.retries_once(&**error, job.target()) {
+                self.memory_changed();
+                self.queue.put_back(Queued {
+                    job,
+                    order,
+                    waiting: false,
+                    deferred: false,
+                    short_of_room: false,
+                });
+                return;
+            }
+        }
         let outcome = match rendered {
             Ok(PhotoRender::Rendered(artifacts)) => Outcome::Rendered(artifacts),
             Ok(PhotoRender::Superseded) => Outcome::Cancelled,
@@ -586,6 +697,7 @@ impl<J: Job> Scheduler<J> {
             Err(error) => Outcome::Failed(error),
         };
         self.memory_changed();
+        self.forget_retry(job.target());
         host.finish(&mut self.engine, job, outcome);
     }
 
@@ -594,6 +706,7 @@ impl<J: Job> Scheduler<J> {
             host.yielded(&queued.job);
             self.queue.put_back(queued);
         } else {
+            self.forget_retry(queued.job.target());
             host.finish(&mut self.engine, queued.job, Outcome::Cancelled);
         }
     }
@@ -601,6 +714,10 @@ impl<J: Job> Scheduler<J> {
     /// Release a started execution that does not fit now. Nothing is committed,
     /// and the job retries after memory changes.
     fn abandon(&mut self, execution: RenderExecution, mut queued: Queued<J>, mut profile: Profile) {
+        #[cfg(test)]
+        {
+            self.abandoned += 1;
+        }
         let _ = execution.finish(
             &self.engine,
             &mut self.working,
@@ -608,6 +725,9 @@ impl<J: Job> Scheduler<J> {
             &mut profile,
         );
         queued.deferred = true;
+        // A first job that missed free memory waits for room no admitted
+        // job will free, so it holds nothing back.
+        queued.short_of_room = !self.admitted.is_empty();
         self.queue.put_back(queued);
     }
 
@@ -617,7 +737,15 @@ impl<J: Job> Scheduler<J> {
     }
 
     /// Return a started job to the queue. Its released memory may let deferred jobs fit.
-    fn requeue(&mut self, admitted: Admitted<J>, deferred: bool) {
+    fn requeue(&mut self, admitted: Admitted<J>, short_of_room: bool) {
+        let mut queued = self.release(admitted);
+        queued.deferred = short_of_room;
+        queued.short_of_room = short_of_room;
+        self.queue.put_back(queued);
+    }
+
+    /// End a started job's execution without committing it.
+    fn release(&mut self, admitted: Admitted<J>) -> Queued<J> {
         let Admitted {
             job,
             order,
@@ -632,12 +760,33 @@ impl<J: Job> Scheduler<J> {
             &mut profile,
         );
         self.memory_changed();
-        self.queue.put_back(Queued {
+        Queued {
             job,
             order,
             waiting: false,
-            deferred,
-        });
+            deferred: false,
+            short_of_room: false,
+        }
+    }
+
+    /// Whether a job gets its one retry: after GPU memory ran out, when the
+    /// caller frees every cache that running jobs and protected photos do not
+    /// hold, or after its GPU work did not run, which is transient.
+    fn retries_once(
+        &mut self,
+        error: &(dyn std::error::Error + Send + Sync + 'static),
+        target: &J::Target,
+    ) -> bool {
+        let retryable = error.is::<crate::gpu::OutOfGpuMemory>() || crate::gpu::work_failed(error);
+        if !retryable || self.retried.contains(target) {
+            return false;
+        }
+        self.retried.push(target.clone());
+        true
+    }
+
+    fn forget_retry(&mut self, target: &J::Target) {
+        self.retried.retain(|short| short != target);
     }
 
     fn retire_all(&mut self) {

@@ -9,14 +9,7 @@ fn color_field_shaders_validate() {
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     };
-    for code in [
-        format!(
-            "{}\n{}",
-            include_str!("color_field_math.wgsl"),
-            include_str!("color_field.wgsl")
-        ),
-        include_str!("color_field_solver.wgsl").into(),
-    ] {
+    for code in crate::gpu::color_field_modules() {
         let module =
             wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
         Validator::new(ValidationFlags::all(), Capabilities::all())
@@ -38,7 +31,7 @@ fn color_field_shaders_validate() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_matches_independent_cpu_recovery_equations() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let width = 48usize;
     let height = 32usize;
     let p = [0.284206, 0.604436, 1.0];
@@ -279,7 +272,7 @@ fn check_real_inputs(full: bool) {
         std::env::var_os("FOVEONIC_HIGHLIGHT_DIR").expect("set FOVEONIC_HIGHLIGHT_DIR"),
     );
     let engine = Engine::new().unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let names: &[&str] = if full {
         &[
             "_P2M0009.X3F",
@@ -336,6 +329,7 @@ fn check_real_inputs(full: bool) {
                     bytemuck::cast_slice::<u8, f32>(&engine.readback_image(image).unwrap()).to_vec()
                 }
                 Content::Table { values, .. } => values.clone(),
+                Content::Patch(_) => panic!("{name} is a whole render"),
             }
         };
         let source_samples = source.samples();
@@ -351,7 +345,7 @@ fn check_real_inputs(full: bool) {
                 let mut clipped = 0;
                 for row in top..top + side {
                     for col in left..left + side {
-                        let off = (row * metadata.width + col) * 3;
+                        let off = (row * metadata.width() + col) * 3;
                         let stressed = (0..3).any(|c| {
                             (source_samples[off + c] - black[c])
                                 / (prepared.params.white[c] - black[c])
@@ -368,7 +362,7 @@ fn check_real_inputs(full: bool) {
             }
         }
         let (left, top, width, height) = if full {
-            (0, 0, metadata.width, metadata.height)
+            (0, 0, metadata.width(), metadata.height())
         } else {
             (chosen.0, chosen.1, side, side)
         };
@@ -382,7 +376,7 @@ fn check_real_inputs(full: bool) {
         let mut local_sites = Vec::new();
         for row in top..top + height {
             for col in left..left + width {
-                let pixel = row * metadata.width + col;
+                let pixel = row * metadata.width() + col;
                 let off = pixel * 3;
                 raw.extend_from_slice(&source_samples[off..off + 3]);
                 calibrated.extend_from_slice(&after[off..off + 3]);
@@ -456,7 +450,7 @@ fn check_real_inputs(full: bool) {
             .map(|pixel| {
                 let row = top + pixel / width;
                 let col = left + pixel % width;
-                let off = (row * metadata.width + col) * 3;
+                let off = (row * metadata.width() + col) * 3;
                 std::array::from_fn(|c| {
                     f64::from(
                         (source_samples[off + c] - black[c])
@@ -558,7 +552,7 @@ fn check_real_inputs(full: bool) {
 #[ignore = "requires a GPU"]
 fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
     use bytemuck::Zeroable;
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu.upload("cancelled input", &[1_f32; 3]).unwrap();
     let prepared = Prepared {
         grid: None,
@@ -570,7 +564,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
         cancel: Some(&cancelled),
         ..Default::default()
     };
-    let before = gpu.activity();
+    let before = gpu.executor().activity();
     assert!(apply(
         &gpu,
         Inputs {
@@ -586,7 +580,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
         &mut execution
     )
     .is_err());
-    assert_eq!(gpu.activity().submissions, before.submissions);
+    assert_eq!(gpu.executor().activity().submissions, before.submissions);
     gpu.prepare_color_field().unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -626,7 +620,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -661,7 +655,8 @@ fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
                     size: [1, 1, 1, 0],
                     metric: [1., 1., 0., 0.],
                     tolerance: [1e-6, fixed_rhs_max, 1., 0.],
-                }),
+                })
+                .unwrap(),
             ),
             (1, gpu.upload("checkpoint equation", &[equation]).unwrap()),
             (
@@ -738,7 +733,7 @@ fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -768,7 +763,8 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
                     size: [1, 1, 1, 0],
                     metric: [1., 1., 0., 1.],
                     tolerance: [2e-6, 0., 1., 0.],
-                }),
+                })
+                .unwrap(),
             ),
             (
                 1,
@@ -865,7 +861,7 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -951,7 +947,7 @@ fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     let capacity = 257_u32 * 256 + 13;
     let mut resources = vec![
@@ -975,7 +971,7 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
             gpu.storage("stable block totals", u64::from(capacity.div_ceil(256)) * 4)
                 .unwrap(),
         ),
-        (20, gpu.uniform(&[capacity, 0, 0, 0])),
+        (20, gpu.uniform(&[capacity, 0, 0, 0]).unwrap()),
     ];
     for count in [capacity, 1, 255, 256, 257, 65535, 65536, 65537, capacity] {
         for pattern in 0..3 {
@@ -1009,7 +1005,11 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
                     6,
                     gpu.upload("stable eligibility", &flags).unwrap(),
                 );
-                replace(&mut resources, 20, gpu.uniform(&[count, slot, 0, 0]));
+                replace(
+                    &mut resources,
+                    20,
+                    gpu.uniform(&[count, slot, 0, 0]).unwrap(),
+                );
                 let mut trace = gpu.trace(false, 3);
                 gpu.field_batch(
                     &[
@@ -1046,7 +1046,7 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_weights() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     let pixels: Vec<[f32; 3]> = (0..128)
         .map(|i| {
@@ -1078,7 +1078,7 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
             options: [1, 1, 0, 0],
         };
         let mut resources = vec![
-            (0, gpu.uniform(&params)),
+            (0, gpu.uniform(&params).unwrap()),
             (1, input.clone()),
             (2, input.clone()),
             (3, black.clone()),
@@ -1097,7 +1097,7 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
             (18, input.clone()),
             (22, input.clone()),
             (19, gpu.storage("selection row blocks", 4).unwrap()),
-            (20, gpu.uniform(&[2_u32, 2, 0, 0])),
+            (20, gpu.uniform(&[2_u32, 2, 0, 0]).unwrap()),
         ];
         let mut trace = gpu.trace(false, 8);
         resources.push((
@@ -1150,7 +1150,7 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_cutoff_preserves_healthy_samples_brightness_and_consistent_regions() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let width = 40;
     let height = 16;
     let neutral = [0.284206, 0.604436, 1.0];

@@ -172,12 +172,12 @@ pub fn apply(settings: &mut Settings, edits: &[Edit]) -> bool {
     let Ok(mut result) = serde_json::from_value::<Settings>(encoded) else {
         return false;
     };
-    result.working_scale = settings.working_scale;
-    result.preview_region = settings.preview_region;
-    result.dehaze_estimate = settings.dehaze_estimate;
-    result.processing_sections = settings.processing_sections;
-    result.color_range_preview = settings.color_range_preview;
-    result.adaptive_tone_tuning = settings.adaptive_tone_tuning;
+    result.parameters.working_scale = settings.parameters.working_scale;
+    result.parameters.preview_region = settings.parameters.preview_region;
+    result.parameters.dehaze_estimate = settings.parameters.dehaze_estimate;
+    result.parameters.processing_sections = settings.parameters.processing_sections;
+    result.parameters.color_range_preview = settings.parameters.color_range_preview;
+    result.parameters.adaptive_tone_tuning = settings.parameters.adaptive_tone_tuning;
     if result.validate_values().is_err() {
         return false;
     }
@@ -203,7 +203,7 @@ struct State {
     choice_clicked: bool,
 }
 fn id() -> egui::Id {
-    egui::Id::new("viewport editing controls")
+    egui::Id::unique("viewport editing controls")
 }
 pub fn begin_with_numeric(ctx: &egui::Context, authored: Vec<Settings>, numeric: Vec<Settings>) {
     let encode = |settings: Vec<Settings>| -> Arc<[Value]> {
@@ -269,42 +269,26 @@ fn available(ctx: &egui::Context, pointer: &str) -> bool {
                     .is_some_and(|v| v.pointer(pointer).is_some())
         });
         exists
-            && s.metadata.iter().all(|m| {
-                let Ok(c) = foveonic::render::ControlCapabilities::from_metadata(m) else {
-                    return false;
-                };
-                if pointer.starts_with("/merrill_")
-                    || pointer.starts_with("/color_field")
-                    || matches!(pointer, "/highlight_mode" | "/highlight_threshold_ev")
-                {
-                    return c.family == foveonic::source::ProcessingFamily::Merrill;
-                }
-                if pointer == "/color_dq_gain" {
-                    return c.color_dq_adjustable;
-                }
-                if pointer == "/monochrome_smoothness" {
-                    return c.family == foveonic::source::ProcessingFamily::Quattro;
-                }
-                if pointer.starts_with("/reconstruction/") {
-                    return c.noise_adjustments;
-                }
-                true
+            && s.metadata.iter().all(|metadata| {
+                foveonic::render::family_of(metadata)
+                    .is_ok_and(|family| foveonic::render::adjusts_field(family, pointer))
             })
     })
 }
-pub fn camera_choice_available(ctx: &egui::Context, white_balance: bool, name: &str) -> bool {
-    if name.is_empty() || !active(ctx) {
+/// With several photographs, offer only options every one of them has.
+pub fn camera_choice_available(ctx: &egui::Context, white_balance: bool, option: &str) -> bool {
+    if !active(ctx) {
         return true;
     }
     ctx.data_mut(|d| d.get_temp::<State>(id())).is_none_or(|s| {
         s.metadata.iter().all(|m| {
-            if white_balance {
-                m.white_balance_presets().contains(&name)
-            } else {
-                foveonic::render::ControlCapabilities::from_metadata(m)
-                    .map(|c| c.color_mode_presets(m).contains(&name))
-                    .unwrap_or(false)
-            }
+            foveonic::render::family_of(m).is_ok_and(|c| {
+                if white_balance {
+                    foveonic::render::white_balance_options(m).contains(&option)
+                } else {
+                    c.color_mode_options(m).contains(&option)
+                }
+            })
         })
     })
 }
@@ -388,10 +372,56 @@ pub fn choice_clicked(ctx: &egui::Context) {
         });
     }
 }
+/// A recipe with every optional group present, as JSON, so any path a
+/// control may use resolves in it.
+static EVERY_FIELD: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let mut recipe = Settings {
+        reconstruction: Some(Default::default()),
+        highlight_amount: Some(0.),
+        highlight_threshold_ev: Some(0.),
+        color_dq_gain: Some(0.),
+        sharpen_amount: Some(0.),
+        monochrome_smoothness: Some(0.),
+        ..Default::default()
+    };
+    recipe.dehaze.shadow = Some([0.; 3]);
+    let ranges = &mut recipe.photographic.color_editor.advanced;
+    ranges.count = 1;
+    // An empty name is not saved, so name the entry to keep its path.
+    ranges.ranges[0].name.push_str("named");
+    serde_json::to_value(recipe).expect("a recipe serializes")
+});
+
+/// Panic on a path that names no recipe field. Such a control would draw
+/// disabled and drop its edits without a sign, so it must fail in tests
+/// and smoke runs instead. A list index stands for any entry.
+fn check_path(pointer: &str) {
+    static SMOKE_RUN: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").is_some());
+    if !(cfg!(any(debug_assertions, test)) || *SMOKE_RUN) || pointer.is_empty() {
+        return;
+    }
+    let any_entry: Vec<_> = pointer
+        .split('/')
+        .map(|part| {
+            if part.parse::<usize>().is_ok() {
+                "0"
+            } else {
+                part
+            }
+        })
+        .collect();
+    assert!(
+        EVERY_FIELD.pointer(&any_entry.join("/")).is_some(),
+        "{pointer} names no recipe field"
+    );
+}
+
 fn push(ctx: &egui::Context, edit: Edit) {
     if !active(ctx) {
         return;
     }
+    check_path(edit.pointer());
     ctx.data_mut(|d| {
         let mut s = d.get_temp::<State>(id()).unwrap();
         s.edits.push(edit);
@@ -415,6 +445,7 @@ pub fn mapped_field<R>(
         return contents(ui);
     }
     let pointer = pointer.into();
+    check_path(&pointer);
     let enabled = available(ui.ctx(), &pointer);
     let previous = property(ui.ctx());
     if active(ui.ctx()) {
@@ -739,6 +770,33 @@ fn selection_slider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
+
+    #[test]
+    fn paths_of_optional_groups_and_any_list_entry_name_recipe_fields() {
+        for path in [
+            "/exposure",
+            "/reconstruction/chroma",
+            "/dehaze/shadow",
+            "/highlight_amount",
+            "/photographic/color_editor/advanced/0/name",
+            "/photographic/color_editor/advanced/7/name",
+        ] {
+            check_path(path);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "/exposur names no recipe field")]
+    fn a_misspelt_path_fails_instead_of_disabling_its_control() {
+        check_path("/exposur");
+    }
+
+    #[test]
+    #[should_panic(expected = "names no recipe field")]
+    fn a_path_into_a_group_that_was_renamed_fails() {
+        check_path("/photographic/no_such_control");
+    }
 
     #[test]
     fn every_named_field_sets_its_recipe_value() {
@@ -803,18 +861,20 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> (egui::Rect, Option<NumberChange>) {
         let mut out = (egui::Rect::NOTHING, None);
-        let _ = ctx.run(
-            egui::RawInput {
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let (response, change) = selection_slider(ui, values, [0., 1.], step, 0.5);
-                    out = (response.rect, change);
-                });
-            },
-        );
+        let _ = ctx
+            .run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let (response, change) = selection_slider(ui, values, [0., 1.], step, 0.5);
+                        out = (response.rect, change);
+                    });
+                },
+            )
+            .discard_textures();
         out
     }
     fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
@@ -955,9 +1015,9 @@ mod tests {
     #[test]
     fn assign_preserves_workspace_policy() {
         let mut s = Settings::new("Sunlight", "Standard");
-        s.working_scale = foveonic::render::Scale::new(8).unwrap();
-        s.preview_region = Some([1, 2, 30, 40]);
-        s.dehaze_estimate = true;
+        s.parameters.working_scale = foveonic::render::Scale::new(8).unwrap();
+        s.parameters.preview_region = Some([1, 2, 30, 40]);
+        s.parameters.dehaze_estimate = true;
         assert!(apply(
             &mut s,
             &[Edit::Assign {
@@ -966,9 +1026,9 @@ mod tests {
             }]
         ));
         assert_eq!(s.color_mode, "Vivid");
-        assert_eq!(s.working_scale.divisor(), 8);
-        assert_eq!(s.preview_region, Some([1, 2, 30, 40]));
-        assert!(s.dehaze_estimate);
+        assert_eq!(s.parameters.working_scale.divisor(), 8);
+        assert_eq!(s.parameters.preview_region, Some([1, 2, 30, 40]));
+        assert!(s.parameters.dehaze_estimate);
     }
     #[test]
     fn live_group_drag_moves_other_photos_when_active_is_already_at_limit() {
@@ -981,27 +1041,33 @@ mod tests {
         let draw = |time: f64, events: Vec<egui::Event>, a: &Settings, b: &Settings| {
             let mut edits = Vec::new();
             let mut value = a.exposure;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(420., 90.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    begin_with_numeric(ctx, vec![a.clone(), b.clone()], vec![a.clone(), b.clone()]);
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.spacing_mut().slider_width = 300.;
-                        field(ui, "/exposure", |ui| {
-                            slider(ui, &mut value, -4. ..=4., 0., None);
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(420., 90.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        begin_with_numeric(
+                            &ctx,
+                            vec![a.clone(), b.clone()],
+                            vec![a.clone(), b.clone()],
+                        );
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.spacing_mut().slider_width = 300.;
+                            field(ui, "/exposure", |ui| {
+                                slider(ui, &mut value, -4. ..=4., 0., None);
+                            });
                         });
-                    });
-                    edits = finish(ctx);
-                },
-            );
+                        edits = finish(&ctx);
+                    },
+                )
+                .discard_textures();
             edits
         };
         assert!(draw(0., vec![], &a, &b).is_empty());
@@ -1072,27 +1138,29 @@ mod tests {
         let frame = |time: f64, events: Vec<egui::Event>, photos: &mut [Settings; 2]| {
             let mut edits = Vec::new();
             let mut value = photos[0].exposure;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(420., 90.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    begin_with_numeric(ctx, photos.to_vec(), photos.to_vec());
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.spacing_mut().slider_width = 300.;
-                        field(ui, "/exposure", |ui| {
-                            slider(ui, &mut value, -4. ..=4., 0., Some(1.));
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(420., 90.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        begin_with_numeric(&ctx, photos.to_vec(), photos.to_vec());
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.spacing_mut().slider_width = 300.;
+                            field(ui, "/exposure", |ui| {
+                                slider(ui, &mut value, -4. ..=4., 0., Some(1.));
+                            });
                         });
-                    });
-                    edits = finish(ctx);
-                },
-            );
+                        edits = finish(&ctx);
+                    },
+                )
+                .discard_textures();
             for photo in photos {
                 apply(photo, &edits);
             }

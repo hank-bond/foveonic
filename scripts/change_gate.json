@@ -1,0 +1,5 @@
+{
+  "description": "Settings the change gate and the test coordinator share. The coordinator reads them from the revision it tests.",
+  "python_suites": ["crates/foveonic-gui/assets", "scripts/profiling", "scripts"],
+  "test_stack": "8388608"
+}

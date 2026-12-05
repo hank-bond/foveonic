@@ -21,6 +21,10 @@ pub use crate::nodes::{
 pub use crate::source::AutoExposureCompensation;
 use crate::source::Result;
 
+/// The camera-choice option that follows the photograph. Only render resolves it,
+/// so the rest of the application never needs the preset it stands for.
+pub const AS_SHOT: &str = "";
+
 #[cfg(test)]
 #[path = "settings_test.rs"]
 mod tests;
@@ -75,33 +79,17 @@ pub struct Settings {
     pub crop: crate::crop::Crop,
     pub rotation: crate::rotation::Rotation,
     pub dehaze: DehazeControls,
-    /// Request the automatic shadow tone as transient control metadata, even at zero Amount.
+    /// How this render is done. Being lifted out of the recipe; never saved.
     #[serde(skip)]
-    pub dehaze_estimate: bool,
-    /// Batch-only section choices, excluded from editing sidecars.
-    #[serde(skip)]
-    pub processing_sections: ProcessingSections,
-    /// Sensor sampling for this render, excluded from per-photo editing sidecars.
-    #[serde(skip)]
-    pub working_scale: Scale,
-    /// Transient processing policy, independent of image resolution and authored edits.
-    #[serde(skip)]
-    pub processing_quality: super::ProcessingQuality,
-    /// Transient oriented native-pixel rectangle for regional preview processing.
-    #[serde(skip)]
-    pub preview_region: Option<[u32; 4]>,
-    /// Transient selected-range color preview, excluded from saved recipes and exports.
-    #[serde(skip)]
-    pub color_range_preview: Option<usize>,
-    /// Shared estimator tuning snapshot. This is not a per-photo edit.
-    #[serde(skip)]
-    pub adaptive_tone_tuning: super::AdaptiveToneTuning,
+    pub parameters: RenderParameters,
     pub rendering: Rendering,
     pub monochrome: MonochromeControls,
     /// Monochrome Smooth/Crisp selection. None follows the file or recipe default.
     pub monochrome_smoothness: Option<f32>,
+    /// A white-balance option from the camera's `Family`, or [`AS_SHOT`].
     pub white_balance: String,
     pub white_balance_bias: WhiteBalanceBias,
+    /// A color-mode option from the camera's `Family`, or [`AS_SHOT`].
     pub color_mode: String,
     /// Stops applied to linear RGB before the selected rendering mode's tone curve.
     pub exposure: f32,
@@ -151,29 +139,67 @@ pub struct Settings {
     pub merrill_noise_method: MerrillNoiseMethod,
     /// Optional directional cleanup, retaining settings while inactive.
     pub merrill_banding: MerrillBandingControls,
-    /// Optional color noise and detail settings. None selects the recipe baseline.
+    /// Optional color noise and detail settings. None means off for Classic,
+    /// the camera default for Merrill (legacy recipes) and the recorded controls for Quattro.
     /// Mandatory sensor reconstruction still runs when these adjustments are off.
     pub reconstruction: Option<crate::noise::Controls>,
     /// None selects the recipe base. Some is a manual amount. Zero skips final
     /// sharpening in Classic/Merrill and retains baseline proportional detail in Quattro.
     pub sharpen_amount: Option<f32>,
-    /// TIFF-only destination. None preserves the camera's working space.
-    pub tiff_color_space: Option<TiffColorSpace>,
+}
+
+/// How one render is done, chosen by its caller: the viewport, an export or
+/// a Finder preview. It is not part of what the photographer authored, so a
+/// saved recipe never holds it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RenderParameters {
+    /// Sensor sampling for this render.
+    pub working_scale: Scale,
+    /// Processing policy, independent of image resolution and authored edits.
+    pub processing_quality: super::ProcessingQuality,
+    /// Oriented native-pixel rectangle for regional preview processing.
+    pub preview_region: Option<[u32; 4]>,
+    /// The rectangle a patch's own storage covers, on the image the family
+    /// cuts patches from: the Merrill image frame, or the Quattro image
+    /// already cropped and turned to the camera's orientation. The recipe
+    /// plans it from the patch graph's footprints; None plans it.
+    /// Every branch of one patch shares it, so their images align.
+    pub patch_storage: Option<[u32; 4]>,
+    /// Selected-range color preview.
+    pub color_range_preview: Option<usize>,
+    /// Shared estimator tuning from the application's settings.
+    pub adaptive_tone_tuning: super::AdaptiveToneTuning,
+    /// Also return the automatic shadow tone as control metadata, even at zero Amount.
+    pub dehaze_estimate: bool,
+    /// Batch-only section choices.
+    pub processing_sections: ProcessingSections,
     /// Final dimensions after orientation. None keeps the active crop's native size.
     pub output_size: Option<[u32; 2]>,
+    /// TIFF-only destination. None preserves the camera's working space.
+    pub tiff_color_space: Option<TiffColorSpace>,
+}
+impl RenderParameters {
+    /// The whole photograph at native size and Quality, with nothing that
+    /// only a preview asks for. Output size, destination color space, tone
+    /// tuning and batch section choices are the export's own and stay.
+    pub fn for_export(&self) -> Self {
+        Self {
+            working_scale: Scale::NATIVE,
+            processing_quality: super::ProcessingQuality::Quality,
+            preview_region: None,
+            patch_storage: None,
+            color_range_preview: None,
+            dehaze_estimate: false,
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             dehaze: DehazeControls::default(),
-            dehaze_estimate: false,
-            processing_sections: Default::default(),
-            working_scale: Scale::NATIVE,
-            processing_quality: Default::default(),
-            preview_region: None,
-            color_range_preview: None,
-            adaptive_tone_tuning: Default::default(),
+            parameters: RenderParameters::default(),
             rendering: Rendering::Color,
             monochrome: MonochromeControls::default(),
             monochrome_smoothness: None,
@@ -209,8 +235,6 @@ impl Default for Settings {
             merrill_banding: MerrillBandingControls::default(),
             reconstruction: None,
             sharpen_amount: None,
-            tiff_color_space: None,
-            output_size: None,
             crop: Default::default(),
             rotation: Default::default(),
         }
@@ -236,9 +260,7 @@ impl Settings {
         let mut effective = self.clone();
         effective.exposure = self
             .exposure_auto_compensation
-            .inverse(crate::source::CaptureExposureCompensation::from_properties(
-                &metadata.properties,
-            ))
+            .inverse(metadata.record.choices.exposure_compensation)
             .unwrap_or(0.);
         effective.exposure_auto = false;
         std::borrow::Cow::Owned(effective)
@@ -258,17 +280,15 @@ impl Settings {
 
     /// Supported camera recipes can process native visible detail with neighboring context.
     pub fn regional_preview_available(&self, metadata: &crate::source::Metadata) -> bool {
-        ((self.crop.is_full() && self.rotation.is_neutral()) || self.output_size.is_none())
-            && (super::recipes::quattro::fast_available(metadata)
-                || (self.output_size.is_none()
-                    && metadata.processing_family().ok()
-                        == Some(crate::source::ProcessingFamily::Merrill)
-                    && super::recipes::merrill::regional_available(metadata)))
+        ((self.crop.is_full() && self.rotation.is_neutral())
+            || self.parameters.output_size.is_none())
+            && super::recipes::family_recipe_of(metadata)
+                .is_ok_and(|recipe| recipe.regional_available(self, metadata))
     }
 
     pub fn adaptive_tone_active(&self) -> bool {
         self.tone_enabled
-            && self.processing_sections.tone
+            && self.parameters.processing_sections.tone
             && self.photographic.tone_method == PhotographicMethod::Universal
             && self.photographic.base_response.is_adaptive()
     }
@@ -276,18 +296,20 @@ impl Settings {
     /// An authored crop must precede resizing, including recipes that bake camera framing.
     pub(crate) fn processing_output_size(&self) -> Option<[u32; 2]> {
         (self.crop.is_full() && self.rotation.is_neutral())
-            .then_some(self.output_size)
+            .then_some(self.parameters.output_size)
             .flatten()
     }
 
     pub fn dehaze_auto(&self) -> bool {
         self.corrections_enabled
-            && self.processing_sections.corrections
+            && self.parameters.processing_sections.corrections
             && self.dehaze.shadow.is_none()
     }
 
     pub fn dehaze_active(&self) -> bool {
-        self.corrections_enabled && self.processing_sections.corrections && self.dehaze.amount != 0.
+        self.corrections_enabled
+            && self.parameters.processing_sections.corrections
+            && self.dehaze.amount != 0.
     }
 
     pub fn is_monochrome(&self) -> bool {
@@ -324,7 +346,9 @@ impl Settings {
     pub fn effective_sharpen_amount(&self, metadata: &crate::source::Metadata) -> Result<f32> {
         match self.processing_sharpen_amount() {
             Some(amount) => Ok(amount),
-            None => super::recipes::default_sharpen_amount(self, metadata),
+            None => {
+                super::recipes::family_recipe_of(metadata)?.default_sharpen_amount(self, metadata)
+            }
         }
     }
 
@@ -333,11 +357,21 @@ impl Settings {
         if let Some(gain) = self.color_dq_gain {
             return Ok(gain);
         }
-        let recipe =
-            crate::noise::couplings(metadata, &self.white_balance, self.sensor_noise_controls())?;
         Ok(crate::noise::processing_gain(metadata)?
             .1
-            .min(recipe.color_dq_limit))
+            .min(self.noise_couplings(metadata)?.color_dq_limit))
+    }
+
+    /// The camera's noise couplings for the white balance As Shot or the choice names.
+    pub(crate) fn noise_couplings(
+        &self,
+        metadata: &crate::source::Metadata,
+    ) -> Result<crate::noise::Couplings> {
+        crate::noise::couplings(
+            metadata,
+            &self.with_camera_choices(metadata).white_balance,
+            self.sensor_noise_controls(),
+        )
     }
     /// Compare the inputs of the camera's automatic sharpening amount.
     pub fn automatic_sharpening_matches(
@@ -351,18 +385,8 @@ impl Settings {
         if self.photographic.sharpening.method == PhotographicMethod::Universal {
             return true;
         }
-        match metadata.processing_family().ok() {
-            Some(crate::source::ProcessingFamily::Classic) => true,
-            Some(crate::source::ProcessingFamily::Quattro) => {
-                self.is_monochrome() == other.is_monochrome()
-            }
-            // Color Auto follows the noise tables; monochrome uses a fixed base.
-            Some(crate::source::ProcessingFamily::Merrill) => {
-                self.is_monochrome() == other.is_monochrome()
-                    && (self.is_monochrome() || self.automatic_color_dq_matches(other))
-            }
-            None => false,
-        }
+        super::recipes::family_recipe_of(metadata)
+            .is_ok_and(|recipe| recipe.automatic_sharpening_matches(self, other))
     }
     /// Compare the inputs of automatic sensor-noise couplings and ColorDQ gain.
     pub fn automatic_color_dq_matches(&self, other: &Self) -> bool {
@@ -396,7 +420,7 @@ impl Settings {
                 .color_editor
                 .advanced
                 .is_active(self.is_monochrome())
-                || self.color_range_preview.is_some())
+                || self.parameters.color_range_preview.is_some())
     }
 
     pub(crate) fn color_editor_chromatic_active(&self) -> bool {
@@ -440,7 +464,7 @@ impl Settings {
     }
 
     fn merrill_noise_active(&self) -> bool {
-        self.processing_sections.noise
+        self.parameters.processing_sections.noise
             && (self.is_monochrome()
                 || self
                     .reconstruction
@@ -481,27 +505,28 @@ impl Settings {
         &self,
         family: crate::source::ProcessingFamily,
     ) -> std::borrow::Cow<'_, Self> {
-        let speckles_enabled = if family == crate::source::ProcessingFamily::Merrill {
-            self.processing_sections.noise
+        let noise_holds_speckles = super::family(family).noise_holds_speckles();
+        let speckles_enabled = if noise_holds_speckles {
+            self.parameters.processing_sections.noise
                 && (self.is_monochrome() || self.reconstruction.is_none_or(|c| c.noise_enabled))
         } else {
-            self.corrections_enabled && self.processing_sections.corrections
+            self.corrections_enabled && self.parameters.processing_sections.corrections
         };
         if self.tone_enabled
             && self.corrections_enabled
             && self.saturation_enabled
             && self.sharpening_enabled
-            && self.processing_sections == ProcessingSections::default()
+            && self.parameters.processing_sections == ProcessingSections::default()
             && (speckles_enabled || (!self.despeckle && self.neutralize_shadows.is_neutral()))
         {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut effective = self.clone();
-        let mut sections = self.processing_sections;
+        let mut sections = self.parameters.processing_sections;
         sections.corrections &= self.corrections_enabled;
-        effective.processing_sections = sections;
+        effective.parameters.processing_sections = sections;
         effective.despeckle &= speckles_enabled;
-        if family == crate::source::ProcessingFamily::Merrill && !speckles_enabled {
+        if noise_holds_speckles && !speckles_enabled {
             effective.neutralize_shadows.strength = 0.;
         }
         effective.tone_enabled &= sections.tone;
@@ -571,41 +596,56 @@ impl Settings {
         effective
     }
 
-    pub fn validate(&self) -> Result<()> {
-        if self.white_balance.is_empty() || (!self.is_monochrome() && self.color_mode.is_empty()) {
-            return Err(if self.is_monochrome() {
-                "--wb is required"
-            } else {
-                "--wb and --mode are required"
-            }
-            .into());
+    /// Validate the complete request using only this camera's active controls.
+    /// As Shot is valid when the photograph recorded a usable choice.
+    pub fn validate_for_camera(&self, metadata: &crate::source::Metadata) -> Result<()> {
+        let family = super::family_of(metadata)?;
+        self.validate_values()?;
+        let unavailable = |error| format!("As Shot is unavailable: {error}. Choose a preset.");
+        if family.white_balance_active(self) && self.white_balance == AS_SHOT {
+            family
+                .default_white_balance(metadata)
+                .map_err(unavailable)?;
         }
-        self.validate_values()
+        if family.color_mode_active(self) && self.color_mode == AS_SHOT {
+            family.default_color_mode(metadata).map_err(unavailable)?;
+        }
+        family.validate(&self.with_camera_choices(metadata))
     }
 
-    /// Validate the complete request using only this camera's active controls.
-    pub fn validate_for_camera(&self, metadata: &crate::source::Metadata) -> Result<()> {
-        let capabilities = super::ControlCapabilities::from_metadata(metadata)?;
-        self.validate_values()?;
-        capabilities.validate(self)?;
-        if capabilities.white_balance_active(self) && self.white_balance.is_empty() {
-            return Err("white balance is required for this rendering".into());
+    /// Name the presets As Shot stands for in this photograph. A choice the file did not
+    /// record stays As Shot, so outputs that do not use it still render;
+    /// `validate_for_camera` reports it when the rendering uses it.
+    pub(crate) fn with_camera_choices(
+        &self,
+        metadata: &crate::source::Metadata,
+    ) -> std::borrow::Cow<'_, Self> {
+        if self.white_balance != AS_SHOT && self.color_mode != AS_SHOT {
+            return std::borrow::Cow::Borrowed(self);
         }
-        if capabilities.color_mode_active(self) && self.color_mode.is_empty() {
-            return Err("color mode is required for this rendering".into());
+        let Ok(family) = super::family_of(metadata) else {
+            return std::borrow::Cow::Borrowed(self);
+        };
+        let mut resolved = self.clone();
+        if resolved.white_balance == AS_SHOT {
+            if let Ok(name) = family.default_white_balance(metadata) {
+                resolved.white_balance = name;
+            }
         }
-        Ok(())
+        if resolved.color_mode == AS_SHOT {
+            if let Ok(name) = family.default_color_mode(metadata) {
+                resolved.color_mode = name;
+            }
+        }
+        std::borrow::Cow::Owned(resolved)
     }
 
     /// Source exports choose Quality independently of any preview request.
     pub fn for_export(&self) -> Self {
-        let mut settings = self.clone();
-        settings.processing_quality = super::ProcessingQuality::Quality;
-        settings.working_scale = Scale::NATIVE;
-        settings.preview_region = None;
-        settings.color_range_preview = None;
-        settings.dehaze_estimate = false;
-        settings
+        Self {
+            parameters: self.parameters.for_export(),
+            ..self.clone()
+        }
     }
 
     /// Select native technical DNG processing. Shared linear edits are baked separately.
@@ -613,13 +653,17 @@ impl Settings {
         // Resolve the selected method before removing shared photographic controls,
         // so inactive Reference Shadows/Highlights cannot reappear in DNG metadata.
         let mut settings = self.active_tone_settings().into_owned();
-        settings.working_scale = Scale::NATIVE;
-        settings.processing_quality = super::ProcessingQuality::Quality;
-        settings.preview_region = None;
-        settings.color_range_preview = None;
-        settings.output_size = None;
+        settings.parameters.working_scale = Scale::NATIVE;
+        settings.parameters.processing_quality = super::ProcessingQuality::Quality;
+        settings.parameters.preview_region = None;
+        settings.parameters.color_range_preview = None;
+        settings.parameters.output_size = None;
         settings.dehaze = Default::default();
-        settings.dehaze_estimate = false;
+        settings.parameters.dehaze_estimate = false;
+        // Resetting the method below would make the saved Reference amount
+        // active. Under Universal saturation it is not, and the Universal
+        // result is baked into the base, so the profile keeps none of it.
+        settings.saturation = self.reference_saturation();
         settings.photographic = PhotographicControls {
             // The selection is retained for appearance range policy. Its spatial
             // gain is baked through the shared linear edit reference.
@@ -650,7 +694,7 @@ impl Settings {
         self.tonal_ranges.validate()?;
         self.photographic.validate()?;
         self.monochrome.validate()?;
-        self.adaptive_tone_tuning.validate()?;
+        self.parameters.adaptive_tone_tuning.validate()?;
         self.color_field.validate()?;
         if !self.exposure.is_finite()
             || !self.exposure.exp2().is_finite()
@@ -686,7 +730,11 @@ impl Settings {
         if let Some(controls) = self.reconstruction {
             controls.validate()?;
         }
-        if self.output_size.is_some_and(|size| size.contains(&0)) {
+        if self
+            .parameters
+            .output_size
+            .is_some_and(|size| size.contains(&0))
+        {
             return Err("output dimensions must be nonzero".into());
         }
         self.crop.validate()?;

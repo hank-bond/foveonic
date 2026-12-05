@@ -9,7 +9,7 @@ use crate::{
         banding, calibration, color_field, despeckle, highlight, multiscale, row_guard,
     },
     profile::Profile,
-    render::Settings,
+    render::{Keep, Settings},
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -68,6 +68,9 @@ impl WorkingRows {
         )
     }
 }
+
+/// Speed samples highlight donors on a grid of at most this many sites.
+const SPEED_HIGHLIGHT_DONORS: u32 = 1 << 20;
 
 /// Recovery follows reduction with original camera clipping evidence on the
 /// working grid. Black levels remain a three-value table.
@@ -168,6 +171,7 @@ pub(super) fn build(
             execution.check()?;
             if requested(&graph, names) {
                 return Ok(Output::Requested(BuiltRecipe {
+                    sampling: None,
                     graph,
                     final_id: input,
                     params,
@@ -192,9 +196,16 @@ pub(super) fn build(
     let black_params = profile.measure("prepare black", || calibration::black(metadata))?;
     let black = graph.add(Operation::Black(black_params), &[input])?;
     finish!();
-    let calibration = profile.measure("prepare calibration", || {
-        calibration::prepare(metadata, &settings.white_balance)
-    })?;
+    let calibration = engine.prepared(
+        metadata,
+        calibration::key(&settings.white_balance),
+        Keep::Recent,
+        || {
+            profile.measure("prepare calibration", || {
+                calibration::prepare(metadata, &settings.white_balance)
+            })
+        },
+    )?;
     let calibration_gains = std::array::from_fn(|c| calibration.params.gains[c]);
     let calibration_params = calibration.params;
     let mut working_multiscale = None;
@@ -202,7 +213,7 @@ pub(super) fn build(
     let defect_map = engine
         .noise_calibration
         .as_ref()
-        .filter(|_| settings.processing_sections.noise && settings.despeckle)
+        .filter(|_| settings.parameters.processing_sections.noise && settings.despeckle)
         .and_then(|profile| profile.matching_defects(metadata))
         .filter(|map| !map.points.is_empty());
     let working = if let Some(map) = defect_map {
@@ -240,7 +251,7 @@ pub(super) fn build(
             })?;
             if let Some(grid) = grid {
                 working_rows = Some(WorkingRows {
-                    prepared: Arc::new(guard.on_grid(grid, Arc::new(calibration.clone()))),
+                    prepared: Arc::new(guard.on_grid(grid, calibration.clone())),
                     original: input,
                     shield: corrected,
                     black,
@@ -259,9 +270,7 @@ pub(super) fn build(
         };
         if policy.multiscale {
             if let Some(grid) = grid {
-                working_multiscale = Some(Arc::new(
-                    filter.on_grid(grid, Arc::new(calibration.clone())),
-                ));
+                working_multiscale = Some(Arc::new(filter.on_grid(grid, calibration.clone())));
                 corrected
             } else {
                 let filtered = graph.add(
@@ -291,12 +300,20 @@ pub(super) fn build(
     } else {
         corrected
     };
-    let mut calibrated = graph.add(Operation::Calibrate(calibration), &[corrected, black])?;
+    // The grid is shared, so this copy is small.
+    let mut calibrated = graph.add(
+        Operation::Calibrate((*calibration).clone()),
+        &[corrected, black],
+    )?;
     finish!();
     let unrepaired = calibrated;
     if let Some(threshold) = settings.repair {
-        let prepared = profile.measure("prepare repair records", || {
-            execution.prepare_repair(metadata, threshold)
+        execution.check()?;
+        let key = crate::nodes::sensor::camera_repair::key(threshold);
+        let prepared = engine.prepared(metadata, key, Keep::Recent, || {
+            profile.measure("prepare repair records", || {
+                crate::nodes::sensor::camera_repair::prepare(metadata, threshold)
+            })
         })?;
         calibrated = graph.add(Operation::Repair(prepared), &[calibrated, input])?;
         finish!();
@@ -327,14 +344,18 @@ pub(super) fn build(
                 crate::nodes::sensor::highlight::deferred(metadata, settings.highlight_threshold_ev)
             })?,
         };
+        let donor_limit = (settings.parameters.processing_quality
+            == crate::render::ProcessingQuality::Speed)
+            .then_some(SPEED_HIGHLIGHT_DONORS);
         Some(Highlights::Standard(
-            prepared.on_grid(grid, settings.processing_quality),
+            prepared.on_grid(grid).with_donor_limit(donor_limit),
         ))
     } else {
         None
     };
     Ok(Output::Ready {
         recipe: BuiltRecipe {
+            sampling: None,
             graph,
             final_id: calibrated,
             params,
@@ -412,11 +433,11 @@ mod tests {
             Scale::new(4).unwrap(),
             Scale::new(8).unwrap(),
         ] {
-            settings.working_scale = quality;
+            settings.parameters.working_scale = quality;
             let policy = Policy::new(&settings, false);
             assert!(policy.reference_rows);
         }
-        settings.processing_sections.noise = false;
+        settings.parameters.processing_sections.noise = false;
         assert!(!Policy::new(&settings, false).reference_rows);
     }
 }

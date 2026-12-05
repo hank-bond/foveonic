@@ -4,7 +4,7 @@ use foveonic::{
     image::RenderedImage,
     inspection::Content,
     profile::{self, Mode, Profile, RenderSettingsSnapshot},
-    render::{ControlCapabilities, Engine, NativePhoto, Scale, Settings},
+    render::{Engine, NativePhoto, Scale, Settings},
     source::Source,
 };
 use serde::Deserialize;
@@ -14,8 +14,8 @@ use std::{
     io::{BufWriter, Write},
     path::PathBuf,
     sync::Arc,
-    time::Instant,
 };
+use web_time::Instant;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -75,14 +75,14 @@ fn request_settings(
 ) -> Result<Settings> {
     // Validate authored choices before applying the transient view request.
     settings.validate_for_camera(&source.metadata)?;
-    settings.working_scale = scale;
-    settings.preview_region = region;
+    settings.parameters.working_scale = scale;
+    settings.parameters.preview_region = region;
     Ok(settings)
 }
 fn image_data(image: &RenderedImage) -> Value {
     let d = image.description();
     let v = image.view();
-    json!({"extent":d.extent,"layout":format!("{:?}",d.layout),"space":format!("{:?}",d.space),"linear_white":d.linear_white,"view_baked":d.view_baked,"byte_len":d.byte_len(),"view_extent":v.extent,"view_crop":v.crop,"view_rotation":v.rotation,"actual_region":image.settings().preview_region})
+    json!({"extent":d.extent,"layout":format!("{:?}",d.layout),"space":format!("{:?}",d.space),"linear_white":d.linear_white,"view_baked":d.view_baked,"byte_len":d.byte_len(),"view_extent":v.extent,"view_crop":v.crop,"view_rotation":v.rotation,"actual_region":image.settings().parameters.preview_region})
 }
 fn render(
     engine: &Engine,
@@ -165,10 +165,10 @@ fn main() -> Result<()> {
         }
         selected += 1;
         let source = Arc::new(Source::open(&case.source)?);
-        let mut initial = Settings::new("Sunlight", "Standard");
-        initial.processing_quality = processing_quality;
-        ControlCapabilities::from_metadata(&source.metadata)?
-            .apply_capture_defaults(&mut initial, &source.metadata)?;
+        let mut initial = foveonic::render::camera_settings(&source.metadata.record, None)?;
+        initial.white_balance = "Sunlight".into();
+        initial.color_mode = "Standard".into();
+        initial.parameters.processing_quality = processing_quality;
         let authored = patch_settings(&initial, &case.settings)?;
         let region = if regional {
             Some(
@@ -205,7 +205,7 @@ fn main() -> Result<()> {
             }
         }
         warm.device()
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         warm.clear_preparation();
         let source_identity = match source.origin() {
@@ -216,11 +216,11 @@ fn main() -> Result<()> {
             &mut out,
             "checkpoint_session",
             mode,
-            json!({"case":case.label,"source":case.source,"source_identity":source_identity,"settings":RenderSettingsSnapshot::from(&initial),"processing_quality":processing_quality,"scale_divisor":scale.divisor(),"region":initial.preview_region,"adapter":warm.adapter_name(),"repeats":repeats,"verify":verify,"timing_usable":!verify && mode == Mode::Off,"source_loaded_outside_timing":true,"snapshots_outside_timing":true,"controls":controls}),
+            json!({"case":case.label,"source":case.source,"source_identity":source_identity,"settings":RenderSettingsSnapshot::from(&initial),"processing_quality":processing_quality,"scale_divisor":scale.divisor(),"region":initial.parameters.preview_region,"adapter":warm.adapter_name(),"repeats":repeats,"verify":verify,"timing_usable":!verify && mode == Mode::Off,"source_loaded_outside_timing":true,"snapshots_outside_timing":true,"controls":controls}),
         )?;
         for (control, a, b) in edits {
             for trial in 0..repeats {
-                let engine = warm.executor();
+                let engine = warm.executor(foveonic::priority::Priority::Viewport);
                 mode.check_gpu_features(engine.device().features())?;
                 let mut session = NativePhoto::new(source.clone());
                 for (phase, settings) in [
@@ -237,7 +237,7 @@ fn main() -> Result<()> {
                     let render_call_ms = started.elapsed().as_secs_f64() * 1000.;
                     engine
                         .device()
-                        .poll(wgpu::PollType::Wait)
+                        .poll(wgpu::PollType::wait_indefinitely())
                         .expect("GPU polling failed");
                     let completed_ms = started.elapsed().as_secs_f64() * 1000.;
                     let activity = engine.gpu_activity().since(before);
@@ -249,7 +249,7 @@ fn main() -> Result<()> {
                         json!({"case":case.label,"trial":trial,"control":control,"phase":phase,"completed_ms":completed_ms,"render_call_ms":render_call_ms,"profile":profile,"activity":activity,"checkpoints":session.checkpoints(),"resources":session.resources(),"engine_preparation_bytes":engine.cached_preparation_bytes(),"settings":RenderSettingsSnapshot::from(settings),"rendered_image":geometry}),
                     )?;
                     if verify {
-                        let fresh = warm.executor();
+                        let fresh = warm.executor(foveonic::priority::Priority::Viewport);
                         let mut fresh_session = NativePhoto::new(source.clone());
                         let expected = render(
                             &fresh,
@@ -259,7 +259,7 @@ fn main() -> Result<()> {
                         )?;
                         fresh
                             .device()
-                            .poll(wgpu::PollType::Wait)
+                            .poll(wgpu::PollType::wait_indefinitely())
                             .expect("GPU polling failed");
                         let equal = geometry == image_data(&expected)
                             && engine.readback_image(&image)? == fresh.readback_image(&expected)?;

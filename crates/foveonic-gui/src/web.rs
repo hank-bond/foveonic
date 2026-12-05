@@ -54,23 +54,25 @@ pub fn start() {
     console_error_panic_hook::set_once();
     let began = web_time::Instant::now();
     let observations = crate::startup::Observations::new(began);
-    let setup = egui_wgpu::WgpuSetupCreateNew {
-        instance_descriptor: wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::BROWSER_WEBGPU,
-            ..Default::default()
-        },
+    let mut setup = egui_wgpu::WgpuSetupCreateNew {
         device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("Shared GUI/image device"),
+            required_features: foveonic::gpu_device_features(adapter.features()),
             required_limits: adapter.limits(),
             ..Default::default()
         }),
-        ..Default::default()
+        ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
     };
+    setup.instance_descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
+    let surface_gate = crate::display::SurfaceGate::default();
     let options = eframe::WebOptions {
-        wgpu_options: egui_wgpu::WgpuConfiguration {
-            wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
-            ..Default::default()
-        },
+        wgpu_options: crate::display::configure(
+            egui_wgpu::WgpuConfiguration {
+                wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+                ..Default::default()
+            },
+            &surface_gate,
+        ),
         ..Default::default()
     };
     wasm_bindgen_futures::spawn_local(async move {
@@ -92,6 +94,7 @@ pub fn start() {
                         capture,
                         observations,
                         egui::ViewportBuilder::default(),
+                        surface_gate,
                     )?))
                 }),
             )

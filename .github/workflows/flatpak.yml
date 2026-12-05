@@ -1,0 +1,79 @@
+name: Build Flatpak test bundle
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flatpak:
+    name: Flatpak bundle
+    # Runs on the host rather than in Flathub's build container: updating the
+    # runtimes preinstalled in that image fails on its overlay filesystem.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      MANIFEST: crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml
+    steps:
+      - uses: actions/checkout@v4
+
+      # Flathub builds offline, so every crate in Cargo.lock becomes a
+      # manifest source. Generating it here keeps Cargo.lock the only list.
+      - name: Generate offline Cargo sources
+        env:
+          GENERATOR_URL: https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/41c20aa10819cdb2a4f3ca171758a96d1955c018/cargo/flatpak-cargo-generator.py
+          GENERATOR_SHA256: 0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/cargo-generator"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/generator.py" "$GENERATOR_URL"
+          echo "$GENERATOR_SHA256  $tools/generator.py" | sha256sum -c -
+          python3 -m venv "$tools/venv"
+          "$tools/venv/bin/pip" install --quiet aiohttp==3.10.11 PyYAML==6.0.2 tomlkit==0.13.3
+          "$tools/venv/bin/python" "$tools/generator.py" Cargo.lock \
+            -o crates/foveonic-gui/assets/linux/cargo-sources.json
+
+      # Ubuntu 24.04 blocks the unprivileged user namespaces Flatpak's sandbox uses.
+      - name: Install Flatpak and Flathub's builder
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak dbus-daemon
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+
+      # The sandboxed builder installs runtimes through the host's Flatpak over
+      # a session bus, which a runner lacks.
+      - name: Build Flatpak bundle
+        run: |
+          set -euo pipefail
+          dbus-run-session -- flatpak run org.flatpak.Builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --force-clean --default-branch=master --repo=repo build "$MANIFEST"
+          flatpak build-bundle repo Foveonic-linux-x64.flatpak app.foveonic.Foveonic master
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Foveonic-linux-x64-flatpak-${{ github.sha }}
+          path: Foveonic-linux-x64.flatpak
+          if-no-files-found: error
+
+      # Flathub runs the same linter on submissions. Only Flathub's own builds
+      # mirror screenshots to its media host, so those two checks are skipped.
+      - name: Lint manifest and build with Flathub's linter
+        run: |
+          set -euo pipefail
+          echo '{"app.foveonic.Foveonic": ["appstream-external-screenshot-url", "appstream-screenshots-not-mirrored-in-ostree"]}' > lint-exceptions.json
+          lint() {
+            flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+              --exceptions --user-exceptions lint-exceptions.json "$@"
+          }
+          lint manifest "$MANIFEST"
+          lint repo repo

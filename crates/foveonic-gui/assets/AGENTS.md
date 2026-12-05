@@ -46,6 +46,7 @@ Edit `logo.svg` for projection/palette/slab changes; edit the Composer document 
 ### Directories
 
 - **[help/](./help/AGENTS.md)** Manifest-driven photographic comparisons embed reviewed PNGs with labels, rendering settings, and source names.
+- **[linux/](./linux/AGENTS.md)** Linux desktop integration names the app app.foveonic.Foveonic in its desktop entry and AppStream metadata.
 
 ### Source files
 

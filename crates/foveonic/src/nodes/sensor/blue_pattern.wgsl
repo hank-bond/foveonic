@@ -16,6 +16,8 @@ const ERODE: u32 = 11u;
 const RESIZE_MASK: u32 = 12u;
 const CORRECT_PAIRS: u32 = 13u;
 const RESTORE_UNITS: u32 = 14u;
+const PHASE_MEANS: u32 = 15u;
+const BLOCKER_PREFIX: u32 = 16u;
 // Brightness is measured in sensor codes normalized to ISO 100.
 const MIN_PATTERN_MEAN_CODE: f32 = 200.0;
 const LOW_LIGHT_CUTOFF_CODE: f32 = 350.0;
@@ -86,19 +88,24 @@ fn compact_shape() -> vec2<u32> {
     }
     return vec2<u32>(p.shape.x/4u, p.shape.y);
 }
+// Each field value reads three directional means and each seed reads five
+// field values, so the means are computed once in their own pass.
+fn phase_mean(x: u32, y: u32) -> f32 {
+    return work[y*compact_shape().x+x];
+}
 fn field(x: u32, y: u32) -> f32 {
     let shape = compact_shape();
-    let mean = directional_mean(x, y, p.shape.w != 0u, false);
+    let mean = phase_mean(x, y);
     if p.shape.w == 0u {
         if y == 0u || y+1u == shape.y {
             return 0.0;
         }
-        return add(add(mean, mean)/add(add(directional_mean(x, y-1u, false, false), directional_mean(x, y+1u, false, false)), 1.0), -1.0);
+        return add(add(mean, mean)/add(add(phase_mean(x, y-1u), phase_mean(x, y+1u)), 1.0), -1.0);
     }
     if x == 0u || x+1u == shape.x {
         return mean;
     }
-    return add(add(mean, mean)/add(add(directional_mean(x-1u, y, true, false), directional_mean(x+1u, y, true, false)), 1.0), -1.0);
+    return add(add(mean, mean)/add(add(phase_mean(x-1u, y), phase_mean(x+1u, y)), 1.0), -1.0);
 }
 fn sign_value(v: f32) -> i32 {
     return select(select(0, 1, v>0.0), -1, v<0.0);
@@ -150,6 +157,27 @@ fn blocked(line: u32, along: u32, vertical: bool) -> u32 {
         result = max(result, mask[point.y*p.shape.x+point.x]);
     }
     return select(0u, 1u, result != 0u);
+}
+// Refinement counts blockers over a window around every run. A running count
+// along each line turns each window into one subtraction.
+fn blocker_prefix(line: u32, vertical: bool) {
+    var length = p.shape.y;
+    if vertical {
+        length = p.shape.x;
+    }
+    var total = 0u;
+    for(var i = 0u;i<length;i++) {
+        total+=blocked(line, i, vertical);
+        output_mask[line_position(line, i, vertical)] = total;
+    }
+}
+// Blocked samples from `first` through `last` on a line, read from the prefix in `mask`.
+fn blocked_count(line: u32, first: u32, last: u32, vertical: bool) -> u32 {
+    var before = 0u;
+    if first>0u {
+        before = mask[line_position(line, first-1u, vertical)];
+    }
+    return mask[line_position(line, last, vertical)]-before;
 }
 fn contrast_score(line: u32, along: u32, vertical: bool) -> f32 {
     let count = p.shape.x*p.shape.y/4u;
@@ -227,10 +255,7 @@ fn refine_run(line: u32, start: u32, end: u32, vertical: bool) {
     }
     let left = u32(max(0, i32(start)-BLOCKER_CONTEXT));
     let right = min(length-1u, end+u32(BLOCKER_CONTEXT));
-    var blockers = 0u;
-    for(var i = left;i <= right;i++) {
-        blockers+=blocked(line, i, vertical);
-    }
+    let blockers = blocked_count(line, left, right, vertical);
     if blockers >= MIN_BLOCKER_COUNT && f32(blockers) >= f32(right-left+1u)*BLOCKER_DENSITY {
         return;
     }
@@ -244,9 +269,9 @@ fn refine_run(line: u32, start: u32, end: u32, vertical: bool) {
                     total = add(total, work[line_position(u32(i32(line)+k), i, false)]);
                 }
             }
-            keep = blocked(line, i, false) == 0u || total >= 4.0;
+            keep = blocked_count(line, i, i, false) == 0u || total >= 4.0;
         }
-        else if !keep && blocked(line, i, vertical) == 0u {
+        else if !keep && blocked_count(line, i, i, vertical) == 0u {
             var neighbors = 0u;
             for(var k = -2;k <= 2;k++) {
                 let at = i32(i)+k;
@@ -343,7 +368,7 @@ fn blue_pattern(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         return;
     }
-    if stage == REFINE_RUNS {
+    if stage == BLOCKER_PREFIX || stage == REFINE_RUNS {
         if id.y != 0u {
             return;
         }
@@ -351,9 +376,23 @@ fn blue_pattern(@builtin(global_invocation_id) id: vec3<u32>) {
         if vertical {
             lines = height/4u;
         }
-        if id.x<lines {
+        if id.x >= lines {
+            return;
+        }
+        if stage == BLOCKER_PREFIX {
+            blocker_prefix(id.x, vertical);
+        }
+        else {
             refined_line(id.x, vertical);
         }
+        return;
+    }
+    if stage == PHASE_MEANS {
+        let shape = compact_shape();
+        if any(id.xy >= shape) {
+            return;
+        }
+        destination[id.y*shape.x+id.x] = directional_mean(id.x, id.y, vertical, false);
         return;
     }
     if stage == DOWNSAMPLE {
@@ -413,7 +452,7 @@ fn blue_pattern(@builtin(global_invocation_id) id: vec3<u32>) {
                 }
                 seed = s == sign_value(field(id.x-along.x, id.y-along.y)) && s == sign_value(field(id.x+along.x, id.y+along.y)) && s != sign_value(field(id.x-across.x, id.y-across.y)) && s != sign_value(field(id.x+across.x, id.y+across.y));
             }
-            let mean = directional_mean(id.x, id.y, vertical, false);
+            let mean = phase_mean(id.x, id.y);
             var low = HORIZONTAL_PATTERN_RANGE.x;
             var high = HORIZONTAL_PATTERN_RANGE.y;
             var selected = 1.0;

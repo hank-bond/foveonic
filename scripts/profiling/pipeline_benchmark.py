@@ -48,9 +48,17 @@ def build(revision, *, root=ROOT, offline=False):
             source.mkdir(parents=True, exist_ok=True)
             archive = subprocess.run(['git', 'archive', name], cwd=root, check=True, capture_output=True).stdout
             subprocess.run(['tar', '-x', '-C', str(source)], input=archive, check=True)
-    if revision == 'worktree' or not (source / RENDERER).exists():
-        subprocess.run(cargo, cwd=source, check=True, stdout=sys.stderr)
-    return source / RENDERER, name
+    # A worktree build uses the caller's target directory; an exported revision builds in its own.
+    environment = dict(os.environ)
+    if revision == 'worktree':
+        target = Path(environment.get('CARGO_TARGET_DIR') or source / 'target')
+    else:
+        environment.pop('CARGO_TARGET_DIR', None)
+        target = source / 'target'
+    renderer = target / RENDERER.relative_to('target')
+    if revision == 'worktree' or not renderer.exists():
+        subprocess.run(cargo, cwd=source, env=environment, check=True, stdout=sys.stderr)
+    return renderer, name
 
 
 def host_identity():

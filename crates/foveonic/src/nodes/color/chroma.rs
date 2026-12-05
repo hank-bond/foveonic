@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -16,6 +16,17 @@ pub(crate) enum Support {
     Box5,
     /// Quarter-resolution recursive support with a five-pixel decay in both axes.
     Recursive,
+}
+impl Support {
+    /// How far a smoothed sample reads, or None for the recursive support,
+    /// which can reach any sample.
+    pub(crate) fn radius(self) -> Option<u32> {
+        match self {
+            Self::Binomial3 => Some(1),
+            Self::Box5 => Some(2),
+            Self::Recursive => None,
+        }
+    }
 }
 
 #[repr(C)]
@@ -151,13 +162,20 @@ impl Prepared {
         Ok(self)
     }
 
+    pub(crate) fn support(&self) -> Support {
+        match self.params.shape[2] {
+            0 => Support::Binomial3,
+            1 => Support::Box5,
+            _ => Support::Recursive,
+        }
+    }
     pub(crate) fn key(&self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.params).slice(&self.tables)
     }
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -169,7 +187,7 @@ pub(crate) fn apply(
     let size = u64::from(w) * u64::from(h) * 12;
     let mut horizontal = gpu.storage("Signed chroma horizontal", size)?;
     let mut output = gpu.storage("Signed chroma output", size)?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let tables = gpu.upload("Tapered signed chroma correction", &p.tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
@@ -199,7 +217,7 @@ pub(crate) fn apply(
 }
 
 fn apply_recursive(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -223,7 +241,7 @@ fn apply_recursive(
         "Recursive chroma output",
         u64::from(width) * u64::from(height) * 12,
     )?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let tables = gpu.upload("Recursive chroma lookup", &p.tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 3);
     gpu.dispatch(

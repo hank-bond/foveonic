@@ -12,6 +12,7 @@ Follow the parent example instructions. Keep verification independent of interac
 
 ### Source files
 
+- **[replay.rs](./replay.rs)** Shares complete render requests and optional output-grid checks between timing and resource probes.
 - **[sample_difference.rs](./sample_difference.rs)** Compares complete float streams with bounded storage outside rendering measurements.
 - **[verify_batch.rs](./verify_batch.rs)** Verifies a finite photo queue with one device and fresh source preparation and graphs.
 

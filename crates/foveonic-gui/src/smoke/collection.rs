@@ -3,8 +3,10 @@
 use super::App;
 use crate::{preferences::FolderMode, shortcuts::BrowserAction};
 use eframe::egui;
+use foveonic::platform::sync::mpsc;
+use foveonic::platform::thread;
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::mpsc, thread};
+use std::path::PathBuf;
 
 const COUNT: usize = 100;
 const LIMIT: usize = 8;
@@ -80,7 +82,7 @@ impl CollectionJourney {
                 }
                 self.pending = None;
                 self.events.push(json!({"action":"stage", "aliases":self.aliases.iter().enumerate().map(|(i,path)| json!({"path":path,"original_source_index":i % LIMIT})).collect::<Vec<_>>(), "independent_originals":LIMIT}));
-                app.preferences.multi_edit_limit = LIMIT;
+                app.preferences.value.multi_edit_limit = LIMIT;
                 app.open(self.directory.clone(), FolderMode::Import);
                 self.phase = Phase::Folder;
             }
@@ -123,7 +125,7 @@ impl CollectionJourney {
                         "unexpected frame for a photo the viewport does not draw: {} request {:?} scale {}",
                         path.display(),
                         frame.request.id,
-                        frame.artifact.settings.working_scale.divisor()
+                        frame.artifact.settings.parameters.working_scale.divisor()
                     ));
                 }
                 let progress = app

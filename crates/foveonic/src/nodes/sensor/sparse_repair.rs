@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, Shared},
@@ -146,7 +146,7 @@ enum Phase {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     rgb: &ReadGuard,
     blue: &ReadGuard,
     prepared: &Prepared,
@@ -208,7 +208,7 @@ pub(crate) fn apply(
         let phase = phase as u32;
         let mut params = prepared.params;
         params.shape[2] = phase;
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
             Kernel::SparseRepair,
             &mut [

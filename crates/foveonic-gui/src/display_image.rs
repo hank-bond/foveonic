@@ -20,7 +20,7 @@ thread_local! {
 }
 
 pub(crate) fn install_upload_error_handler(device: &wgpu::Device) {
-    device.on_uncaptured_error(Box::new(|error| {
+    device.on_uncaptured_error(std::sync::Arc::new(|error| {
         if let Err(error) = capture_upload_error(error) {
             foveonic::support::report_error(
                 "gpu.uncaptured_error",
@@ -162,16 +162,18 @@ impl Pixels {
             view_formats: &[],
         });
         upload.check("creating preview texture")?;
-        rs.queue.write_texture(
-            texture.as_image_copy(),
-            bytemuck::cast_slice(&self.rgba),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(self.size[0] as u32 * size_of::<[u16; 4]>() as u32),
-                rows_per_image: None,
-            },
-            texture.size(),
-        );
+        crate::viewport::outside_engine(rs, || {
+            rs.queue.write_texture(
+                texture.as_image_copy(),
+                bytemuck::cast_slice(&self.rgba),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.size[0] as u32 * size_of::<[u16; 4]>() as u32),
+                    rows_per_image: None,
+                },
+                texture.size(),
+            )
+        });
         upload.check("uploading preview pixels")?;
         let view = texture.create_view(&Default::default());
         upload.check("creating preview view")?;

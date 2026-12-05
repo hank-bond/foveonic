@@ -1,5 +1,47 @@
 //! Checks bounded residual gain and signed-detail controls.
 use super::*;
+
+#[test]
+#[ignore = "requires GPU"]
+fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
+    let extent = [17, 13];
+    let samples: Vec<[f32; 3]> = (0..221)
+        .map(|i| [i as f32 * 17., 65500. - i as f32, 2.])
+        .collect();
+    let gains: Vec<f32> = (0..221).map(|i| 0.45 + i as f32 * 0.005).collect();
+    let retained = gpu.upload("Retained reconstruction", &samples).unwrap();
+    let owned = gpu.upload("Owned reconstruction", &samples).unwrap();
+    let identity = owned.identity().0;
+    let residual = gpu.upload("Residual gain", &gains).unwrap();
+    let params = Params::new(extent, 1., 16., 0, 1.6, 0.7).unwrap();
+    let mut profile = Profile::default();
+    let updated = rgb(&gpu, owned, &residual, &params, &mut profile).unwrap();
+    let shared = rgb(&gpu, retained.clone(), &residual, &params, &mut profile).unwrap();
+    assert_eq!(updated.identity().0, identity);
+    assert_eq!(
+        gpu.readback(&updated).unwrap(),
+        gpu.readback(&shared).unwrap()
+    );
+    assert_eq!(
+        gpu.readback(&retained).unwrap(),
+        bytemuck::cast_slice::<_, u8>(&samples)
+    );
+}
+
+pub(crate) fn both(
+    gpu: &Context,
+    input: &ReadGuard,
+    residual: &ReadGuard,
+    mask: &ReadGuard,
+    params: &Params,
+    profile: &mut Profile,
+) -> Result<(ReadGuard, ReadGuard)> {
+    Ok((
+        rgb(gpu, input.clone(), residual, params, profile)?,
+        detail(gpu, input, residual, mask, params, profile)?,
+    ))
+}
 // Float32 word selected by the ordinary unit-scale residual LUT.
 const SELECTED_ADAPTIVE: f32 = 1.600_000_1;
 #[test]
@@ -13,7 +55,7 @@ fn independent_sharp_and_gain_fixtures_match() {
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("finish-cases.json")).unwrap())
             .unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let mode = case["mode"].as_u64().unwrap() as u32;
@@ -39,16 +81,16 @@ fn independent_sharp_and_gain_fixtures_match() {
                     .collect::<Vec<_>>(),
             )
             .unwrap();
-        let output = apply(
+        let (rgb_output, detail_output) = both(
             &gpu,
             &rgb,
             &residual,
-            Some(&mask),
+            &mask,
             &Params::new([32, 24], 1., 16., mode, SELECTED_ADAPTIVE, 0.7).unwrap(),
             &mut Profile::default(),
         )
         .unwrap();
-        for (key, buffer) in [("rgb-output", output.rgb), ("detail-output", output.detail)] {
+        for (key, buffer) in [("rgb-output", rgb_output), ("detail-output", detail_output)] {
             let bytes = gpu.readback(&buffer).unwrap();
             let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
             let expected = read(key);
@@ -93,13 +135,13 @@ fn full_actual_residual_inputs_match_rgb_and_detail() {
     let field = |o| f32::from_le_bytes(data[o..o + 4].try_into().unwrap());
     let parameters = raw("parameters-entry.bin");
     let sharp_threshold = f32::from_le_bytes(parameters[0xf0..0xf4].try_into().unwrap());
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
-    let result = apply(
+    let (rgb_output, detail_output) = both(
         &gpu,
         &gpu.upload("Native reconstructed RGB", &input).unwrap(),
         &gpu.upload("Native residual gains", gain).unwrap(),
-        Some(&gpu.upload("Native saturation mask", &mask).unwrap()),
+        &gpu.upload("Native saturation mask", &mask).unwrap(),
         &Params::new(
             [5888, 3672],
             field(0x38),
@@ -113,8 +155,8 @@ fn full_actual_residual_inputs_match_rgb_and_detail() {
     )
     .unwrap();
     for (name, buffer, signed, channels) in [
-        ("output-rgb.u16", result.rgb, false, 3usize),
-        ("output-detail.i16", result.detail, true, 1),
+        ("output-rgb.u16", rgb_output, false, 3usize),
+        ("output-detail.i16", detail_output, true, 1),
     ] {
         let b = gpu.readback(&buffer).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&b);

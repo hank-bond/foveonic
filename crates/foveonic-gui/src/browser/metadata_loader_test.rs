@@ -20,7 +20,7 @@ fn reopening_uses_saved_ratings_and_rejects_previous_folder_metadata() {
     while !browser.metadata_ready() {
         assert!(Instant::now() < deadline);
         browser.receive(&context);
-        std::thread::sleep(Duration::from_millis(2));
+        foveonic::platform::thread::sleep(Duration::from_millis(2));
     }
     assert!(browser
         .records
@@ -30,7 +30,7 @@ fn reopening_uses_saved_ratings_and_rejects_previous_folder_metadata() {
     while !browser.metadata_ready() {
         assert!(Instant::now() < deadline);
         browser.receive(&context);
-        std::thread::sleep(Duration::from_millis(2));
+        foveonic::platform::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(browser.rating(&first.path().join("a.x3f")).stars(), 4);
     assert!(!foveonic::sidecar::path(&first.path().join("a.x3f")).exists());
@@ -108,7 +108,7 @@ fn damaged_metadata_does_not_stop_the_remaining_folder_thumbnails() {
             break;
         }
         assert!(Instant::now() < deadline, "folder loading did not settle");
-        std::thread::yield_now();
+        foveonic::platform::thread::yield_now();
     }
     assert!(browser.cache[&bad].is_none());
     assert!(browser.thumbnail(&good).is_some());
@@ -144,7 +144,7 @@ fn needed_photos_load_while_rendering_demand_holds_back_background_reads() {
             Instant::now() < deadline,
             "a needed photo waited for rendering demand to end"
         );
-        std::thread::sleep(Duration::from_millis(2));
+        foveonic::platform::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -157,19 +157,42 @@ fn a_needed_photo_arrives_through_the_browser_and_is_asked_for_again_after_a_rel
     let mut browser = super::super::Browser::new(context.clone());
     let arrive = |browser: &mut super::super::Browser| {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while browser.metadata_summary(&path).is_none() {
+        while matches!(browser.summary(&path), super::super::Summary::Pending) {
             browser.need_summaries(std::slice::from_ref(&path));
             browser.receive(&context);
             assert!(Instant::now() < deadline, "needed metadata did not arrive");
-            std::thread::sleep(Duration::from_millis(2));
+            foveonic::platform::thread::sleep(Duration::from_millis(2));
         }
     };
     browser.open(folder.path()).unwrap();
     arrive(&mut browser);
+    assert!(
+        browser.summary(&path).read().is_none() && browser.files.contains(&path),
+        "an unreadable photo stays listed without a summary"
+    );
     browser.open(folder.path()).unwrap();
     assert!(
-        browser.metadata_summary(&path).is_none(),
+        matches!(browser.summary(&path), super::super::Summary::Pending),
         "a reload forgets the old listing's properties"
     );
     arrive(&mut browser);
+}
+
+#[test]
+fn the_folder_pass_holds_back_run_ahead_work_until_its_last_read_finishes() {
+    let gate = Arc::new(Gate::default());
+    let mut state = State::default();
+    state.queue.push_back("a.x3f".into());
+    state.reserve(Some(&gate));
+    assert!(gate.ready(Priority::Summary));
+    assert!(!gate.ready(Priority::Export) && !gate.ready(Priority::Speculative));
+
+    state.queue.clear();
+    state.active = 1;
+    state.reserve(Some(&gate));
+    assert!(!gate.ready(Priority::Speculative));
+
+    state.active = 0;
+    state.reserve(Some(&gate));
+    assert!(gate.ready(Priority::Speculative));
 }

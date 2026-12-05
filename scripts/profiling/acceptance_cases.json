@@ -42,7 +42,7 @@
       "flag": "SMART",
       "terminal": "cache-reopen",
       "minimum": 2,
-      "evidence": "Asserts current regional output, retained texture reuse, crop transitions, neighbor-prefetch readiness and delivered settings. Requires a second source for the neighbor-prefetch check.",
+      "evidence": "Asserts current regional output, retained texture reuse, crop transitions, read-ahead readiness and delivered settings. Requires a second source for the read-ahead check.",
       "disk_cache_bytes": 1073741824
     },
     {
@@ -214,9 +214,9 @@
       "domain": "inspect",
       "driver": "smoke",
       "flag": "DISPLAY",
-      "terminal": "gamut-settings",
+      "terminal": "finder-settings",
       "minimum": 1,
-      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports."
+      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports; captures the settings window at its top and scrolled to the Finder previews group."
     },
     {
       "id": "smoke-comparison",
@@ -250,7 +250,8 @@
       "domain": "startup",
       "driver": "scenario",
       "scenario": "initial",
-      "evidence": "Native scenario result and settlement checks; inspect its detailed report for individual assertions."
+      "evidence": "Native scenario result and settlement checks; inspect its detailed report for individual assertions.",
+      "clean_start": "Checks the first images a new app process delivers, starting from empty app caches."
     },
     {
       "id": "scenario-warm-disk",
@@ -259,16 +260,8 @@
       "scenario": "warm-disk",
       "evidence": "Native scenario result and settlement checks; inspect its detailed report for individual assertions.",
       "disk_cache_bytes": 1073741824,
-      "mode": "wall"
-    },
-    {
-      "id": "scenario-prefetched-selection",
-      "domain": "cache",
-      "driver": "scenario",
-      "scenario": "prefetched-selection",
-      "evidence": "Native scenario result and settlement checks; inspect its detailed report for individual assertions.",
-      "disk_cache_bytes": 1073741824,
-      "mode": "wall"
+      "mode": "wall",
+      "clean_start": "Creates its disk cache in this launch, then reads it back."
     },
     {
       "id": "scenario-warm-edit",
@@ -388,7 +381,8 @@
       "mode": "wall",
       "save_on_exit": true,
       "count": 1,
-      "evidence": "Closes the actual app with an active capture, checks the application_exit action, saved trace integrity and settled initial image."
+      "evidence": "Closes the actual app with an active capture, checks the application_exit action, saved trace integrity and settled initial image.",
+      "clean_start": "Checks the capture the app saves as it closes."
     },
     {
       "id": "latency-initial-1",
@@ -396,7 +390,8 @@
       "driver": "latency",
       "scenario": "initial",
       "count": 1,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-warm-disk-8",
@@ -405,7 +400,8 @@
       "scenario": "warm-disk",
       "count": 8,
       "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-      "disk_cache_bytes": 1073741824
+      "disk_cache_bytes": 1073741824,
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-warm-edit-8",
@@ -413,7 +409,8 @@
       "driver": "latency",
       "scenario": "warm-edit",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-cached-switch-8",
@@ -421,7 +418,8 @@
       "driver": "latency",
       "scenario": "cached-switch",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-rapid-supersession-8",
@@ -429,7 +427,8 @@
       "driver": "latency",
       "scenario": "rapid-supersession",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-memory-pressure-8",
@@ -437,7 +436,8 @@
       "driver": "latency",
       "scenario": "memory-pressure",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline."
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "scenario-collection-journey",
@@ -457,7 +457,8 @@
       "folder_mode": "browse",
       "save_on_exit": true,
       "exit_with_pending": true,
-      "evidence": "Submits the latest eight-photo edit, observes the prior frame at submission, immediately requests close, and checks latest Browse sidecars and saved capture integrity after process exit."
+      "evidence": "Submits the latest eight-photo edit, observes the prior frame at submission, immediately requests close, and checks latest Browse sidecars and saved capture integrity after process exit.",
+      "clean_start": "Checks the sidecars the app saves as it closes with an edit pending."
     },
     {
       "id": "latency-browse-warm-edit-8",
@@ -466,7 +467,8 @@
       "scenario": "warm-edit",
       "count": 8,
       "folder_mode": "browse",
-      "evidence": "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared to a matching explicit baseline."
+      "evidence": "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared to a matching explicit baseline.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "scenario-choice-journey",
@@ -483,7 +485,8 @@
       "scenario": "warm-edit",
       "quality": "quality",
       "count": 1,
-      "evidence": "Repeated natural single-photo Quality editing timings, compared only with the same quality and workload."
+      "evidence": "Repeated natural single-photo Quality editing timings, compared only with the same quality and workload.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-warm-edit-speed-1",
@@ -492,7 +495,8 @@
       "scenario": "warm-edit",
       "quality": "speed",
       "count": 1,
-      "evidence": "Repeated natural single-photo Speed editing timings, compared only with the same quality and workload."
+      "evidence": "Repeated natural single-photo Speed editing timings, compared only with the same quality and workload.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-initial-8",
@@ -500,7 +504,8 @@
       "driver": "latency",
       "scenario": "initial",
       "count": 8,
-      "evidence": "Repeated natural group selection with decoded disk caching disabled, after application setup; compares the same eight sources and workload."
+      "evidence": "Repeated natural group selection with disk caching disabled, after application setup; compares the same eight sources and workload.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     }
   ],
   "paths": [
@@ -585,7 +590,7 @@
       ],
       "checks": [
         "Asserts selected processing quality and automatic working resolution, frame identity and region behavior through zoom and editing.",
-        "Asserts current regional output, retained texture reuse, crop transitions, neighbor-prefetch readiness and delivered settings.",
+        "Asserts current regional output, retained texture reuse, crop transitions, read-ahead readiness and delivered settings.",
         "Asserts crop settings, framing and regional geometry.",
         "Asserts rotation settings, framing, quality transitions and retained image behavior.",
         "Native journey result and declared checks; integration requires a build and scenario runner supporting this name."
@@ -702,7 +707,6 @@
       "path": "Disk and memory cache, pressure and eviction",
       "jobs": [
         "scenario-warm-disk",
-        "scenario-prefetched-selection",
         "scenario-memory-pressure",
         "scenario-selection-pressure",
         "scenario-source-loading"
@@ -754,7 +758,7 @@
         "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
         "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
         "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared to a matching explicit baseline.",
-        "Single-photo editing at both processing modes, and eight-photo initial selection with decoded disk caching disabled."
+        "Single-photo editing at both processing modes, and eight-photo initial selection with disk caching disabled."
       ]
     },
     {
@@ -819,5 +823,32 @@
         "Native screenshots retain the lens for visual review at normal and low memory budgets."
       ]
     }
-  ]
+  ],
+  "change_gate": {
+    "jobs": {
+      "smoke-workspace": {},
+      "smoke-multi": {},
+      "scenario-transition-journey": {},
+      "scenario-lifecycle-journey": {},
+      "scenario-browser-journey": {},
+      "scenario-choice-journey": {},
+      "scenario-background-edit": {},
+      "slider-matrix": {
+        "selection": [
+          "--fixture",
+          "classic-high",
+          "--fixture",
+          "quattro-high",
+          "--fixture",
+          "merrill-high",
+          "--case",
+          "exposure-mixed",
+          "--case",
+          "exposure-scrub",
+          "--theme",
+          "dark"
+        ]
+      }
+    }
+  }
 }

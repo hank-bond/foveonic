@@ -122,7 +122,7 @@ pub fn show_with_help(
     ui.painter()
         .circle_stroke(selected, 5., egui::Stroke::new(1.5_f32, Color32::BLACK));
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Slider, ui.is_enabled(), "Color Mix")
+        egui::WidgetInfo::labeled(egui::Role::Slider, ui.is_enabled(), "Color Mix")
     });
     if before != *mix {
         response.mark_changed();
@@ -145,6 +145,7 @@ pub fn show_with_help(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn corners_center_edges_and_outside_are_valid_mixtures() {
         let corners = crate::chromaticity::corners(egui::Rect::from_min_size(
@@ -187,11 +188,13 @@ mod tests {
         let original = [0.72, 0.08, 0.20];
         let mut mix = original;
         for _ in 0..3 {
-            let _ = context.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(!show(ui, &mut mix));
-                });
-            });
+            let _ = context
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert!(!show(ui, &mut mix));
+                    });
+                })
+                .discard_textures();
             assert_eq!(mix, original);
         }
     }

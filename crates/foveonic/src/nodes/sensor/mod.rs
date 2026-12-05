@@ -2,6 +2,7 @@
 
 pub(crate) mod blue_mismatch;
 
+pub(crate) mod areas;
 pub(crate) mod banding;
 pub(crate) mod blue_despeckle;
 pub(crate) mod blue_refresh;
@@ -18,6 +19,7 @@ pub(crate) mod highlight;
 pub(crate) mod highlight_restoration;
 pub(crate) mod hlp_calibration;
 pub(crate) mod luma_cluster;
+pub(crate) mod merrill_areas;
 pub(crate) mod multiscale;
 pub(crate) mod noise_model;
 pub(crate) mod ordered_blue_repair;

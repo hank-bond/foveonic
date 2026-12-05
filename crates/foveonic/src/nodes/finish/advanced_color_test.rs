@@ -39,15 +39,21 @@ fn ranges_follow_section_scopes_and_preview_is_not_authored() {
         },
         ..Default::default()
     });
-    settings.color_range_preview = Some(0);
+    settings.parameters.color_range_preview = Some(0);
     let json = serde_json::to_string(&settings).unwrap();
     let restored: Settings = serde_json::from_str(&json).unwrap();
-    assert_eq!(restored.color_range_preview, None);
+    assert_eq!(restored.parameters.color_range_preview, None);
     assert_eq!(
         restored.photographic.color_editor,
         settings.photographic.color_editor
     );
-    assert_eq!(settings.photographic_recipe().color_range_preview, None);
+    assert_eq!(
+        settings
+            .photographic_recipe()
+            .parameters
+            .color_range_preview,
+        None
+    );
     assert!(settings.color_editor_active());
     assert!(settings.color_editor_chromatic_active());
     let mut target = Settings::default();
@@ -60,15 +66,15 @@ fn ranges_follow_section_scopes_and_preview_is_not_authored() {
         target.photographic.color_editor,
         settings.photographic.color_editor
     );
-    assert_eq!(target.color_range_preview, None);
+    assert_eq!(target.parameters.color_range_preview, None);
     target.color_editor_enabled = false;
     assert!(!target.color_editor_active());
     assert!(!target.advanced_color_active());
-    assert_eq!(settings.dng_settings().color_range_preview, None);
+    assert_eq!(settings.dng_settings().parameters.color_range_preview, None);
 }
 
 fn run(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &[f32],
     guide: &[f32],
     ranges: &[Range],
@@ -104,7 +110,7 @@ fn run(
 #[test]
 #[ignore = "requires a GPU"]
 fn advanced_color_selects_guide_protects_neutrals_and_combines_lifts() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let range = Range {
         adjustment: Adjustment {
             lightness: 0.5,
@@ -147,7 +153,7 @@ fn advanced_color_selects_guide_protects_neutrals_and_combines_lifts() {
 #[test]
 #[ignore = "requires a GPU"]
 fn advanced_color_wraps_hue_and_preview_preserves_lightness() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let range = Range {
         hue: 0.,
         width: 40.,
@@ -183,7 +189,7 @@ fn advanced_color_wraps_hue_and_preview_preserves_lightness() {
 #[test]
 #[ignore = "requires a GPU"]
 fn advanced_color_lightness_retains_chromatic_components_in_working_spaces() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let lab = |rgb: [f32; 3]| {
         let [r, g, b] = rgb.map(f64::from);
         let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();

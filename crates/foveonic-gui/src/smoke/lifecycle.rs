@@ -4,10 +4,10 @@ use super::scenarios::number_edit;
 use super::{App, Smoke};
 use crate::multi_edit_controls::NumberChange;
 use eframe::egui;
+use foveonic::platform::sync::mpsc;
 use foveonic::render::Settings;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::mpsc;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -125,7 +125,7 @@ impl LifecycleJourney {
         }
         self.last_read = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        foveonic::platform::thread::spawn(move || {
             let _ = tx.send(
                 foveonic::sidecar::load(&path)
                     .map(foveonic::sidecar::Saved::settings)
@@ -290,7 +290,7 @@ impl LifecycleJourney {
                     return Ok(false);
                 }
                 self.check("import-switch-retains-review", Self::matches(app.smoke_recipe(), self.review.as_ref().unwrap()), json!({"actual_exposure":app.smoke_recipe().exposure,"expected_exposure":self.review.as_ref().unwrap().exposure}))?;
-                app.preferences.processing_destination = None;
+                app.preferences.value.processing_destination = None;
                 app.import.rescan(&mut app.browser, None);
                 self.phase = Phase::NoDestination;
             }
@@ -357,7 +357,7 @@ impl LifecycleJourney {
                     .selected_metadata()
                     .ok_or("missing metadata for reset")?;
                 let camera = foveonic::render::camera_settings(
-                    &metadata,
+                    &metadata.record,
                     Some(app.smoke_recipe().rendering),
                 )
                 .map_err(|e| e.to_string())?;
@@ -454,9 +454,11 @@ impl LifecycleJourney {
                         .multi_edit
                         .metadata(path)
                         .ok_or("reset needs metadata")?;
-                    let camera =
-                        foveonic::render::camera_settings(&metadata, Some(settings.rendering))
-                            .map_err(|e| e.to_string())?;
+                    let camera = foveonic::render::camera_settings(
+                        &metadata.record,
+                        Some(settings.rendering),
+                    )
+                    .map_err(|e| e.to_string())?;
                     if (settings.exposure, settings.exposure_auto)
                         == (camera.exposure, camera.exposure_auto)
                     {
@@ -651,7 +653,7 @@ impl LifecycleJourney {
                 self.check("import-does-not-write-source", actual.as_ref().is_some_and(|s| Self::matches(s, self.saved.as_ref().unwrap())), json!({"source":first,"actual_exposure":actual.as_ref().map(|s| s.exposure),"expected_exposure":self.saved.as_ref().unwrap().exposure}))?;
                 let destination = destination.to_owned();
                 let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
+                foveonic::platform::thread::spawn(move || {
                     let result = std::fs::create_dir_all(destination)
                         .map(|_| json!({}))
                         .map_err(|e| e.to_string());
@@ -670,8 +672,8 @@ impl LifecycleJourney {
                     .marks
                     .insert(first.clone(), crate::browser::Mark::Pick);
                 app.browser.refresh_filter();
-                app.preferences.processing_destination = Some(destination.to_owned());
-                app.preferences.import_processing.copy_only = true;
+                app.preferences.value.processing_destination = Some(destination.to_owned());
+                app.preferences.value.import_processing.copy_only = true;
                 app.import.rescan(&mut app.browser, Some(destination));
                 self.phase = Phase::OutputScan;
             }
@@ -751,7 +753,7 @@ impl LifecycleJourney {
                 let output = destination.join(first.file_name().ok_or("source has no filename")?);
                 let expected = self.review.as_ref().unwrap().clone();
                 let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
+                foveonic::platform::thread::spawn(move || {
                     let result = (|| -> Result<Value, String> {
                         use std::io::Read;
                         let mut original = std::io::BufReader::new(

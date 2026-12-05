@@ -74,15 +74,15 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> 
         texture.size(),
     );
     queue.submit([encoder.finish()]);
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = foveonic::platform::sync::mpsc::channel();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         sender.send(r).unwrap();
     });
     device
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     receiver.recv().unwrap().unwrap();
-    let data = buffer.slice(..).get_mapped_range();
+    let data = buffer.slice(..).get_mapped_range().expect("mapped");
     std::array::from_fn(|i| {
         half::f16::from_bits(u16::from_le_bytes([data[i * 2], data[i * 2 + 1]])).to_f32()
     })
@@ -190,7 +190,7 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let view = source.create_view(&Default::default());
@@ -221,6 +221,7 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &output_view,
                     resolve_target: None,
+                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                         store: wgpu::StoreOp::Store,
@@ -229,6 +230,7 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind, &[]);
@@ -259,8 +261,15 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
 #[ignore = "requires a GPU"]
 fn floating_egui_keeps_white_transparency_white() {
     let (device, queue) = device();
-    let mut renderer =
-        egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba16Float, None, 1, false);
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Rgba16Float,
+        egui_wgpu::RendererOptions {
+            msaa_samples: 1,
+            dithering: false,
+            ..Default::default()
+        },
+    );
     let texture_id = egui::TextureId::Managed(0);
     renderer.update_texture(
         &device,
@@ -312,6 +321,7 @@ fn floating_egui_keeps_white_transparency_white() {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &output_view,
                     resolve_target: None,
+                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
                         store: wgpu::StoreOp::Store,
@@ -320,6 +330,7 @@ fn floating_egui_keeps_white_transparency_white() {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
         }
@@ -330,4 +341,118 @@ fn floating_egui_keeps_white_transparency_white() {
             "premultiplied white gained a dark fringe: {actual:?}"
         );
     }
+}
+
+/// Reconfiguring a window surface while another thread submits must still run
+/// every work-done callback registered for that other thread's submissions.
+/// wgpu 30 drops the callbacks of a configuration that a submission races, so
+/// the reconfiguration drains and holds submissions through the priority gate.
+/// Without the gate this race dropped about 245 callbacks per run.
+///
+/// A surface without a window needs a Core Animation layer, so the test
+/// exists only on macOS. The test inventory marks its group as macOS only.
+#[test]
+#[ignore = "requires a GPU"]
+#[cfg(target_os = "macos")]
+fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
+    use foveonic::platform::sync::mpsc;
+    use foveonic::platform::sync::Mutex;
+    use std::sync::Arc;
+    let gate = Arc::new(foveonic::priority::Gate::default());
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("race"),
+        size: 1 << 20,
+        usage: wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let markers = Arc::new(Mutex::new(Vec::new()));
+    let submit = {
+        let (device, gate, markers) = (device.clone(), gate.clone(), markers.clone());
+        move || {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.clear_buffer(&buffer, 0, None);
+            let (sender, receiver) = mpsc::channel::<()>();
+            gate.submitting(|| {
+                queue.submit([encoder.finish()]);
+                queue.on_submitted_work_done(move || {
+                    let _ = sender.send(());
+                });
+            });
+            markers.lock().unwrap().push(receiver);
+        }
+    };
+    let configure_errors = race_surface_reconfigures(&instance, &adapter, &device, &gate, submit);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let dropped = markers
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|marker| matches!(marker.try_recv(), Err(mpsc::TryRecvError::Disconnected)))
+        .count();
+    assert_eq!(
+        dropped, 0,
+        "work-done callbacks were dropped without running"
+    );
+    assert_eq!(configure_errors, 0, "a submission raced a configuration");
+}
+
+/// Reconfigure a Core Animation layer's surface 400 times through `gate`
+/// while another thread repeats `submit`, and count failed configurations.
+/// Each configuration waits until `submit` has run twice since the last, so
+/// every one races fresh work.
+#[cfg(target_os = "macos")]
+pub(crate) fn race_surface_reconfigures(
+    instance: &wgpu::Instance,
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    gate: &foveonic::priority::Gate,
+    mut submit: impl FnMut() + Send + 'static,
+) -> u32 {
+    use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    };
+    const CONFIGURES: u32 = 400;
+    let class = AnyClass::get(c"CAMetalLayer").unwrap();
+    // SAFETY: CAMetalLayer's `new` returns an owned layer, kept for the test.
+    let layer: *mut AnyObject = unsafe { msg_send![class, new] };
+    // SAFETY: the layer outlives the surface; it is never released here.
+    let surface = unsafe {
+        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer.cast()))
+    }
+    .unwrap();
+    let mut config = surface.get_default_config(adapter, 64, 64).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let submitted = Arc::new(AtomicUsize::new(0));
+    let submitter = {
+        let (stop, submitted) = (stop.clone(), submitted.clone());
+        foveonic::platform::thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                submit();
+                submitted.fetch_add(1, Ordering::Release);
+            }
+        })
+    };
+    let mut configure_errors = 0;
+    for step in 0..CONFIGURES {
+        let before = submitted.load(Ordering::Acquire);
+        while submitted.load(Ordering::Acquire) < before + 2 {
+            assert!(!submitter.is_finished(), "the submitting thread stopped");
+            foveonic::platform::thread::yield_now();
+        }
+        config.width = 64 + step % 2 * 32;
+        let configure = || {
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            surface.configure(device, &config);
+            pollster::block_on(scope.pop()).is_some()
+        };
+        configure_errors += u32::from(gate.reconfigure(configure));
+    }
+    stop.store(true, Ordering::Release);
+    submitter.join().unwrap();
+    configure_errors
 }

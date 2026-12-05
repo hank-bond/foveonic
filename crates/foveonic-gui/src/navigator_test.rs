@@ -16,18 +16,29 @@ pub(crate) fn state_for(format: wgpu::TextureFormat) -> egui_wgpu::RenderState {
         required_limits: adapter.limits(),
         memory_hints: Default::default(),
         trace: wgpu::Trace::Off,
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
     }))
     .unwrap();
-    let renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
+    let renderer = egui_wgpu::Renderer::new(
+        &device,
+        format,
+        egui_wgpu::RendererOptions {
+            msaa_samples: 1,
+            dithering: false,
+            ..Default::default()
+        },
+    );
     let rs = egui_wgpu::RenderState {
         available_adapters: vec![adapter.clone()],
+        instance,
         adapter,
         device,
         queue,
         target_format: format,
+        target_color_space: wgpu::SurfaceColorSpace::Auto,
         renderer: Arc::new(egui::epaint::mutex::RwLock::new(renderer)),
     };
-    viewport::install(&rs);
+    viewport::install(&rs, &crate::display::SurfaceGate::default());
     rs
 }
 pub(crate) fn texture(
@@ -50,6 +61,16 @@ pub(crate) fn texture(
         usage,
         view_formats: &[],
     })
+}
+/// The thread's renderer handle can be the last one. Released after `main`
+/// returns, it drops GPU objects while the driver unloads.
+#[test]
+#[ignore = "requires a GPU"]
+fn dropping_the_navigator_waits_for_its_thread_to_release_the_renderer() {
+    let rs = state();
+    let navigator = Navigator::new(rs.clone(), egui::Context::default(), Arc::new(Cache::new()));
+    drop(navigator);
+    assert_eq!(Arc::strong_count(&rs.renderer), 1);
 }
 #[test]
 #[ignore = "requires a GPU"]
@@ -108,6 +129,7 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
         );
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             space,
             &target,
@@ -147,10 +169,10 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
                 tx.send(result).unwrap();
             });
         rs.device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         rx.recv().unwrap().unwrap();
-        let bytes = buffer.slice(..).get_mapped_range();
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
         for c in 0..3 {
             let linear = half::f16::from_le_bytes([bytes[c * 2], bytes[c * 2 + 1]]).to_f32();
             let encoded = (foveonic::preview::encode_sample(
@@ -175,6 +197,7 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
     );
     viewport::prepare_preview(
         &rs,
+        &foveonic::priority::Gate::default(),
         &source,
         Space::ScalarField,
         &target,
@@ -183,12 +206,13 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
         None,
     );
     rs.device
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     let start = Instant::now();
     for _ in 0..25 {
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             &source,
             Space::ScalarField,
             &target,
@@ -197,7 +221,7 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
             None,
         );
         rs.device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
     }
     eprintln!(
@@ -254,7 +278,10 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
             } else {
                 0.
             },
-            output_size: Some([32, 48]),
+            parameters: foveonic::render::RenderParameters {
+                output_size: Some([32, 48]),
+                ..Default::default()
+            },
             ..Default::default()
         };
         worker.submit(RenderRequest {
@@ -284,7 +311,7 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while worker.busy() {
             assert!(Instant::now() < deadline, "source render did not settle");
-            std::thread::sleep(Duration::from_millis(1));
+            foveonic::platform::thread::sleep(Duration::from_millis(1));
         }
         frame
     }
@@ -301,7 +328,7 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
             if Instant::now() >= deadline {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            foveonic::platform::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -314,7 +341,7 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
     )
     .unwrap();
     let worker = TestWorker::new(engine, context.clone());
-    worker.cache.configure(foveonic::decode_cache::Settings {
+    worker.cache.configure(foveonic::disk_cache::Settings {
         enabled: false,
         ..Default::default()
     });
@@ -362,6 +389,7 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
         );
         viewport::prepare_preview(
             &rs,
+            &foveonic::priority::Gate::default(),
             frame.texture.texture(),
             key.space,
             &tile,

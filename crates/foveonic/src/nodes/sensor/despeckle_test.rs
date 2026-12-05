@@ -25,20 +25,16 @@ fn metadata_tables_match_native_rounding_and_reject_invalid_values() {
     assert!(parameters(64, 64, [4, 8, 56, 56]).is_err());
 }
 fn metadata() -> Metadata {
-    let mut metadata = Metadata {
-        processing_version: None,
-        width: 64,
-        height: 64,
-        rotation: 0,
-        properties: Default::default(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [64, 64],
+        Default::default(),
+    );
     for (name, values) in [
         ("ActiveImageArea", vec![8., 8., 55., 55.]),
         ("KeepImageArea", vec![0., 0., 63., 63.]),
     ] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             name.into(),
             crate::source::Matrix {
                 encoding: MatrixEncoding::Uint16,
@@ -48,6 +44,7 @@ fn metadata() -> Metadata {
             },
         );
     }
+    metadata.redescribe();
     metadata
 }
 
@@ -64,7 +61,7 @@ fn preparation_uses_actual_calibration_factors_with_explicit_noise_dose() {
     );
     let prepared = prepare(&metadata, gains, 1.).unwrap();
     assert_eq!(prepared.tables, expected);
-    metadata.matrices.insert(
+    metadata.calibration.matrices.insert(
         "DespAdjust".into(),
         crate::source::Matrix {
             encoding: MatrixEncoding::Int16,
@@ -74,7 +71,7 @@ fn preparation_uses_actual_calibration_factors_with_explicit_noise_dose() {
         },
     );
     assert_eq!(prepare(&metadata, gains, 1.).unwrap().tables, expected);
-    let adjustment = metadata.matrices.get_mut("DespAdjust").unwrap();
+    let adjustment = metadata.calibration.matrices.get_mut("DespAdjust").unwrap();
     adjustment.encoding = MatrixEncoding::Float32;
     adjustment.values = vec![10.1, 7.3, 2.8];
     assert_eq!(
@@ -92,7 +89,12 @@ fn preparation_uses_actual_calibration_factors_with_explicit_noise_dose() {
         assert!(prepare(&metadata, [invalid, gains[1], gains[2]], 1.).is_err());
         assert!(prepare(&metadata, gains, invalid).is_err());
     }
-    metadata.matrices.get_mut("DespAdjust").unwrap().values[0] = f64::NAN;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("DespAdjust")
+        .unwrap()
+        .values[0] = f64::NAN;
     assert!(prepare(&metadata, gains, 1.).is_err());
 }
 
@@ -137,9 +139,15 @@ fn corrections_are_independent_and_enabled_by_default() {
     assert!(s.despeckle && matches!(s.repair, Some(crate::render::RepairThreshold::Camera)));
     s.repair = None;
     assert!(s.despeckle);
-    assert!(crate::inspection::output_names(&s, None).contains(&"despeckle.layers"));
+    assert!(
+        crate::inspection::output_names(&s, crate::source::ProcessingFamily::Merrill, None)
+            .contains(&"despeckle.layers")
+    );
     s.despeckle = false;
-    assert!(!crate::inspection::output_names(&s, None).contains(&"despeckle.layers"));
+    assert!(
+        !crate::inspection::output_names(&s, crate::source::ProcessingFamily::Merrill, None)
+            .contains(&"despeckle.layers")
+    );
 }
 #[test]
 #[ignore = "requires a GPU"]
@@ -147,7 +155,7 @@ fn gpu_despeckle_matches_ordered_reference_and_preserves_input() {
     let f = fixture();
     let source = floats(&f["input"]);
     let expected = floats(&f["output"]);
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     {
         let original = &source;
         let input = gpu.upload("Speckle fixture", original).unwrap();
@@ -219,7 +227,7 @@ fn gpu_scale_matched_thresholds_keep_marginal_detail_and_correct_strong_defects(
     let defect = (40 * 64 + 44) * 3;
     source[marginal] = 200.;
     source[defect] = 3000.;
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     {
         let original = &source;
         let input = gpu.upload("WB scale fixture", original).unwrap();
@@ -267,11 +275,11 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
     let root = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("fixture directory");
     let source =
         Source::open(std::path::PathBuf::from(root).join("blue-parking-sign.x3f")).unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let engine = Engine::from_device(
-        gpu.device.clone(),
-        gpu.queue.clone(),
-        gpu.adapter_name.clone(),
+        gpu.executor().device.clone(),
+        gpu.executor().queue.clone(),
+        gpu.executor().adapter_name.clone(),
     )
     .unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -316,7 +324,7 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
         "despeckle graph input/parameter handoff differs from direct application"
     );
     for (x, y) in [(220, 705), (3624, 2264)] {
-        let i = (y * source.metadata.width + x) * 3;
+        let i = (y * source.metadata.width() + x) * 3;
         assert!(
             after[i] < before[i] * 0.4,
             "({x},{y}): {} -> {}",
@@ -348,7 +356,7 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
 #[ignore = "requires a GPU"]
 fn compact_speckles_remove_small_clusters_and_preserve_lines_and_source() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut samples = vec![100_f32; 64 * 64 * 3];
     for y in 10..50 {
         for c in 0..3 {
@@ -406,7 +414,7 @@ fn compact_speckles_remove_small_clusters_and_preserve_lines_and_source() {
 #[ignore = "requires a GPU"]
 fn compact_repairs_white_speckles_when_only_one_layer_crosses_threshold() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut samples = vec![100_f32; 64 * 64 * 3];
     let center = (24 * 64 + 24) * 3;
     samples[center..center + 3].fill(200.);
@@ -453,7 +461,7 @@ fn compact_repairs_white_speckles_when_only_one_layer_crosses_threshold() {
 #[ignore = "requires a GPU"]
 fn compact_uses_shared_trimmed_donors_including_tied_extremes() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let center = (24 * 64 + 24) * 3;
     let offsets = [-65_isize, -64, -63, -1, 1, 63, 64, 65];
     for trigger in 0..3 {
@@ -532,7 +540,7 @@ fn compact_uses_shared_trimmed_donors_including_tied_extremes() {
 #[ignore = "requires a GPU"]
 fn compact_uses_smallest_detected_radius_for_every_layer() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut samples = vec![100_f32; 64 * 64 * 3];
     let center = (24 * 64 + 24) * 3;
     samples[center..center + 3].fill(200.);
@@ -571,7 +579,7 @@ fn compact_uses_smallest_detected_radius_for_every_layer() {
 #[ignore = "requires a GPU"]
 fn compact_uses_original_highlight_codes_after_calibration() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut original = vec![20_f32; 64 * 64 * 3];
     let mut calibrated = vec![8_f32; 64 * 64 * 3];
     let defect = (24 * 64 + 24) * 3;
@@ -629,7 +637,7 @@ fn compact_uses_original_highlight_codes_after_calibration() {
 #[ignore = "requires a GPU"]
 fn compact_repairs_isolated_clipped_layers_but_preserves_supported_highlights() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut original = vec![79_f32; 64 * 64 * 3];
     let mut calibrated = vec![69_f32; 64 * 64 * 3];
     let defects = [
@@ -698,7 +706,7 @@ fn compact_repairs_isolated_clipped_layers_but_preserves_supported_highlights() 
 }
 
 fn serial_replay(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     prepared: &Prepared,
 ) -> crate::gpu::ReadGuard {
@@ -717,7 +725,7 @@ fn serial_replay(
             u64::from(p.source[3]) * u64::from(BANKS) * 8,
         )
         .unwrap();
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p).unwrap();
     let lookup = gpu.upload("Serial thresholds", &prepared.tables).unwrap();
     let mut trace = gpu.trace(false, 4);
     gpu.dispatch(
@@ -767,7 +775,7 @@ fn serial_replay(
 #[test]
 #[ignore = "requires a GPU"]
 fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let width = 64;
     let height = 64;
     let mut horizontal = vec![100_f32; width * height * 3];
@@ -813,10 +821,10 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
                 tables: vec![0.; 3 * 4096],
             };
             p.params.source[3] = capacity;
-            let before = gpu.activity();
+            let before = gpu.executor().activity();
             let expected = serial_replay(&gpu, &input, &p);
-            let serial_activity = gpu.activity().since(before);
-            let before = gpu.activity();
+            let serial_activity = gpu.executor().activity().since(before);
+            let before = gpu.executor().activity();
             let actual = apply(
                 &gpu,
                 &input,
@@ -825,7 +833,7 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
                 &mut Profile::new(crate::profile::Mode::Off),
             )
             .unwrap();
-            let parallel_activity = gpu.activity().since(before);
+            let parallel_activity = gpu.executor().activity().since(before);
             assert_eq!(parallel_activity.allocations, serial_activity.allocations);
             assert_eq!(
                 parallel_activity.storage_bytes,
@@ -893,26 +901,29 @@ fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
                     ..Default::default()
                 })
                 .unwrap();
-            gpu.device
-                .poll(wgpu::PollType::Wait)
+            gpu.executor()
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             let start = Instant::now();
-            let expected = serial_replay(gpu, &input.buffer, &prepared);
-            gpu.device
-                .poll(wgpu::PollType::Wait)
+            let expected = serial_replay(&gpu, &input.buffer, &prepared);
+            gpu.executor()
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             let serial_ms = start.elapsed().as_secs_f64() * 1000.;
             let start = Instant::now();
             let actual = apply(
-                gpu,
+                &gpu,
                 &input.buffer,
                 Some(&input.buffer),
                 &prepared,
                 &mut Profile::new(crate::profile::Mode::Off),
             )
             .unwrap();
-            gpu.device
-                .poll(wgpu::PollType::Wait)
+            gpu.executor()
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU polling failed");
             let parallel_ms = start.elapsed().as_secs_f64() * 1000.;
             assert_eq!(
@@ -931,7 +942,7 @@ fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
 #[test]
 #[ignore = "requires a GPU"]
 fn unequal_speckle_banks_include_the_last_detector_block() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let (width, height) = (64, 72);
     let mut pixels = vec![1000_f32; width * height * 3];
     // Eighteen workgroups split unevenly across eight banks. Include a peak in
@@ -969,29 +980,28 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
     use crate::{
         color_space::ColorSpace,
         inspection::Content,
-        render::{ControlCapabilities, Engine, MerrillSpeckleMethod, Rendering, Scale},
+        render::{Engine, MerrillSpeckleMethod, Rendering, Scale},
         source::Source,
     };
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let source = Source::open(root.join("low-light-speaker-and-desk.x3f")).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::new().unwrap();
     let native = super::super::calibration::encode(
-        &source.metadata,
+        &source.metadata.record.extent,
         ColorSpace::from_metadata(&source.metadata).unwrap(),
-    )
-    .unwrap();
+    );
     for method in [
         MerrillSpeckleMethod::Reference,
         MerrillSpeckleMethod::Compact,
     ] {
         for divisor in [2, 4, 8] {
-            let mut settings = caps
-                .editing_defaults(&source.metadata, Rendering::Color)
+            let mut settings = family
+                .editing_defaults(&source.metadata.record, Rendering::Color)
                 .unwrap();
-            settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             settings.merrill_speckles.method = method;
             let artifacts = engine
                 .render_artifacts(
@@ -1015,7 +1025,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
                 images[1].description().extent
             );
             let [width, _] = images[0].description().extent;
-            let expected_crop = settings.working_scale.bounds(native.crop);
+            let expected_crop = settings.parameters.working_scale.bounds(native.crop);
             let actual_crop = images[0].view().crop;
             let origin = [
                 actual_crop[0] - expected_crop[0],
@@ -1048,7 +1058,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
 #[ignore = "requires GPU"]
 fn reduced_detection_repairs_bright_masks_and_preserves_dark_structure() {
     use crate::render::{Scale, WorkingGrid};
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut pixels = [100_f32; 3].repeat(64 * 64);
     for mask in 1..=7_u32 {
         let x = 8 + mask as usize * 6;
@@ -1120,7 +1130,7 @@ fn reduced_flower_repair_preserves_yellow_detail() {
     ] {
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
-        settings.working_scale = Scale::new(8).unwrap();
+        settings.parameters.working_scale = Scale::new(8).unwrap();
         settings.merrill_speckles.method = method;
         let artifact = engine
             .render_artifacts(&source, &settings, &["final"], &mut Profile::default())

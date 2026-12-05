@@ -28,11 +28,11 @@ impl Before {
         }
         let metadata = metadata.ok_or("camera metadata is not ready")?;
         let mut baseline = match self.active {
-            Rendition::Defaults => defaults.for_metadata(metadata)?,
-            _ => foveonic::render::camera_settings(metadata, None)?,
+            Rendition::Defaults => defaults.for_record(&metadata.record)?,
+            _ => foveonic::render::camera_settings(&metadata.record, None)?,
         };
-        baseline.working_scale = current.working_scale;
-        baseline.output_size = current.output_size;
+        baseline.parameters.working_scale = current.parameters.working_scale;
+        baseline.parameters.output_size = current.parameters.output_size;
         baseline.crop = current.crop;
         baseline.rotation = current.rotation;
         Ok(baseline)
@@ -63,7 +63,7 @@ impl App {
         let settings = if look == Rendition::Current {
             let mut settings = current.clone();
             if self.selected.as_deref() == Some(path) {
-                settings.color_range_preview = self.range_preview;
+                settings.parameters.color_range_preview = self.range_preview;
             }
             settings
         } else {
@@ -72,11 +72,11 @@ impl App {
                 .settings(
                     current,
                     metadata.as_deref(),
-                    &self.preferences.editor.defaults,
+                    &self.preferences.value.shared.editor.defaults,
                 )
                 .ok()?
         };
-        Some(self.preferences.with_workspace_settings(&settings))
+        Some(self.preferences.value.with_workspace_settings(&settings))
     }
     /// Show the editing selection with `target`, or return to Current when it is already shown.
     pub(crate) fn toggle_before(&mut self, target: Rendition) {
@@ -107,7 +107,7 @@ mod tests {
     use foveonic::render::{EditScope, EditSection, PhotographicMethod, RecipeDefaults, Settings};
     #[test]
     fn camera_and_default_renditions_never_replace_authored_values() {
-        let metadata = crate::metadata::processing_metadata(
+        let metadata = crate::metadata::test_metadata(
             [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
         );
         let mut current = Settings {
@@ -115,11 +115,11 @@ mod tests {
             ..Default::default()
         };
         current.white_balance_bias.warmth = 0.3;
-        current.working_scale = foveonic::render::Scale::new(2).unwrap();
+        current.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
         current.crop.bounds = [0.1, 0.2, 0.9, 0.8];
         current.rotation.turns = 1;
         current.rotation.degrees = 3.;
-        current.output_size = Some([1200, 800]);
+        current.parameters.output_size = Some([1200, 800]);
         let mut defaults = RecipeDefaults::default();
         let mut default = Settings::default();
         default.photographic.tone_method = PhotographicMethod::Universal;
@@ -140,7 +140,10 @@ mod tests {
         assert_eq!(baseline.exposure, 0.);
         assert_eq!(baseline.white_balance, "");
         assert_eq!(baseline.white_balance_bias.warmth, 0.);
-        assert_eq!(baseline.working_scale, current.working_scale);
+        assert_eq!(
+            baseline.parameters.working_scale,
+            current.parameters.working_scale
+        );
         before.active = Rendition::Defaults;
         let baseline = before
             .settings(&current, Some(&metadata), &defaults)
@@ -160,7 +163,7 @@ mod tests {
     #[test]
     fn group_baselines_use_each_cameras_defaults_and_authored_geometry() {
         let metadata = ["SIGMA DP2 Merrill", "SIGMA SD14"].map(|model| {
-            crate::metadata::processing_metadata([("CAMMODEL".into(), model.into())].into())
+            crate::metadata::test_metadata([("CAMMODEL".into(), model.into())].into())
         });
         let mut defaults = RecipeDefaults::default();
         let universal = Settings {
@@ -181,11 +184,11 @@ mod tests {
         ];
         currents[0].crop.bounds = [0.1, 0.2, 0.8, 0.9];
         currents[0].rotation.turns = 1;
-        currents[0].output_size = Some([1200, 800]);
+        currents[0].parameters.output_size = Some([1200, 800]);
         currents[0].exposure = 1.2;
         currents[1].crop.bounds = [0.2, 0.1, 0.9, 0.7];
         currents[1].rotation.turns = 3;
-        currents[1].output_size = Some([900, 600]);
+        currents[1].parameters.output_size = Some([900, 600]);
         currents[1].exposure = -0.5;
         let authored = currents.clone();
         for rendition in [Rendition::Camera, Rendition::Defaults] {

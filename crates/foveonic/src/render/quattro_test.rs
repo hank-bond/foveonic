@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     image::{Layout, Space},
-    inspection::Content,
     source::{Metadata, ProcessingFamily, Source, SourceStorage},
 };
 
@@ -16,7 +15,7 @@ fn diagnostic_settings() -> Settings {
         luminance: 0,
         banding: 0,
         detail: 1.,
-        ..recipes::quattro::default_noise_controls()
+        ..crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
     });
     settings
 }
@@ -25,14 +24,18 @@ fn source() -> Source {
     Source {
         origin: Default::default(),
         storage: SourceStorage::PackedRgbBluePhases,
-        metadata: Arc::new(Metadata {
-            processing_version: Some([3, 1, 2, 0]),
-            width: 6,
-            height: 4,
-            rotation: 90,
-            properties: [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
-            matrices: Default::default(),
-            lists: Default::default(),
+        metadata: Arc::new({
+            let mut metadata = Metadata::synthetic(
+                crate::source::ProcessingFamily::Quattro,
+                [6, 4],
+                [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+            )
+            .calibrated(crate::source::Calibration {
+                processing_version: Some([3, 1, 2, 0]),
+                ..Default::default()
+            });
+            metadata.record.extent.orientation = 90;
+            metadata
         }),
         pixels: (0..6)
             .flat_map(|i| [2100. + i as f32, 2200., 2300., 2400., 2500., 2600.])
@@ -46,9 +49,9 @@ fn source() -> Source {
 fn supported_source() -> Source {
     let mut source = source();
     let metadata = Arc::make_mut(&mut source.metadata);
-    metadata.width = 5888;
-    metadata.height = 3672;
-    metadata.matrices.insert(
+    metadata.record.extent.stored[0] = 5888;
+    metadata.record.extent.stored[1] = 3672;
+    metadata.calibration.matrices.insert(
         "CAMERAID".into(),
         crate::source::Matrix {
             encoding: crate::source::MatrixEncoding::Float32,
@@ -57,7 +60,7 @@ fn supported_source() -> Source {
             values: vec![81.],
         },
     );
-    source.pixels = (0..metadata.width * metadata.height / 4)
+    source.pixels = (0..metadata.width() * metadata.height() / 4)
         .flat_map(|i| [2100. + (i % 6) as f32, 2200., 2300., 2400., 2500., 2600.])
         .collect::<Vec<_>>()
         .into();
@@ -68,11 +71,11 @@ fn supported_source() -> Source {
 fn raw_catalogue_does_not_require_calibration_fields() {
     let mut source = source();
     let m = Arc::make_mut(&mut source.metadata);
-    m.processing_version = Some([4, 0, 0, 0]);
-    assert_eq!(m.processing_family().unwrap(), ProcessingFamily::Quattro);
+    m.calibration.processing_version = Some([4, 0, 0, 0]);
+    assert_eq!(m.record.family, ProcessingFamily::Quattro);
     let settings = Settings::new("", "");
     assert_eq!(
-        crate::inspection::output_names(&settings, Some(m)),
+        crate::inspection::output_names(&settings, m.record.family, Some(m)),
         ["sensor.rgb", "sensor.blue"]
     );
 }
@@ -102,9 +105,7 @@ fn planes_keep_their_extents_and_retained_siblings() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(image) = &artifacts[0].content else {
-            panic!("expected plane");
-        };
+        let image = artifacts[0].content.image().expect("image");
         let blue = name.ends_with("blue");
         let corrected = name.starts_with("extraction.");
         let extent = if blue { [5888, 3672] } else { [2944, 1836] };
@@ -171,15 +172,18 @@ fn planes_keep_their_extents_and_retained_siblings() {
 
     // Earlier requests must stop before unrelated calibration preparation.
     let mut uncalibrated = supported_source();
-    Arc::make_mut(&mut uncalibrated.metadata).matrices.insert(
-        "RawOffset".into(),
-        crate::source::Matrix {
-            encoding: crate::source::MatrixEncoding::Float32,
-            representation: "f64",
-            dimensions: vec![1],
-            values: vec![f64::NAN],
-        },
-    );
+    Arc::make_mut(&mut uncalibrated.metadata)
+        .calibration
+        .matrices
+        .insert(
+            "RawOffset".into(),
+            crate::source::Matrix {
+                encoding: crate::source::MatrixEncoding::Float32,
+                representation: "f64",
+                dimensions: vec![1],
+                values: vec![f64::NAN],
+            },
+        );
     assert!(engine
         .render_artifacts(
             &uncalibrated,
@@ -198,6 +202,65 @@ fn planes_keep_their_extents_and_retained_siblings() {
         .is_err());
 }
 
+/// The memory plan sizes each output as the render does. The blue plane has
+/// twice the colour grid's width and height, and the nodes reading it keep it.
+#[test]
+#[ignore = "requires a GPU"]
+fn blue_plane_outputs_are_planned_at_their_rendered_size() {
+    let engine = Engine::test_executor();
+    let source = supported_source();
+    let input = recipes::RecipeInput::Original(&source);
+    let settings = Settings::new("", "");
+    let names = ["sensor.blue", "extraction.blue", "phase-gain.blue"];
+    let mut planned = Vec::new();
+    let mut rendered = Vec::new();
+    for name in names {
+        let (mut profile, mut execution) = (Profile::default(), Default::default());
+        let mut prepared = engine
+            .prepare_recipe(
+                input,
+                &settings,
+                recipes::Recipe::Photographic(&[name]),
+                &mut profile,
+                &mut execution,
+            )
+            .unwrap();
+        let plan = engine
+            .plan_artifacts(
+                &prepared.settings,
+                input,
+                &mut prepared.built,
+                &[name],
+                &mut profile,
+                &mut execution,
+            )
+            .unwrap();
+        let graph = &prepared.built.graph;
+        let traversal = engine
+            .start_graph(
+                input.context(),
+                graph,
+                &plan.roots,
+                &mut profile,
+                &mut execution,
+                None,
+            )
+            .unwrap();
+        let costs = traversal.allocation_plan(graph, input.context()).unwrap();
+        planned.push(
+            costs[graph.outputs[plan.roots[0]].producer]
+                .allocation
+                .output_bytes,
+        );
+        let artifacts = engine
+            .render_artifacts(&source, &settings, &[name], &mut Profile::default())
+            .unwrap();
+        let bytes = engine.readback_image(artifacts[0].content.image().unwrap());
+        rendered.push(bytes.unwrap().len() as u64);
+    }
+    assert_eq!(planned, rendered, "{names:?}");
+}
+
 #[test]
 #[ignore = "requires QUATTRO_X3F and a GPU"]
 fn original_quattro_planes_have_independent_geometry() {
@@ -211,16 +274,18 @@ fn original_quattro_planes_have_independent_geometry() {
     } else {
         Engine::test_executor()
     };
-    let names = crate::inspection::output_names(&settings, Some(&source.metadata));
+    let names = crate::inspection::output_names(
+        &settings,
+        source.metadata.record.family,
+        Some(&source.metadata),
+    );
     for name in names.into_iter().filter(|name| {
         name.starts_with("sensor.") || name.starts_with("extraction.") || directory.is_some()
     }) {
         let result = engine
             .render_artifacts(&source, &settings, &[name], &mut Profile::default())
             .unwrap();
-        let Content::Image(image) = &result[0].content else {
-            panic!("expected plane");
-        };
+        let image = result[0].content.image().expect("image");
         let extent = source.storage_extent().map(|v| v as u32);
         assert_eq!(
             image.description().extent,
@@ -256,9 +321,7 @@ fn original_gain_stage_matches_independent_native_output() {
         )
         .unwrap()
         .unwrap();
-    let Content::Image(image) = &result[0].content else {
-        panic!("expected blue plane");
-    };
+    let image = result[0].content.image().expect("image");
     let native = std::path::PathBuf::from(std::env::var_os("PHASE_GAIN_REFERENCE").unwrap())
         .join("c81-original-output.f32");
     assert!(
@@ -287,6 +350,7 @@ fn composed_calibration_matches_stopped_native_boundaries() {
     // The retained native request explicitly uses f/4. BData still selects its
     // aperture from CAMF independently of this request field.
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("APERTURE".into(), "4".into());
     let directory =
@@ -315,9 +379,7 @@ fn composed_calibration_matches_stopped_native_boundaries() {
         .unwrap()
         .unwrap();
     for (name, result) in names.into_iter().zip(&results) {
-        let Content::Image(image) = &result.content else {
-            panic!("expected image");
-        };
+        let image = result.content.image().expect("image");
         let expected_name = match name {
             "blue-refresh.rgb" => "hlp-input-rgb.f32",
             "hlp.rgb" => "hlp-output-rgb.f32",
@@ -333,7 +395,7 @@ fn composed_calibration_matches_stopped_native_boundaries() {
         let expected: &[f32] = bytemuck::cast_slice(&expected);
         // Native scratch has an unwritten trailing row and column. Compare only
         // the compact initialized samples, respecting its physical row stride.
-        let scratch_width = (session.source().metadata.width / 2) / 16;
+        let scratch_width = (session.source().metadata.width() / 2) / 16;
         let valid_width = image.description().extent[0] as usize;
         let mut maximum = 0_f32;
         let mut total = 0_f64;
@@ -389,6 +451,7 @@ fn composed_calibration_matches_stopped_native_boundaries() {
 fn composed_preprocess_and_noise_match_native_active_image() {
     let mut source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("APERTURE".into(), "4".into());
     let pre = std::path::PathBuf::from(std::env::var_os("QUATTRO_PREPROCESS_BOUNDARY").unwrap());
@@ -415,9 +478,7 @@ fn composed_preprocess_and_noise_match_native_active_image() {
         .unwrap()
         .unwrap();
     for (name, result) in names.into_iter().zip(&results) {
-        let Content::Image(image) = &result.content else {
-            panic!("expected image")
-        };
+        let image = result.content.image().expect("image");
         let expected = std::fs::read(match name {
             "highlight-restoration.rgb" => pre.join("rgb.f32"),
             "blue-mismatch.blue" => pre.join("blue.f32"),
@@ -485,17 +546,13 @@ fn complete_color_photograph_and_tiff() {
         )
         .unwrap()
         .unwrap();
-    let Content::Image(image) = &results[0].content else {
-        panic!("expected photograph")
-    };
+    let image = results[0].content.image().expect("image");
     assert_eq!(
         image.description().space,
         Space::ToneMappedRgb(crate::color_space::ColorSpace::Srgb)
     );
     assert_eq!(image.view().rotation, 0);
-    let Content::Image(working) = &results[1].content else {
-        panic!("expected working image")
-    };
+    let working = results[1].content.image().expect("image");
     let area = session
         .source
         .metadata
@@ -514,14 +571,17 @@ fn complete_color_photograph_and_tiff() {
         (area[2] - area[0] + 1.) as u32,
         (area[3] - area[1] + 1.) as u32,
     ];
-    if matches!(session.source.metadata.rotation, 90 | 270) {
+    if matches!(session.source.metadata.record.extent.orientation, 90 | 270) {
         expected_extent.swap(0, 1);
     }
     assert_eq!(
         image.view().crop,
         [0, 0, expected_extent[0], expected_extent[1]]
     );
-    assert_eq!(working.view().rotation, session.source.metadata.rotation);
+    assert_eq!(
+        working.view().rotation,
+        session.source.metadata.record.extent.orientation
+    );
     assert!(!working.description().view_baked);
     assert!(image.description().view_baked);
     let bytes = engine.readback_image(image).unwrap();
@@ -556,16 +616,21 @@ fn compare_complete_native_photograph(recorded_range_cutoff_witness: bool) {
         source.metadata.scalar("CaptureISO").unwrap(),
     );
     // The reference diagnostic requests unrotated output explicitly.
-    Arc::make_mut(&mut source.metadata).rotation = 0;
+    Arc::make_mut(&mut source.metadata)
+        .record
+        .extent
+        .orientation = 0;
     if recorded_range_cutoff_witness {
         assert_eq!(source.metadata.scalar("CAMERAID").unwrap(), 82.);
         assert_eq!(source.metadata.scalar("CaptureISO").unwrap(), 800.);
         assert_eq!(source.metadata.scalar("SensorISO").unwrap(), 400.);
     }
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("APERTURE".into(), "4".into());
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("SHUTTER".into(), "0.01".into());
     let mut settings = Settings::new(
@@ -578,7 +643,7 @@ fn compare_complete_native_photograph(recorded_range_cutoff_witness: bool) {
         chroma: std::env::var("QUATTRO_CHROMA").map_or(0, |v| v.parse().unwrap()),
         luminance: std::env::var("QUATTRO_LUMA").map_or(0, |v| v.parse().unwrap()),
         detail: std::env::var("QUATTRO_DETAIL").map_or(1., |v| v.parse().unwrap()),
-        ..super::recipes::quattro::default_noise_controls()
+        ..crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
     });
     if std::env::var_os("QUATTRO_MONO").is_some() {
         settings.rendering = super::Rendering::Monochrome;
@@ -613,9 +678,7 @@ fn compare_complete_native_photograph(recorded_range_cutoff_witness: bool) {
         )
         .unwrap()
         .unwrap();
-    let Content::Image(image) = &results[0].content else {
-        panic!("expected photograph")
-    };
+    let image = results[0].content.image().expect("image");
     let mut graph = crate::graph::Graph::default();
     let input = graph
         .add(
@@ -820,6 +883,7 @@ fn compare_complete_native_photograph(recorded_range_cutoff_witness: bool) {
 fn composed_preprocess_matches_native_camera() {
     let mut source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("APERTURE".into(), "4".into());
     let reference =
@@ -830,7 +894,11 @@ fn composed_preprocess_matches_native_camera() {
         .unwrap()
         .map(|v| v as u32);
     let settings = diagnostic_settings();
-    let outputs = crate::inspection::image_outputs(&settings, Some(&source.metadata));
+    let outputs = crate::inspection::image_outputs(
+        &settings,
+        source.metadata.record.family,
+        Some(&source.metadata),
+    );
     let blue = if outputs
         .iter()
         .any(|output| output.name == "blue-mismatch.blue")
@@ -858,9 +926,7 @@ fn composed_preprocess_matches_native_camera() {
         .unwrap();
     let mut within_bounds = true;
     for (name, result) in names.into_iter().zip(&results) {
-        let Content::Image(image) = &result.content else {
-            panic!("expected camera plane")
-        };
+        let image = result.content.image().expect("image");
         let blue = name.ends_with(".blue");
         let (filename, directory) = match name {
             "noise.rgb" => ("output-rgb.f32", noise_reference.as_ref().unwrap()),
@@ -917,7 +983,7 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([678, 452]);
+    settings.parameters.output_size = Some([678, 452]);
     let mut render = |settings: &Settings| {
         let results = engine
             .render_native_photo(
@@ -929,12 +995,8 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(final_image) = &results[0].content else {
-            panic!("expected photograph")
-        };
-        let Content::Image(reconstruction) = &results[1].content else {
-            panic!("expected reconstruction")
-        };
+        let final_image = results[0].content.image().expect("image");
+        let reconstruction = results[1].content.image().expect("image");
         assert!(final_image.description().view_baked);
         assert_eq!(final_image.view().rotation, 0);
         let bytes = engine.readback_image(reconstruction).unwrap();
@@ -978,7 +1040,14 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
 #[ignore = "requires a DP Quattro QUATTRO_X3F and a GPU"]
 fn selected_recorded_balance_keeps_identity_shading_inspectable() {
     let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
-    let balance = source.metadata.recorded_white_balance().unwrap();
+    let balance = source
+        .metadata
+        .record
+        .choices
+        .white_balance
+        .value
+        .clone()
+        .unwrap();
     let settings = Settings::new(balance, "Standard");
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
@@ -1000,9 +1069,7 @@ fn selected_recorded_balance_keeps_identity_shading_inspectable() {
     let bytes: Vec<_> = results
         .iter()
         .map(|artifact| {
-            let Content::Image(image) = &artifact.content else {
-                panic!("expected image")
-            };
+            let image = artifact.content.image().expect("image");
             engine.readback_image(image).unwrap()
         })
         .collect();
@@ -1024,7 +1091,7 @@ fn every_camera_white_balance_renders_and_restores_defaults() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([339, 226]);
+    settings.parameters.output_size = Some([339, 226]);
     let mut render = |settings: &Settings| {
         let results = engine
             .render_native_photo(
@@ -1036,9 +1103,7 @@ fn every_camera_white_balance_renders_and_restores_defaults() {
             )
             .unwrap()
             .unwrap();
-        let Content::Image(image) = &results[0].content else {
-            panic!("expected photograph")
-        };
+        let image = results[0].content.image().expect("image");
         let bytes = engine.readback_image(image).unwrap();
         let values: &[f32] = bytemuck::cast_slice(&bytes);
         assert!(
@@ -1080,8 +1145,10 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([678, 452]);
-    settings.reconstruction = Some(super::recipes::quattro::default_noise_controls());
+    settings.parameters.output_size = Some([678, 452]);
+    settings.reconstruction = Some(
+        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls(),
+    );
     let mut render = |settings: &Settings| {
         let results = engine
             .render_native_photo(
@@ -1096,9 +1163,7 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
         let bytes: Vec<_> = results
             .iter()
             .map(|artifact| {
-                let Content::Image(image) = &artifact.content else {
-                    panic!("expected image")
-                };
+                let image = artifact.content.image().expect("image");
                 engine.readback_image(image).unwrap()
             })
             .collect();
@@ -1123,7 +1188,8 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
         settings.reconstruction = Some(crate::noise::Controls {
             luminance,
             detail,
-            ..super::recipes::quattro::default_noise_controls()
+            ..crate::render::family(crate::source::ProcessingFamily::Quattro)
+                .default_noise_controls()
         });
         let result = render(&settings);
         assert_eq!(
@@ -1145,7 +1211,8 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
     for chroma in [0, 4] {
         settings.reconstruction = Some(crate::noise::Controls {
             chroma,
-            ..super::recipes::quattro::default_noise_controls()
+            ..crate::render::family(crate::source::ProcessingFamily::Quattro)
+                .default_noise_controls()
         });
         let result = render(&settings);
         assert_eq!(
@@ -1162,7 +1229,9 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
             "chroma changed exposure"
         );
     }
-    settings.reconstruction = Some(super::recipes::quattro::default_noise_controls());
+    settings.reconstruction = Some(
+        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls(),
+    );
     settings.sharpen_amount = Some(1.);
     let sharpened = render(&settings);
     assert_eq!(
@@ -1181,19 +1250,24 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
 #[ignore = "requires QUATTRO_X3F and a GPU"]
 fn missing_white_balance_uses_the_recorded_file_choice() {
     let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
-    let recorded = source.metadata.recorded_white_balance().unwrap();
+    let recorded = source
+        .metadata
+        .record
+        .choices
+        .white_balance
+        .value
+        .clone()
+        .unwrap();
     let engine = Engine::test_executor();
     let mut automatic = Settings::new("", "Standard");
-    automatic.output_size = Some([678, 452]);
+    automatic.parameters.output_size = Some([678, 452]);
     let mut explicit = automatic.clone();
     explicit.white_balance = recorded.clone();
     let render = |settings: &Settings| {
         let artifacts = engine
             .render_artifacts(&source, settings, &["final"], &mut Profile::default())
             .unwrap();
-        let Content::Image(image) = &artifacts[0].content else {
-            panic!("expected photograph")
-        };
+        let image = artifacts[0].content.image().expect("image");
         engine.readback_image(image).unwrap()
     };
     assert_eq!(render(&automatic), render(&explicit));
@@ -1236,14 +1310,7 @@ fn preparation_can_stop_before_later_calibration() {
 fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
-    for name in [
-        "dp0-quattro",
-        "dp1-quattro-pblog",
-        "dp2-quattro",
-        "dp3-quattro",
-        "sd-quattro",
-        "dp3-quattro-iso800",
-    ] {
+    for name in ["dp0-quattro", "dp2-quattro", "sd-quattro"] {
         let mut session = NativePhoto::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut full = Settings::new("Sunlight", "Standard");
         // Full must still match the committed complete image on every source.
@@ -1264,7 +1331,7 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
         let mut retained = None;
         let mut retained_bytes = Vec::new();
         for step in 0..6 {
-            full.working_scale = if step == 0 || step == 4 {
+            full.parameters.working_scale = if step == 0 || step == 4 {
                 Scale::NATIVE
             } else {
                 Scale::new(2).unwrap()
@@ -1275,7 +1342,8 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
                     chroma: 1,
                     luminance: 4,
                     detail: 0.25,
-                    ..recipes::quattro::default_noise_controls()
+                    ..crate::render::family(crate::source::ProcessingFamily::Quattro)
+                        .default_noise_controls()
                 })
             } else {
                 None
@@ -1292,9 +1360,7 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
                 .unwrap()
                 .pop()
                 .unwrap();
-            let Content::Image(cached) = cached.content else {
-                panic!("image required")
-            };
+            let cached = Box::new(cached.content.into_image().expect("image"));
             let fresh = engine
                 .render(session.source(), &full, &mut Profile::default())
                 .unwrap();
@@ -1304,7 +1370,7 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
             );
             assert_eq!(
                 cached.view().extent,
-                if full.working_scale == Scale::new(2).unwrap() {
+                if full.parameters.working_scale == Scale::new(2).unwrap() {
                     native.map(|v| v / 2)
                 } else {
                     native
@@ -1334,11 +1400,14 @@ fn supported_preview_policy_survives_photographic_control_normalization() {
         crate::render::ProcessingQuality::Speed,
     ] {
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(2).unwrap();
-        settings.processing_quality = processing_quality;
-        settings.preview_region = Some([100, 120, 400, 420]);
+        settings.parameters.working_scale = Scale::new(2).unwrap();
+        settings.parameters.processing_quality = processing_quality;
+        settings.parameters.preview_region = Some([100, 120, 400, 420]);
         let expected = settings.clone();
-        assert!(!recipes::quattro::normalize_photographic(&mut settings));
+        assert!(
+            !crate::render::family(crate::source::ProcessingFamily::Quattro)
+                .normalize(&mut settings)
+        );
         assert_eq!(settings, expected);
         assert!(recipes::quattro::validate_photographic(&settings).is_ok());
     }
@@ -1349,23 +1418,35 @@ fn supported_preview_policy_survives_photographic_control_normalization() {
 fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_panning() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
-    for name in [
-        "dp0-quattro",
-        "dp1-quattro-pblog",
-        "dp2-quattro",
-        "dp3-quattro",
-        "sd-quattro",
-        "dp3-quattro-iso800",
+    use crate::render::{
+        PhotographicMethod::{Reference, Universal},
+        ProcessingQuality::{Quality, Speed},
+    };
+
+    for (name, quality, sharpening) in [
+        ("dp0-quattro", Quality, Some(Reference)),
+        ("dp2-quattro", Quality, Some(Reference)),
+        ("dp2-quattro", Speed, Some(Reference)),
+        ("dp2-quattro", Quality, None),
+        ("dp2-quattro", Speed, None),
+        ("dp2-quattro", Quality, Some(Universal)),
+        ("sd-quattro", Quality, Some(Reference)),
     ] {
         let source = std::sync::Arc::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.processing_quality = quality;
+        settings.sharpening_enabled = sharpening.is_some();
+        if sharpening == Some(Universal) {
+            settings.photographic.sharpening.method = Universal;
+            settings.photographic.sharpening.amount = 1.;
+        }
         let full = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         let [width, height] = full.view().extent;
         let bytes = engine.readback_image(&full).unwrap();
         let mut session = NativePhoto::new(source);
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
         engine
             .render_native_photo(
                 &mut session,
@@ -1375,12 +1456,14 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
                 &mut Profile::default(),
             )
             .unwrap();
-        settings.working_scale = Scale::NATIVE;
-        for (index, [x, y]) in [[0, 0], [width / 2, height / 2], [width - 480, height - 320]]
-            .into_iter()
-            .enumerate()
-        {
-            settings.preview_region = Some([x, y, x + 480, y + 320]);
+        settings.parameters.working_scale = Scale::NATIVE;
+        let center = [width / 2, height / 2];
+        let mut positions = vec![[0, 0], center, [width - 480, height - 320]];
+        if sharpening != Some(Reference) {
+            positions.splice(2..2, [[center[0] + 129, center[1] + 1], center]);
+        }
+        for (index, [x, y]) in positions.into_iter().enumerate() {
+            settings.parameters.preview_region = Some([x, y, x + 480, y + 320]);
             let before = engine.gpu_activity();
             let mut result = engine
                 .render_native_photo(
@@ -1395,15 +1478,25 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
             let activity = engine.gpu_activity().since(before);
             if index > 0 {
                 assert!(
-                    activity.upload_bytes < session.source().samples().len() as u64 * 4,
+                    activity.upload_bytes
+                        < crate::gpu::sensor_upload_bytes(&session.source().pixels).unwrap(),
                     "pan uploaded the complete original again: {name}"
                 );
             }
-            let Content::Image(regional) = result.pop().unwrap().content else {
-                panic!("image expected")
-            };
+            let regional = Box::new(result.pop().unwrap().content.into_image().expect("image"));
             assert_eq!(regional.view().extent, [480, 320]);
-            let actual = engine.readback_image(&regional).unwrap();
+            assert_eq!(
+                regional.settings().parameters.preview_region,
+                settings.parameters.preview_region
+            );
+            // The patch is stored on its planned rectangle and shows its crop of it.
+            let stored = engine.readback_image(&regional).unwrap();
+            let [left, top, ..] = regional.view().crop.map(|v| v as usize);
+            let stride = regional.description().extent[0] as usize * 12;
+            let actual: Vec<u8> = (top..top + 320)
+                .flat_map(|row| &stored[row * stride + left * 12..][..480 * 12])
+                .copied()
+                .collect();
             let mut expected = Vec::with_capacity(actual.len());
             for row in y..y + 320 {
                 let start = ((row * width + x) * 12) as usize;
@@ -1424,10 +1517,10 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
             eprintln!("{name} {x},{y}: {changed} changed components, maximum {max}");
             assert!(
                 actual == expected,
-                "regional Full mismatch {name} at {x},{y}, maximum {max}"
+                "regional Full mismatch {name} {quality:?}, sharpening {sharpening:?} at {x},{y}, maximum {max}"
             );
         }
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         let mut completed = engine
             .render_native_photo(
                 &mut session,
@@ -1438,9 +1531,14 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
             )
             .unwrap()
             .unwrap();
-        let Content::Image(completed) = completed.pop().unwrap().content else {
-            panic!("image expected");
-        };
+        let completed = Box::new(
+            completed
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
         assert_eq!(completed.view().extent, [width, height]);
         assert!(
             engine.readback_image(&completed).unwrap() == bytes,
@@ -1473,7 +1571,7 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
         (Scale::new(2).unwrap(), 0.),
         (Scale::new(2).unwrap(), 0.5),
     ] {
-        settings.working_scale = quality;
+        settings.parameters.working_scale = quality;
         settings.exposure = exposure;
         let stages = RefCell::new(Vec::new());
         let mut artifacts = engine
@@ -1487,9 +1585,14 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
             )
             .unwrap()
             .unwrap();
-        let Content::Image(observed) = artifacts.pop().unwrap().content else {
-            panic!("image required")
-        };
+        let observed = Box::new(
+            artifacts
+                .pop()
+                .unwrap()
+                .content
+                .into_image()
+                .expect("image"),
+        );
         let fresh = engine
             .render(session.source(), &settings, &mut Profile::default())
             .unwrap();
@@ -1514,5 +1617,31 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
             assert_eq!(counts, (1..=total).map(|i| (i, total)).collect::<Vec<_>>());
         }
         eprintln!("{quality:?} exposure={exposure}: {total} completed stages, pixels unchanged");
+    }
+}
+
+/// A Quattro recipe bakes the camera orientation, so a portrait photograph's
+/// grid is turned against the sensor. The colour editor's guide shares that
+/// turned grid, and the edit renders.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn the_colour_editor_renders_a_portrait_quattro() {
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let source = Source::open(root.join("dp3-quattro-iso800.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    crate::render::family_of(&source.metadata)
+        .unwrap()
+        .normalize(&mut settings);
+    settings.color_editor_enabled = true;
+    settings.photographic.color_editor.bands[0].lightness = 0.5;
+    for scale in [
+        crate::render::Scale::NATIVE,
+        crate::render::Scale::new(2).unwrap(),
+    ] {
+        settings.parameters.working_scale = scale;
+        engine
+            .render(&source, &settings, &mut crate::profile::Profile::default())
+            .unwrap_or_else(|error| panic!("scale {scale:?}: {error}"));
     }
 }

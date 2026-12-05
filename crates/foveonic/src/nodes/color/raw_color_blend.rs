@@ -4,12 +4,15 @@ use super::uv_repair;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
     source::Result,
 };
+
+/// The chroma outlier clamp reads a 7x7 window (raw_color_blend_chroma.wgsl).
+pub(crate) const CHROMA_SUPPORT: u32 = 3;
 
 // Channel-relative neutralization knees interpolate with the recovery-strength control.
 const MASKED_NEUTRAL_LOW: [f32; 2] = [0.58, 0.4];
@@ -197,7 +200,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mask: Option<&ReadGuard>,
     prepared: &Prepared,
@@ -210,7 +213,7 @@ pub(crate) fn apply(
     if prepared.requires_highlight_mask() && mask.is_none_or(|m| m.size() != input.size() / 3) {
         return Err("mask-aware raw color requires a matching recovery mask".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let matrix = gpu.upload("Adaptive camera-color matrix", &prepared.matrix)?;
     let tables = gpu.upload("Adaptive raw-color response tables", &prepared.tables)?;
     let mut neutralized = gpu.storage("Highlight neutralized RGB", input.size())?;
@@ -241,26 +244,31 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;
-    let yuv = uv_repair::convert(gpu, &raw_color, extent, false, profile)?;
-    let mut clamped = gpu.storage("Outlier protected YUV", input.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::RawColorChroma,
-        &mut [
-            (0, Read(&yuv)),
-            (1, Read(&uniform)),
-            (2, Write(clamped.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    let rgb = uv_repair::convert(gpu, &clamped, extent, true, profile)?;
+    let yuv = uv_repair::convert(gpu, &raw_color, extent, uv_repair::RGB_TO_YUV, profile)?;
+    let rgb = limit_chroma(gpu, &yuv, extent, profile)?;
     Ok(Output {
         rgb,
         neutralized,
         raw_color,
     })
+}
+
+/// Clamps each chroma channel between its neighborhood's second-lowest and
+/// second-highest values, then converts the limited YUV back to camera RGB.
+fn limit_chroma(
+    gpu: &Context,
+    yuv: &ReadGuard,
+    extent: [u32; 2],
+    profile: &mut Profile,
+) -> Result<ReadGuard> {
+    uv_repair::convert_with(
+        gpu,
+        Kernel::RawColorChroma,
+        yuv,
+        extent,
+        uv_repair::YUV_TO_RGB,
+        profile,
+    )
 }
 
 #[cfg(test)]

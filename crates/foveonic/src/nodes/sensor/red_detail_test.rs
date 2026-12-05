@@ -29,7 +29,7 @@ fn complete_reference_red_pass_matches() {
         .iter()
         .map(|v| f32::from(i16::from_le_bytes(*v)))
         .collect();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let source = gpu.upload("Red reference", &source).unwrap();
     let output = apply(&gpu, &source, &params, &mut Default::default()).unwrap();
     let bytes = gpu.readback(&output).unwrap();

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::preferences::EditingSection;
+use crate::DiscardTextures as _;
 use eframe::egui;
 use foveonic::render::RepairThreshold;
 
@@ -23,7 +24,7 @@ fn path(index: usize) -> PathBuf {
 
 fn metadata(compensation: &str) -> Metadata {
     use foveonic::source::PropertyList;
-    let mut metadata = crate::metadata::processing_metadata(
+    let mut metadata = crate::metadata::test_metadata(
         [
             ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
             ("EXPCOMP".into(), compensation.into()),
@@ -36,6 +37,7 @@ fn metadata(compensation: &str) -> Metadata {
     ] {
         let entries = names.map(|name| (name.to_owned(), name.to_lowercase()));
         metadata
+            .calibration
             .lists
             .insert(list.into(), PropertyList::new(entries.to_vec()).unwrap());
     }
@@ -70,7 +72,7 @@ impl Panel {
         let mut sidecars = sidecars::Session::new(
             ctx.clone(),
             false,
-            Arc::new(foveonic::decode_cache::Cache::new()),
+            Arc::new(foveonic::disk_cache::Cache::new()),
         );
         sidecars.set_memory_only(true);
         let runtime = Runtime::rendered(settings.into_iter().zip(["-1", "-2"]).enumerate().map(
@@ -114,43 +116,52 @@ impl Panel {
             time,
             ..
         } = self;
-        self.output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, PANEL_SIZE)),
-                time: Some(*time),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                let paths = runtime.editing_paths.clone();
-                let settings = runtime.settings(&paths[0]).unwrap().clone();
-                let metadata = runtime.metadata(&paths[0]);
-                let summary = foveonic::source::MetadataSummary::from_properties(
-                    metadata.as_ref().unwrap().properties.clone(),
-                );
-                runtime.begin_panel(ctx);
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    crate::controls::processing(
-                        ui,
-                        &settings,
-                        range_preview,
-                        metadata.as_deref(),
-                        Some(&summary),
-                        &mut EditingSection::ALL.to_vec(),
-                        &mut crate::editor::Menus {
-                            prevent_color_clipping: true,
-                            exposure_auto_compensation: Default::default(),
-                            family: summary.family,
-                            several_photos: false,
-                            library: &Default::default(),
-                            state: &mut Default::default(),
-                        },
+        self.output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, PANEL_SIZE)),
+                    time: Some(*time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let paths = runtime.editing_paths.clone();
+                    let settings = runtime.settings(&paths[0]).unwrap().clone();
+                    let metadata = runtime.metadata(&paths[0]);
+                    let summary = foveonic::source::MetadataSummary::new(
+                        metadata.as_ref().unwrap().record.properties.clone(),
+                        Default::default(),
+                    )
+                    .unwrap();
+                    runtime.begin_panel(ctx);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        crate::controls::processing(
+                            ui,
+                            &settings,
+                            range_preview,
+                            metadata.as_deref(),
+                            Some(crate::browser::Summary::Read(&summary)),
+                            &mut EditingSection::ALL.to_vec(),
+                            &mut crate::editor::Menus {
+                                prevent_color_clipping: true,
+                                exposure_auto_compensation: Default::default(),
+                                family: Some(summary.family),
+                                several_photos: false,
+                                library: &Default::default(),
+                                state: &mut Default::default(),
+                            },
+                        );
+                    });
+                    let edits = multi_edit_controls::finish(ctx);
+                    runtime.edit(
+                        &paths,
+                        &Change::Fields(edits),
+                        &|_| Some(summary.family),
+                        sidecars,
                     );
-                });
-                let edits = multi_edit_controls::finish(ctx);
-                runtime.edit(&paths, &Change::Fields(edits), sidecars);
-            },
-        );
+                },
+            )
+            .discard_textures();
     }
 
     fn texts(&self, label: &str) -> Vec<egui::Pos2> {

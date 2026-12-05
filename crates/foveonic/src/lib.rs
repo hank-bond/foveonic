@@ -8,23 +8,29 @@ pub mod color_space;
 #[cfg(target_arch = "wasm32")]
 pub mod cooperative;
 pub mod crop;
-pub mod decode_cache;
 mod decode_pool;
 #[cfg_attr(target_arch = "wasm32", path = "diagnostics_disabled.rs")]
 pub mod diagnostics;
+pub mod disk_cache;
 pub mod dng;
 mod gpu;
 pub mod priority;
-pub use gpu::block_on;
+pub use gpu::device_features as gpu_device_features;
 pub use gpu::instance_descriptor as gpu_instance_descriptor;
 pub use gpu::map_readback;
+pub use gpu::memory_hints as gpu_memory_hints;
 pub use gpu::recent_stages as recent_gpu_stages;
+/// GPU memory the engine holds, by owner, and what the device reports.
+pub mod gpu_memory {
+    pub use crate::gpu::{DeviceMemory, MemoryReport, MemoryWindow, Owner, OwnerBytes};
+}
 mod graph;
 pub mod image;
 pub mod importing;
 mod input_error;
 pub mod inspection;
 mod interactive;
+pub mod json_file;
 mod nodes;
 pub mod noise_calibration;
 pub use nodes::color::noise;
@@ -37,6 +43,7 @@ pub mod render;
 pub mod review;
 pub mod rotation;
 pub mod scopes;
+pub mod shared_settings;
 pub mod sidecar;
 pub mod source;
 pub mod support;

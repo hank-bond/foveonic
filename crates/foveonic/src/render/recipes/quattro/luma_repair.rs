@@ -3,7 +3,8 @@
 use crate::{
     nodes::sensor::{blue_despeckle, luma_cluster, ordered_blue_repair},
     profile::Profile,
-    render::Engine,
+    recipe::Key,
+    render::{Engine, Keep},
     source::{MatrixEncoding, Metadata, Result},
 };
 use std::sync::Arc;
@@ -13,8 +14,8 @@ fn extent(metadata: &Metadata) -> Result<[u32; 2]> {
         return Err("luma repair requires the ordinary DP Auto-calibration route".into());
     }
     Ok([
-        u32::try_from(metadata.width)?,
-        u32::try_from(metadata.height)?,
+        u32::try_from(metadata.width())?,
+        u32::try_from(metadata.height())?,
     ])
 }
 
@@ -24,7 +25,7 @@ pub(super) fn prepare_records(
     stage: ordered_blue_repair::Stage,
     profile: &mut Profile,
 ) -> Result<Arc<ordered_blue_repair::Prepared>> {
-    engine.prepare_blue_repair(metadata, stage, || {
+    engine.prepared(metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
         profile.measure("prepare ordered blue repair", || records(metadata, stage))
     })
 }
@@ -65,20 +66,14 @@ pub(super) fn prepare_despeckle(
 ) -> Result<blue_despeckle::Prepared> {
     let extent = extent(metadata)?;
     let bounds = if stage == blue_despeckle::Stage::General {
-        let area = metadata.fixed::<4>("ActiveImageArea")?;
-        if area
-            .iter()
-            .any(|v| !v.is_finite() || *v < 0. || *v > u32::MAX as f64 || v.fract() != 0.)
-        {
-            return Err("invalid luma active rectangle".into());
-        }
+        let area = super::calibration::recorded_window(metadata)?;
         // The caller rounds the inclusive rectangle into half-resolution cells;
         // the high-plane worker doubles those cell coordinates again.
         [
-            (area[0] as u32 / 2) * 2,
-            (area[1] as u32 / 2) * 2,
-            (area[2] as u32).div_ceil(2) * 2,
-            (area[3] as u32).div_ceil(2) * 2,
+            (area[0] / 2) * 2,
+            (area[1] / 2) * 2,
+            area[2].div_ceil(2) * 2,
+            area[3].div_ceil(2) * 2,
         ]
     } else {
         [0, 0, extent[0] - 1, extent[1] - 1]
@@ -231,7 +226,7 @@ mod tests {
         for bytes in native[records.len() * 6..].as_chunks::<6>().0 {
             let row = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
             let column = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
-            assert!(row >= metadata.height || column >= metadata.width);
+            assert!(row >= metadata.height() || column >= metadata.width());
         }
         assert_eq!(records.len(), 187892);
         for stage in [
@@ -269,13 +264,16 @@ mod tests {
         let gpu = crate::gpu::Gpu::new().unwrap();
         let bytes = read("input");
         let input = gpu
+            .test_context()
             .upload(
                 "Original luma cluster boundary",
                 bytemuck::cast_slice::<u8, f32>(&bytes),
             )
             .unwrap();
         let mut profile = crate::profile::Profile::new(crate::profile::Mode::Gpu);
-        let output = luma_cluster::apply(&gpu, &input, &prepared, &mut profile).unwrap();
+        let output =
+            luma_cluster::apply(&gpu.test_context(), input.clone(), &prepared, &mut profile)
+                .unwrap();
         let actual = gpu.readback(&output).unwrap();
         let expected = read("output");
         let differences: Vec<_> = actual

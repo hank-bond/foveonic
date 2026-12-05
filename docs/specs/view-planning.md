@@ -38,7 +38,7 @@ Agreed terms. Code and prose use these names only.
 - **Loading:** a viewport photo whose saved settings have not been read yet. It keeps its images and work until they arrive.
 - **View mode:** how a viewport photo is shown: fit, the crop and rotation plane, zoomed, or under the loupe.
 - **Visible region:** the part of a photo's image inside its tile on screen, in native pixels.
-- **Patch:** a native-resolution render of part of a photo. Its **patch region** is the visible region plus the recipe's margins.
+- **Patch:** a native-resolution render of part of a photo. Its **patch region** is the visible region; the samples it computes around that region follow from its operations' footprints. It equals the same part of the whole image; see [rendering a rectangle](#rendering-a-rectangle).
 - **Loupe visible region** and **loupe patch region:** the same two regions for the loupe's lens.
 
 **Action scope.** One rule decides what an action changes, from where it comes:
@@ -94,11 +94,11 @@ Memory accounting is unchanged by this step: shown images are reported through t
 | Crop and rotation plane | Whole image of the uncropped editing extent |
 | Zoomed or loupe without regional support | Full size |
 
-The tile's scale is the coarsest scale whose enlargement stays within the quality policy's limit. It follows from the photo's recorded size and orientation in its capture properties, its authored crop and rotation (the whole rotated frame while framing), its tile at the last paint, its zoom and the display's pixel density. A photo is planned once its settings and capture properties are read, so its first image already has the right scale. A fitted photo's scale does not depend on which image or preview its tile shows; only an explicit zoom reads the drawn image. A photo whose file records no size renders at full size. A photo the layout has no room for keeps the tile it last had, and one never given a tile renders at the camera's smallest grid (owner).
+The tile's scale is the coarsest scale whose enlargement stays within the quality policy's limit. It follows from the photo's shown size in its [capture record](./capture-record.md), its authored crop and rotation (the whole rotated frame while framing), its tile at the last paint, its zoom and the display's pixel density. A photo is planned once its settings and capture properties are read, so its first image already has the right scale. A fitted photo's scale does not depend on which image or preview its tile shows; only an explicit zoom reads the drawn image. A photo whose summary cannot be read renders at full size. A photo the layout has no room for keeps the tile it last had, and one never given a tile renders at the camera's smallest grid (owner).
 
 Rows apply to every look and output: an inspection output or comparison zoomed in uses a patch, because that is what is viewed. Until regional rendering of inspection outputs and comparisons is verified, they count as without regional support and use full size. It uses the processing quality the view policy selects for it.
 
-Until an image with the current look arrives, the stored image of that kind stays as a placeholder; a look or output with no image yet shows the photo's Current image and places its patch from it. A viewport photo keeps only the images for what it shows, what it shows with Before off, and its Current image, so outputs it no longer shows do not hold memory and turning Before off is immediate. Across views, patches come first with the selected photo's first, then whole images, then full size. That is an order, not a gate: rendering starts the first image that can run, so an image whose original is still being read holds back no other photo.
+Until an image with the current look arrives, the stored image of that kind stays as a placeholder; a look or output with no image yet shows the photo's Current image and places its patch from it. A viewport photo keeps only the images for what it shows, what it shows with Before off, and its Current image, so outputs it no longer shows do not hold memory and turning Before off is immediate. Across views, patches come first with the selected photo's first, then whole images, then full size. That is an order, not a gate: rendering starts the first image that can run, so an image whose original is still being read holds back no other photo. A patch that does not fit beside running work keeps its place: whole images wait until memory changes and it tries again.
 
 ### Reconciling
 
@@ -142,6 +142,19 @@ There are no presentation revisions: reusing an existing image changes the prese
 | Accepted result | Updates metadata, the dehaze estimate when requested, and reports errors, as today. |
 | Export | Unchanged; exports are not views. |
 
+## Rendering a rectangle
+
+Every render is a rectangle at a scale. A whole render is the rectangle covering the frame; a patch is a smaller one. Both use the same operations and footprints and must produce the same samples where they overlap: a patch equals the same part of the whole view. Analyses that need the whole photograph, such as adaptive tone, tonal ranges and dehaze, are built as separate whole-photo branches of a patch's graph.
+
+- **Footprints.** Every graph operation declares, for every input slot of its main output and every side output, how far its output reads that input: pointwise, a halo with an alignment, whole rows, a fixed rectangle, a photographic resample, or global. The declaration has no default, so a new operation must state its reach. A halo includes any samples an image edge within that distance changes. Each radius and alignment is derived from the operation's parameters or named beside its shader in the operation's module; where the shader decides an edge, both read one value.
+- **Demand.** Demand flows backward from the samples a view reads through the footprints, clamped to each input's extent. Global operations, and grid changes whose mapping is not declared yet, demand their whole input.
+- **Storage.** Beside each footprint the operation declares whether it can run on a rectangle of that input, and whether its main output can be stored as only the demanded rectangle. An output is stored as a rectangle only when every consumer can take one; an operation that cannot keeps its producers whole, however little of them it needs.
+- **Patch reach.** A patch is first built over the whole frame. Its footprints then decide which rectangle of the frame it needs, aligned to every grid phase after the patch's cut, and it is built again on that rectangle. Every branch of one patch shares the rectangle. No recipe keeps its own margins.
+- **Sampling.** A patch is stored on its planned rectangle and keeps the whole view's sampling and its place in it, so it reads each sample where the whole view reads it, also when the photograph is stored at another size than it is shown, as at the Merrill Medium RAW size, and under authored quarter turns and fine rotation. This is how every patch shows its requested rectangle, a Merrill patch from its image frame and a Quattro patch from its image already cropped and turned to the camera's orientation. Under fine rotation it reads through the whole view's affine map. Whether a view reads through its crop or an affine map is decided in one place, which the view kernel, scopes and pickers follow. A patch also stores the neighbourhoods its white balance and Color Range picks average, and its picks are bounded by the whole view's crop, so they read the samples the whole view's picks read. For both families, the patch gates compare a patch's view bytes with the whole view's for every edit, and also its scopes and picked values under quarter turns and fine rotation. An edit that leaves the whole view unchanged fails the gate, since it would test nothing.
+- **Type.** A render of a rectangle smaller than the frame is a patch, its own type for every camera family. It can be shown, measured by scopes and picked from, like the whole render it is part of. Exports take a whole render, so a patch cannot reach one.
+
+Open gaps: patches are native only, because reduced grids pool through operations whose mapping is not declared yet; Quattro plans the reach of its shared edits from footprints, but the sensor stages before its crop still take Quattro's own camera margins, because its doubled reconstruction and crop do not declare their mappings yet; Classic renders no rectangles. Building a patch twice, once over the whole frame to plan its rectangle and again on it, is a known second path: the operations after a patch's cut take their geometry from the rectangle when they are built. It goes once those operations declare and move onto output windows, as the Quattro, Classic and reduced-scale work gives them windows.
+
 ## Memory and interactivity
 
 Memory claims follow images in use at the scale the view needs. A finer image than needed is shown but does not keep its native work. Full size is optional and speculative because rendering it can take longer than interactivity allows at the current scale.
@@ -161,7 +174,7 @@ Research to do before choosing a policy: whether a reduced whole image or a down
 
 ## Migration
 
-One step moves all displayed-photo rendering to this model, so no photo has two owners at any point. The old paths are deleted in the same step. Export, scopes, colour picks, idle preparation and browser thumbnail loading keep their own owners.
+One step moves all displayed-photo rendering to this model, so no photo has two owners at any point. The old paths are deleted in the same step. Export, scopes, colour picks and browser thumbnail loading keep their own owners.
 
 ## Testing
 

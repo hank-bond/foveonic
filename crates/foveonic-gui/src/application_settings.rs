@@ -1,8 +1,8 @@
-//! Configures display, editing targets, retained memory and background disk reuse independently of photographic edits.
+//! Configures display, editing targets, retained memory, background disk reuse and Finder previews independently of photographic edits.
 
 use crate::{preferences, widgets};
 use eframe::egui;
-use foveonic::decode_cache::Cache;
+use foveonic::disk_cache::Cache;
 
 const BYTES_PER_GB: f64 = 1_000_000_000.;
 const CACHE_BUDGET_GB: std::ops::RangeInclusive<f64> = 0.1..=1000.;
@@ -12,8 +12,9 @@ const WINDOW_WIDTH: f32 = 360.;
 const DISPLAY_GAMUT_WIDTH: f32 = 180.;
 const WINDOW_CENTER_OFFSET: egui::Vec2 = egui::vec2(190., 240.);
 
+/// Centers the window on the part of `ui` that panels have not taken.
 pub fn show(
-    ctx: &egui::Context,
+    ui: &egui::Ui,
     open: &mut bool,
     preferences: &mut preferences::Preferences,
     cache: &Cache,
@@ -21,17 +22,18 @@ pub fn show(
     memory: crate::rendering::worker::MemoryStatus,
     diagnostics: &mut crate::diagnostics::Controller,
 ) -> Option<crate::diagnostics::Action> {
+    let ctx = ui.ctx();
+    let available = ui.available_rect_before_wrap();
     let mut capture_action = None;
-    let settings = &mut preferences.decode_cache;
+    let settings = &mut preferences.disk_cache;
     let gamut = &mut preferences.display_gamut;
-    let before = settings.clone();
     egui::Window::new("Settings")
         .open(open)
         .resizable(false)
         .default_width(WINDOW_WIDTH)
-        .default_pos(ctx.available_rect().center() - WINDOW_CENTER_OFFSET)
+        .default_pos(available.center() - WINDOW_CENTER_OFFSET)
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical().max_height((ctx.available_rect().height()-100.).max(200.)).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height((available.height()-100.).max(200.)).show(ui, |ui| {
             ui.heading("Display");
             ui.horizontal(|ui| {
                 ui.label("Gamut");
@@ -106,12 +108,9 @@ pub fn show(
                 })
                 .response
                 .on_hover_text(concat!(
-                    "Keep these nearby photos decoded around the selected image, ",
-                    "following the visible browser order. Zero disables prefetch in that direction.",
+                    "Read capture details and previews of these nearby photos ahead, ",
+                    "following the visible browser order. Zero disables reading ahead in that direction.",
                 ));
-                widgets::checkbox(ui, &mut settings.classic, "Classic");
-                widgets::checkbox(ui, &mut settings.merrill, "Merrill");
-                widgets::checkbox(ui, &mut settings.quattro, "Quattro");
             });
             ui.separator();
             let status = cache.status();
@@ -120,15 +119,15 @@ pub fn show(
             } else {
                 "photographs"
             };
-            let activity = if !status.prefetching.is_empty() {
-                " · decoding neighbors"
+            let activity = if status.reading_ahead {
+                " · reading neighbors"
             } else if status.writing {
                 " · writing"
             } else {
                 ""
             };
             ui.label(format!(
-                "{:.2} GB · {} decoded {noun}{activity}",
+                "{:.2} GB · {} {noun}{activity}",
                 status.bytes as f64 / BYTES_PER_GB,
                 status.entries,
             ));
@@ -137,28 +136,93 @@ pub fn show(
             }
             ui.weak("Temporary storage only. Entries expire after reboot.")
                 .on_hover_text(cache.directory().display().to_string());
-            ui.weak("Decoded sources and display previews share this space limit.");
-            ui.weak(concat!(
-                "Nearby photos are decoded in the background. ",
-                "Dots beside filenames show cache readiness.",
-            ));
+            ui.weak("Capture details and display previews share this space limit.");
+            ui.weak("Nearby photos' capture details and previews are read ahead in the background.");
+            // Only macOS has the Finder preview extension that reads these.
+            if cfg!(target_os = "macos") {
+                ui.separator();
+                finder_previews(ui, &mut preferences.shared);
+            }
             ui.separator();
             ui.collapsing("Diagnostics", |ui| {
                 capture_action = diagnostics.controls(ui);
             });
             });
         });
-    if &before != settings {
-        cache.configure(settings.clone());
-    }
     if *open {
         ctx.request_repaint_after(STATUS_REFRESH);
     }
     capture_action
 }
 
+const CAMERA_DEFAULTS: &str = "Camera defaults";
+const FAMILY_DEFAULT: &str = "Family default";
+
+/// How Finder's space-bar preview renders, and with which recipe for each camera family.
+fn finder_previews(ui: &mut egui::Ui, shared: &mut foveonic::shared_settings::SharedSettings) {
+    use foveonic::render::ProcessingQuality;
+    use foveonic::shared_settings::{PreviewRecipe, PreviewResolution};
+    ui.heading("Finder previews");
+    let preview = &mut shared.finder_preview;
+    ui.horizontal(|ui| {
+        ui.label("Size");
+        for (resolution, label) in [
+            (PreviewResolution::Reduced, "Reduced"),
+            (PreviewResolution::Full, "Full size"),
+        ] {
+            ui.selectable_value(&mut preview.resolution, resolution, label);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Processing");
+        for (quality, label) in [
+            (ProcessingQuality::Speed, "Speed"),
+            (ProcessingQuality::Quality, "Quality"),
+        ] {
+            ui.selectable_value(&mut preview.quality, quality, label);
+        }
+    });
+    // A grid, so the three dropdowns line up whatever the family names' widths.
+    egui::Grid::new("finder-preview-recipes").show(ui, |ui| {
+        for family in foveonic::source::ProcessingFamily::ALL {
+            let name = foveonic::render::family(family).name();
+            let current = shared.preview_choice(family);
+            let mut chosen = current.clone();
+            ui.label(name);
+            {
+                let combo = egui::ComboBox::from_id_salt(("finder-preview-recipe", name))
+                    .width(DISPLAY_GAMUT_WIDTH)
+                    .truncate()
+                    .selected_text(match &current {
+                        PreviewRecipe::CameraDefaults => CAMERA_DEFAULTS,
+                        PreviewRecipe::FamilyDefault => FAMILY_DEFAULT,
+                        PreviewRecipe::Preset(name) => name,
+                    });
+                widgets::dropdown(ui, combo, |ui| {
+                    ui.selectable_value(
+                        &mut chosen,
+                        PreviewRecipe::CameraDefaults,
+                        CAMERA_DEFAULTS,
+                    );
+                    ui.selectable_value(&mut chosen, PreviewRecipe::FamilyDefault, FAMILY_DEFAULT);
+                    for (_, preset) in shared.editor.choices(family, crate::editor::Scope::All) {
+                        let choice = PreviewRecipe::Preset(preset.name.clone());
+                        ui.selectable_value(&mut chosen, choice, &preset.name);
+                    }
+                });
+            }
+            ui.end_row();
+            if chosen != current {
+                shared.finder_preview.recipes.insert(family, chosen);
+            }
+        }
+    });
+    ui.weak("Used when you press Space on a photograph in Finder.")
+        .on_hover_text("Full size and Quality take longer and use more memory. A family's choices are Camera defaults, its default recipe, or one of its whole-editor presets. Icons always show the camera's embedded image.");
+}
+
 fn adaptive_id() -> egui::Id {
-    egui::Id::new("Adaptive limits")
+    egui::Id::unique("Adaptive limits")
 }
 
 pub fn open_adaptive(ctx: &egui::Context) {
@@ -192,3 +256,7 @@ pub fn adaptive(ctx: &egui::Context, preferences: &mut preferences::Preferences)
         ctx.data_mut(|d| d.insert_temp(adaptive_id(), false));
     }
 }
+
+#[cfg(test)]
+#[path = "application_settings_test.rs"]
+mod tests;

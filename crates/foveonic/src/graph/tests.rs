@@ -51,7 +51,12 @@ fn graph_parameters_share_retained_identity_with_preparation_and_keys() {
     });
     let curve: Shared<f32> = vec![0., 0.5, 1.].into();
     let mut retained = RetainedBytes::default();
-    retained.owner(repair.clone(), repair.retained_bytes().unwrap());
+    if retained.owner(
+        repair.clone(),
+        std::mem::size_of::<camera_repair::Prepared>(),
+    ) {
+        repair.account(&mut retained);
+    }
     flags.account(&mut retained);
     curve.key().account(&mut retained);
     let before = retained.bytes();
@@ -114,8 +119,8 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
     };
     use bytemuck::Zeroable;
 
-    let mut grid_values = Vec::with_capacity(17);
-    grid_values.push(1.);
+    // Shared tables count their values, whatever capacity built them.
+    let grid_values: crate::recipe::Shared<f32> = vec![1.; 17].into();
     let mut tables = Vec::with_capacity(23);
     tables.push(2.);
     let mut repairs = Vec::with_capacity(31);
@@ -124,7 +129,7 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
     prepared.offsets.reserve(37);
     let mut values = Vec::with_capacity(41);
     values.push(4);
-    let expected = (grid_values.capacity() + tables.capacity()) * std::mem::size_of::<f32>()
+    let expected = (grid_values.len() + tables.capacity()) * std::mem::size_of::<f32>()
         + (repairs.capacity() + prepared.offsets.capacity()) * std::mem::size_of::<u32>()
         + values.capacity() * std::mem::size_of::<i32>()
         + std::mem::size_of::<advanced_color::Params>();
@@ -146,8 +151,7 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
             params: Zeroable::zeroed(),
             prepared,
         },
-        Operation::TiledColorDq {
-            params: Zeroable::zeroed(),
+        Operation::ColorDq {
             table: color_dq::Table { period: 1, values },
             space: ColorSpace::Srgb,
         },
@@ -217,7 +221,10 @@ fn demand_tracks_ports_without_requiring_siblings_or_unrelated_nodes() {
 fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
     let mut graph = Graph::default();
     let mut params = <crate::noise::Parameters as bytemuck::Zeroable>::zeroed();
+    params.source = [512, 384, 4, 4];
+    params.tile = [144, 112, 8, 11];
     params.reduction[0] = 1.;
+    let params = params.full_frame();
     let raw = graph
         .add(
             Operation::RenderedInput {
@@ -269,26 +276,20 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
             &[conditioned, base, pattern],
         )
         .unwrap();
-    let colour = graph
-        .add(
-            Operation::TiledColor {
-                params,
-                color: ColorParams {
-                    source: [0; 4],
-                    matrix: [[0.; 4]; 3],
-                },
-                space: ColorSpace::Srgb,
-            },
-            &[detail],
-        )
+    let layers = graph
+        .add(Operation::StitchLayers { params }, &[detail])
         .unwrap();
     let restored = graph
         .add(
-            Operation::ProjectColorTiles {
-                params,
+            Operation::Color {
+                params: ColorParams {
+                    source: [0; 4],
+                    matrix: [[0.; 4]; 3],
+                },
+                rectangle: None,
                 space: ColorSpace::Srgb,
             },
-            &[colour],
+            &[layers],
         )
         .unwrap();
     let signal = graph
@@ -301,7 +302,7 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
         )
         .unwrap();
     let required = graph.required(&[signal]).unwrap();
-    assert!(required[raw] && required[base] && required[colour] && required[pattern]);
+    assert!(required[raw] && required[base] && required[layers] && required[pattern]);
     assert!(required[detail] && required[restored]);
     assert_eq!(graph.outputs[signal].data, DataType::SignedDetail);
     let mask = graph.named_output(pattern, "pattern.mask").unwrap();
@@ -315,13 +316,13 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
     let edges = graph.named_output(base, "noise.edges").unwrap();
     let required = graph.required(&[edges]).unwrap();
     assert!(required[raw]);
-    assert!(!required[base] && !required[detail] && !required[colour]);
+    assert!(!required[base] && !required[detail] && !required[layers]);
     let tone = Operation::Tone {
         curve: vec![0., 1.].into(),
         exposure: 1.,
         space: ColorSpace::Srgb,
     };
-    assert!(graph.add(tone, &[colour]).is_err()); // projection establishes full-sensor geometry
+    assert!(graph.add(tone, &[layers]).is_err()); // stitched layers are not yet RGB
 }
 
 #[test]
@@ -353,7 +354,7 @@ fn rejects_wrong_space_and_forward_dependencies() {
         .add(
             Operation::Calibrate(Calibration {
                 params: black,
-                grid_values: vec![1.; 3],
+                grid_values: vec![1.; 3].into(),
             }),
             &[source, black_id],
         )
@@ -365,6 +366,7 @@ fn rejects_wrong_space_and_forward_dependencies() {
                     source: [1, 1, 0, 0],
                     matrix: [[0.; 4]; 3],
                 },
+                rectangle: None,
                 space: ColorSpace::Srgb,
             },
             &[calibrated],
@@ -577,8 +579,6 @@ fn image_signals_round_trip_with_their_canonical_layout_and_extent() {
         DataType::ConditionedTiles,
         DataType::PatternSeedTiles,
         DataType::RatioTiles,
-        DataType::ColorTiles(ColorSpace::Srgb),
-        DataType::File,
     ] {
         assert!(data.image_description(extent).is_none(), "{data:?}");
     }
@@ -667,6 +667,7 @@ fn high_pass_working_scale_invalidates_its_stage_identity() {
 #[test]
 fn appended_camera_views_remain_owned_by_each_output() {
     let view = crate::image::View {
+        sampling: None,
         crop: [2, 4, 30, 36],
         rotation: 90,
         extent: [32, 28],

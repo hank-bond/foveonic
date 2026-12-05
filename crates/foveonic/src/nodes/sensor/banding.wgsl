@@ -45,7 +45,7 @@ fn fit(@builtin(global_invocation_id)id:vec3<u32>){
 fn residual_field(@builtin(global_invocation_id)id:vec3<u32>){
     if id.y>=batch.value.y{return;}let index=batch.value.x+id.y;let estimate=patches[index];let side=estimate.geometry.z;let n=estimate.geometry.w;
     if id.x>=side*side{return;}let x=id.x%side;let y=id.x/side;var predicted=vec3(0.0);
-    for(var k=0u;k<n;k++){let weight=tables[estimate.storage.x+(x*side+y)*n+k];predicted=fma(vec3(weight),coefficient(index,k),predicted);}
+    for(var k=0u;k<n;k++){let weight=tables[estimate.storage.x+(y*side+x)*n+k];predicted=fma(vec3(weight),coefficient(index,k),predicted);}
     // Adjacent GPU lanes write adjacent residuals, matching the later statistics.
     let p=(estimate.geometry.y+y)*params.source.x+estimate.geometry.x+x;let value=color(p)-predicted;let q=(estimate.storage.y-patches[batch.value.x].storage.y+y*side+x)*3u;
     residuals[q]=value.x;residuals[q+1u]=value.y;residuals[q+2u]=value.z;

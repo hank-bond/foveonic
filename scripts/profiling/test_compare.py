@@ -96,6 +96,12 @@ class CompareTests(unittest.TestCase):
         native['cache_workflow'] = {'rows':[{'event':'action', 'action':'fit-smart', 'elapsed_ms':3},
                                           {'event':'action', 'action':'exposure-0', 'delta':0.125, 'minimum_revision':7}]}
         key = matched_workload(manifest, native)
+        pan = {'event':'drag-patch-current', 'processing_quality':'quality'}
+        with_policy = deepcopy(native)
+        with_policy['cache_workflow']['rows'].append(pan)
+        self.assertNotEqual(key, matched_workload(manifest, with_policy))
+        pan['processing_quality'] = 'speed'
+        self.assertEqual(matched_workload(manifest, with_policy)['descriptor']['cache_workflow_pan_quality'], 'speed')
         changed = deepcopy(native)
         changed['cache_workflow']['rows'][1]['minimum_revision'] = 99
         manifest2 = deepcopy(manifest)
@@ -114,6 +120,14 @@ class CompareTests(unittest.TestCase):
         self.assertFalse(mismatch['first_current_complete'])
         native['disk_cache']={'enabled':False,'max_bytes':0}
         self.assertTrue(matched_workload(manifest,native)['descriptor']['cache_policy_matches'])
+
+    def test_key_ignores_how_each_version_saves_its_family_cache_toggles(self):
+        manifest,native=workload();earlier=deepcopy(native)
+        earlier['disk_cache'].update(prefetch_ahead=7,classic=True,merrill=True,quattro=True)
+        native['disk_cache'].update(prefetch_ahead=7,families=['Merrill','Classic','Quattro'])
+        self.assertEqual(matched_workload(manifest,earlier),matched_workload(manifest,native))
+        native['disk_cache']['prefetch_ahead']=3
+        self.assertNotEqual(matched_workload(manifest,earlier),matched_workload(manifest,native))
 
     def test_key_tracks_inputs_resolved_settings_hardware_and_config_not_staged_paths(self):
         manifest,native=workload();key=matched_workload(manifest,native)

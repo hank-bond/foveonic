@@ -41,15 +41,11 @@ fn metadata(serial: Option<&str>) -> source::Metadata {
     if let Some(serial) = serial {
         properties.insert("CAMSERIAL".into(), serial.into());
     }
-    source::Metadata {
-        width: 100,
-        height: 80,
-        rotation: 0,
-        processing_version: None,
+    source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [100, 80],
         properties,
-        matrices: Default::default(),
-        lists: Default::default(),
-    }
+    )
 }
 #[test]
 fn identity_and_grouping_keep_camera_bodies_separate() {
@@ -67,10 +63,10 @@ fn identity_and_grouping_keep_camera_bodies_separate() {
         assert!(p.matching_defects(&metadata(serial)).is_none());
     }
     let mut m = metadata(Some("camera-one"));
-    m.properties.insert("ISO".into(), "200".into());
+    m.record.properties.insert("ISO".into(), "200".into());
     assert!(p.matching_defects(&m).is_some());
-    m.properties.insert("ISO".into(), "100".into());
-    m.properties.insert("SHUTTER".into(), "0.1".into());
+    m.record.properties.insert("ISO".into(), "100".into());
+    m.record.properties.insert("SHUTTER".into(), "0.1".into());
     assert!(p.matching_defects(&m).is_some());
 }
 #[test]
@@ -80,7 +76,7 @@ fn saved_profile_survives_without_caps_and_failed_replacement_preserves_it() {
     let p = profile();
     p.save(&path).unwrap();
     let before = std::fs::read(&path).unwrap();
-    let restored = Calibration::load(&path).unwrap();
+    let restored = Calibration::load(&path).unwrap().unwrap();
     assert_eq!(restored.captures, p.captures);
     assert_eq!(restored.signature(), p.signature());
     assert_eq!(restored.model.shield_tables, p.model.shield_tables);
@@ -131,18 +127,16 @@ fn merges_locations_across_conditions_without_crossing_camera_identity() {
     assert_eq!(merged[1].points[0].channels, 1);
     let p = profile();
     let mut m = metadata(Some("camera-one"));
-    m.properties.remove("ISO");
-    m.properties.remove("SHUTTER");
+    m.record.properties.remove("ISO");
+    m.record.properties.remove("SHUTTER");
     assert!(p.matching_defects(&m).is_some());
-    m.width += 1;
+    m.record.extent.stored[0] += 1;
     assert!(p.matching_defects(&m).is_none());
     for invalid in ["", "0", "0000", "unknown", "N/A"] {
-        assert!(
-            Condition::from_properties(&metadata(Some(invalid)).properties)
-                .unwrap()
-                .serial
-                .is_none()
-        );
+        assert!(Condition::from_record(&metadata(Some(invalid)).record)
+            .unwrap()
+            .serial
+            .is_none());
     }
 }
 
@@ -151,7 +145,6 @@ fn merges_locations_across_conditions_without_crossing_camera_identity() {
 fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     use crate::{
         inspection::Content,
-        nodes::sensor::calibration,
         profile::Profile,
         render::{Engine, NativePhoto, Settings},
     };
@@ -159,10 +152,10 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
     let mut source = source::Source::open(path).unwrap();
-    let area = calibration::rectangle(&source.metadata, "ActiveImageArea").unwrap();
+    let area = source.metadata.record.extent.window;
     let x = area[0] + 50;
     let y = area[1] + 50;
-    let width = source.metadata.width;
+    let width = source.metadata.width();
     let pixel = y as usize * width + x as usize;
     for dy in -2i32..=2 {
         for dx in -2i32..=2 {
@@ -172,9 +165,10 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     }
     source.samples_mut()[pixel * 3] = 4095.;
     Arc::make_mut(&mut source.metadata)
+        .record
         .properties
         .insert("CAMSERIAL".into(), "fixture-body".into());
-    let identity = Condition::from_properties(&source.metadata.properties).unwrap();
+    let identity = Condition::from_record(&source.metadata.record).unwrap();
     let mut trained = profile();
     for cap in &mut trained.captures {
         cap.condition = identity.clone();
@@ -182,7 +176,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     trained.defects = vec![SensorDefects {
         camera_model: identity.camera_model.clone(),
         serial: identity.serial.clone().unwrap(),
-        extent: [source.metadata.width as u32, source.metadata.height as u32],
+        extent: source.metadata.record.extent.stored,
         points: vec![Defect {
             pixel: pixel as u32,
             channels: 1,
@@ -231,9 +225,9 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     settings.despeckle = false;
     assert!(render(&engine, &mut session, &settings) == baseline);
     settings.despeckle = true;
-    settings.processing_sections.noise = false;
+    settings.parameters.processing_sections.noise = false;
     assert!(render(&engine, &mut session, &settings) == baseline);
-    settings.processing_sections.noise = true;
+    settings.parameters.processing_sections.noise = true;
     let mut other = source::Source::open(
         PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f"),
@@ -241,7 +235,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     .unwrap();
     other.pixels = source.samples().into_owned().into();
     for serial in [Some("different-body"), None] {
-        let properties = &mut Arc::make_mut(&mut other.metadata).properties;
+        let properties = &mut Arc::make_mut(&mut other.metadata).record.properties;
         if let Some(serial) = serial {
             properties.insert("CAMSERIAL".into(), serial.into());
         } else {
@@ -298,4 +292,12 @@ fn retained_inventory_includes_spare_capacity_and_initialized_signature() {
     assert!(retained.owner(owner.clone(), owner.retained_bytes()));
     assert!(!retained.owner(owner.clone(), owner.retained_bytes()));
     assert_eq!(retained.bytes(), owner.retained_bytes());
+}
+
+#[test]
+fn a_missing_calibration_file_is_none() {
+    let directory = tempfile::tempdir().unwrap();
+    assert!(Calibration::load(directory.path().join("absent.json"))
+        .unwrap()
+        .is_none());
 }

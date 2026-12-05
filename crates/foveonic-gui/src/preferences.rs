@@ -1,18 +1,31 @@
-//! Persists workspace, display, cache and per-mode processing preferences separately from image edits.
+//! Owns the application settings and their file: workspace, display, cache, processing choices, presets and family defaults.
 
 use foveonic::render::ProcessingQuality;
+pub use foveonic::shared_settings::APP_ID;
+use foveonic::shared_settings::{FILE as SETTINGS_FILE, MAX_BYTES as MAX_SETTINGS_BYTES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-// Separate review bundles can retain their own workspace and recipe defaults.
-pub const APP_ID: &str = match option_env!("FOVEONIC_APP_ID") {
-    Some(id) => id,
-    None => "foveonic",
-};
 pub const APP_NAME: &str = match option_env!("FOVEONIC_APP_NAME") {
     Some(name) => name,
     None => "Foveonic",
 };
-const STORAGE_KEY: &str = "ui.preferences";
+/// The window's identity on Linux desktops. It names the desktop entry,
+/// AppStream metadata and icon. Storage keeps `APP_ID`.
+pub const DESKTOP_ID: &str = "app.foveonic.Foveonic";
+/// Where settings that could not be read are kept, so the next save does not
+/// replace the user's presets with defaults.
+const UNREADABLE_FILE: &str = "settings.unreadable.json";
+
+/// Where the application keeps its own files. Smoke runs use their own folder.
+pub fn storage_directory() -> Option<std::path::PathBuf> {
+    // Browser page storage is keyed by path, so any stable folder name serves.
+    #[cfg(target_arch = "wasm32")]
+    return Some(std::path::Path::new("/").join(APP_ID));
+    #[cfg(not(target_arch = "wasm32"))]
+    std::env::var_os("FOVEONIC_GUI_SMOKE_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| eframe::storage_dir(APP_ID))
+}
 
 /// Application display limits. The window always remains host color managed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -137,8 +150,10 @@ pub struct Preferences {
     pub organizer: Organizer,
     pub browser_sort: crate::browser::Sort,
     pub browser_show_ratings: bool,
-    #[serde(with = "crate::editor::storage")]
-    pub editor: crate::editor::Library,
+    /// Presets, family defaults and Finder preview choices, which the macOS
+    /// Finder extensions read from the same file.
+    #[serde(flatten)]
+    pub shared: foveonic::shared_settings::SharedSettings,
     pub direct_color: crate::editor::direct_color::Configuration,
     pub crop_ratios: Vec<crate::crop_tool::NamedRatio>,
     pub scope: Scope,
@@ -150,7 +165,7 @@ pub struct Preferences {
     /// Several displayed photographs share equal tiles instead of the
     /// arrangement that shows them largest.
     pub equal_viewport_grid: bool,
-    pub decode_cache: foveonic::decode_cache::Settings,
+    pub disk_cache: foveonic::disk_cache::Settings,
     pub memory_cache_bytes: u64,
     pub background_full_image_completion: bool,
     pub multi_edit_limit: usize,
@@ -172,7 +187,7 @@ impl Default for Preferences {
             organizer: Organizer::Icons,
             browser_sort: Default::default(),
             browser_show_ratings: false,
-            editor: Default::default(),
+            shared: Default::default(),
             direct_color: Default::default(),
             crop_ratios: Vec::new(),
             scope: Scope::Histogram,
@@ -182,7 +197,7 @@ impl Default for Preferences {
             processing_quality: ProcessingQuality::Quality,
             white_viewport_background: false,
             equal_viewport_grid: false,
-            decode_cache: Default::default(),
+            disk_cache: Default::default(),
             memory_cache_bytes: DEFAULT_MEMORY_CACHE_BYTES,
             background_full_image_completion: true,
             multi_edit_limit: DEFAULT_MULTI_EDIT_LIMIT,
@@ -202,7 +217,7 @@ impl Preferences {
         authored: &foveonic::render::Settings,
     ) -> foveonic::render::Settings {
         let mut settings = authored.clone();
-        settings.adaptive_tone_tuning = self.adaptive_tone_tuning;
+        settings.parameters.adaptive_tone_tuning = self.adaptive_tone_tuning;
         settings
     }
 
@@ -220,29 +235,28 @@ impl Preferences {
         )
     }
 
-    pub fn load(storage: Option<&dyn eframe::Storage>) -> Self {
-        let mut result: Self = storage
-            .and_then(|storage| storage.get_string(STORAGE_KEY))
-            .and_then(|text| match ron::from_str(&text) {
-                Ok(preferences) => Some(preferences),
-                Err(error) => {
-                    foveonic::support::report_error(
-                        "preferences.parse",
-                        &error,
-                        Default::default(),
-                    );
-                    foveonic::support::event(
-                        foveonic::support::Level::Warning,
-                        "preferences.fallback",
-                        "Preferences could not be read. Using application defaults.",
-                        serde_json::json!({"storage_key":STORAGE_KEY}),
-                    );
-                    None
-                }
+    /// The saved settings, or `None` when they cannot be read.
+    fn parse(saved: &[u8]) -> Option<Self> {
+        serde_json::from_slice(saved)
+            .inspect_err(|error| {
+                foveonic::support::report_error("preferences.parse", error, Default::default());
+                foveonic::support::event(
+                    foveonic::support::Level::Warning,
+                    "preferences.fallback",
+                    "Preferences could not be read. Using application defaults.",
+                    serde_json::json!({"file":SETTINGS_FILE}),
+                );
             })
-            .unwrap_or_default();
+            .ok()
+    }
+    /// The parsed settings made valid, or the defaults when there are none.
+    fn restored(parsed: Option<Self>) -> Self {
+        let mut result = parsed.unwrap_or_default();
         result.normalize();
         result
+    }
+    fn encode(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(self).expect("application settings serialize")
     }
     pub fn support_context(&self) -> serde_json::Value {
         let mut preferences = self.clone();
@@ -299,9 +313,6 @@ impl Preferences {
             })
         }
     }
-    pub fn save(&self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, STORAGE_KEY, self);
-    }
     pub fn move_section(&mut self, source: Section, target: Section, after: bool) {
         if source == target {
             return;
@@ -313,6 +324,127 @@ impl Preferences {
     pub fn toggle(&mut self, section: Section) {
         if !self.collapsed.remove(&section) {
             self.collapsed.insert(section);
+        }
+    }
+}
+/// Owns the application settings and their file. Widgets edit `value` in
+/// place every frame. `commit` is the one place a change is noticed: it hands
+/// back the earlier value for whatever reacts to the change, and saves the
+/// file once the edit has settled.
+pub struct AppSettings {
+    pub value: Preferences,
+    /// The value at the last `commit`.
+    seen: Preferences,
+    unsaved: bool,
+    writer: Option<Writer>,
+}
+impl AppSettings {
+    pub fn load() -> Self {
+        Self::at(storage_directory().map(|directory| directory.join(SETTINGS_FILE)))
+    }
+    fn at(path: Option<std::path::PathBuf>) -> Self {
+        let saved = path.as_deref().map_or(Ok(None), |path| {
+            foveonic::json_file::read(path, MAX_SETTINGS_BYTES)
+        });
+        let parsed = match &saved {
+            Ok(saved) => saved.as_deref().map(Preferences::parse),
+            Err(error) => {
+                foveonic::support::report_error("preferences.read", error, Default::default());
+                Some(None)
+            }
+        };
+        if let (Some(None), Some(path)) = (&parsed, &path) {
+            if let Err(error) = std::fs::rename(path, path.with_file_name(UNREADABLE_FILE)) {
+                foveonic::support::report_error(
+                    "preferences.keep_unreadable",
+                    &error,
+                    Default::default(),
+                );
+            }
+        }
+        let value = Preferences::restored(parsed.flatten());
+        Self {
+            seen: value.clone(),
+            value,
+            unsaved: false,
+            writer: path.map(Writer::new),
+        }
+    }
+    /// Call once a frame. Returns the value at the last call when it has
+    /// changed since. A changed value is saved as soon as `editing` says no
+    /// drag is still changing it. A drag that ends where it began is saved
+    /// too: telling would need a copy of the drag's starting value, and the
+    /// extra write is harmless.
+    pub fn commit(&mut self, editing: bool) -> Option<Preferences> {
+        let previous = (self.value != self.seen).then(|| {
+            self.unsaved = true;
+            std::mem::replace(&mut self.seen, self.value.clone())
+        });
+        if self.unsaved && !editing {
+            self.unsaved = false;
+            if let Some(writer) = &self.writer {
+                writer.write(self.value.encode());
+            }
+        }
+        previous
+    }
+    /// Take the current value as the starting point: changes made while
+    /// starting up are neither reported by `commit` nor saved on their own.
+    pub fn start_from_current(&mut self) {
+        self.seen = self.value.clone();
+    }
+}
+impl Drop for AppSettings {
+    fn drop(&mut self) {
+        self.commit(false);
+    }
+}
+
+/// Writes the settings file off the UI thread, since a synced write can take
+/// tens of milliseconds. Only the newest waiting contents are written, and
+/// dropping the writer finishes the last write.
+struct Writer {
+    contents: Option<foveonic::platform::sync::mpsc::Sender<Vec<u8>>>,
+    thread: Option<foveonic::platform::thread::JoinHandle<()>>,
+}
+impl Writer {
+    fn new(path: std::path::PathBuf) -> Self {
+        let (contents, waiting) = foveonic::platform::sync::mpsc::channel::<Vec<u8>>();
+        let thread = foveonic::platform::thread::spawn(move || {
+            while let Ok(mut bytes) = waiting.recv() {
+                while let Ok(newer) = waiting.try_recv() {
+                    bytes = newer;
+                }
+                let result = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| foveonic::json_file::replace(&path, &bytes));
+                if let Err(error) = result {
+                    foveonic::support::report_error(
+                        "preferences.save",
+                        &error,
+                        foveonic::support::OperationContext {
+                            destination: Some(path.display().to_string()),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        });
+        Self {
+            contents: Some(contents),
+            thread: Some(thread),
+        }
+    }
+    fn write(&self, bytes: Vec<u8>) {
+        let _ = self.contents.as_ref().expect("open until drop").send(bytes);
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.contents = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -337,50 +469,190 @@ mod tests {
         assert!(!preferences.renders_edits(&rendered, &edited));
     }
     use super::*;
+    /// The settings file's contents between two runs of the application.
     #[derive(Default)]
-    struct Storage(std::collections::HashMap<String, String>);
-    impl eframe::Storage for Storage {
-        fn get_string(&self, k: &str) -> Option<String> {
-            self.0.get(k).cloned()
+    struct Storage(Option<Vec<u8>>);
+    impl Storage {
+        fn holding(text: &str) -> Self {
+            Self(Some(text.into()))
         }
-        fn set_string(&mut self, k: &str, v: String) {
-            self.0.insert(k.into(), v);
+        fn load(&self) -> Preferences {
+            Preferences::restored(self.0.as_deref().and_then(Preferences::parse))
         }
-        fn flush(&mut self) {}
+        fn save(&mut self, preferences: &Preferences) {
+            self.0 = Some(preferences.encode());
+        }
+        fn text(&self) -> &str {
+            std::str::from_utf8(self.0.as_deref().unwrap()).unwrap()
+        }
     }
     #[test]
-    fn retired_width_preference_does_not_reset_other_saved_settings() {
-        let mut store = Storage::default();
-        store.0.insert(
-            STORAGE_KEY.into(),
-            "(organizer:List,simultaneous_photos:6,memory_cache_bytes:6291456000)".into(),
+    fn a_change_is_saved_once_its_drag_ends_and_is_there_after_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nested").join(SETTINGS_FILE);
+        let mut settings = AppSettings::at(Some(path.clone()));
+        assert_eq!(settings.value, Preferences::default());
+        settings.commit(false);
+        settings.value.multi_edit_limit = 3;
+        settings.commit(true);
+        drop(settings.writer.take());
+        assert!(!path.exists(), "nothing is written unchanged or mid-drag");
+
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value.multi_edit_limit = 3;
+        settings.commit(true);
+        settings.value.multi_edit_limit = 5;
+        settings.commit(false);
+        drop(settings);
+        assert_eq!(
+            AppSettings::at(Some(path.clone())).value.multi_edit_limit,
+            5
         );
-        let restored = Preferences::load(Some(&store));
+
+        std::fs::remove_file(&path).unwrap();
+        let mut settings = AppSettings::at(Some(path.clone()));
+        let start = settings.value.multi_edit_limit;
+        settings.value.multi_edit_limit = 9;
+        settings.commit(true);
+        settings.value.multi_edit_limit = start;
+        settings.commit(true);
+        settings.commit(false);
+        drop(settings.writer.take());
+        assert!(
+            path.exists(),
+            "a drag that returns to its start still saves"
+        );
+
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value.multi_edit_limit = 7;
+        drop(settings);
+        assert_eq!(
+            AppSettings::at(Some(path)).value.multi_edit_limit,
+            7,
+            "closing saves a change that never settled"
+        );
+    }
+    #[test]
+    fn a_change_is_reported_once_with_the_value_before_it() {
+        let mut settings = AppSettings::at(None);
+        assert_eq!(settings.commit(false), None);
+        settings.value.multi_edit_limit = 3;
+        settings.value.scope = Scope::Parade;
+        assert_eq!(settings.commit(true), Some(Preferences::default()));
+        assert_eq!(settings.commit(true), None, "one report per change");
+        let dragged = settings.value.clone();
+        settings.value.multi_edit_limit = 4;
+        assert_eq!(
+            settings.commit(false),
+            Some(dragged),
+            "each frame of a drag reports the frame before"
+        );
+
+        settings.value.multi_edit_limit = 9;
+        settings.start_from_current();
+        assert_eq!(settings.commit(false), None);
+        assert!(!settings.unsaved, "startup overrides are not saved alone");
+    }
+    #[test]
+    fn startup_overrides_are_saved_only_with_a_later_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value.multi_edit_limit = 9;
+        settings.start_from_current();
+        settings.commit(false);
+        drop(settings);
+        assert!(!path.exists());
+
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value.multi_edit_limit = 9;
+        settings.start_from_current();
+        settings.value.scope = Scope::Parade;
+        drop(settings);
+        let saved = AppSettings::at(Some(path)).value.clone();
+        assert_eq!((saved.multi_edit_limit, saved.scope), (9, Scope::Parade));
+    }
+    #[test]
+    fn the_writer_ends_with_the_newest_contents_and_leaves_nothing_else() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let writer = Writer::new(path.clone());
+        for contents in 0..200 {
+            writer.write(contents.to_string().into_bytes());
+        }
+        drop(writer);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "199");
+        let names: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [SETTINGS_FILE], "no temporary file stays behind");
+    }
+    #[test]
+    fn a_write_that_fails_keeps_the_application_running_and_later_writes_working() {
+        let directory = tempfile::tempdir().unwrap();
+        // A file where the settings folder should be: nothing can be written inside it.
+        let blocked = directory.path().join("blocked");
+        std::fs::write(&blocked, b"").unwrap();
+        let path = blocked.join(SETTINGS_FILE);
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value.multi_edit_limit = 3;
+        settings.commit(false);
+        settings.value.multi_edit_limit = 4;
+        settings.commit(false);
+        assert_eq!(
+            settings.value.multi_edit_limit, 4,
+            "the value is kept in memory"
+        );
+
+        // Once the folder can exist, the next change is saved.
+        std::fs::remove_file(&blocked).unwrap();
+        settings.value.multi_edit_limit = 5;
+        drop(settings);
+        assert_eq!(AppSettings::at(Some(path)).value.multi_edit_limit, 5);
+    }
+    #[test]
+    fn unreadable_settings_are_kept_aside_instead_of_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        std::fs::write(&path, r#"{"multi_edit_limit":"many"}"#).unwrap();
+        let mut settings = AppSettings::at(Some(path.clone()));
+        assert_eq!(settings.value, Preferences::default());
+        settings.value.multi_edit_limit = 4;
+        drop(settings);
+        assert_eq!(AppSettings::at(Some(path)).value.multi_edit_limit, 4);
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join(UNREADABLE_FILE)).unwrap(),
+            r#"{"multi_edit_limit":"many"}"#
+        );
+    }
+    #[test]
+    fn unknown_fields_do_not_reset_other_saved_settings() {
+        let restored = Storage::holding(
+            r#"{"organizer":"List","unknown":6,"disk_cache":{"max_bytes":5,"unknown":true}}"#,
+        )
+        .load();
         assert_eq!(restored.organizer, Organizer::List);
-        assert_eq!(restored.memory_cache_bytes, 6291456000);
+        assert_eq!(restored.disk_cache.max_bytes, 5);
+        let earlier = Storage::holding(r#"{"decode_cache":{"max_bytes":5}}"#).load();
+        assert_eq!(earlier.disk_cache, Preferences::default().disk_cache);
     }
     #[test]
     fn background_completion_setting_survives_restart_and_preserves_existing_default() {
-        let mut store = Storage::default();
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(scope:Histogram)".into());
-        assert!(Preferences::load(Some(&store)).background_full_image_completion);
+        let mut store = Storage::holding(r#"{"scope":"Histogram"}"#);
+        assert!(store.load().background_full_image_completion);
         let prefs = Preferences {
             background_full_image_completion: false,
             ..Default::default()
         };
-        prefs.save(&mut store);
-        assert!(!Preferences::load(Some(&store)).background_full_image_completion);
+        store.save(&prefs);
+        assert!(!store.load().background_full_image_completion);
     }
     #[test]
     fn display_gamut_defaults_for_existing_preferences_and_survives_restart() {
-        let mut store = Storage::default();
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(scope:Histogram)".into());
+        let mut store = Storage::holding(r#"{"scope":"Histogram"}"#);
         assert_eq!(
-            Preferences::load(Some(&store)).display_gamut,
+            store.load().display_gamut,
             crate::preferences::DisplayGamut::Monitor
         );
         for gamut in crate::preferences::DisplayGamut::ALL {
@@ -388,8 +660,8 @@ mod tests {
                 display_gamut: gamut,
                 ..Default::default()
             };
-            prefs.save(&mut store);
-            assert_eq!(Preferences::load(Some(&store)).display_gamut, gamut);
+            store.save(&prefs);
+            assert_eq!(store.load().display_gamut, gamut);
         }
     }
     #[test]
@@ -401,8 +673,8 @@ mod tests {
             ..Default::default()
         };
         let mut store = Storage::default();
-        prefs.save(&mut store);
-        let loaded = Preferences::load(Some(&store));
+        store.save(&prefs);
+        let loaded = store.load();
         assert_eq!(
             loaded.startup_request(None),
             Some((
@@ -421,50 +693,34 @@ mod tests {
                 }
             ))
         );
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(last_folder:Some(\"card\"))".into());
-        assert_eq!(
-            Preferences::load(Some(&store)).last_folder_mode,
-            FolderMode::Browse
-        );
+        store = Storage::holding(r#"{"last_folder":"card"}"#);
+        assert_eq!(store.load().last_folder_mode, FolderMode::Browse);
     }
 
     #[test]
     fn editing_target_limit_defaults_and_persists_separately_from_memory_settings() {
-        let mut store = Storage::default();
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(organizer:List)".into());
-        assert_eq!(Preferences::load(Some(&store)).multi_edit_limit, 8);
+        let mut store = Storage::holding(r#"{"organizer":"List"}"#);
+        assert_eq!(store.load().multi_edit_limit, 8);
         let prefs = Preferences {
             multi_edit_limit: 13,
             ..Default::default()
         };
-        prefs.save(&mut store);
-        let restored = Preferences::load(Some(&store));
+        store.save(&prefs);
+        let restored = store.load();
         assert_eq!(restored, prefs);
         assert_eq!(restored.thumbnail_cache_bytes(), DEFAULT_THUMBNAIL_BYTES);
-        assert_eq!(restored.decode_cache, Preferences::default().decode_cache);
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(multi_edit_limit:0)".into());
-        assert_eq!(Preferences::load(Some(&store)).multi_edit_limit, 1);
+        assert_eq!(restored.disk_cache, Preferences::default().disk_cache);
+        store = Storage::holding(r#"{"multi_edit_limit":0}"#);
+        assert_eq!(store.load().multi_edit_limit, 1);
     }
 
     #[test]
     fn processing_destination_survives_restart_independently_of_the_source_folder() {
-        let mut store = Storage::default();
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(organizer:List)".into());
-        assert_eq!(Preferences::load(Some(&store)).processing_destination, None);
-        store.0.insert(
-            STORAGE_KEY.into(),
-            "(processing_destination:Some(\"photos/remembered\"))".into(),
-        );
+        let mut store = Storage::holding(r#"{"organizer":"List"}"#);
+        assert_eq!(store.load().processing_destination, None);
+        store = Storage::holding(r#"{"processing_destination":"photos/remembered"}"#);
         assert_eq!(
-            Preferences::load(Some(&store)).processing_destination,
+            store.load().processing_destination,
             Some("photos/remembered".into())
         );
         let prefs = Preferences {
@@ -472,26 +728,23 @@ mod tests {
             processing_destination: Some("photos/selected".into()),
             ..Default::default()
         };
-        prefs.save(&mut store);
-        assert_eq!(Preferences::load(Some(&store)), prefs);
+        store.save(&prefs);
+        assert_eq!(store.load(), prefs);
     }
     #[test]
     fn processing_choices_default_to_dng_and_remain_independent_across_restart() {
         use crate::export::ExportFormat;
         use foveonic::render::TiffColorSpace;
-        let mut store = Storage::default();
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(organizer:List)".into());
-        let mut prefs = Preferences::load(Some(&store));
+        let mut store = Storage::holding(r#"{"organizer":"List"}"#);
+        let mut prefs = store.load();
         assert_eq!(prefs.browse_processing.format, ExportFormat::Dng);
         assert_eq!(prefs.import_processing.format, ExportFormat::Dng);
         assert!(!prefs.import_processing.copy_only);
         prefs.browse_processing.format = ExportFormat::Tiff;
         prefs.browse_processing.tiff_color_space = Some(TiffColorSpace::AdobeRgb);
         prefs.import_processing.copy_only = true;
-        prefs.save(&mut store);
-        let restored = Preferences::load(Some(&store));
+        store.save(&prefs);
+        let restored = store.load();
         assert_eq!(restored, prefs);
         assert_eq!(restored.import_processing.format, ExportFormat::Dng);
         assert_eq!(restored.import_processing.tiff_color_space, None);
@@ -500,11 +753,8 @@ mod tests {
     #[test]
     fn loupe_options_default_and_persist_without_a_transient_gesture() {
         use crate::loupe_tool::{Options, Size, Zoom};
-        let mut store = Storage::default();
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(scope:Histogram)".into());
-        assert_eq!(Preferences::load(Some(&store)).loupe, Options::default());
+        let mut store = Storage::holding(r#"{"scope":"Histogram"}"#);
+        assert_eq!(store.load().loupe, Options::default());
         for size in Size::ALL {
             for zoom in Zoom::ALL {
                 let options = Options {
@@ -516,8 +766,8 @@ mod tests {
                     loupe: options,
                     ..Default::default()
                 };
-                prefs.save(&mut store);
-                assert_eq!(Preferences::load(Some(&store)).loupe, options);
+                store.save(&prefs);
+                assert_eq!(store.load().loupe, options);
             }
         }
         assert!(serde_json::from_str::<Options>(r#"{"zoom":"percent300"}"#).is_err());
@@ -525,10 +775,12 @@ mod tests {
 
     #[test]
     fn zoom_snap_defaults_to_200_and_survives_restart() {
-        assert_eq!(Preferences::load(None).zoom_snap, ZoomPreset::Percent200);
-        let mut store = Storage::default();
-        store.0.insert(STORAGE_KEY.into(), "(scope:Parade)".into());
-        let loaded = Preferences::load(Some(&store));
+        assert_eq!(
+            Preferences::restored(None).zoom_snap,
+            ZoomPreset::Percent200
+        );
+        let mut store = Storage::holding(r#"{"scope":"Parade"}"#);
+        let loaded = store.load();
         assert_eq!(loaded.scope, Scope::Parade);
         assert_eq!(loaded.zoom_snap, ZoomPreset::Percent200);
         for zoom_snap in ZoomPreset::ALL {
@@ -537,24 +789,21 @@ mod tests {
                 zoom_snap,
                 ..Default::default()
             };
-            prefs.save(&mut store);
-            assert_eq!(Preferences::load(Some(&store)), prefs);
+            store.save(&prefs);
+            assert_eq!(store.load(), prefs);
         }
     }
 
     #[test]
     fn scope_viewport_defaults_on_and_explicit_off_survives_restart() {
-        let mut store = Storage::default();
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(scope:Waveform)".into());
-        assert!(Preferences::load(Some(&store)).scope_viewport);
+        let mut store = Storage::holding(r#"{"scope":"Waveform"}"#);
+        assert!(store.load().scope_viewport);
         let prefs = Preferences {
             scope_viewport: false,
             ..Default::default()
         };
-        prefs.save(&mut store);
-        assert_eq!(Preferences::load(Some(&store)), prefs);
+        store.save(&prefs);
+        assert_eq!(store.load(), prefs);
     }
 
     #[test]
@@ -576,9 +825,9 @@ mod tests {
             ]
         );
         let mut store = Storage::default();
-        prefs.save(&mut store);
-        assert_eq!(Preferences::load(Some(&store)), prefs);
-        let text = &store.0[STORAGE_KEY];
+        store.save(&prefs);
+        assert_eq!(store.load(), prefs);
+        let text = store.text();
         assert!(!text.contains("exposure") && !text.contains("white_balance"));
     }
 
@@ -595,20 +844,17 @@ mod tests {
             },
             ..Default::default()
         };
-        prefs.save(&mut store);
-        assert_eq!(Preferences::load(Some(&store)), prefs);
-        assert!(!store.0[STORAGE_KEY].contains("ratings.json"));
+        store.save(&prefs);
+        assert_eq!(store.load(), prefs);
+        assert!(!store.text().contains("ratings.json"));
     }
     #[test]
     fn missing_corrupt_or_duplicate_preferences_use_complete_layout() {
-        assert_eq!(Preferences::load(None), Preferences::default());
-        let mut store = Storage::default();
-        store.0.insert(STORAGE_KEY.into(), "invalid".into());
-        assert_eq!(Preferences::load(Some(&store)), Preferences::default());
-        store
-            .0
-            .insert(STORAGE_KEY.into(), "(sections:[Metadata,Metadata])".into());
-        let prefs = Preferences::load(Some(&store));
+        assert_eq!(Preferences::restored(None), Preferences::default());
+        let mut store = Storage::holding(r#"invalid"#);
+        assert_eq!(store.load(), Preferences::default());
+        store = Storage::holding(r#"{"sections":["Metadata","Metadata"]}"#);
+        let prefs = store.load();
         assert_eq!(
             prefs.sections,
             [
@@ -627,6 +873,7 @@ mod tests {
             ..Default::default()
         };
         prefs
+            .shared
             .editor
             .save(
                 foveonic::source::ProcessingFamily::Merrill,
@@ -635,14 +882,94 @@ mod tests {
                 &recipe,
             )
             .unwrap();
-        prefs.editor.defaults.set(
+        prefs.shared.editor.defaults.set(
             foveonic::source::ProcessingFamily::Merrill,
             crate::editor::Scope::Tool(crate::editor::Section::Tone),
             &recipe,
         );
         let mut storage = Storage::default();
-        prefs.save(&mut storage);
-        assert_eq!(Preferences::load(Some(&storage)), prefs);
+        storage.save(&prefs);
+        assert_eq!(storage.load(), prefs);
+    }
+    #[test]
+    fn the_finder_extensions_read_their_part_from_the_saved_file() {
+        use foveonic::shared_settings::{PreviewRecipe, PreviewResolution, SharedSettings};
+        use foveonic::source::ProcessingFamily::Merrill;
+        let mut prefs = Preferences {
+            organizer: Organizer::List,
+            ..Default::default()
+        };
+        let recipe = foveonic::render::Settings::default();
+        let editor = &mut prefs.shared.editor;
+        editor
+            .save(Merrill, crate::editor::Scope::All, "Portrait", &recipe)
+            .unwrap();
+        editor
+            .defaults
+            .set(Merrill, crate::editor::Scope::All, &recipe);
+        prefs.shared.finder_preview.resolution = PreviewResolution::Full;
+        prefs
+            .shared
+            .finder_preview
+            .recipes
+            .insert(Merrill, PreviewRecipe::Preset("Portrait".into()));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut settings = AppSettings::at(Some(path.clone()));
+        settings.value = prefs.clone();
+        drop(settings);
+        assert_eq!(SharedSettings::load(&path), prefs.shared);
+        assert_eq!(AppSettings::at(Some(path)).value, prefs);
+    }
+    #[test]
+    fn the_saved_names_the_finder_extensions_read_are_fixed() {
+        use foveonic::shared_settings::{PreviewRecipe, PreviewResolution, SharedSettings};
+        use foveonic::source::ProcessingFamily::Merrill;
+        // Written out, so renaming a field cannot orphan saved presets unnoticed.
+        let saved = r#"{
+            "organizer": "List",
+            "a_later_setting": 1,
+            "editor": {"presets": [
+                {"name": "X", "family": "Merrill", "scope": "All", "settings": {}}
+            ]},
+            "finder_preview": {
+                "resolution": "Full",
+                "quality": "quality",
+                "recipes": {"Merrill": {"Preset": "X"}}
+            }
+        }"#;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        std::fs::write(&path, saved).unwrap();
+        let preferences = Preferences::parse(saved.as_bytes()).unwrap();
+        let shared = SharedSettings::load(&path);
+        assert_eq!(preferences.shared, shared);
+        assert_eq!(preferences.organizer, Organizer::List);
+        assert_eq!(shared.editor.presets[0].name, "X");
+        assert_eq!(shared.finder_preview.resolution, PreviewResolution::Full);
+        assert_eq!(
+            shared.finder_preview.quality,
+            foveonic::render::ProcessingQuality::Quality
+        );
+        assert_eq!(
+            shared.preview_choice(Merrill),
+            PreviewRecipe::Preset("X".into())
+        );
+        let written = serde_json::to_value(Preferences::default()).unwrap();
+        assert!(written.get("editor").is_some() && written.get("finder_preview").is_some());
+        assert!(written.get("shared").is_none());
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn settings_are_saved_where_the_finder_extensions_look() {
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap();
+        assert_eq!(
+            eframe::storage_dir(APP_ID).map(|directory| directory.join(SETTINGS_FILE)),
+            Some(foveonic::shared_settings::macos_file(&home, APP_ID))
+        );
     }
 }
 
@@ -700,14 +1027,11 @@ mod preview_tests {
     fn processing_and_cache_configuration_roundtrip_without_changing_photo_settings() {
         let prefs = Preferences {
             processing_quality: ProcessingQuality::Speed,
-            decode_cache: foveonic::decode_cache::Settings {
+            disk_cache: foveonic::disk_cache::Settings {
                 enabled: false,
                 max_bytes: 5_000_000_000,
                 prefetch_behind: 2,
                 prefetch_ahead: 5,
-                classic: true,
-                merrill: false,
-                quattro: true,
             },
             ..Default::default()
         };
@@ -720,7 +1044,7 @@ mod preview_tests {
         assert!(
             !String::from_utf8(foveonic::sidecar::encode(&settings).unwrap())
                 .unwrap()
-                .contains("decode_cache")
+                .contains("disk_cache")
         );
     }
 }

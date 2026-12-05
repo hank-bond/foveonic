@@ -2,8 +2,7 @@
 
 use super::*;
 use crate::{
-    image::RenderedImage, inspection::Content, profile::RenderSettingsSnapshot,
-    render::ControlCapabilities, source::Source,
+    image::RenderedImage, inspection::Content, profile::RenderSettingsSnapshot, source::Source,
 };
 use std::{
     fs::{self, File},
@@ -35,11 +34,12 @@ fn save_patch(
             _ => panic!("unsupported camera orientation"),
         }
     };
-    let domain =
-        image
-            .settings()
-            .preview_region
-            .unwrap_or([0, 0, photo_extent[0], photo_extent[1]]);
+    let domain = image.settings().parameters.preview_region.unwrap_or([
+        0,
+        0,
+        photo_extent[0],
+        photo_extent[1],
+    ]);
     let size = [
         f64::from(domain[2] - domain[0]),
         f64::from(domain[3] - domain[1]),
@@ -123,12 +123,12 @@ fn capture_views(adaptive_variants: bool) {
     )
     .unwrap();
     let source = Source::open(&source_path).unwrap();
-    let caps = ControlCapabilities::from_metadata(&source.metadata).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
     let mut initial = snapshot.into_settings();
     assert!(
         initial.crop == Default::default()
             && initial.rotation.is_neutral()
-            && initial.output_size.is_none()
+            && initial.parameters.output_size.is_none()
     );
     if adaptive_variants {
         assert!(initial.adaptive_tone_active());
@@ -137,14 +137,14 @@ fn capture_views(adaptive_variants: bool) {
     }
     assert!(initial.regional_preview_available(&source.metadata));
     if initial.white_balance.is_empty() {
-        initial.white_balance = caps.default_white_balance(&source.metadata).unwrap();
+        initial.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if initial.color_mode.is_empty() {
-        initial.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        initial.color_mode = family.default_color_mode(&source.metadata).unwrap();
     }
-    initial.preview_region = None;
-    initial.working_scale = Scale::NATIVE;
-    let photo_extent = super::super::native_extent(&source.metadata).unwrap();
+    initial.parameters.preview_region = None;
+    initial.parameters.working_scale = Scale::NATIVE;
+    let photo_extent = source.metadata.record.extent.shown();
     let rect = if let Ok(value) = std::env::var("FOVEONIC_FINISH_REGION") {
         let values: Vec<u32> = value.split(',').map(|v| v.parse().unwrap()).collect();
         <[u32; 4]>::try_from(values).unwrap()
@@ -182,10 +182,10 @@ fn capture_views(adaptive_variants: bool) {
             continue;
         }
         let mut settings = initial.clone();
-        settings.working_scale = Scale::new(divisor).unwrap();
-        settings.preview_region = regional.then_some(rect);
+        settings.parameters.working_scale = Scale::new(divisor).unwrap();
+        settings.parameters.preview_region = regional.then_some(rect);
         let resolved = settings.resolved_exposure(&source.metadata);
-        let effective = resolved.processing_settings(source.metadata.processing_family().unwrap());
+        let effective = resolved.processing_settings(source.metadata.record.family);
         let mut execution = Execution::default();
         let mut profile = Profile::default();
         let input = || super::super::RecipeInput::Original(&source);
@@ -219,37 +219,44 @@ fn capture_views(adaptive_variants: bool) {
             )
             .unwrap();
             let analysis_scale =
-                adaptive_analysis_scale(&camera_settings, caps.thumb_scale()).unwrap();
+                adaptive_analysis_scale(&camera_settings, family.thumb_scale()).unwrap();
             let (_, analysis_grid) = whole_photo_rgb(
                 &engine,
                 input(),
                 camera_settings,
                 analysis_scale,
+                &["linear.base"],
                 &mut profile,
                 &mut execution,
             )
             .unwrap();
             let mapping = guide_mapping(main.rgb_to_native, analysis_grid.rgb_to_native).unwrap();
+            let (analysis, analysis_mask) = built
+                .graph
+                .nodes
+                .iter()
+                .find_map(|n| match &n.operation {
+                    Operation::AdaptiveToneFit { analysis, .. } => Some((*analysis, n.inputs[1])),
+                    _ => None,
+                })
+                .unwrap();
             let node = built
                 .graph
                 .nodes
                 .iter_mut()
                 .find(|n| matches!(n.operation, Operation::AdaptiveTone { .. }))
                 .unwrap();
-            let Operation::AdaptiveTone {
-                params, analysis, ..
-            } = &mut node.operation
-            else {
+            let Operation::AdaptiveTone { params, .. } = &mut node.operation else {
                 unreachable!()
             };
             *params = params
                 .with_application_guide(
-                    *analysis,
+                    analysis,
                     mapping,
-                    analysis_scale == effective.working_scale,
+                    analysis_scale == effective.parameters.working_scale,
                 )
                 .unwrap();
-            node.inputs[1] = node.inputs[3];
+            node.inputs[1] = analysis_mask;
             for &output in &node.outputs {
                 built.graph.outputs[output]
                     .dependencies
@@ -261,8 +268,8 @@ fn capture_views(adaptive_variants: bool) {
             let plan = engine
                 .plan_artifacts(
                     &settings,
-                    &mut built.graph,
-                    built.final_id,
+                    input,
+                    &mut built,
                     &["final"],
                     &mut profile,
                     &mut execution,
@@ -284,8 +291,8 @@ fn capture_views(adaptive_variants: bool) {
             panic!("expected RGB")
         };
         assert_eq!(
-            image.settings().preview_region,
-            settings.preview_region,
+            image.settings().parameters.preview_region,
+            settings.parameters.preview_region,
             "unexpected whole fallback"
         );
         let patch = save_patch(
@@ -296,7 +303,7 @@ fn capture_views(adaptive_variants: bool) {
             &output.join(format!("{label}.f32")),
         );
         rows.push(serde_json::json!({"label":label,"scale_divisor":divisor,"shared_guide":shared,"regional":regional,"patch":patch}));
-        let report = serde_json::json!({"source":source_path,"settings":RenderSettingsSnapshot::from(&initial),"photo_extent":photo_extent,"rect":rect,"adapter":engine.adapter_name(),"processing_quality":initial.processing_quality,"application_guide_divisor":initial.processing_quality.guide_scale(initial.working_scale).divisor(),"variants":rows,"timing":"quality attribution only; graph preparation, fresh GPU execution and diagnostic readback are not latency comparisons"});
+        let report = serde_json::json!({"source":source_path,"settings":RenderSettingsSnapshot::from(&initial),"photo_extent":photo_extent,"rect":rect,"adapter":engine.adapter_name(),"processing_quality":initial.parameters.processing_quality,"application_guide_divisor":initial.parameters.processing_quality.guide_scale(initial.parameters.working_scale).divisor(),"variants":rows,"timing":"quality attribution only; graph preparation, fresh GPU execution and diagnostic readback are not latency comparisons"});
         fs::write(
             output.join("report.json"),
             serde_json::to_vec_pretty(&report).unwrap(),

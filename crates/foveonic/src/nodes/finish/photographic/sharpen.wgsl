@@ -1,4 +1,9 @@
 // Square-root brightness sharpening with threshold and halo restraint.
+const BOUNDARY: u32 = BOUNDARY_CLAMP;
+fn index(point: vec2<i32>) -> u32 {
+    let q = boundary(point, p.shape.xy, BOUNDARY);
+    return q.y * p.shape.x + q.x;
+}
 @group(0) @binding(4) var<storage, read> scalar: array<f32>;
 @group(0) @binding(5) var<storage, read_write> scalar_output: array<f32>;
 @compute @workgroup_size(8, 8)

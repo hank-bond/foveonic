@@ -54,6 +54,7 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
                         source: [99, 99, 0, 0],
                         matrix,
                     },
+                    rectangle: None,
                     space: ColorSpace::Srgb,
                 },
                 &[root],
@@ -96,6 +97,88 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
             }
         }
     }
+    {
+        // A rectangle of the three-by-two input: the right two columns of its second row.
+        let mut graph = Graph::default();
+        let root = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CalibratedLayers,
+                },
+                &[],
+            )
+            .unwrap();
+        let color = graph
+            .add(
+                Operation::Color {
+                    params: calibration::ColorParams {
+                        source: [99, 99, 0, 0],
+                        matrix,
+                    },
+                    rectangle: Some([1, 1, 3, 2]),
+                    space: ColorSpace::Srgb,
+                },
+                &[root],
+            )
+            .unwrap();
+        let outputs = engine
+            .run_graph(
+                Input::Rendered(&input),
+                &graph,
+                &[color],
+                &mut Profile::default(),
+                &mut crate::interactive::Execution::default(),
+            )
+            .unwrap();
+        assert_eq!(outputs[0].description.unwrap().extent, [2, 1]);
+        let rgb = engine.gpu.readback(&outputs[0].buffer).unwrap();
+        let rgb = bytemuck::cast_slice::<u8, f32>(&rgb);
+        assert_eq!(rgb.len(), 2 * 3);
+        for (index, pixel) in [4, 5].into_iter().enumerate() {
+            let source = &original[pixel * 3..pixel * 3 + 3];
+            for (c, row) in matrix.iter().enumerate() {
+                let expected = (0..3).map(|k| row[k] * source[k]).sum::<f32>();
+                assert!((rgb[index * 3 + c] - expected).abs() < 0.000001);
+            }
+        }
+        // A rectangle past either edge of the input, or an inverted one, is refused.
+        for rectangle in [[1, 0, 4, 2], [0, 1, 3, 3], [3, 0, 1, 2]] {
+            let mut graph = Graph::default();
+            let root = graph
+                .add(
+                    Operation::RenderedInput {
+                        data: DataType::CalibratedLayers,
+                    },
+                    &[],
+                )
+                .unwrap();
+            let color = graph
+                .add(
+                    Operation::Color {
+                        params: calibration::ColorParams {
+                            source: [99, 99, 0, 0],
+                            matrix,
+                        },
+                        rectangle: Some(rectangle),
+                        space: ColorSpace::Srgb,
+                    },
+                    &[root],
+                )
+                .unwrap();
+            assert!(
+                engine
+                    .run_graph(
+                        Input::Rendered(&input),
+                        &graph,
+                        &[color],
+                        &mut Profile::default(),
+                        &mut crate::interactive::Execution::default(),
+                    )
+                    .is_err(),
+                "{rectangle:?}"
+            );
+        }
+    }
     assert_eq!(
         engine.gpu.readback(&input.buffer).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&original)
@@ -118,7 +201,7 @@ fn original_result_outlives_source_and_another_render() {
     files.sort();
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.output_size = Some([64, 96]);
+    settings.parameters.output_size = Some([64, 96]);
     let retained = {
         let source = Source::open(&files[0]).unwrap();
         let mut histogram_profile = Profile::new(crate::profile::Mode::Gpu);
@@ -153,7 +236,11 @@ fn original_result_outlives_source_and_another_render() {
             )
             .unwrap();
         assert!(engine
-            .render(&source, &Settings::new("", ""), &mut Profile::default())
+            .render(
+                &source,
+                &Settings::new("unavailable", "unavailable"),
+                &mut Profile::default()
+            )
             .is_err());
         let mut multi_profile = Profile::new(crate::profile::Mode::Gpu);
         let roots = engine
@@ -228,6 +315,7 @@ fn scalar_fields_preserve_geometry_and_values_without_rgb_storage() {
     let mut scalar = image(&engine, &[0.; 18]);
     scalar.buffer = engine
         .gpu
+        .test_context()
         .upload("Scalar fixture", &[-10_f32, -0.25, 0.5, -0.1, 0.75, 1.5])
         .unwrap();
     scalar.description.layout = Layout::Scalar32Float;
@@ -269,6 +357,56 @@ fn scalar_fields_preserve_geometry_and_values_without_rgb_storage() {
     }
 }
 
+/// IEEE half to f32, for reading back display textures without a dependency.
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1. } else { 1. };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    sign * match exponent {
+        0 => fraction * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        _ => (1. + fraction / 1024.) * 2f32.powi(exponent - 15),
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn display_textures_hold_the_same_view_in_half_floats() {
+    let engine = Engine::test_executor();
+    let pixels: Vec<f32> = (0..18).map(|i| i as f32 * 0.37 - 1.2).collect();
+    let photo = image(&engine, &pixels);
+    let full = engine
+        .view_texture(&photo, None, &mut Profile::default())
+        .unwrap();
+    let half = engine
+        .display_texture(&photo, None, &mut Profile::default())
+        .unwrap();
+    assert_eq!(half.description().layout, Layout::Rgba16FloatTexture);
+    assert_eq!(half.description().extent, full.description().extent);
+    let [width, height] = full.description().extent;
+    let full = engine
+        .gpu
+        .readback_texture(full.texture(), [width, height], 256)
+        .unwrap();
+    let half = engine
+        .gpu
+        .readback_texture(half.texture(), [width, height], 256)
+        .unwrap();
+    for y in 0..height as usize {
+        for x in 0..width as usize * 4 {
+            let at = y * 256 + x * 4;
+            let expected = f32::from_le_bytes(full[at..at + 4].try_into().unwrap());
+            let bits = u16::from_le_bytes([half[y * 256 + x * 2], half[y * 256 + x * 2 + 1]]);
+            let actual = half_to_f32(bits);
+            // Metal truncates when storing half floats, so allow a whole step.
+            assert!(
+                (actual - expected).abs() <= expected.abs() / 1024. + 2f32.powi(-24),
+                "({x}, {y}): {actual} against {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
@@ -306,6 +444,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     assert_eq!(scopes.counts, repeat.counts);
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Sensor scope fixture",
             &[
@@ -324,6 +463,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     assert_eq!(sensor.outside(0), [0, 0, 0]);
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload("RGB luminance fixture", &[1_f32, 0., 0.].repeat(6))
         .unwrap();
     for (space, bin) in [
@@ -339,6 +479,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     }
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Camera-code RGB scope fixture",
             &[4095_f32, 0., 0.].repeat(6),
@@ -359,6 +500,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     }
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Scalar scope fixture",
             &[-10_f32, -0.25, 0.5, -0.1, 0.75, 1.5],
@@ -373,6 +515,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     assert_eq!(scalar.outside(0), [1, 1, 0]);
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Signed detail scope fixture",
             &[-2000_f32, -1000., 0., 999., 1000., 2000.],
@@ -399,6 +542,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     ] {
         buffer.buffer = engine
             .gpu
+            .test_context()
             .upload("Signed scope endpoint fixture", &[value; 6])
             .unwrap();
         let endpoint = engine
@@ -419,6 +563,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     }
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Luminance ratio scope fixture",
             &[0_f32, 0., 1., 0., 2., 3.],
@@ -521,10 +666,12 @@ fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_
     for width in [341, 490, 512] {
         buffer.buffer = engine
             .gpu
+            .test_context()
             .upload("Flat waveform fixture", &vec![0.5_f32; width as usize * 3])
             .unwrap();
         buffer.description.extent = [width, 1];
         buffer.view = View {
+            sampling: None,
             crop: [0, 0, width, 1],
             rotation: 0,
             extent: [width, 1],
@@ -548,6 +695,7 @@ fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_
 
         buffer.buffer = engine
             .gpu
+            .test_context()
             .upload(
                 "Sub-bin waveform fixture",
                 &vec![0.5001_f32; width as usize * 3],
@@ -562,6 +710,7 @@ fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_
         for (value, outside) in [(-0.1_f32, [width, 0, 0]), (1.1, [0, width, 0])] {
             buffer.buffer = engine
                 .gpu
+                .test_context()
                 .upload(
                     "Waveform boundary fixture",
                     &vec![value; width as usize * 3],
@@ -578,7 +727,11 @@ fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_
 
 fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
     RenderedImage {
-        buffer: engine.gpu.upload("Retained fixture", pixels).unwrap(),
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("Retained fixture", pixels)
+            .unwrap(),
         description: Description {
             linear_white: 4095,
             view_baked: false,
@@ -587,19 +740,20 @@ fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
             space: Space::ToneMappedRgb(ColorSpace::Srgb),
         },
         view: View {
+            sampling: None,
             crop: [1, 0, 3, 2],
             rotation: 90,
             extent: [2, 2],
         },
         // Original source geometry differs deliberately: pointwise nodes must use resource extents.
-        metadata: Arc::new(Metadata {
-            processing_version: None,
-            width: 30,
-            height: 20,
-            rotation: 90,
-            properties: Default::default(),
-            matrices: Default::default(),
-            lists: Default::default(),
+        metadata: Arc::new({
+            let mut metadata = Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [30, 20],
+                Default::default(),
+            );
+            metadata.record.extent.orientation = 90;
+            metadata
         }),
         settings: Settings::new("Sunlight", "Standard"),
         dehaze_basis: None,
@@ -610,7 +764,93 @@ fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn gpu_retained_results_survive_scratch_reuse_and_feed_texture_and_export() {
+fn retained_results_survive_storage_recycling() {
+    // Large enough for the recycler to keep its storage as spare.
+    const EXTENT: [u32; 2] = [320, 300];
+    let scale_rgb = |factor| calibration::ColorParams {
+        source: [0; 4],
+        matrix: [
+            [factor, 0., 0., 0.],
+            [0., factor, 0., 0.],
+            [0., 0., factor, 0.],
+        ],
+    };
+    let engine = Engine::new().unwrap();
+    let original: Vec<f32> = (0..EXTENT[0] * EXTENT[1] * 3)
+        .map(|index| (index % 251) as f32 / 251.)
+        .collect();
+    let small = image(&engine, &[0.; 18]);
+    let input = RenderedImage {
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("Retained fixture", &original)
+            .unwrap(),
+        description: Description {
+            extent: EXTENT,
+            ..small.description
+        },
+        view: View {
+            sampling: None,
+            crop: [0, 0, EXTENT[0], EXTENT[1]],
+            rotation: 0,
+            extent: EXTENT,
+        },
+        ..small
+    };
+    let mut graph = Graph::default();
+    let root = graph
+        .add(
+            Operation::RenderedInput {
+                data: DataType::ToneMappedRgb(ColorSpace::Srgb),
+            },
+            &[],
+        )
+        .unwrap();
+    let mut scaled = |factor, input| {
+        graph
+            .add(
+                Operation::Saturation {
+                    params: scale_rgb(factor),
+                    space: ColorSpace::Srgb,
+                },
+                &[input],
+            )
+            .unwrap()
+    };
+    let a = scaled(2., root);
+    let b = scaled(3., a);
+    let c = scaled(0.5, b);
+    let run = |roots: &[usize]| {
+        engine
+            .run_graph(
+                Input::Rendered(&input),
+                &graph,
+                roots,
+                &mut Profile::default(),
+                &mut crate::interactive::Execution::default(),
+            )
+            .unwrap()
+    };
+    let retained = run(&[a]).pop().unwrap();
+    let doubled = engine.gpu.readback(&retained.buffer).unwrap();
+    let before = engine.gpu_activity().reused_bytes;
+    // The second render releases its own doubled image before the last node allocates.
+    let latest = run(&[c]).pop().unwrap();
+    assert!(engine.gpu_activity().reused_bytes > before);
+    assert_eq!(engine.gpu.readback(&retained.buffer).unwrap(), doubled);
+    let latest = engine.gpu.readback(&latest.buffer).unwrap();
+    for (actual, expected) in bytemuck::cast_slice::<u8, f32>(&latest)
+        .iter()
+        .zip(&original)
+    {
+        assert!((actual - expected * 3.).abs() < 1e-6);
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
     let scale_rgb = |factor| calibration::ColorParams {
         source: [99, 99, 0, 0],
         matrix: [
@@ -709,7 +949,6 @@ fn gpu_retained_results_survive_scratch_reuse_and_feed_texture_and_export() {
     {
         assert!((actual - expected * 3.).abs() < 1e-6);
     }
-    assert!(profile.scratch_reuses > 0);
     if engine
         .device()
         .features()
@@ -794,7 +1033,7 @@ fn pattern_conditioning_runs_only_when_it_blends() {
         let pattern = crate::noise::pattern_parameters(&source.metadata, parameters).unwrap();
         assert_eq!(pattern.blends(), blends, "{file}");
         for divisor in [1, 2] {
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             let mut profile = Profile::new(crate::profile::Mode::Gpu);
             engine.render(&source, &settings, &mut profile).unwrap();
             let ran = |stage: &str| profile.gpu.iter().any(|t| t.stage == stage);
@@ -811,7 +1050,7 @@ fn pattern_conditioning_runs_only_when_it_blends() {
     }
     // Inspecting the conditioned ratio runs the node without changing a zero-blend image.
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
-    settings.working_scale = Scale::NATIVE;
+    settings.parameters.working_scale = Scale::NATIVE;
     // Only the widest detail supports reach the tile margins the node still permutes.
     let texture = &mut settings.reconstruction.as_mut().unwrap().texture;
     (texture.fine, texture.coarse) = (3., 3.);
@@ -988,7 +1227,7 @@ fn color_dq_selection_is_auto_only_with_reconstruction_and_explicit_off_wins() {
     s.color_dq_gain = Some(1.);
     assert!(s.color_dq_selected());
     s.color_dq_gain = Some(f32::NAN);
-    assert!(s.validate().is_err());
+    assert!(s.validate_values().is_err());
 }
 
 #[test]
@@ -1019,6 +1258,17 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
     let crate::inspection::Content::Image(auto) = &auto[0].content else {
         panic!()
     };
+    // The inspected stage lies on the image frame and shows the photograph from it.
+    let frame = crate::nodes::sensor::merrill_areas::frame(&source.metadata).unwrap();
+    let window = source.metadata.record.extent.window;
+    assert_eq!(
+        auto.description.extent,
+        [frame[2] - frame[0], frame[3] - frame[1]]
+    );
+    assert_eq!(
+        auto.view().crop,
+        std::array::from_fn(|edge| window[edge] - frame[edge % 2])
+    );
     let before = engine.gpu.readback(&auto.buffer).unwrap();
     s.color_dq_gain = Some(gain);
     let manual = engine
@@ -1170,6 +1420,7 @@ fn camera_repair_matches_manual_cutoff_and_sensor_inspection_skips_selection() {
     drop(automatic);
     settings.repair = Some(super::RepairThreshold::Camera);
     std::sync::Arc::make_mut(&mut source.metadata)
+        .calibration
         .matrices
         .remove("BadnessTable");
     assert!(engine
@@ -1256,6 +1507,7 @@ fn color_pick_uses_cropped_rotated_guide_coordinates_and_small_readback() {
     guide.description.space = Space::LinearRgb(ColorSpace::Srgb);
     guide.description.linear_white = 1;
     guide.view = View {
+        sampling: None,
         crop: [2, 2, 14, 10],
         rotation: 0,
         extent: [12, 8],

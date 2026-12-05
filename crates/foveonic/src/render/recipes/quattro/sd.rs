@@ -124,7 +124,7 @@ pub(super) fn luma(m: &Metadata) -> Result<fppd::Prepared> {
             .collect::<Vec<_>>();
         gains.extend(expand(&knots)?.into_iter().take(CORRECTION_COLUMNS));
     }
-    let extent = [u32::try_from(m.width)?, u32::try_from(m.height)?];
+    let extent = m.record.extent.stored;
     // This mask uses image severity before BPBadnessOffset. Later defect
     // replacement uses the separately adjusted pixel severity.
     let severity = super::defects::severity(m)?.image;
@@ -152,10 +152,7 @@ pub(super) fn luma(m: &Metadata) -> Result<fppd::Prepared> {
 
 /// The reference reads capture metadata here, independently of edit controls.
 pub(super) fn pattern(m: &Metadata) -> Result<Option<blue_pattern::Prepared>> {
-    let aperture = m
-        .matrix("CaptureAperture")
-        .map(|v| v.values[0] as f32)
-        .unwrap_or(8.);
+    let aperture = super::calibration_aperture(m)? as f32;
     if !aperture.is_finite() || aperture <= 0. {
         return Err("invalid blue-pattern capture aperture".into());
     }
@@ -168,7 +165,7 @@ pub(super) fn pattern(m: &Metadata) -> Result<Option<blue_pattern::Prepared>> {
         1. + (aperture - 3.) / -3.
     };
     Ok(Some(blue_pattern::Prepared::new(
-        [u32::try_from(m.width)?, u32::try_from(m.height)?],
+        m.record.extent.stored,
         strength,
         m.scalar("SensorISO")? as f32,
     )?))

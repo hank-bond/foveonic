@@ -4,7 +4,7 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -133,7 +133,7 @@ impl Params {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mut p: Params,
     extent: [u32; 2],
@@ -144,8 +144,8 @@ pub(crate) fn apply(
         return Err("perceptual grading geometry mismatch".into());
     }
     p.shape[..2].copy_from_slice(&extent);
-    let mut output = gpu.storage(p.name(), count * if p.is_mask() { 4 } else { 12 })?;
-    let uniform = gpu.uniform(&p);
+    let mut output = gpu.output_storage(p.name(), count * if p.is_mask() { 4 } else { 12 })?;
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::PerceptualGrade,

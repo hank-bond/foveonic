@@ -3,12 +3,14 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     noise_calibration::SensorDefects,
     recipe::Key,
     source::Result,
 };
+/// A repaired sample reads its 5x5 neighbourhood.
+pub(crate) const SUPPORT: u32 = 2;
 #[derive(Clone, Debug)]
 pub struct Prepared {
     map: SensorDefects,
@@ -39,7 +41,7 @@ impl Prepared {
         }
     }
 }
-pub(crate) fn apply(gpu: &Gpu, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
     if input.size() != u64::from(prepared.map.extent[0]) * u64::from(prepared.map.extent[1]) * 12 {
         return Err("calibrated defect geometry mismatch".into());
     }
@@ -54,7 +56,7 @@ struct Params {
 }
 
 fn repair(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     map: &SensorDefects,
     clipped_only: bool,
@@ -77,7 +79,7 @@ fn repair(
         ],
         area: [0; 4],
     };
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("Calibrated sensor defects", input.size())?;
     gpu.copy(input, output.write(), input.size());
     let mut trace = gpu.trace(false, 1);

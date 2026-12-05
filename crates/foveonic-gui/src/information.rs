@@ -2,12 +2,11 @@
 
 use crate::viewport::PixelRegion;
 use eframe::egui;
-use std::collections::BTreeMap;
 
 pub const HEIGHT: f32 = crate::widgets::FOOTER_HEIGHT;
 
-pub fn capture(properties: &BTreeMap<String, String>) -> String {
-    crate::metadata::capture_values(properties).join("  ")
+pub fn capture(summary: &foveonic::source::MetadataSummary) -> String {
+    crate::metadata::capture_values(&summary.capture).join("  ")
 }
 pub fn region_text(region: PixelRegion) -> String {
     let [w, h] = region.extent;
@@ -18,11 +17,11 @@ pub fn region_text(region: PixelRegion) -> String {
 
 pub fn show(
     ui: &mut egui::Ui,
-    properties: Option<&BTreeMap<String, String>>,
+    summary: Option<&foveonic::source::MetadataSummary>,
     filename: &str,
     region: Option<PixelRegion>,
 ) {
-    let left = properties.map(capture).unwrap_or_default();
+    let left = summary.map(capture).unwrap_or_default();
     let right = region.map(region_text).unwrap_or_default();
     let (rect, response) = crate::widgets::footer(ui);
     let color = ui.visuals().text_color();
@@ -88,15 +87,25 @@ pub fn show(
         );
     }
     response.on_hover_text(format!("{filename}\n{}\n{}\n0-based image pixels; inclusive top-left and bottom-right. Includes partly visible pixels.",
-        properties.map(capture).unwrap_or_default(), region.map(region_text).unwrap_or_default()));
+        summary.map(capture).unwrap_or_default(), region.map(region_text).unwrap_or_default()));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn every_readout_supports_drag_selection_and_copy() {
-        let properties = [("ISO".into(), "100".into())].into_iter().collect();
+        let properties = foveonic::source::MetadataSummary::new(
+            [
+                ("ISO".into(), "100".into()),
+                ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+            ]
+            .into_iter()
+            .collect(),
+            Default::default(),
+        )
+        .unwrap();
         let region = PixelRegion {
             top_left: [1150, 2094],
             bottom_right: [2292, 3123],
@@ -111,7 +120,7 @@ mod tests {
             let mut time = 0.;
             let mut frame = |events| {
                 time += 0.1;
-                ctx.run(
+                ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -121,12 +130,13 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
                             show(ui, Some(&properties), "sunlit-red-flower.x3f", Some(region));
                         });
                     },
                 )
+                .discard_textures()
             };
             frame(vec![]);
             let output = frame(vec![]);
@@ -171,16 +181,21 @@ mod tests {
             }),
             "300×300 · (100,200)–(399,499)"
         );
-        let properties = [
-            ("SHUTTER", "0.01013"),
-            ("APERTURE", "2.8"),
-            ("FLENGTH", "30"),
-            ("ISO", "100"),
-            ("EXPCOMP", "0"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.into(), v.into()))
-        .collect();
+        let properties = foveonic::source::MetadataSummary::new(
+            [
+                ("SHUTTER", "0.01013"),
+                ("APERTURE", "2.8"),
+                ("FLENGTH", "30"),
+                ("ISO", "100"),
+                ("EXPCOMP", "0"),
+                ("CAMMODEL", "SIGMA DP2 Merrill"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect(),
+            Default::default(),
+        )
+        .unwrap();
         assert_eq!(
             capture(&properties),
             "1/100  f/2.8  30 mm  ISO 100  +0.0 EV"

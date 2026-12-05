@@ -1,6 +1,7 @@
 //! Checks editing-tool drops, unchanged image settings and meaningful insertion slots.
 
 use super::*;
+use crate::DiscardTextures as _;
 fn frame(
     ctx: &egui::Context,
     order: &mut Vec<EditingSection>,
@@ -8,20 +9,19 @@ fn frame(
     events: Vec<egui::Event>,
 ) -> Vec<(EditingSection, egui::Rect)> {
     let mut headers = Vec::new();
-    let _ = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800., 600.),
-            )),
-            time: Some(time),
-            events,
-            ..Default::default()
-        },
-        |ctx| {
-            egui::SidePanel::right("tools")
-                .exact_width(300.)
-                .show(ctx, |ui| {
+    let _ = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::Panel::right("tools").exact_size(300.).show(ui, |ui| {
                     assert!(!show(
                         ui,
                         order,
@@ -52,8 +52,9 @@ fn frame(
                         }
                     ));
                 });
-        },
-    );
+            },
+        )
+        .discard_textures();
     headers
 }
 #[test]

@@ -1,6 +1,7 @@
 //! Checks the shared numeric display policy across widget types, themes and production call sites.
 
 use super::*;
+use crate::DiscardTextures as _;
 use std::path::Path;
 
 fn numeric_text(output: &egui::FullOutput, expected: &str) -> usize {
@@ -31,12 +32,14 @@ fn numeric_widgets_limit_readouts_without_call_site_formatting_or_value_rounding
             1.23456789e-8,
         ] {
             let mut value = original;
-            let output = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.add(drag_value(&mut value));
-                    ui.add(slider(&mut value, -1e5..=1e5));
-                });
-            });
+            let output = ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.add(drag_value(&mut value));
+                        ui.add(slider(&mut value, -1e5..=1e5));
+                    });
+                })
+                .discard_textures();
             assert_eq!(value, original, "formatting changed stored precision");
             let expected = format_parameter_value(original);
             assert_eq!(
@@ -44,9 +47,9 @@ fn numeric_widgets_limit_readouts_without_call_site_formatting_or_value_rounding
                 2,
                 "{theme:?} {original}: {expected}"
             );
-            assert!(!ctx.style().explanation_tooltips);
+            assert!(!ctx.global_style().explanation_tooltips);
             assert_eq!(
-                ctx.style().number_formatter.format(original, 0..=15),
+                ctx.global_style().number_formatter.format(original, 0..=15),
                 expected
             );
         }
@@ -60,11 +63,13 @@ fn integer_readouts_follow_the_same_significant_digit_limit() {
     let ctx = egui::Context::default();
     install_style(&ctx);
     let mut value = 12345_u32;
-    let output = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add(drag_value(&mut value));
-        });
-    });
+    let output = ctx
+        .run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.add(drag_value(&mut value));
+            });
+        })
+        .discard_textures();
     assert_eq!(numeric_text(&output, "1.23e4"), 1);
     assert_eq!(value, 12345);
 }
@@ -77,12 +82,16 @@ fn counts_and_capacities_show_all_integer_digits_under_the_workspace_style() {
         ctx.set_theme(theme);
         for original in [64_u64, 2048, 65536, 123456789] {
             let mut value = original;
-            let output = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.add(count_drag_value(&mut value).suffix(" MB"));
-                });
-            });
-            assert_eq!(numeric_text(&output, &format!("{original} MB")), 1);
+            let output = ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.add(count_drag_value(&mut value).suffix(" MB"));
+                    });
+                })
+                .discard_textures();
+            // egui draws the suffix as its own text after the number.
+            assert_eq!(numeric_text(&output, &original.to_string()), 1);
+            assert_eq!(numeric_text(&output, " MB"), 1);
             assert_eq!(value, original);
         }
     }
@@ -121,12 +130,14 @@ fn production_numeric_controls_cannot_bypass_shared_widgets() {
 fn numeric_factories_enforce_precision_even_without_workspace_style() {
     let ctx = egui::Context::default();
     let mut value = 0.123456_f32;
-    let output = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add(drag_value(&mut value));
-            ui.add(slider(&mut value, -1. ..=1.));
-        });
-    });
+    let output = ctx
+        .run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.add(drag_value(&mut value));
+                ui.add(slider(&mut value, -1. ..=1.));
+            });
+        })
+        .discard_textures();
     assert_eq!(numeric_text(&output, "0.12"), 2);
     assert_eq!(value, 0.123456);
 }

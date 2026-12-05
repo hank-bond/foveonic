@@ -21,7 +21,7 @@ fn upload_capture_is_scoped_sticky_and_thread_local() {
         let upload = Upload::begin();
         assert!(capture_upload_error(validation_error()).is_err());
         assert!(
-            std::thread::spawn(|| capture_upload_error(memory_error()).is_err())
+            foveonic::platform::thread::spawn(|| capture_upload_error(memory_error()).is_err())
                 .join()
                 .unwrap()
         );
@@ -227,6 +227,7 @@ fn native_previews_preserve_gamut_and_filter_in_linear_light() {
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &view,
                             resolve_target: None,
+                            depth_slice: None,
                             ops: wgpu::Operations {
                                 load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                                 store: wgpu::StoreOp::Store,
@@ -235,6 +236,7 @@ fn native_previews_preserve_gamut_and_filter_in_linear_light() {
                         depth_stencil_attachment: None,
                         timestamp_writes: None,
                         occlusion_query_set: None,
+                        multiview_mask: None,
                     });
                     renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
                 }
@@ -260,15 +262,15 @@ fn native_previews_preserve_gamut_and_filter_in_linear_light() {
                 );
                 rs.queue
                     .submit(commands.into_iter().chain([encoder.finish()]));
-                let (tx, rx) = std::sync::mpsc::channel();
+                let (tx, rx) = foveonic::platform::sync::mpsc::channel();
                 buffer
                     .slice(..)
                     .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
                 rs.device
-                    .poll(wgpu::PollType::Wait)
+                    .poll(wgpu::PollType::wait_indefinitely())
                     .expect("GPU polling failed");
                 rx.recv().unwrap().unwrap();
-                let bytes = buffer.slice(..).get_mapped_range();
+                let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
                 for c in 0..3 {
                     let (actual, expected) = if format == wgpu::TextureFormat::Rgba16Float {
                         (
@@ -345,15 +347,15 @@ fn thumbnail_quarter_turns_preserve_direction_and_linear_wide_colors() {
             target.size(),
         );
         rs.queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = foveonic::platform::sync::mpsc::channel();
         buffer
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
         rs.device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU polling failed");
         rx.recv().unwrap().unwrap();
-        let bytes = buffer.slice(..).get_mapped_range();
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
         for row in 0..2 {
             let expected = colors[if clockwise { row } else { 1 - row }];
             for (c, value) in expected.into_iter().enumerate() {

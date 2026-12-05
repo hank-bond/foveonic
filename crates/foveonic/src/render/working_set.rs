@@ -379,30 +379,47 @@ impl WorkingSet {
             .iter()
             .map(|entry| (entry.session.metadata(), entry.session.origin()))
     }
-    /// An upper estimate of what trimming could release here: the optional
-    /// versions of an idle photo, and all of one that is not eviction
-    /// protected. Shared storage is counted more than once.
+    /// An upper estimate of what admission could release here: the optional
+    /// versions of an idle eviction-protected photo but its finishing input,
+    /// which goes only to meet the target, and all of an idle photo that is
+    /// not protected. Shared storage is counted more than once.
     pub(super) fn releasable_bytes(&self) -> u64 {
         self.entries
             .iter()
             .filter(|entry| !entry.executing())
             .map(|entry| {
                 if self.eviction_protected.contains(&entry.key) {
-                    entry.session.cache().optional_bytes()
+                    entry
+                        .session
+                        .cache()
+                        .optional_bytes_besides_finishing_input()
                 } else {
                     entry.session.cached_bytes() + entry.session.retained_cpu_bytes()
                 }
             })
             .sum()
     }
-    pub(super) fn trim_optional(&mut self) -> bool {
-        self.entries
-            .iter_mut()
-            .any(|entry| !entry.executing() && entry.session.cache_mut().trim_optional())
+    /// Each trimming step returns an upper bound of the bytes it freed, so
+    /// trimming can walk memory only when the bound could have met its limit.
+    pub(super) fn trim_optional_unprotected(&mut self) -> Option<u64> {
+        self.trim_optional(false, true)
+    }
+    /// An eviction-protected photo's finishing input goes only when
+    /// `finishing_input` allows it.
+    pub(super) fn trim_optional_protected(&mut self, finishing_input: bool) -> Option<u64> {
+        self.trim_optional(true, finishing_input)
+    }
+    fn trim_optional(&mut self, protected: bool, finishing_input: bool) -> Option<u64> {
+        self.entries.iter_mut().find_map(|entry| {
+            if entry.executing() || self.eviction_protected.contains(&entry.key) != protected {
+                return None;
+            }
+            entry.session.cache_mut().trim_optional(finishing_input)
+        })
     }
     /// Drop whatever was used longest ago: a restart input of a photo's latest
     /// edit or a whole working photo. Eviction-protected photos keep both.
-    pub(super) fn trim_least_recent(&mut self) -> Option<Trimmed> {
+    pub(super) fn trim_least_recent(&mut self) -> Option<(Trimmed, u64)> {
         let idle = || {
             self.entries
                 .iter()
@@ -418,18 +435,27 @@ impl WorkingSet {
             // A photo is never older than its own inputs, so on a tie its inputs
             // go first and its sensor data, which needs a decode to rebuild, last.
             if photo.is_none_or(|(last_use, _)| edit_use <= last_use) {
-                self.entries[index].session.cache_mut().drop_restart_input();
-                return Some(Trimmed::RestartInput);
+                let freed = self.entries[index]
+                    .session
+                    .cache_mut()
+                    .drop_restart_input()?;
+                return Some((Trimmed::RestartInput, freed));
             }
         }
         let (_, index) = photo?;
-        Some(Trimmed::Photo(self.evict(index)))
+        let session = &self.entries[index].session;
+        let buffers: usize = session
+            .buffers()
+            .map(|buffer| buffer.owned_cpu_bytes())
+            .sum();
+        let freed = session.cached_bytes() + session.retained_cpu_bytes() + buffers as u64;
+        Some((Trimmed::Photo(self.evict(index)), freed))
     }
     /// Trim until a whole working photo leaves, for tests about photo order.
     #[cfg(test)]
     pub(super) fn evict_least_recent(&mut self) -> Option<PhotoKey> {
         loop {
-            match self.trim_least_recent()? {
+            match self.trim_least_recent()?.0 {
                 Trimmed::RestartInput => {}
                 Trimmed::Photo(key) => return Some(key),
             }
@@ -600,15 +626,11 @@ mod tests {
     fn source() -> Arc<Source> {
         Arc::new(Source {
             origin: Default::default(),
-            metadata: Arc::new(Metadata {
-                width: 1,
-                height: 1,
-                rotation: 0,
-                processing_version: None,
-                properties: Default::default(),
-                matrices: Default::default(),
-                lists: Default::default(),
-            }),
+            metadata: Arc::new(Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                [1, 1],
+                Default::default(),
+            )),
             pixels: vec![1., 2., 3.].into(),
             storage: SourceStorage::InterleavedRgb,
             camf: vec![],
@@ -666,22 +688,25 @@ mod tests {
         let mut working = stamped_photos(&gpu, false);
         for _ in 0..2 {
             assert!(
-                matches!(working.trim_least_recent(), Some(Trimmed::RestartInput)),
+                matches!(
+                    working.trim_least_recent(),
+                    Some((Trimmed::RestartInput, _))
+                ),
                 "photo 1's edit predates photo 2's last use"
             );
         }
         assert!(
-            matches!(working.trim_least_recent(), Some(Trimmed::Photo(key)) if key == native(2)),
+            matches!(working.trim_least_recent(), Some((Trimmed::Photo(key), _)) if key == native(2)),
             "photo 2 predates photo 1's last use"
         );
         assert!(
-            matches!(working.trim_least_recent(), Some(Trimmed::Photo(key)) if key == native(1))
+            matches!(working.trim_least_recent(), Some((Trimmed::Photo(key), _)) if key == native(1))
         );
         assert!(working.trim_least_recent().is_none());
 
         let mut working = stamped_photos(&gpu, true);
         assert!(
-            matches!(working.trim_least_recent(), Some(Trimmed::Photo(key)) if key == native(2))
+            matches!(working.trim_least_recent(), Some((Trimmed::Photo(key), _)) if key == native(2))
         );
         assert!(
             working.trim_least_recent().is_none(),
@@ -798,7 +823,7 @@ mod tests {
         let engine = Engine::new().unwrap();
         let mut working = WorkingSet::new();
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(8).unwrap();
+        settings.parameters.working_scale = Scale::new(8).unwrap();
         let mut images = Vec::new();
         for (photo, name) in [(1, "blue-parking-sign.x3f"), (2, "merrill-hazy-coast.x3f")] {
             let source = Arc::new(Source::open(root.join(name)).unwrap());
@@ -844,7 +869,7 @@ mod tests {
                 .unwrap()
                 .cache
                 .buffers()
-                .map(|buffer| (buffer.identity(), buffer.size()))
+                .map(|buffer| (buffer.identity(), buffer.capacity()))
                 .collect::<Vec<_>>()
         };
         let before = engine.memory_resources(&working, &Default::default());
@@ -946,7 +971,7 @@ mod tests {
         let engine = Engine::new().unwrap();
         let mut working = WorkingSet::new();
         let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(8).unwrap();
+        settings.parameters.working_scale = Scale::new(8).unwrap();
         working
             .insert_native(1, NativePhoto::new(source.clone()), &engine, Purpose::Edit)
             .unwrap();

@@ -14,6 +14,31 @@ const BLUE_CLIP_AT_UNIT_SCALE: f32 = 14300.;
 // The blue-map operation uses this fixed cutoff on its already-scaled input.
 const PHASE_GAIN_CUTOFF: f32 = 14300.;
 
+/// The photograph's corners as recorded, both inclusive, unlike `window`. Each Reference
+/// operation reads the far corner its own way, so callers keep that arithmetic.
+pub(super) fn recorded_window(metadata: &Metadata) -> Result<[u32; 4]> {
+    crate::nodes::sensor::areas::recorded(metadata, "ActiveImageArea")
+}
+
+/// The photograph on the stored samples, half-open.
+pub(super) fn window(
+    calibration: &crate::source::Calibration,
+    stored: [u32; 2],
+) -> Result<[u32; 4]> {
+    crate::nodes::sensor::areas::rectangle(calibration, stored, "ActiveImageArea")
+}
+
+/// Encoding parameters that show Quattro's `window` as the photograph.
+pub(super) fn encode(
+    metadata: &Metadata,
+    space: crate::color_space::ColorSpace,
+) -> Result<crate::nodes::sensor::calibration::EncodeParams> {
+    Ok(crate::nodes::sensor::calibration::encode(
+        &metadata.record.extent,
+        space,
+    ))
+}
+
 /// Ordinary DP cameras share the HI and LOW geometry contracts. Calibration tables still
 /// come from the individual model and file.
 pub(super) fn is_ordinary_dp(metadata: &Metadata) -> bool {
@@ -21,7 +46,7 @@ pub(super) fn is_ordinary_dp(metadata: &Metadata) -> bool {
         && metadata
             .scalar("CAMERAID")
             .is_ok_and(|id| matches!(id, 80. | 81. | 82. | 83.))
-        && [metadata.width, metadata.height]
+        && [metadata.width(), metadata.height()]
             == if metadata.is_quattro_low() {
                 [2944, 1836]
             } else {
@@ -41,7 +66,7 @@ pub(super) fn ordinary_dp_extent(metadata: &Metadata) -> Result<[u32; 2]> {
 pub(super) fn is_ordinary_sd(metadata: &Metadata) -> bool {
     supports_extraction(metadata)
         && metadata.scalar("CAMERAID").is_ok_and(|id| id == 40.)
-        && [metadata.width, metadata.height]
+        && [metadata.width(), metadata.height()]
             == if metadata.is_quattro_low() {
                 [2944, 1888]
             } else {
@@ -60,8 +85,8 @@ pub(super) fn color_extent(metadata: &Metadata) -> Result<[u32; 2]> {
     }
     let divisor = if metadata.is_quattro_low() { 1 } else { 2 };
     Ok([
-        (metadata.width / divisor) as u32,
-        (metadata.height / divisor) as u32,
+        (metadata.width() / divisor) as u32,
+        (metadata.height() / divisor) as u32,
     ])
 }
 
@@ -199,7 +224,7 @@ pub(super) fn phase_gain(
     // This correction tests normalized input against the native fixed threshold.
     // Extraction's upper bound instead scales with sensor ISO.
     phase_gain::Prepared::new(
-        [metadata.width as u32, metadata.height as u32],
+        metadata.record.extent.stored,
         map.extent,
         map.values,
         PHASE_GAIN_CUTOFF,

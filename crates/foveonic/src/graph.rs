@@ -2,9 +2,13 @@
 
 use crate::{color_space::ColorSpace, source::Result};
 mod operation;
+mod reach;
 mod regions;
 pub use operation::Operation;
+pub(crate) use reach::{Footprint, Storage, Window};
 pub(crate) use regions::Demand;
+#[cfg(test)]
+pub(crate) use regions::{input_demand, lcm};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataType {
@@ -34,7 +38,6 @@ pub enum DataType {
     BandEstimates,
     PatternSeedTiles,
     RatioTiles,
-    ColorTiles(ColorSpace),
     BlackLevels,
     Histogram,
     RowTable,
@@ -42,6 +45,8 @@ pub enum DataType {
     ShadowColorGuide,
     /// Estimated haze color and calibrated lower/upper response levels.
     DehazeAnalysis,
+    /// Selected, shadow-reference and initial global base responses for one scene.
+    AdaptiveToneFit,
     CalibratedLayers,
     /// Linear codes awaiting the reconstruction finalizer's required gain.
     NormalizedCodeRgb,
@@ -55,7 +60,6 @@ pub enum DataType {
     LinearRgb(ColorSpace),
     ToneMappedRgb(ColorSpace),
     EncodedRgb16(crate::render::TiffColorSpace),
-    File,
 }
 
 impl DataType {
@@ -93,13 +97,12 @@ impl DataType {
             | Self::RowTable
             | Self::ShadowColorGuide
             | Self::DehazeAnalysis
-            | Self::File
+            | Self::AdaptiveToneFit
             | Self::FilteredTiles
             | Self::ConditionedTiles
             | Self::BandEstimates
             | Self::PatternSeedTiles
-            | Self::RatioTiles
-            | Self::ColorTiles(_) => return None,
+            | Self::RatioTiles => return None,
         };
         Some(Description::new(extent, space))
     }
@@ -162,6 +165,9 @@ pub struct Graph {
     pub outputs: Vec<Output>,
     pub(crate) session_outputs: Vec<usize>,
     pub(crate) sensor_data_outputs: Vec<usize>,
+    /// Outputs where a patch's own storage begins: the first images on the
+    /// patch's rectangle rather than on the whole sensor.
+    pub(crate) patch_inputs: Vec<usize>,
 }
 
 impl Graph {
@@ -173,6 +179,7 @@ impl Graph {
         retained.add_bytes(self.outputs.capacity() * std::mem::size_of::<Output>());
         retained.add_bytes(self.session_outputs.capacity() * std::mem::size_of::<usize>());
         retained.add_bytes(self.sensor_data_outputs.capacity() * std::mem::size_of::<usize>());
+        retained.add_bytes(self.patch_inputs.capacity() * std::mem::size_of::<usize>());
         let mut complete = true;
         for node in &self.nodes {
             retained.add_bytes(node.inputs.capacity() * std::mem::size_of::<usize>());
@@ -209,6 +216,14 @@ impl Graph {
         }
     }
 
+    /// Mark an output where a patch's own storage begins.
+    pub(crate) fn mark_patch_input(&mut self, output: usize) {
+        assert!(output < self.outputs.len());
+        if !self.patch_inputs.contains(&output) {
+            self.patch_inputs.push(output);
+        }
+    }
+
     /// Prefer an expensive editing boundary when the session cannot retain every stage.
     pub(crate) fn prioritize_for_session(&mut self, output: usize) {
         self.session_outputs.retain(|id| *id != output);
@@ -228,6 +243,17 @@ impl Graph {
             let (expected, output) = operation.types();
             if inputs.len() != expected.len() {
                 return Err("wrong number of node inputs".into());
+            }
+            let reach = operation.reach();
+            if reach.inputs.len() != expected.len()
+                || reach.sides.len() != operation.side_outputs().len()
+                || reach
+                    .sides
+                    .iter()
+                    .flatten()
+                    .any(|(slot, _)| *slot >= expected.len())
+            {
+                return Err("operation reach does not match its ports".into());
             }
             for (&input, expected) in inputs.iter().zip(expected) {
                 let output = self.outputs.get(input).ok_or("node input does not exist")?;
@@ -258,14 +284,15 @@ impl Graph {
             view: None,
         });
         let mut outputs = vec![id];
-        for (name, data, slots) in operation.side_outputs() {
+        let reads = operation.reach().sides;
+        for ((name, data), slots) in operation.side_outputs().into_iter().zip(reads) {
             outputs.push(self.outputs.len());
             self.outputs.push(Output {
                 producer,
                 data,
                 name,
                 cache_scope: String::new(),
-                dependencies: slots.iter().map(|slot| inputs[*slot]).collect(),
+                dependencies: slots.iter().map(|(slot, _)| inputs[*slot]).collect(),
                 view: None,
             });
         }
@@ -352,6 +379,9 @@ impl Graph {
         }
         for id in branch.sensor_data_outputs {
             self.retain_as_sensor_data(mapping[id]);
+        }
+        for id in branch.patch_inputs {
+            self.mark_patch_input(mapping[id]);
         }
         mapping
     }

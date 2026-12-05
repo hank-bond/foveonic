@@ -1,0 +1,263 @@
+"""Build coordinator jobs from the tested revision's test catalogs and plan which registered hosts run each one."""
+from dataclasses import dataclass, field
+import json
+from typing import Callable
+
+from coordinator.layout import HOST_TOOL, TOOLS, from_checkout
+
+ACCEPTANCE_CATALOG = 'scripts/profiling/acceptance_cases.json'
+RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
+# The change gate's Python suites and test stack. A revision without it predates the coordinator.
+GATE_SETTINGS = 'scripts/change_gate.json'
+# Jobs whose result does not depend on the host's platform. Selected for several hosts, they
+# split into stripes that any of those hosts may run: the slider matrix by (fixture, theme)
+# pairs of its selection, as behavioral.py stripes it, and these test groups by their tests, as
+# the test planner stripes them. More stripes than hosts, so a host that finishes early takes more.
+SHARDED_ACCEPTANCE = frozenset({'slider-matrix'})
+SLIDER_STRIPES = 10
+SHARDED_GROUPS = frozenset({'core_public_original-standard', 'core_synthetic-none'})
+GROUP_STRIPES = 6
+ALL_PLATFORMS = frozenset({'macos', 'windows', 'linux'})
+UNIX = frozenset({'macos', 'linux'})
+# Scenario, slider and latency runners still need Unix process groups, so Windows runs only smoke jobs.
+DRIVER_PLATFORMS = {'smoke': ALL_PLATFORMS, 'scenario': UNIX, 'behavioral': UNIX, 'latency': UNIX}
+NATIVE_NEEDS = frozenset({'gpu', 'display', 'interactive_desktop'})
+# Every GPU resource in the Rust inventory needs a working adapter.
+RESOURCE_NEEDS = {'gpu': frozenset({'gpu'}), 'gpu_sdk': frozenset({'gpu'}), 'gpu_exiftool': frozenset({'gpu'}),
+                  'exiftool': frozenset()}
+# The selector that names every job marked for the change gate.
+CHANGE_GATE = 'change-gate'
+
+
+@dataclass(frozen=True)
+class Step:
+    """One command run in the host's checkout, with extra environment variables."""
+    name: str
+    argv: tuple
+    environment: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Stage:
+    """Steps whose outputs several jobs on one host share, run once per host before those jobs."""
+    requires: tuple
+    steps: Callable  # Host -> list of Step
+
+
+@dataclass(frozen=True)
+class Job:
+    id: str
+    platforms: frozenset
+    # Host capabilities the job requires, from the registry's capability names.
+    needs: frozenset
+    steps: Callable  # Host -> list of Step
+    stages: tuple = ()
+    # Files under the host run folder copied back after the job.
+    evidence: tuple = ()
+    change_gate: bool = False
+    # Jobs that together cover this one when it is split across hosts, and for a shard, the job it belongs to.
+    shards: tuple = ()
+    shard_of: str = None
+
+
+def bootstrap_python(platform):
+    """The host's own Python, which runs the host tool until the checkout's test interpreter exists."""
+    return 'python' if platform == 'windows' else 'python3'
+
+
+def test_python(platform):
+    """The shared test interpreter that scripts/setup_tests.py prepares in the checkout. Windows `cmd`
+    reads a forward slash in a command's name as a switch, so the Windows path uses backslashes.
+    """
+    return '.local\\test-python\\Scripts\\python.exe' if platform == 'windows' else '.local/test-python/bin/python'
+
+
+def host_tool(host, *arguments, python=test_python):
+    return (python(host.platform), from_checkout(TOOLS, HOST_TOOL), *arguments)
+
+
+def _cargo(command, *arguments):
+    return ('cargo', command, '--locked', '--release', *arguments)
+
+
+STAGES = {
+    'test-build': Stage((), lambda host: [Step('test-build', host_tool(host, 'test-build'))]),
+    'inputs': Stage((), lambda host: [Step('inputs', host_tool(host, 'inputs'))]),
+    'plan': Stage(('test-build', 'inputs'), lambda host: [Step('plan', host_tool(host, 'plan'))]),
+    # Two builds: one combined call with --example failed on Windows.
+    'app-build': Stage((), lambda host: [
+        Step('build-app', _cargo('build', '--workspace', '--bin', 'foveonic-gui')),
+        Step('build-renderer', _cargo('build', '--workspace', '--example', 'profile_pipeline'))]),
+}
+
+
+def stage_order(jobs):
+    """Every stage the jobs need, with the stages each one requires before it."""
+    ordered = []
+    def add(name):
+        for required in STAGES[name].requires:
+            add(required)
+        if name not in ordered:
+            ordered.append(name)
+    for job in jobs:
+        for name in job.stages:
+            add(name)
+    return ordered
+
+
+def fixed_jobs(settings):
+    """Jobs the coordinator defines itself, with the tested revision's change-gate suites and stack."""
+    stack = {'RUST_MIN_STACK': settings['test_stack']}
+    return [
+        # The profiling and scripts suites fail on Windows (see the Windows release plan).
+        Job('python-suites', UNIX, frozenset(), lambda host: [
+            Step('python-' + suite.replace('/', '-'),
+                 (test_python(host.platform), '-m', 'unittest', 'discover', '-s', suite, '-p', 'test_*.py'))
+            for suite in settings['python_suites']], change_gate=True),
+        Job('rust-x3f', ALL_PLATFORMS, frozenset(), lambda host: [
+            Step('x3f-tests', _cargo('test', '-p', 'foveonic', '--lib', 'x3f::', '--', '--test-threads=1'), stack)]),
+        Job('rust-workspace', ALL_PLATFORMS, frozenset(), lambda host: [
+            Step('workspace-tests', _cargo('test', '--workspace', '--', '--test-threads=1'), stack)],
+            stages=('test-build',), change_gate=True),
+        # Selecting the example across the workspace keeps the workspace's dependency features,
+        # so its tests reuse the app build.
+        Job('rust-renderer', ALL_PLATFORMS, frozenset(), lambda host: [
+            Step('renderer-tests', _cargo('test', '--workspace', '--example', 'profile_pipeline', '--',
+                                          '--test-threads=1'), stack)],
+            stages=('app-build',), change_gate=True),
+    ]
+
+
+def group_jobs(inventory, settings):
+    """One job per ignored-test group of the Rust inventory, run from the host's test plan.
+    A sharded group's shards each run one stripe of its tests.
+    """
+    stack = {'RUST_MIN_STACK': settings['test_stack']}
+
+    def group_job(group, job_id, *stripe, **fields):
+        def steps(host):
+            return [Step(job_id, host_tool(host, 'group', group['id'], *stripe), stack)]
+        return Job(job_id, frozenset(group.get('platforms', ALL_PLATFORMS)), RESOURCE_NEEDS[group['resource']], steps,
+                   stages=('plan',), **fields)
+    jobs = []
+    for group in inventory['groups']:
+        name = group['id']
+        shards = tuple(group_job(group, f'{name}.{index + 1}-of-{GROUP_STRIPES}', '--stripe',
+                                 f'{index}/{GROUP_STRIPES}', shard_of=name)
+                       for index in range(GROUP_STRIPES)) if name in SHARDED_GROUPS else ()
+        jobs.append(group_job(group, name, change_gate=group.get('change_gate', False), shards=shards))
+    return jobs
+
+
+def acceptance_jobs(catalog):
+    """One job per acceptance catalog job. A job the change gate narrows, such as the slider
+    matrix, also gets a `-change-gate` job with the gate's selection. The slider matrix has
+    SLIDER_STRIPES shards, each one stripe of its declared selection.
+    """
+    gate = catalog['change_gate']['jobs']
+    jobs = []
+
+    def acceptance_job(entry, job_id, *selection, **fields):
+        def steps(host):
+            options = [*selection, *(['--trace-processor', host.trace_processor] if host.trace_processor else [])]
+            return [Step(job_id, (*host.gui_prefix, *host_tool(host, 'acceptance', entry['id'], job_id, *options)))]
+        needs = NATIVE_NEEDS | ({'trusted_timing'} if entry['driver'] == 'latency' else frozenset())
+        return Job(job_id, DRIVER_PLATFORMS[entry['driver']], needs, steps, stages=('app-build', 'inputs'),
+                   evidence=(f'acceptance/{job_id}/acceptance.json',), **fields)
+
+    for entry in catalog['jobs']:
+        if entry['driver'] not in DRIVER_PLATFORMS:
+            raise ValueError(f"acceptance job {entry['id']}: unknown driver {entry['driver']}")
+        shards = tuple(acceptance_job(entry, f"{entry['id']}.{index + 1}-of-{SLIDER_STRIPES}", '--slider-stripe',
+                                      f'{index}/{SLIDER_STRIPES}', shard_of=entry['id'])
+                       for index in range(SLIDER_STRIPES)) if entry['id'] in SHARDED_ACCEPTANCE else ()
+        # When the gate narrows a job, only the narrowed variant belongs to the gate.
+        jobs.append(acceptance_job(entry, entry['id'], change_gate=entry['id'] in gate and not gate[entry['id']],
+                                   shards=shards))
+        if gate.get(entry['id']):
+            jobs.append(acceptance_job(entry, entry['id'] + '-change-gate', '--change-gate', change_gate=True))
+    return jobs
+
+
+def load_jobs(read):
+    """Every job of a revision, by ID. `read(path)` returns a repository file's text at that revision,
+    or None when the revision has no such file.
+    """
+    settings = read(GATE_SETTINGS)
+    if settings is None:
+        raise ValueError(f'the revision predates the test coordinator: it has no {GATE_SETTINGS}. '
+                         'Test a revision from the coordinator\'s merge on.')
+    settings = json.loads(settings)
+    jobs = {}
+    for job in [*fixed_jobs(settings), *group_jobs(json.loads(read(RUST_INVENTORY)), settings),
+                *acceptance_jobs(json.loads(read(ACCEPTANCE_CATALOG)))]:
+        if job.id == CHANGE_GATE:
+            raise ValueError(f'{CHANGE_GATE} is reserved for the change-gate selector')
+        if job.id in jobs:
+            raise ValueError(f'two jobs are named {job.id}')
+        jobs[job.id] = job
+    return jobs
+
+
+@dataclass(frozen=True)
+class Placement:
+    """A job and the hosts that run it, in registry order: whole on each, or `split` into its shards across them."""
+    job: Job
+    hosts: tuple
+    split: bool
+
+
+@dataclass(frozen=True)
+class Plan:
+    placements: tuple
+
+    @property
+    def hosts(self):
+        """Every host with work."""
+        return tuple(dict.fromkeys(host for placement in self.placements for host in placement.hosts))
+
+    def whole_jobs(self, host):
+        """The jobs host runs whole, in plan order."""
+        return [p.job for p in self.placements if not p.split and host in p.hosts]
+
+    def split(self):
+        return [p for p in self.placements if p.split]
+
+
+def eligible(job, host):
+    return host.platform in job.platforms and job.needs <= host.capabilities
+
+
+def plan(registry, selectors, jobs):
+    """Place each selected job on hosts.
+
+    A selector is `JOB` (every eligible host) or `JOB@HOST` (that host only). `change-gate`
+    selects every change-gate job; with `@HOST` it keeps those the host can run. A shardable
+    job placed on several hosts is split across them; on one host it runs whole.
+    """
+    chosen = {}
+    for selector in selectors:
+        name, _, host_name = selector.partition('@')
+        hosts = [registry.host(host_name)] if host_name else list(registry.hosts)
+        if name == CHANGE_GATE:
+            selected = [job for job in jobs.values() if job.change_gate]
+        elif name in jobs:
+            selected = [jobs[name]]
+        else:
+            raise ValueError(f'unknown job: {name}')
+        for job in selected:
+            placed = [host for host in hosts if eligible(job, host)]
+            # The gate on one host keeps the jobs that host can run; anything else must be placeable.
+            if not placed and not (name == CHANGE_GATE and host_name):
+                raise ValueError(f'{job.id} cannot run on {host_name} ({hosts[0].platform})' if host_name
+                                 else f'no registered host can run {job.id}')
+            already = chosen.setdefault(job, [])
+            if set(already) & set(placed):
+                raise ValueError(f'{job.id} is selected twice for one host')
+            already += placed
+    placements = []
+    for job, placed in chosen.items():
+        hosts = tuple(host for host in registry.hosts if host in placed)
+        if hosts:
+            placements.append(Placement(job, hosts, split=bool(job.shards) and len(hosts) > 1))
+    return Plan(tuple(placements))

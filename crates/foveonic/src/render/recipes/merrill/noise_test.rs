@@ -2,12 +2,9 @@
 
 use super::super::BuiltRecipe;
 use crate::{
-    color_space::ColorSpace,
     graph::Operation,
     image::RenderedImage,
-    inspection::Content,
     interactive::Execution,
-    nodes::sensor::calibration,
     profile::Profile,
     render::{Engine, MerrillNoiseMethod, NativePhoto, Rendering, Scale, Settings},
     source::Source,
@@ -45,9 +42,7 @@ fn cached(engine: &Engine, session: &mut NativePhoto, settings: &Settings) -> Re
         )
         .unwrap()
         .unwrap();
-    let Content::Image(image) = artifacts.remove(0).content else {
-        panic!("expected final image")
-    };
+    let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     *image
 }
 
@@ -91,7 +86,7 @@ fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
     let mut settings = settings();
-    settings.output_size = Some([240, 160]);
+    settings.parameters.output_size = Some([240, 160]);
     let retained = cached(&engine, &mut session, &settings);
     let retained_pixels = engine.readback_image(&retained).unwrap();
     for method in [
@@ -148,7 +143,7 @@ fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
         &pixels(&engine, &source, &settings),
         &reference,
     );
-    settings.processing_sections.noise = false;
+    settings.parameters.processing_sections.noise = false;
     let bypass = pixels(&engine, &source, &settings);
     for method in METHODS {
         settings.merrill_noise_method = method;
@@ -387,7 +382,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
     let mut settings = settings();
     for method in METHODS {
         settings.merrill_noise_method = method;
-        settings.working_scale = Scale::NATIVE;
+        settings.parameters.working_scale = Scale::NATIVE;
         let full = photographic(&engine, &source, &settings);
         let shield = position(&full, |op| matches!(op, Operation::ShieldNoise(_)));
         let filter = position(&full, |op| matches!(op, Operation::Multiscale(_)));
@@ -434,7 +429,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
         for rendering in [Rendering::Color, Rendering::Monochrome] {
             for divisor in [2, 4, 8, 64] {
                 let mut reduced = settings.clone();
-                reduced.working_scale = Scale::new(divisor).unwrap();
+                reduced.parameters.working_scale = Scale::new(divisor).unwrap();
                 reduced.rendering = rendering;
                 let recipe = photographic(&engine, &source, &reduced);
                 let filter = position(&recipe, |op| matches!(op, Operation::Multiscale(_)));
@@ -445,7 +440,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
                 let Operation::Multiscale(p) = &recipe.graph.nodes[filter].operation else {
                     unreachable!()
                 };
-                assert_eq!(p.grid().unwrap().scale, reduced.working_scale);
+                assert_eq!(p.grid().unwrap().scale, reduced.parameters.working_scale);
                 let input = &recipe.graph.outputs[recipe.graph.nodes[filter].inputs[0]];
                 assert_eq!(input.data, crate::graph::DataType::CalibratedLayers);
             }
@@ -493,7 +488,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         settings.rendering = rendering;
         for divisor in [2, 4, 8, 64] {
-            settings.working_scale = Scale::new(divisor).unwrap();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
             let reduced = photographic(&engine, &source, &settings);
             let guard = position(&reduced, |op| matches!(op, Operation::RowGuard(_)));
             let filter = position(&reduced, |op| matches!(op, Operation::Multiscale(_)));
@@ -527,8 +522,8 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
         }
     }
     settings.rendering = Rendering::Color;
-    settings.working_scale = Scale::NATIVE;
-    settings.output_size = Some([240, 160]);
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.output_size = Some([240, 160]);
     let mut session = NativePhoto::new(source.clone());
     let retained = cached(&engine, &mut session, &settings);
     let retained_bytes = engine.readback_image(&retained).unwrap();
@@ -599,9 +594,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
             | "measure fine column bands"
             | "correct fine column bands"
     )));
-    let crate::inspection::Content::Image(edited) = &edited[0].content else {
-        panic!("expected image")
-    };
+    let edited = edited[0].content.image().expect("image");
     assert_same(
         "cached band strength",
         &engine.readback_image(edited).unwrap(),
@@ -624,9 +617,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
             | "measure fine column bands"
             | "correct fine column bands"
     )));
-    let crate::inspection::Content::Image(edited) = &edited[0].content else {
-        panic!("expected image")
-    };
+    let edited = edited[0].content.image().expect("image");
     assert_same(
         "cached band support",
         &engine.readback_image(edited).unwrap(),
@@ -673,28 +664,18 @@ fn multiscale_regional_views_match_whole_frame() {
         settings.merrill_banding.columns.bands[1].strength = if banding { 1. } else { 0. };
         settings.merrill_banding.rows.bands[1].strength = if banding { 1. } else { 0. };
         settings.neutralize_shadows.strength = if banding { 0.8 } else { 0. };
-        settings.preview_region = None;
+        settings.parameters.preview_region = None;
         let full = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let full_bytes = engine.readback_image(&full).unwrap();
-        settings.preview_region = Some(rect);
+        settings.parameters.preview_region = Some(rect);
         let regional = engine
-            .render(&source, &settings, &mut Profile::default())
+            .render_samples(&source, &settings, &mut Profile::default())
             .unwrap();
         let local_bytes = engine.readback_image(&regional).unwrap();
-        let encode = calibration::encode(
-            &source.metadata,
-            ColorSpace::from_metadata(&source.metadata).unwrap(),
-        )
-        .unwrap();
-        let geometry = super::region::Prepared::with_finish_support(
-            encode,
-            rect,
-            super::super::linear_edits::support(&settings) + super::region::FINISH_SUPPORT,
-            1,
-        )
-        .unwrap();
+        // Where the patch's storage lies on the whole image frame.
+        let origin = regional.view().sampling.unwrap().origin;
         let local: &[f32] = bytemuck::cast_slice(&local_bytes);
         let expected: &[f32] = bytemuck::cast_slice(&full_bytes);
         let [x0, y0, x1, y1] = regional.view().crop;
@@ -702,10 +683,8 @@ fn multiscale_regional_views_match_whole_frame() {
         for y in y0..y1 {
             for x in x0..x1 {
                 let dst = ((y * regional.description().extent[0] + x) * 3) as usize;
-                let src = (((y + geometry.physical[1]) * full.description().extent[0]
-                    + x
-                    + geometry.physical[0])
-                    * 3) as usize;
+                let src =
+                    (((y + origin[1]) * full.description().extent[0] + x + origin[0]) * 3) as usize;
                 for c in 0..3 {
                     maximum = maximum.max((local[dst + c] - expected[src + c]).abs());
                 }
@@ -725,7 +704,10 @@ fn monochrome_regional_views_match_whole_frame() {
                 .join("blue-parking-sign.x3f"),
         )
         .unwrap();
-        Arc::make_mut(&mut source.metadata).rotation = rotation;
+        Arc::make_mut(&mut source.metadata)
+            .record
+            .extent
+            .orientation = rotation;
         let source = Arc::new(source);
         for (noise, texture) in [(0, false), (2, true)] {
             let mut settings = settings();
@@ -750,37 +732,22 @@ fn monochrome_regional_views_match_whole_frame() {
                 [w / 2 - 150, h / 2 - 150, w / 2 + 150, h / 2 + 150],
                 [w - 200, h - 220, w, h],
             ] {
-                settings.preview_region = Some(rect);
+                settings.parameters.preview_region = Some(rect);
                 let regional = cached(&engine, &mut session, &settings);
                 assert_eq!(
                     regional.view().extent,
                     [rect[2] - rect[0], rect[3] - rect[1]]
                 );
                 assert!(regional.description().extent[0] < full.description().extent[0]);
-                let encode = calibration::encode(
-                    &source.metadata,
-                    ColorSpace::from_metadata(&source.metadata).unwrap(),
-                )
-                .unwrap();
-                let geometry = super::region::Prepared::with_finish_support(
-                    encode,
-                    rect,
-                    super::super::linear_edits::support(&settings)
-                        + super::region::FINISH_SUPPORT
-                        + 2
-                        + if texture { 68 } else { 0 },
-                    1,
-                )
-                .unwrap();
+                // Where the patch's storage lies on the whole image frame.
+                let origin = regional.view().sampling.unwrap().origin;
                 let local_bytes = engine.readback_image(&regional).unwrap();
                 let local: &[f32] = bytemuck::cast_slice(&local_bytes);
                 let [x0, y0, x1, y1] = regional.view().crop;
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let dst = ((y * regional.description().extent[0] + x) * 3) as usize;
-                        let src = (((y + geometry.physical[1]) * full.description().extent[0]
-                            + x
-                            + geometry.physical[0])
+                        let src = (((y + origin[1]) * full.description().extent[0] + x + origin[0])
                             * 3) as usize;
                         assert_eq!(
                             &local[dst..dst + 3],
@@ -790,7 +757,7 @@ fn monochrome_regional_views_match_whole_frame() {
                     }
                 }
             }
-            settings.preview_region = None;
+            settings.parameters.preview_region = None;
             assert_same(
                 "monochrome Full continuation",
                 &engine

@@ -32,16 +32,22 @@ pub(crate) mod tests;
 pub struct Tick<'a>(crate::gpu::Tick<'a>);
 
 impl Tick<'_> {
-    /// Wait for the previous tick's work, or for everything after a job's
-    /// `last` step. Returns how long the wait took.
-    pub fn complete(self, last: bool) -> Result<Duration> {
-        self.0.complete(last)
+    /// Wait for the previous tick's work, and for `finished`, the last
+    /// submission of jobs that finished in this tick. Returns how long the
+    /// wait took.
+    pub fn complete(self, finished: Option<crate::gpu::SubmissionId>) -> Result<Duration> {
+        self.0.complete(finished)
     }
 }
 
 impl Engine {
     pub fn tick(&self) -> Tick<'_> {
         Tick(self.gpu.tick())
+    }
+
+    /// This engine's latest GPU submission.
+    pub fn last_submission(&self) -> Option<crate::gpu::SubmissionId> {
+        self.gpu.last_submission()
     }
 
     pub(super) fn run_recipe(
@@ -78,6 +84,8 @@ impl Engine {
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
+        // Declared first, so it outlives the traversal's storage.
+        let _reuse = self.gpu.reuse_scope();
         let graph_id =
             (profile.mode.enabled() || diagnostics::enabled()).then(crate::profile::next_graph_id);
         let _scope = graph_scope(
@@ -87,20 +95,30 @@ impl Engine {
             graph_id,
             "graph.execute",
         );
-        (|| {
-            let mut traversal =
-                self.start_graph(context, graph, targets, profile, execution, graph_id)?;
+        let mut own_work = self.gpu.own_work();
+        let result = (|| {
+            let mut traversal = own_work.record(&self.gpu, || {
+                self.start_graph(context, graph, targets, profile, execution, graph_id)
+            })?;
             loop {
                 let tick = self.tick();
-                let more = traversal.step(self, context, graph, profile, execution)?;
-                traversal.complete_tick(tick.complete(!more)?, profile, execution.progress);
+                let more = own_work.record(&self.gpu, || {
+                    traversal.step(self, context, graph, profile, execution)
+                })?;
+                let finished = (!more).then(|| own_work.last()).flatten();
+                traversal.complete_tick(tick.complete(finished)?, profile, execution.progress);
                 if !more {
                     break;
                 }
             }
-            traversal.finish(self, targets, profile)
-        })()
-        .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
+            own_work.record(&self.gpu, || traversal.finish(self, profile))
+        })();
+        // Work that did not run fails the graph whatever else ended it, so
+        // the caller keeps nothing it wrote.
+        own_work
+            .retire()
+            .and(result)
+            .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
     }
 }
 
@@ -211,27 +229,13 @@ impl Reservation {
     }
 }
 
-/// Unfinished submitted storage must survive abandonment or a panic.
-struct RetireOnDrop {
-    retirement: crate::gpu::Retirement,
-    armed: bool,
-}
-
-impl Drop for RetireOnDrop {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = self.retirement.wait();
-        }
-    }
-}
-
 /// One render's prepared recipe and graph traversal. It borrows its input for
 /// each call, so the same steps serve fresh sources, borrowed working photos and the
 /// working set. Every started execution must be finished.
 pub(super) struct RecipeExecution {
     // Fields drop in declaration order, so this waits before the traversal and
     // prepared recipe release their storage.
-    unretired: RetireOnDrop,
+    own_work: crate::gpu::OwnWork,
     owner: Arc<()>,
     prepared: PreparedRecipe,
     plan: ArtifactPlan,
@@ -240,12 +244,11 @@ pub(super) struct RecipeExecution {
     context: Option<Context>,
     complete: bool,
     reservation: Option<Reservation>,
-    /// GPU submissions when the last tick completed. Later ones are not yet
-    /// retired, and the last tick's own may still be in flight.
-    retired_submissions: u64,
     // Operations own their prepared parameters. Retain the request's immutable
     // calibration snapshot for the entire execution as well.
     _calibration: Option<Arc<crate::noise_calibration::Calibration>>,
+    // Last, so storage the fields above release can still serve other jobs.
+    _reuse: crate::gpu::ReuseScope,
 }
 
 impl RecipeExecution {
@@ -257,20 +260,21 @@ impl RecipeExecution {
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<Self> {
-        let submissions = engine.gpu_activity().submissions;
+        let reuse = engine.gpu.reuse_scope();
+        let mut own_work = engine.gpu.own_work();
         let names = match recipe {
             Recipe::Photographic(names) => names,
             Recipe::DngBase => &["final"],
         };
         let graph_id =
             (profile.mode.enabled() || diagnostics::enabled()).then(crate::profile::next_graph_id);
-        let started = (|| {
+        let started = own_work.record(&engine.gpu, || {
             let mut prepared =
                 engine.prepare_recipe(source, settings, recipe, profile, execution)?;
             let plan = engine.plan_artifacts(
                 &prepared.settings,
-                &mut prepared.built.graph,
-                prepared.built.final_id,
+                source,
+                &mut prepared.built,
                 names,
                 profile,
                 execution,
@@ -293,15 +297,13 @@ impl RecipeExecution {
                     )
                 })?;
             Ok((prepared, plan, traversal))
-        })();
+        });
         let (prepared, plan, traversal) = match started {
             Ok(started) => started,
             Err(error) => {
                 // Recipe preparation may submit helper work. Retire it before the
                 // caller finalizes cache state and releases its input.
-                if engine.gpu_activity().submissions != submissions {
-                    engine.wait_for_submitted_work()?;
-                }
+                own_work.retire()?;
                 return Err(error);
             }
         };
@@ -315,12 +317,9 @@ impl RecipeExecution {
             context: diagnostics::current_context(),
             complete: false,
             reservation,
-            retired_submissions: submissions,
-            unretired: RetireOnDrop {
-                retirement: engine.gpu.retirement(),
-                armed: true,
-            },
+            own_work,
             _calibration: engine.noise_calibration.clone(),
+            _reuse: reuse,
         })
     }
 
@@ -342,7 +341,7 @@ impl RecipeExecution {
         )
     }
 
-    /// Run skipped nodes and at most one required node without waiting for the GPU.
+    /// Run skipped nodes and at most one required node in the current GPU tick.
     fn step(
         &mut self,
         engine: &Engine,
@@ -357,37 +356,40 @@ impl RecipeExecution {
             profile,
             context,
             complete,
+            own_work,
             ..
         } = self;
-        let more = diagnostics::with_context(*context, || {
-            traversal
-                .step(
-                    engine,
-                    source.context(),
-                    &prepared.built.graph,
-                    profile,
-                    execution,
-                )
-                .map_err(|error| {
-                    report_graph_failure(
-                        error,
-                        source.metadata(),
+        let more = own_work.record(&engine.gpu, || {
+            diagnostics::with_context(*context, || {
+                traversal
+                    .step(
+                        engine,
+                        source.context(),
                         &prepared.built.graph,
-                        &plan.roots,
+                        profile,
+                        execution,
                     )
-                })
+                    .map_err(|error| {
+                        report_graph_failure(
+                            error,
+                            source.metadata(),
+                            &prepared.built.graph,
+                            &plan.roots,
+                        )
+                    })
+            })
         })?;
         *complete = !more;
         Ok(more)
     }
 
+    /// The last GPU submission of this render.
+    fn last_submission(&self) -> Option<crate::gpu::SubmissionId> {
+        self.own_work.last()
+    }
+
     /// Call after the tick's GPU wait, before stepping again or finishing.
-    fn complete_tick(
-        &mut self,
-        engine: &Engine,
-        waited: Duration,
-        progress: Option<&dyn Fn(RenderProgress)>,
-    ) {
+    fn complete_tick(&mut self, waited: Duration, progress: Option<&dyn Fn(RenderProgress)>) {
         let Self {
             traversal,
             profile,
@@ -397,7 +399,6 @@ impl RecipeExecution {
         diagnostics::with_context(*context, || {
             traversal.complete_tick(waited, profile, progress)
         });
-        self.retired_submissions = engine.gpu_activity().submissions;
     }
 
     /// Step alone, with a tick around each step.
@@ -410,7 +411,8 @@ impl RecipeExecution {
         loop {
             let tick = engine.tick();
             let more = step(self)?;
-            self.complete_tick(engine, tick.complete(!more)?, progress);
+            let finished = (!more).then(|| self.last_submission()).flatten();
+            self.complete_tick(tick.complete(finished)?, progress);
             if !more {
                 return Ok(());
             }
@@ -432,8 +434,7 @@ impl RecipeExecution {
             profile: mut own_profile,
             context,
             complete,
-            retired_submissions,
-            mut unretired,
+            mut own_work,
             ..
         } = self;
         let mut outcome = outcome.and_then(|()| {
@@ -444,22 +445,16 @@ impl RecipeExecution {
             }
         });
         // Keep the traversal's storage alive until submitted work has retired.
-        if engine.gpu_activity().submissions != retired_submissions
-            || engine.gpu.has_work_in_flight()
-        {
-            if let Err(error) = engine.gpu.settle() {
-                outcome = Err(error);
-            }
+        if let Err(error) = own_work.retire() {
+            outcome = Err(error);
         }
         // Finishing profiling or packaging can itself submit GPU work. Retain
         // graph storage across those fallible, consuming operations as well.
         let retained: Vec<_> = traversal.buffers().cloned().collect();
-        let finalizing_submissions = engine.gpu_activity().submissions;
-        let values = diagnostics::with_context(context, || {
-            outcome?;
-            traversal
-                .finish(engine, &plan.roots, &mut own_profile)
-                .map_err(|error| {
+        let mut result = own_work.record(&engine.gpu, || {
+            let values = diagnostics::with_context(context, || {
+                outcome?;
+                traversal.finish(engine, &mut own_profile).map_err(|error| {
                     report_graph_failure(
                         error,
                         source.metadata(),
@@ -467,25 +462,24 @@ impl RecipeExecution {
                         &plan.roots,
                     )
                 })
+            });
+            diagnostics::with_context(context, || -> Result<Vec<Artifact>> {
+                let mut artifacts = engine.package_artifacts(
+                    source,
+                    &prepared.settings,
+                    &prepared.built.graph,
+                    plan,
+                    values?,
+                )?;
+                prepared.compose(&mut artifacts);
+                Ok(artifacts)
+            })
         });
-        let mut result = diagnostics::with_context(context, || -> Result<Vec<Artifact>> {
-            let mut artifacts = engine.package_artifacts(
-                source,
-                &prepared.settings,
-                &prepared.built.graph,
-                plan,
-                values?,
-            )?;
-            prepared.compose(&mut artifacts);
-            Ok(artifacts)
-        });
-        if result.is_err() && engine.gpu_activity().submissions != finalizing_submissions {
-            if let Err(error) = engine.wait_for_submitted_work() {
-                result = Err(error);
-            }
+        // Packaging waits for what it reads back, so this finds its work done.
+        if let Err(error) = own_work.retire() {
+            result = Err(error);
         }
         drop(retained);
-        unretired.armed = false;
         *profile = own_profile;
         result
     }
@@ -594,7 +588,7 @@ impl Engine {
             )
             .map(Some)
         })();
-        let error = match begun {
+        let failed = match begun {
             Ok(Some(recipe)) => {
                 return Ok(RenderExecutionStart::Ready(RenderExecution {
                     recipe: Box::new(recipe),
@@ -605,18 +599,20 @@ impl Engine {
                 }))
             }
             Ok(None) => None,
-            Err(error) => Some(error),
+            Err(error) => Some(Err::<(), _>(error)),
         };
-        if cache_started {
+        if let (true, Some(failed)) = (cache_started, &failed) {
             match working.execution_mut(&guard) {
                 WorkingPhoto::Native(session) => {
-                    profile.measure("finish session cache", || session.cache.finish());
+                    profile.measure("finish session cache", || {
+                        settle(&mut session.cache, failed, false, None);
+                    });
                 }
-                WorkingPhoto::Reduced(session) => session.cache.finish(),
+                WorkingPhoto::Reduced(session) => settle(&mut session.cache, failed, false, None),
             }
         }
         drop(guard);
-        let Some(error) = error else {
+        let Some(Err(error)) = failed else {
             return Ok(RenderExecutionStart::NeedsOriginal(
                 NeedsOriginal::EngineChanged,
             ));
@@ -669,13 +665,13 @@ impl RenderExecution {
     }
 
     /// Call after the tick's GPU wait, before stepping again or finishing.
-    pub fn complete_tick(
-        &mut self,
-        engine: &Engine,
-        waited: Duration,
-        progress: &dyn Fn(RenderProgress),
-    ) {
-        self.recipe.complete_tick(engine, waited, Some(progress));
+    pub fn complete_tick(&mut self, waited: Duration, progress: &dyn Fn(RenderProgress)) {
+        self.recipe.complete_tick(waited, Some(progress));
+    }
+
+    /// The last GPU submission of this render.
+    pub fn last_submission(&self) -> Option<crate::gpu::SubmissionId> {
+        self.recipe.last_submission()
     }
 
     pub fn finish(
@@ -696,26 +692,19 @@ impl RenderExecution {
             let session = PhotoInput::new(working.execution_mut(&guard));
             recipe.finish(engine, session.source, outcome, profile)
         };
+        let detail = requested.parameters.preview_region.is_some();
         match working.execution_mut(&guard) {
             WorkingPhoto::Native(session) => {
                 profile.measure("finish session cache", || {
-                    if result.is_ok() {
-                        session
-                            .cache
-                            .commit(requested.preview_region.is_some(), edit_use);
-                    }
-                    session.cache.finish();
+                    settle(&mut session.cache, &result, detail, edit_use);
                 });
             }
             WorkingPhoto::Reduced(session) => {
+                settle(&mut session.cache, &result, detail, edit_use);
                 if result.is_ok() {
-                    session
-                        .cache
-                        .commit(requested.preview_region.is_some(), edit_use);
-                    session.scale = requested.working_scale;
+                    session.scale = requested.parameters.working_scale;
                     session.last_settings = Some(requested);
                 }
-                session.cache.finish();
             }
         }
         drop(guard);
@@ -729,6 +718,23 @@ impl RenderExecution {
     pub(super) fn delivery_bytes(&self) -> Option<u64> {
         Some(self.recipe.reservation.as_ref()?.delivery_bytes)
     }
+}
+
+/// Keep a finished render's stages. A failed render keeps the stages it
+/// stored for the next render to restart from, unless its GPU work did not
+/// run: those stages hold whatever the storage held before.
+pub(super) fn settle<T>(
+    cache: &mut crate::interactive::Cache,
+    result: &Result<T>,
+    detail: bool,
+    edit_use: Option<u64>,
+) {
+    match result {
+        Ok(_) => cache.commit(detail, edit_use),
+        Err(error) if crate::gpu::work_failed(error.as_ref()) => cache.release_unproduced(),
+        Err(_) => {}
+    }
+    cache.finish();
 }
 
 fn classify(result: Result<Vec<Artifact>>, kind: Resolution) -> Result<PhotoRender> {

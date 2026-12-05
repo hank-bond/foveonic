@@ -1,6 +1,8 @@
 name: Build macOS test app
 
 on:
+  push:
+    branches: ['release/**']
   workflow_dispatch:
 
 permissions:
@@ -72,7 +74,6 @@ jobs:
       - name: Build native test bundle
         run: |
           cargo xtask bundle
-          codesign --force --deep --sign - target/release/Foveonic.app
           codesign --verify --deep --strict target/release/Foveonic.app
 
       - name: Record source and package identity

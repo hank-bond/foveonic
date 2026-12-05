@@ -116,6 +116,14 @@ pub fn scope_with(_: Category, _: &str, _: impl FnOnce(&mut Fields<'_>)) -> Scop
 }
 pub fn interval(_: Category, _: &str, _: Timestamp, _: Timestamp, _: impl FnOnce(&mut Fields<'_>)) {
 }
+pub fn elapsed_interval(
+    _: Category,
+    _: &str,
+    _: Instant,
+    _: Instant,
+    _: impl FnOnce(&mut Fields<'_>),
+) {
+}
 pub fn interval_since(_: Category, _: &str, _: Instant, _: impl FnOnce(&mut Fields<'_>)) {}
 pub fn counter(_: Category, _: &str, _: f64) {}
 

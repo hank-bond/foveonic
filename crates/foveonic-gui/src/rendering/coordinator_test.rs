@@ -479,7 +479,7 @@ fn finished_images_in_use_keep_their_work_and_others_stop() {
     let mut patch = (*request("a.x3f", 1, 0.)).clone();
     patch.detail = true;
     patch.preview_scale = foveonic::render::Scale::NATIVE;
-    patch.settings.preview_region = Some([0, 0, 100, 100]);
+    patch.settings.parameters.preview_region = Some([0, 0, 100, 100]);
     let target = Target::of(&patch);
     let finished = coordinator.desire(Arc::new(patch.clone()), None, Instant::now(), false);
     let stamp = coordinator.desired(&target).unwrap().stamp.clone();
@@ -550,7 +550,7 @@ fn work_follows_the_plan_order_not_when_it_was_first_desired() {
     desire(&mut coordinator, whole.clone());
     let mut patch = (*request("a.x3f", 2, 0.)).clone();
     patch.detail = true;
-    patch.settings.preview_region = Some([0, 0, 64, 64]);
+    patch.settings.parameters.preview_region = Some([0, 0, 64, 64]);
     let patch = Arc::new(patch);
     desire(&mut coordinator, patch.clone());
     coordinator.order_as(&[(*patch).clone(), (*whole).clone()]);

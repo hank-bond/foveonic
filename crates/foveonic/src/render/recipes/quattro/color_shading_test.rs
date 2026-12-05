@@ -32,15 +32,15 @@ fn all_recorded_alias_grids_match_native_tables() {
 #[test]
 fn camera_recorded_white_balance_names_are_separate_from_edit_controls() {
     use crate::source::{Matrix, MatrixEncoding};
-    let mut metadata = Metadata {
-        width: 5888,
-        height: 3672,
-        rotation: 0,
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration {
         processing_version: Some([3, 1, 2, 0]),
-        properties: Default::default(),
-        lists: Default::default(),
-        matrices: Default::default(),
-    };
+        ..Default::default()
+    });
     for (number, name) in [
         (0, "Auto"),
         (1, "Auto"),
@@ -56,7 +56,7 @@ fn camera_recorded_white_balance_names_are_separate_from_edit_controls() {
         (11, "ColorTemp"),
         (12, "Auto"),
     ] {
-        metadata.matrices.insert(
+        metadata.calibration.matrices.insert(
             "WhiteBalance".into(),
             Matrix {
                 encoding: MatrixEncoding::Uint8,

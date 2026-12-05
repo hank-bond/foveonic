@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -104,6 +104,17 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[2], self.params.shape[3]]
     }
+    /// A level-l coefficient reads 2^(l+1) - 2 samples each side through the
+    /// forward 5/3 lifting, the coarsest band adds a 3x3 kernel of 2^L, and the
+    /// inverse reaches as far as the forward transform.
+    pub(crate) fn support(&self) -> u32 {
+        let coarsest = 1 << self.params.levels[0];
+        5 * coarsest - 4
+    }
+    /// Levels keep the transform's global phase.
+    pub(crate) fn alignment(&self) -> u32 {
+        TRANSFORM_DIVISOR
+    }
     /// Preserve global lifting phase and physical-edge padding in a cropped plane.
     pub(crate) fn on_region(mut self, rect: [u32; 4]) -> Result<Self> {
         let [left, top, right, bottom] = rect;
@@ -151,7 +162,7 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -165,7 +176,7 @@ pub(crate) fn apply(
     let mut a = gpu.storage("Wavelet first plane", bytes)?;
     let mut b = gpu.storage("Wavelet second plane", bytes)?;
     let mut output = gpu.storage("Wavelet local contrast", input.size())?;
-    let params = gpu.uniform(&prepared.params);
+    let params = gpu.uniform(&prepared.params)?;
     let gains = gpu.upload("Wavelet detail gains", &prepared.gains)?;
     let kernel = gpu.upload("Lowest-band sharpening kernel", &prepared.kernel)?;
     let levels = prepared.params.levels[0];
@@ -181,7 +192,7 @@ pub(crate) fn apply(
     for level in 0..levels {
         let width = pw >> level;
         let height = ph >> level;
-        let column = gpu.uniform(&[width, height, 1_u32, 0]);
+        let column = gpu.uniform(&[width, height, 1_u32, 0])?;
         gpu.dispatch(
             Kernel::DwtForward,
             &mut [
@@ -193,7 +204,7 @@ pub(crate) fn apply(
             [width.div_ceil(8), height.div_ceil(8)],
             &mut trace,
         );
-        let row = gpu.uniform(&[width, height, 0_u32, 0]);
+        let row = gpu.uniform(&[width, height, 0_u32, 0])?;
         gpu.dispatch(
             Kernel::DwtForward,
             &mut [
@@ -222,7 +233,7 @@ pub(crate) fn apply(
     for level in (0..levels).rev() {
         let width = pw >> level;
         let height = ph >> level;
-        let row = gpu.uniform(&[width, height, 0_u32, 0]);
+        let row = gpu.uniform(&[width, height, 0_u32, 0])?;
         gpu.dispatch(
             Kernel::DwtInverse,
             &mut [
@@ -234,7 +245,7 @@ pub(crate) fn apply(
             [width.div_ceil(8), height.div_ceil(8)],
             &mut trace,
         );
-        let column = gpu.uniform(&[width, height, 1_u32, 0]);
+        let column = gpu.uniform(&[width, height, 1_u32, 0])?;
         gpu.dispatch(
             Kernel::DwtInverse,
             &mut [

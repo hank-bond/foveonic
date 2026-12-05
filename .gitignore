@@ -3,3 +3,5 @@
 .DS_Store
 __pycache__/
 .venv/
+/result
+/crates/foveonic-gui/assets/linux/cargo-sources.json

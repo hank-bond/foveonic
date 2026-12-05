@@ -6,12 +6,17 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
     source::Result,
 };
+
+/// The workgroup declared in uv_repair_convert.wgsl, uv_repair_classify.wgsl,
+/// and raw_color_blend_chroma.wgsl, which a kernel test checks.
+pub(crate) const WORKGROUP_WIDTH: u32 = 16;
+pub(crate) const WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -90,44 +95,60 @@ impl Prepared {
     }
 }
 
+pub(crate) const RGB_TO_YUV: [f64; 9] = [
+    0.299, 0.587, 0.114, -0.14713, -0.28886, 0.436, 0.615, -0.51499, -0.10001,
+];
+pub(crate) const YUV_TO_RGB: [f64; 9] = [1., 0., 1.13983, 1., -0.39465, -0.5806, 1., 2.03211, 0.];
+
 /// Converts unclamped floating RGB or YUV codes using fixed numerical coefficients.
 pub(crate) fn convert(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     extent: [u32; 2],
-    inverse: bool,
+    matrix: [f64; 9],
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let mut shape = shape(extent)?;
-    shape[2] = u32::from(inverse);
+    convert_with(gpu, Kernel::UvConvert, input, extent, matrix, profile)
+}
+
+/// Runs a kernel that ends in the shared conversion, so a caller can fuse its
+/// own per-pixel step before writing the converted codes. The output is
+/// taken without clearing, so a fused kernel must declare this module's
+/// workgroup, which a kernel test checks for each caller, and write every
+/// pixel.
+pub(crate) fn convert_with(
+    gpu: &Context,
+    kernel: Kernel,
+    input: &ReadGuard,
+    extent: [u32; 2],
+    matrix: [f64; 9],
+    profile: &mut Profile,
+) -> Result<ReadGuard> {
+    let shape = shape(extent)?;
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
     if input.size() != bytes {
         return Err("UV conversion input size does not match its extent".into());
     }
-    let matrix: [f64; 9] = if inverse {
-        [1., 0., 1.13983, 1., -0.39465, -0.5806, 1., 2.03211, 0.]
-    } else {
-        [
-            0.299, 0.587, 0.114, -0.14713, -0.28886, 0.436, 0.615, -0.51499, -0.10001,
-        ]
-    };
     let matrix = gpu.upload("RGB/YUV double coefficients", &matrix.map(pair))?;
     let uniform = gpu.uniform(&Params {
         shape,
         controls: [0.; 4],
         dark: [0.; 4],
-    });
-    let mut output = gpu.storage("RGB/YUV conversion", bytes)?;
+    })?;
+    let mut output = gpu.output_storage("RGB/YUV conversion", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
-        Kernel::UvConvert,
+        kernel,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
             (2, Read(&matrix)),
             (3, Write(output.write())),
         ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+        [
+            extent[0].div_ceil(WORKGROUP_WIDTH),
+            extent[1].div_ceil(WORKGROUP_HEIGHT),
+        ],
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;
@@ -137,7 +158,7 @@ pub(crate) fn convert(
 /// Preserves Y and all borders; accepted interior pixels replace U/V by box means.
 /// Classification and guide storage are initialized to zero on the borders.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     rgb: &ReadGuard,
     yuv: &ReadGuard,
     prepared: &Prepared,
@@ -148,13 +169,13 @@ pub(crate) fn apply(
     if rgb.size() != pixels * 12 || yuv.size() != pixels * 12 {
         return Err("UV classifier input size does not match its extent".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let model = gpu.upload("UV quadratic model", &prepared.model)?;
     let intensity = gpu.upload("UV intensity conditioning", &prepared.intensity)?;
     let mut result = Classification {
-        yuv: gpu.storage("Classified YUV", pixels * 12)?,
-        guide: gpu.storage("UV signed guide", pixels * 4)?,
-        mask: gpu.storage("UV classes", pixels * 4)?,
+        yuv: gpu.output_storage("Classified YUV", pixels * 12)?,
+        guide: gpu.output_storage("UV signed guide", pixels * 4)?,
+        mask: gpu.output_storage("UV classes", pixels * 4)?,
     };
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
@@ -169,7 +190,10 @@ pub(crate) fn apply(
             (6, Write(result.guide.write())),
             (7, Write(result.mask.write())),
         ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+        [
+            extent[0].div_ceil(WORKGROUP_WIDTH),
+            extent[1].div_ceil(WORKGROUP_HEIGHT),
+        ],
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;

@@ -36,9 +36,9 @@ The owner agreed these names on 2026-11-17 and 2026-11-18. They replace the sepa
 | Queue | The Scheduler's prioritized collection of submitted jobs. A newer job for the same target replaces the queued one. | `WorkPlan` service order, `Cursor` |
 | Job | One submitted render: a target, settings, priority and requested output. It ends finished, failed or cancelled. | `Task` |
 | Target | The photo and requested view that a job serves. Replacement and cancellation use it. | Unchanged |
-| Priority | The single ordered set of tiers: Viewport, Auxiliary, Thumbnail, Export, Speculative. It governs the queue and the shared cross-thread gate. | `TaskPriority`, core gate `Priority` |
+| Priority | The single ordered set of tiers: Viewport, Auxiliary, Thumbnail, Summary, Export, Speculative. It governs the queue and the shared cross-thread gate. | `TaskPriority`, core gate `Priority` |
 | Auxiliary | The tier for navigator images and scopes. The name may be revisited. | Navigator/scope priority |
-| Speculative | Run-ahead work nobody has asked for yet: neighbor decoding, reduced preparation and full-image completion after a zoomed region. | Prefetch, idle, decode and background tiers |
+| Speculative | Run-ahead work nobody has asked for yet: reading neighbors' capture details and previews, and full-image completion after a zoomed region. Nothing decodes or prepares a photo ahead of use. | Prefetch, idle, decode and background tiers |
 | Working set | Everything the Scheduler keeps in memory for rendering: working photos and cached images. Trimming returns it to the user's memory target. | `ProcessingWorkingSet`, GUI frontend memory inventory |
 | Working photo | One photo's working memory at one resolution: its sensor data and checkpoints. A dropped working photo is rebuilt from the file. The name follows the operating-system working set. | Session, `RenderSession`, `ReducedSession` |
 | Native, Reduced | The two working-photo resolutions. Native keeps full-resolution sensor data. Reduced keeps sensor data downsampled to its working scale. | `SessionKind` |
@@ -90,7 +90,7 @@ Layout supplies viewport geometry. A photo-keyed UI owner retains each photograp
 | Processing engine | Recipes, graphs, numerical dependency reuse and execution. It does not decide browser selection or which UI view accepts a result. | Core render API, graph executor and sessions. |
 | Cache | Rebuildable retained data with a specific representation, validity rule and owner. | Decoded disk bundles, processing inputs/checkpoints and presentation resources have separate owners. |
 | Foreground work | Work needed for a current user interaction. | Current coordinator, service cursor and shared priority gate. The [Scheduler](#scheduling-vocabulary) will own it. |
-| Speculative work | Work prepared ahead of a request in anticipation of use. It must not count as actual use for retention. | Decode prefetch and idle processing preparation. It becomes the Speculative priority tier. |
+| Speculative work | Work prepared ahead of a request in anticipation of use. It must not count as actual use for retention. | Prefetch. It becomes the Speculative priority tier. Decoding and processing preparation are never speculative. |
 
 ## Provisional names for review
 

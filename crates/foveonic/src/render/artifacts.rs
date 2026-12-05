@@ -1,6 +1,9 @@
 //! Collects requested graph outputs as owned images or diagnostic tables.
 
-use super::{recipes::RecipeInput, Engine, Settings};
+use super::{
+    recipes::{BuiltRecipe, RecipeInput},
+    Engine, Settings,
+};
 use crate::{
     graph::{DataType, Graph},
     image::{RenderedImage, View},
@@ -26,12 +29,14 @@ impl Engine {
     pub(super) fn plan_artifacts(
         &self,
         settings: &Settings,
-        graph: &mut Graph,
-        final_id: usize,
+        source: RecipeInput<'_>,
+        built: &mut BuiltRecipe,
         names: &[&str],
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<ArtifactPlan> {
+        let graph = &mut built.graph;
+        let final_id = built.final_id;
         let targets: Vec<_> = names
             .iter()
             .map(|name| {
@@ -55,7 +60,7 @@ impl Engine {
         }
         execution.check()?;
         let mut roots = targets.clone();
-        let estimate = if settings.dehaze_estimate && settings.dehaze_auto() {
+        let estimate = if settings.parameters.dehaze_estimate && settings.dehaze_auto() {
             graph
                 .outputs
                 .iter()
@@ -72,11 +77,11 @@ impl Engine {
             let demands: Vec<_> = roots
                 .iter()
                 .map(|&id| {
-                    let demand = if id == final_id && settings.preview_region.is_some() {
+                    let demand = if id == final_id && settings.parameters.preview_region.is_some() {
                         graph.outputs[id]
                             .view
                             .map_or(crate::graph::Demand::Whole, |view| {
-                                crate::graph::Demand::Region(view.crop)
+                                crate::graph::Demand::Region(view.reads())
                             })
                     } else {
                         crate::graph::Demand::Whole
@@ -84,7 +89,9 @@ impl Engine {
                     (id, demand)
                 })
                 .collect();
-            graph.resolve_regions(&demands, |graph, id| execution.can_reuse(graph, id))
+            graph.resolve_regions(&demands, source.context().extent(), |graph, id| {
+                execution.can_reuse(graph, id)
+            })
         })?;
         profile.measure("plan interactive checkpoints", || {
             execution.plan(graph, &roots)
@@ -129,24 +136,30 @@ impl Engine {
             .map(|(value, id)| {
                 let output = &graph.outputs[id];
                 let mut actual = settings.clone();
-                actual.working_scale = value.working_scale;
+                actual.parameters.working_scale = value.working_scale;
                 let settings = &actual;
                 let content = if let Some(description) = value.description {
-                    Content::Image(Box::new(RenderedImage {
+                    let image = RenderedImage {
                         buffer: value.buffer,
                         description,
+                        // A baked image shows all of its storage, unless its
+                        // recipe states a view, as a patch does.
                         view: if description.view_baked {
-                            View {
+                            output.view.unwrap_or(View {
+                                sampling: None,
                                 crop: [0, 0, description.extent[0], description.extent[1]],
                                 rotation: 0,
                                 extent: description.extent,
-                            }
+                            })
                         } else if description.space.uses_full_sensor_view() {
                             let extent = description.extent;
                             let rotation = value
                                 .view
-                                .map_or(source.metadata().rotation, |view| view.rotation);
+                                .map_or(source.metadata().record.extent.orientation, |view| {
+                                    view.rotation
+                                });
                             View {
+                                sampling: None,
                                 crop: [0, 0, extent[0], extent[1]],
                                 rotation,
                                 extent: if matches!(rotation, 90 | 270) {
@@ -170,7 +183,14 @@ impl Engine {
                         },
                         owner: self.owner.clone(),
                         regional: None,
-                    }))
+                    };
+                    // A patch keeps the whole view's sampling. It is drawn,
+                    // never exported.
+                    if image.view.sampling.is_some() {
+                        Content::Patch(Box::new(crate::image::Patch(image)))
+                    } else {
+                        Content::Image(Box::new(image))
+                    }
                 } else {
                     let bytes = self.gpu.readback(&value.buffer)?;
                     let values = match output.data {

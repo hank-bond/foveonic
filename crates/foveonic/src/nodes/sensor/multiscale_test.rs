@@ -198,12 +198,18 @@ fn reference(
 
 #[test]
 fn multiscale_shader_validates_without_a_device() {
-    let module = wgpu::naga::front::wgsl::parse_str(concat!(
-        include_str!("calibration_common.wgsl"),
-        "\n",
-        include_str!("multiscale.wgsl")
-    ))
-    .unwrap();
+    let code = format!(
+        "{}{}",
+        crate::nodes::sensor::highlight::clipping_wgsl(),
+        concat!(
+            include_str!("../boundary.wgsl"),
+            "\n",
+            include_str!("calibration_common.wgsl"),
+            "\n",
+            include_str!("multiscale.wgsl")
+        )
+    );
+    let module = wgpu::naga::front::wgsl::parse_str(&code).unwrap();
     wgpu::naga::valid::Validator::new(
         wgpu::naga::valid::ValidationFlags::all(),
         wgpu::naga::valid::Capabilities::all(),
@@ -235,7 +241,7 @@ fn rejects_invalid_multiscale_metadata() {
 #[test]
 #[ignore = "requires a GPU"]
 fn guided_three_scales_match_independent_equations_and_preserve_sensor_contracts() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [100, 86];
     // The padded width of 80 leaves a partial horizontal workgroup at native scale.
     let area = [3, 3, 82, 80];
@@ -342,7 +348,7 @@ fn unit_calibration(extent: [u32; 2], gains: [f32; 3]) -> Arc<Calibration> {
             shading_geometry: [0., 0., 1., 0.],
             grids: [[0, 2, 2, 0], [4, 2, 2, 0], [8, 2, 2, 0]],
         },
-        grid_values: vec![1.; 12],
+        grid_values: vec![1.; 12].into(),
     })
 }
 
@@ -371,7 +377,7 @@ fn working_grid_projects_noise_support_and_calibration_identity() {
 #[test]
 #[ignore = "requires a GPU"]
 fn calibrated_filter_matches_sensor_basis_and_preserves_original_clipping() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [257, 193];
     let grid = WorkingGrid::new(extent, crate::render::Scale::new(2).unwrap(), 8).unwrap();
     let gains = [2., 3., 0.5];
@@ -404,7 +410,12 @@ fn calibrated_filter_matches_sensor_basis_and_preserves_original_clipping() {
     flags[30 * grid.extent[0] as usize + 30] = 1;
     let expected = reference(&raw, &raw, [0.; 3], &p);
     let source = gpu.upload("Calibrated pooled input", &input).unwrap();
-    let clipping = gpu.upload("Pooled clipping evidence", &flags).unwrap();
+    let clipping = gpu
+        .upload(
+            "Pooled clipping evidence",
+            &crate::nodes::sensor::highlight::pack_clipping(&flags),
+        )
+        .unwrap();
     let output = apply(
         &gpu,
         &source,
@@ -443,7 +454,7 @@ fn calibrated_filter_matches_sensor_basis_and_preserves_original_clipping() {
 #[test]
 #[ignore = "requires a GPU"]
 fn calibrated_filter_handles_one_cell_and_replicated_padding() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for d in [4, 8, 64, 512] {
         let extent = [257, 193];
         let grid = WorkingGrid::new(extent, crate::render::Scale::new(d).unwrap(), 8)
@@ -456,7 +467,10 @@ fn calibrated_filter_handles_one_cell_and_replicated_padding() {
         let input = vec![[120., 180., 30.]; (grid.extent[0] * grid.extent[1]) as usize];
         let source = gpu.upload("Flat calibrated cells", &input).unwrap();
         let flags = gpu
-            .upload("Unclipped cells", &vec![0_u32; input.len()])
+            .upload(
+                "Unclipped cells",
+                &crate::nodes::sensor::highlight::pack_clipping(&vec![0_u32; input.len()]),
+            )
             .unwrap();
         let output = apply(
             &gpu,

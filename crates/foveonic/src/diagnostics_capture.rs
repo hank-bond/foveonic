@@ -387,7 +387,7 @@ fn executable_fingerprint() -> serde_json::Value {
         Ok(
             serde_json::json!({"available":true,"path":path,"bytes":bytes,
             "sha256":format!("{:x}",hash.finalize()),
-            "modified_unix_ns":before.modified()?.duration_since(web_time::UNIX_EPOCH)?.as_nanos(),
+            "modified_unix_ns":before.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos(),
             "fingerprint_scope":"on-disk-executable-at-save","loaded_image_attested":false}),
         )
     })();
@@ -421,7 +421,7 @@ mod retention_tests {
         .unwrap();
         let trace = File::create(path.join("trace.pftrace")).unwrap();
         trace
-            .set_modified(web_time::UNIX_EPOCH + web_time::Duration::from_secs(order))
+            .set_modified(std::time::UNIX_EPOCH + web_time::Duration::from_secs(order))
             .unwrap();
         fs::create_dir(path.join("analysis")).unwrap();
         fs::write(path.join("analysis/report.json"), "derived").unwrap();

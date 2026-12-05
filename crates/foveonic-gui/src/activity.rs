@@ -25,7 +25,7 @@ pub enum Event {
 pub fn communicate(ctx: &egui::Context, event: Event) {
     ctx.data_mut(|data| {
         let queue =
-            data.get_temp_mut_or_default::<VecDeque<Event>>(egui::Id::new("Activity messages"));
+            data.get_temp_mut_or_default::<VecDeque<Event>>(egui::Id::unique("Activity messages"));
         if queue.len() == MAX_ENTRIES {
             queue.pop_front();
         }
@@ -101,7 +101,7 @@ impl Log {
     pub fn receive(&mut self, ctx: &egui::Context) {
         let messages = ctx
             .data_mut(|data| {
-                data.remove_temp::<VecDeque<Event>>(egui::Id::new("Activity messages"))
+                data.remove_temp::<VecDeque<Event>>(egui::Id::unique("Activity messages"))
             })
             .unwrap_or_default();
         for event in messages {
@@ -241,8 +241,8 @@ impl Log {
         self.latest = None;
         let mut copy = None;
         let mut clear = false;
-        let response = egui::Modal::new(egui::Id::new("Activity log")).show(ctx, |ui| {
-            ui.set_width((ctx.screen_rect().width() - 80.).clamp(240., 720.));
+        let response = egui::Modal::new(egui::Id::unique("Activity log")).show(ctx, |ui| {
+            ui.set_width((ctx.viewport_rect().width() - 80.).clamp(240., 720.));
             ui.heading("Log");
             if let Some(handle) = &self.support {
                 let status = handle.status();
@@ -255,7 +255,7 @@ impl Log {
                 }
             }
             egui::ScrollArea::vertical()
-                .max_height(ctx.screen_rect().height() * 0.65)
+                .max_height(ctx.viewport_rect().height() * 0.65)
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     for notice in &self.snapshot.incomplete {
@@ -426,6 +426,7 @@ fn timestamp(milliseconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn copy_actions_emit_visible_launch_reports_and_clear_cancels_pending_copy() {
         const CHILD: &str = "FOVEONIC_ACTIVITY_REPORT_TEST";
@@ -522,7 +523,9 @@ mod tests {
         log.begin_clear();
         let deadline = Instant::now() + Duration::from_secs(5);
         while log.clearing.is_some() || log.copying.is_some() {
-            let output = context.run(Default::default(), |context| log.show(context));
+            let output = context
+                .run_pass(Default::default(), |context| log.show(context))
+                .discard_textures();
             assert!(
                 !output
                     .platform_output
@@ -561,7 +564,9 @@ mod tests {
     fn clipboard(context: &egui::Context, log: &mut Log) -> String {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let output = context.run(Default::default(), |context| log.show(context));
+            let output = context
+                .run_pass(Default::default(), |context| log.show(context))
+                .discard_textures();
             if let Some(text) = output
                 .platform_output
                 .commands
@@ -606,7 +611,9 @@ mod tests {
         assert!(log.unread_errors);
         log.open = true;
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| log.show(ctx));
+        let _ = ctx
+            .run_pass(Default::default(), |ctx| log.show(ctx))
+            .discard_textures();
         assert!(!log.unread_errors);
         log.observe(Origin::Edits, ["Cannot save edits".into()]);
         log.operation("Exported a photograph");

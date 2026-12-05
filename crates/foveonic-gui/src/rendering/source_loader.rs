@@ -10,14 +10,16 @@ use foveonic::platform::sync::Mutex;
 use foveonic::priority::Priority;
 #[cfg(test)]
 use foveonic::render::ProcessingQuality;
-use foveonic::{decode_cache::Cache, diagnostics as trace, source::Source};
-use std::collections::VecDeque;
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
-use std::time::Duration;
+use foveonic::{diagnostics as trace, disk_cache::Cache, source::Source};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 type Slot = Arc<(Mutex<Pending>, Condvar)>;
 
@@ -412,7 +414,7 @@ mod tests {
 
     fn rig() -> (Handle, Service, Control) {
         let cache = Arc::new(Cache::new());
-        cache.configure(foveonic::decode_cache::Settings {
+        cache.configure(foveonic::disk_cache::Settings {
             enabled: false,
             ..Default::default()
         });

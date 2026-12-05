@@ -84,13 +84,12 @@ mod tests {
             }
         }
         assert!(super::table([0., 8., 8.]).is_err());
-        let metadata = Metadata {
-            processing_version: None,
-            width: 1,
-            height: 1,
-            rotation: 0,
-            properties: Default::default(),
-            lists: Default::default(),
+        let metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Merrill,
+            [1, 1],
+            Default::default(),
+        )
+        .calibrated(crate::source::Calibration {
             matrices: [(
                 "ColorDQCamRGB".into(),
                 crate::source::Matrix {
@@ -101,7 +100,8 @@ mod tests {
                 },
             )]
             .into(),
-        };
+            ..Default::default()
+        });
         assert_eq!(prepare(&metadata, 1.).unwrap().values, table.values);
         assert_eq!(
             prepare(&metadata, 2.).unwrap().values,

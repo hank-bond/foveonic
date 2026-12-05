@@ -46,7 +46,14 @@ class ReleaseSmokeTests(unittest.TestCase):
     def test_timeout_stops_only_the_owned_process_and_records_failure(self):
         self.run_failure(subprocess.TimeoutExpired('app', 1), subprocess.TimeoutExpired, killed=True)
 
-    def run_failure(self, result, expected, killed):
+    def test_launcher_runs_the_package_it_hashes(self):
+        launch, digest, root = self.run_failure(0, FileNotFoundError, killed=False, launcher='appimage-run')
+        package = (root / 'app').resolve()
+        self.assertEqual(launch.call_args.args[0],
+                         ['appimage-run', str(package), str(root.resolve() / 'run/inputs/blue-parking-sign.x3f')])
+        self.assertIn(package, [call.args[0] for call in digest.call_args_list])
+
+    def run_failure(self, result, expected, killed, launcher=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             binary = root / 'app'
@@ -58,13 +65,13 @@ class ReleaseSmokeTests(unittest.TestCase):
             process.wait.side_effect = [result, 0] if isinstance(result, Exception) else None
             process.wait.return_value = result
             process.poll.return_value = None if killed else result
-            with patch.object(smoke, 'digest', return_value='verified'), \
+            with patch.object(smoke, 'digest', return_value='verified') as digest, \
                     patch.object(smoke.platform, 'platform', return_value='test-platform'), \
                     patch.object(smoke.json, 'loads', return_value={'sample_hashes': {source.name: 'verified'}}), \
                     patch.object(smoke.subprocess, 'Popen', return_value=process) as launch, \
                     patch.dict(smoke.os.environ, {'FOVEONIC_GUI_SMOKE_MULTI': '1', 'RUST_MIN_STACK': '8388608'}):
                 with self.assertRaises(expected):
-                    smoke.verify(binary, source, output, 1)
+                    smoke.verify(binary, source, output, 1, launcher)
             report = json.loads((output / 'result.json').read_text())
             self.assertEqual(report['outcome'], 'failed')
             self.assertIn('failure', report)
@@ -72,6 +79,8 @@ class ReleaseSmokeTests(unittest.TestCase):
             env = launch.call_args.kwargs['env']
             self.assertNotIn('FOVEONIC_GUI_SMOKE_MULTI', env)
             self.assertNotIn('RUST_MIN_STACK', env)
+            self.assertEqual(report['launcher'], launcher)
+            return launch, digest, root
 
 
 if __name__ == '__main__':

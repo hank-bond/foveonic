@@ -348,13 +348,15 @@ impl TransitionJourney {
                 let window = base.display_window(false);
                 let visible = visible.native_bounds(window);
                 current(detail)
-                    && detail.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
+                    && detail.artifact.settings.parameters.working_scale
+                        == foveonic::render::Scale::NATIVE
                     && crate::rendering::smart::contains(detail.detail_region(), visible)
             })
             .or_else(|| {
                 (current(base)
                     && (!native
-                        || base.artifact.settings.working_scale == foveonic::render::Scale::NATIVE))
+                        || base.artifact.settings.parameters.working_scale
+                            == foveonic::render::Scale::NATIVE))
                     .then_some(base)
             })
     }
@@ -377,11 +379,11 @@ impl TransitionJourney {
                             .map(|(_, scale)| *scale)
                             .ok_or("missing Fit scale")?
                     };
-                    if frame.artifact.settings.working_scale != expected {
+                    if frame.artifact.settings.parameters.working_scale != expected {
                         return Err(format!(
                             "Smart changed {} to scale {} instead of {}",
                             path.display(),
-                            frame.artifact.settings.working_scale.divisor(),
+                            frame.artifact.settings.parameters.working_scale.divisor(),
                             expected.divisor()
                         ));
                     }
@@ -389,8 +391,8 @@ impl TransitionJourney {
                 let event = serde_json::json!({"phase":"current","zoomed":self.smart_zoomed,"editing_count":app.edit_selection.paths().len(),"source":path,
                     "elapsed_ms":self.smart_began.unwrap().elapsed().as_secs_f64()*1000.,
                     "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
-                    "scale_divisor":frame.artifact.settings.working_scale.divisor(),
-                    "region":frame.artifact.settings.preview_region});
+                    "scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),
+                    "region":frame.artifact.settings.parameters.preview_region});
                 crate::timing::emit("scenario.smart_edit", || event.clone());
                 self.events.push(event);
                 self.smart_observed.push(path.clone());
@@ -414,15 +416,15 @@ impl TransitionJourney {
         Ok(ViewSnapshot {
             task: (frame.diagnostic_task.id, frame.diagnostic_task.revision),
             texture: std::sync::Arc::downgrade(&frame.texture),
-            scale: frame.artifact.settings.working_scale,
+            scale: frame.artifact.settings.parameters.working_scale,
             demanded_scale: super::automatic_scale_bound(
                 frame,
                 view,
-                app.preferences.processing_quality,
+                app.preferences.value.processing_quality,
                 ctx.pixels_per_point(),
             )?,
             settings: frame.request.settings.clone(),
-            policy: app.preferences.processing_quality,
+            policy: app.preferences.value.processing_quality,
             origin: frame.origin.clone(),
             native_extent: frame.native_display_extent(),
             detail: app.photo_patch(path).map(|detail| {
@@ -431,6 +433,7 @@ impl TransitionJourney {
                     detail
                         .artifact
                         .settings
+                        .parameters
                         .preview_region
                         .unwrap_or_else(|| detail.display_window(false)),
                 )
@@ -455,7 +458,7 @@ impl TransitionJourney {
             || frame.request.rendition != crate::editor::Rendition::Current
             || !frame.is_photographic()
             || frame.processing_quality() != expected.policy
-            || app.preferences.processing_quality != expected.policy
+            || app.preferences.value.processing_quality != expected.policy
             || frame.origin != expected.origin
             || frame.native_display_extent() != expected.native_extent
             || !crate::rendering::matching::same_authored_edits(
@@ -481,7 +484,8 @@ impl TransitionJourney {
                     &detail.request.settings,
                     &expected.settings,
                 )
-                || detail.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                || detail.artifact.settings.parameters.working_scale
+                    != foveonic::render::Scale::NATIVE
             {
                 return Err(
                     "detail does not match its photographic policy, source and edits".into(),
@@ -494,11 +498,12 @@ impl TransitionJourney {
                 detail
                     .artifact
                     .settings
+                    .parameters
                     .preview_region
                     .unwrap_or_else(|| detail.display_window(false)),
             )
         });
-        if frame.artifact.settings.working_scale.divisor() > demanded
+        if frame.artifact.settings.parameters.working_scale.divisor() > demanded
             && !detail_snapshot
                 .is_some_and(|(_, coverage)| crate::rendering::smart::contains(coverage, visible))
         {
@@ -513,7 +518,7 @@ impl TransitionJourney {
             .is_some_and(|texture| std::sync::Arc::ptr_eq(&texture, &frame.texture));
         let prior_refinement = expected.scale.divisor() > expected.demanded_scale.divisor()
             || expected.detail.is_some();
-        let finer_needed = frame.artifact.settings.working_scale.divisor()
+        let finer_needed = frame.artifact.settings.parameters.working_scale.divisor()
             < expected.scale.divisor()
             && (expected.scale.divisor() > demanded || prior_refinement);
         // Relaxing demand reuses immutable finer pixels. A prior regional pass may
@@ -526,7 +531,9 @@ impl TransitionJourney {
         {
             if old_task != new_task
                 && crate::rendering::smart::contains(old_coverage, visible)
-                && detail.is_some_and(|detail| detail.artifact.settings.preview_region.is_some())
+                && detail.is_some_and(|detail| {
+                    detail.artifact.settings.parameters.preview_region.is_some()
+                })
             {
                 return Err(
                     "viewing recomputed native detail already covering the visible region".into(),
@@ -535,7 +542,7 @@ impl TransitionJourney {
         }
         expected.task = task;
         expected.texture = std::sync::Arc::downgrade(&frame.texture);
-        expected.scale = frame.artifact.settings.working_scale;
+        expected.scale = frame.artifact.settings.parameters.working_scale;
         expected.demanded_scale = demanded_scale;
         expected.detail = detail_snapshot;
         Ok((same_pixels, !same_pixels && finer_needed))
@@ -628,7 +635,8 @@ impl TransitionJourney {
                 .is_some_and(|saved| std::sync::Arc::ptr_eq(&saved, &current.texture));
             let native_replacement = after
                 && index == 1
-                && current.artifact.settings.working_scale == foveonic::render::Scale::NATIVE;
+                && current.artifact.settings.parameters.working_scale
+                    == foveonic::render::Scale::NATIVE;
             if !same_pixels && !native_replacement {
                 return Err(format!(
                     "group Before replaced saved Current pixels for {}",
@@ -702,7 +710,7 @@ impl TransitionJourney {
             };
             if frame.request.path != photo.path
                 || frame.request.rendition != expected_rendition
-                || frame.processing_quality() != app.preferences.processing_quality
+                || frame.processing_quality() != app.preferences.value.processing_quality
                 || frame.origin != photo.origin
                 || !crate::rendering::matching::same_authored_edits(
                     &frame.request.settings,
@@ -735,8 +743,9 @@ impl TransitionJourney {
                     if detail.request.path != photo.path
                         || detail.request.rendition != expected_rendition
                         || detail.origin != photo.origin
-                        || detail.processing_quality() != app.preferences.processing_quality
-                        || detail.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                        || detail.processing_quality() != app.preferences.value.processing_quality
+                        || detail.artifact.settings.parameters.working_scale
+                            != foveonic::render::Scale::NATIVE
                         || !crate::rendering::matching::same_authored_edits(
                             &detail.request.settings,
                             expected,
@@ -746,7 +755,8 @@ impl TransitionJourney {
                     }
                 }
                 coverage = detail.map(|detail| detail.detail_region());
-                if frame.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                if frame.artifact.settings.parameters.working_scale
+                    != foveonic::render::Scale::NATIVE
                     && !coverage.is_some_and(|coverage| {
                         crate::rendering::smart::contains(coverage, visible)
                     })
@@ -757,7 +767,7 @@ impl TransitionJourney {
                     return Err("group Before image did not pan".into());
                 }
             }
-            observations.push(serde_json::json!({"source":photo.path,"rendition":format!("{expected_rendition:?}"),"task":frame.diagnostic_task.id,"crop":frame.request.settings.crop,"rotation":frame.request.settings.rotation,"scale_divisor":frame.artifact.settings.working_scale.divisor(),"detail_coverage":coverage}));
+            observations.push(serde_json::json!({"source":photo.path,"rendition":format!("{expected_rendition:?}"),"task":frame.diagnostic_task.id,"crop":frame.request.settings.crop,"rotation":frame.request.settings.rotation,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),"detail_coverage":coverage}));
         }
         let event = serde_json::json!({"group_before":step,"photos":observations,"scopes_suppressed":true,"multiple_editing_targets":true,"authored_settings_preserved":true});
         crate::timing::emit("scenario.group_before", || event.clone());
@@ -832,7 +842,7 @@ impl TransitionJourney {
                 || frame.request.path != photo.path
                 || frame.origin != photo.origin
                 || frame.request.rendition != crate::editor::Rendition::Current
-                || frame.processing_quality() != app.preferences.processing_quality
+                || frame.processing_quality() != app.preferences.value.processing_quality
                 || !crate::rendering::matching::same_authored_edits(
                     &frame.request.settings,
                     &photo.authored,
@@ -886,7 +896,8 @@ impl TransitionJourney {
                         )
                     }
                     Step::GroupViewSnap
-                        if (zoom - app.preferences.zoom_snap.multiple() * 100.).abs() > 0.01 =>
+                        if (zoom - app.preferences.value.zoom_snap.multiple() * 100.).abs()
+                            > 0.01 =>
                     {
                         return Err(
                             "group double-click did not use the common configured snap".into()
@@ -905,8 +916,9 @@ impl TransitionJourney {
                         if detail.request.path != photo.path
                             || detail.origin != photo.origin
                             || detail.request.rendition != crate::editor::Rendition::Current
-                            || detail.processing_quality() != app.preferences.processing_quality
-                            || detail.artifact.settings.working_scale
+                            || detail.processing_quality()
+                                != app.preferences.value.processing_quality
+                            || detail.artifact.settings.parameters.working_scale
                                 != foveonic::render::Scale::NATIVE
                             || !crate::rendering::matching::same_authored_edits(
                                 &detail.request.settings,
@@ -917,7 +929,8 @@ impl TransitionJourney {
                         }
                     }
                     coverage = detail.map(|detail| detail.detail_region());
-                    if frame.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                    if frame.artifact.settings.parameters.working_scale
+                        != foveonic::render::Scale::NATIVE
                         && !coverage.is_some_and(|region| {
                             crate::rendering::smart::contains(region, visible)
                         })
@@ -1016,7 +1029,7 @@ impl TransitionJourney {
                 };
                 if frame.request.path != *path
                     || frame.origin != photo.origin
-                    || frame.processing_quality() != app.preferences.processing_quality
+                    || frame.processing_quality() != app.preferences.value.processing_quality
                     || !crate::rendering::matching::same_authored_edits(
                         &frame.request.settings,
                         &photo.camera,
@@ -1026,7 +1039,7 @@ impl TransitionJourney {
                     return Err(format!(
                         "cold target {index} mismatch: path={}, source={}, policy={}, baseline={}, authored={}, actual_request={:?}, expected_baseline={:?}, authored_settings={:?}, expected_authored={:?}",
                         frame.request.path == *path, frame.origin == photo.origin,
-                        frame.processing_quality() == app.preferences.processing_quality,
+                        frame.processing_quality() == app.preferences.value.processing_quality,
                         crate::rendering::matching::same_authored_edits(&frame.request.settings, &photo.camera),
                         app.multi_edit.settings(path) == Some(&photo.authored),
                         frame.request.settings, photo.camera, app.multi_edit.settings(path), photo.authored,
@@ -1039,7 +1052,7 @@ impl TransitionJourney {
         } else {
             if app.edit_selection.paths() != &paths[..2]
                 || app.selected.as_ref() != Some(&paths[0])
-                || app.preferences.multi_edit_limit != group.editing_limit
+                || app.preferences.value.multi_edit_limit != group.editing_limit
             {
                 return Err(
                     "cold journey did not restore A/B selection, retention and technical focus"
@@ -1142,7 +1155,7 @@ impl TransitionJourney {
                 self.release();
                 return Ok(false);
             }
-            app.preferences.processing_quality = ProcessingQuality::Speed;
+            app.preferences.value.processing_quality = ProcessingQuality::Speed;
             self.model.adjust_exposure(self.held_delta);
             super::scenarios::apply_exposure(app, f64::from(self.held_delta));
             self.events.push(serde_json::json!({"action":"newer exposure and Speed", "delta":self.held_delta, "coverage":"direct-command"}));
@@ -1238,7 +1251,10 @@ impl TransitionJourney {
                                 .filter(|frame| frame.request.path == *path)
                                 .or_else(|| app.photo_layers(path)[0])
                                 .ok_or("missing settled Fit photograph")?;
-                            Ok((path.clone(), frame.artifact.settings.working_scale))
+                            Ok((
+                                path.clone(),
+                                frame.artifact.settings.parameters.working_scale,
+                            ))
                         })
                         .collect::<Result<_, String>>()?;
                 }
@@ -1321,13 +1337,16 @@ impl TransitionJourney {
                 };
                 let _ = which;
                 let Some(divisor) = app
-                    .working_scale_for(&frame.request.path, app.preferences.processing_quality)
+                    .working_scale_for(
+                        &frame.request.path,
+                        app.preferences.value.processing_quality,
+                    )
                     .map(|scale| scale.divisor())
                 else {
                     return Ok(false);
                 };
-                if frame.processing_quality() != app.preferences.processing_quality
-                    || frame.artifact.settings.working_scale.divisor() > divisor
+                if frame.processing_quality() != app.preferences.value.processing_quality
+                    || frame.artifact.settings.parameters.working_scale.divisor() > divisor
                     || !crate::rendering::matching::same_authored_edits(
                         &frame.request.settings,
                         app.smoke_recipe(),
@@ -1344,13 +1363,13 @@ impl TransitionJourney {
                             return Ok(false);
                         };
                         let Some(expected) = app
-                            .working_scale_for(path, app.preferences.processing_quality)
+                            .working_scale_for(path, app.preferences.value.processing_quality)
                             .map(|scale| scale.divisor())
                         else {
                             return Ok(false);
                         };
-                        let actual = frame.artifact.settings.working_scale.divisor();
-                        if frame.processing_quality() != app.preferences.processing_quality
+                        let actual = frame.artifact.settings.parameters.working_scale.divisor();
+                        if frame.processing_quality() != app.preferences.value.processing_quality
                             || actual > expected
                             || !app.multi_edit.settings(path).is_some_and(|settings| {
                                 crate::rendering::matching::same_authored_edits(
@@ -1415,7 +1434,7 @@ impl TransitionJourney {
                 }
                 let calibration = app
                     .noise_calibration
-                    .selected(app.preferences.noise_profile);
+                    .selected(app.preferences.value.noise_profile);
                 let signature = calibration.as_ref().map(|profile| profile.signature());
                 let origin = app.worker.cache.source_origin(path);
                 let compatible = |frame: &crate::rendering::worker::RenderResult| {
@@ -1424,8 +1443,8 @@ impl TransitionJourney {
                         && frame.request.output == "final"
                         && !frame.request.framing_preview
                         && frame.comparison.is_none()
-                        && frame.processing_quality() == app.preferences.processing_quality
-                        && frame.processing_quality() == app.preferences.processing_quality
+                        && frame.processing_quality() == app.preferences.value.processing_quality
+                        && frame.processing_quality() == app.preferences.value.processing_quality
                         && frame.calibration_signature() == signature
                         && origin.as_ref().is_none_or(|origin| &frame.origin == origin)
                         && crate::rendering::matching::same_authored_edits(
@@ -1445,10 +1464,12 @@ impl TransitionJourney {
                     step == Step::ViewportScopes
                         && compatible(frame)
                         && frame.request.detail
-                        && frame.artifact.settings.working_scale == foveonic::render::Scale::NATIVE
+                        && frame.artifact.settings.parameters.working_scale
+                            == foveonic::render::Scale::NATIVE
                         && frame
                             .artifact
                             .settings
+                            .parameters
                             .preview_region
                             .is_some_and(|region| {
                                 crate::rendering::smart::contains(region, visible)
@@ -1460,13 +1481,13 @@ impl TransitionJourney {
                     .into_iter()
                     .flatten()
                     .filter(|frame| compatible(frame) && frame.is_photographic())
-                    .min_by_key(|frame| frame.artifact.settings.working_scale.divisor());
+                    .min_by_key(|frame| frame.artifact.settings.parameters.working_scale.divisor());
                 let Some(source) = detail.or(whole) else {
                     return Ok(false);
                 };
                 let region = if step == Step::WholeScopes {
                     None
-                } else if let Some(patch) = source.artifact.settings.preview_region {
+                } else if let Some(patch) = source.artifact.settings.parameters.preview_region {
                     Some([
                         visible[0] - patch[0],
                         visible[1] - patch[1],
@@ -1480,7 +1501,7 @@ impl TransitionJourney {
                         .ok_or("missing scope sampling bounds")?;
                     Some(pixels.bounds())
                 };
-                let foveonic::inspection::Content::Image(image) = &source.artifact.content else {
+                let Some(image) = source.artifact.content.shown() else {
                     return Err("scope source is not photographic samples".into());
                 };
                 if let Some([left, top, right, bottom]) = region {
@@ -1506,8 +1527,8 @@ impl TransitionJourney {
                 self.events.push(
                     serde_json::json!({"scope_revision":key.request_id,"scope_region":key.region,
                     "scope_source":source.request.path,"scope_source_task":source.diagnostic_task.id,
-                    "scope_source_scale":source.artifact.settings.working_scale.divisor(),
-                    "scope_source_patch":source.artifact.settings.preview_region}),
+                    "scope_source_scale":source.artifact.settings.parameters.working_scale.divisor(),
+                    "scope_source_patch":source.artifact.settings.parameters.preview_region}),
                 );
             }
             if step == Step::HeldSupersession {
@@ -1517,7 +1538,7 @@ impl TransitionJourney {
                     }
                     _ => return Ok(false),
                 };
-                if frame.processing_quality() != app.preferences.processing_quality
+                if frame.processing_quality() != app.preferences.value.processing_quality
                     || !crate::rendering::matching::same_authored_edits(
                         &frame.request.settings,
                         app.smoke_recipe(),
@@ -1539,7 +1560,7 @@ impl TransitionJourney {
             if step == Step::Before
                 && app.active_image().is_none_or(|frame| {
                     frame.request.rendition != crate::editor::Rendition::Camera
-                        || frame.processing_quality() != app.preferences.processing_quality
+                        || frame.processing_quality() != app.preferences.value.processing_quality
                 })
             {
                 return Ok(false);
@@ -1556,7 +1577,8 @@ impl TransitionJourney {
                 // Current patch can stand in until the Camera patch arrives.
                 let detail = app.active_patch().unwrap_or(frame);
                 if detail.request.rendition != crate::editor::Rendition::Camera
-                    || detail.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                    || detail.artifact.settings.parameters.working_scale
+                        != foveonic::render::Scale::NATIVE
                     || !app.shows_current_view(detail)
                 {
                     return Ok(false);
@@ -1583,7 +1605,8 @@ impl TransitionJourney {
                     return Ok(false);
                 }
                 if frame.processing_quality() != ProcessingQuality::Quality
-                    || frame.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                    || frame.artifact.settings.parameters.working_scale
+                        != foveonic::render::Scale::NATIVE
                 {
                     return Err("pipeline inspection did not use native Quality".into());
                 }
@@ -1632,9 +1655,10 @@ impl TransitionJourney {
             }
             if step == Step::After && app.output != "final" {
                 let frame = app.active_image().ok_or("missing restored inspector")?;
-                if app.preferences.processing_quality != ProcessingQuality::Speed
+                if app.preferences.value.processing_quality != ProcessingQuality::Speed
                     || frame.processing_quality() != ProcessingQuality::Quality
-                    || frame.artifact.settings.working_scale != foveonic::render::Scale::NATIVE
+                    || frame.artifact.settings.parameters.working_scale
+                        != foveonic::render::Scale::NATIVE
                     || Some(frame.request.output.as_str()) != self.inspection_output.as_deref()
                     || Some((frame.diagnostic_task.id, frame.diagnostic_task.revision))
                         != self.inspection_task
@@ -1711,7 +1735,7 @@ impl TransitionJourney {
                 for path in paths {
                     app.viewports.view_mut(Some(path)).reset();
                 }
-                app.preferences.processing_quality = ProcessingQuality::Speed;
+                app.preferences.value.processing_quality = ProcessingQuality::Speed;
                 self.model.select((0..paths.len()).collect());
                 // Change viewport editing targets through their ordinary command API.
                 for (path, gesture) in [
@@ -1726,7 +1750,7 @@ impl TransitionJourney {
                             path: path.clone(),
                             gesture,
                         },
-                        app.preferences.multi_edit_limit,
+                        app.preferences.value.multi_edit_limit,
                     );
                 }
                 app.sync_multi_edit();
@@ -1748,8 +1772,12 @@ impl TransitionJourney {
                     .turns
                     + 1)
                     % 4;
-                app.multi_edit
-                    .replace(&paths[1..2], &distinct_b, &mut app.sidecars);
+                app.multi_edit.replace(
+                    &paths[1..2],
+                    &distinct_b,
+                    &|path| app.browser.family(path),
+                    &mut app.sidecars,
+                );
                 for (index, gesture) in [
                     (0, crate::viewport_selection::Gesture::Replace),
                     (1, crate::viewport_selection::Gesture::Toggle),
@@ -1759,7 +1787,7 @@ impl TransitionJourney {
                             path: paths[index].clone(),
                             gesture,
                         },
-                        app.preferences.multi_edit_limit,
+                        app.preferences.value.multi_edit_limit,
                     );
                 }
                 self.model.select(vec![0, 1]);
@@ -1768,12 +1796,12 @@ impl TransitionJourney {
                 self.group_before = Some(GroupBefore {
                     original_b,
                     photos: Vec::new(),
-                    idle_completion: app.preferences.background_full_image_completion,
-                    editing_limit: app.preferences.multi_edit_limit,
+                    idle_completion: app.preferences.value.background_full_image_completion,
+                    editing_limit: app.preferences.value.multi_edit_limit,
                     cold_began: None,
                     zoom_pan: egui::Vec2::ZERO,
                 });
-                app.preferences.background_full_image_completion = false;
+                app.preferences.value.background_full_image_completion = false;
                 app.submit_photos();
             }
             Step::GroupCamera => {
@@ -1789,17 +1817,19 @@ impl TransitionJourney {
                         .settings(path)
                         .ok_or("missing saved authored settings")?;
                     let mut camera =
-                        foveonic::render::camera_settings(&frame.artifact.metadata, None)
+                        foveonic::render::camera_settings(&frame.artifact.metadata.record, None)
                             .map_err(|e| e.to_string())?;
                     let mut defaults = app
                         .preferences
+                        .value
+                        .shared
                         .editor
                         .defaults
-                        .for_metadata(&frame.artifact.metadata)
+                        .for_record(&frame.artifact.metadata.record)
                         .map_err(|e| e.to_string())?;
                     for baseline in [&mut camera, &mut defaults] {
-                        baseline.working_scale = current.working_scale;
-                        baseline.output_size = current.output_size;
+                        baseline.parameters.working_scale = current.parameters.working_scale;
+                        baseline.parameters.output_size = current.parameters.output_size;
                         baseline.crop = current.crop;
                         baseline.rotation = current.rotation;
                     }
@@ -1813,8 +1843,8 @@ impl TransitionJourney {
                             .0
                             .max(app.browser.rendered_revision(path).unwrap_or(0)),
                         origin: frame.origin.clone(),
-                        camera: app.preferences.with_workspace_settings(&camera),
-                        defaults: app.preferences.with_workspace_settings(&defaults),
+                        camera: app.preferences.value.with_workspace_settings(&camera),
+                        defaults: app.preferences.value.with_workspace_settings(&defaults),
                     });
                 }
                 if photos[0].authored.crop == photos[1].authored.crop
@@ -1830,12 +1860,12 @@ impl TransitionJourney {
                 // Viewport photos keep their settings, so C and D leave the viewport
                 // before history beyond the limit can evict them.
                 app.browser.highlight_paths(&paths[..2]);
-                app.preferences.multi_edit_limit = 2;
+                app.preferences.value.multi_edit_limit = 2;
                 app.sync_browser_selection();
                 app.sync_multi_edit();
             }
             Step::GroupColdAddFocus => {
-                app.preferences.multi_edit_limit = 4;
+                app.preferences.value.multi_edit_limit = 4;
                 // Highlighting all four again makes them the editing selection.
                 app.browser.highlight_paths(&paths[..4]);
                 app.sync_browser_selection();
@@ -1862,7 +1892,7 @@ impl TransitionJourney {
             }
             Step::GroupColdReturn => {
                 let limit = self.group_before.as_ref().unwrap().editing_limit;
-                app.preferences.multi_edit_limit = limit;
+                app.preferences.value.multi_edit_limit = limit;
                 // Restore evicted white owners through ordinary selection/retention, then
                 // leave only A/B blue before the next frame can request their renditions.
                 for (index, gesture) in [
@@ -1985,6 +2015,8 @@ impl TransitionJourney {
                                 egui::Event::MouseWheel {
                                     unit: egui::MouseWheelUnit::Point,
                                     delta: egui::vec2(0., 80.),
+                                    phase: egui::TouchPhase::Move,
+                                    source: egui::MouseWheelSource::Unknown,
                                     modifiers: egui::Modifiers::SHIFT,
                                 },
                             ],
@@ -2002,9 +2034,13 @@ impl TransitionJourney {
             }
             Step::GroupBeforeEnd => {
                 let group = self.group_before.as_ref().ok_or("missing group restore")?;
-                app.multi_edit
-                    .replace(&paths[1..2], &group.original_b, &mut app.sidecars);
-                app.preferences.background_full_image_completion = group.idle_completion;
+                app.multi_edit.replace(
+                    &paths[1..2],
+                    &group.original_b,
+                    &|path| app.browser.family(path),
+                    &mut app.sidecars,
+                );
+                app.preferences.value.background_full_image_completion = group.idle_completion;
                 for path in paths {
                     app.viewports.view_mut(Some(path)).reset();
                 }
@@ -2017,7 +2053,7 @@ impl TransitionJourney {
                             path: paths[index].clone(),
                             gesture,
                         },
-                        app.preferences.multi_edit_limit,
+                        app.preferences.value.multi_edit_limit,
                     );
                 }
                 self.model.select((0..paths.len()).collect());
@@ -2078,7 +2114,7 @@ impl TransitionJourney {
                         path: paths[index].clone(),
                         gesture: crate::viewport_selection::Gesture::Replace,
                     },
-                    app.preferences.multi_edit_limit,
+                    app.preferences.value.multi_edit_limit,
                 );
                 app.sync_multi_edit();
             }
@@ -2218,7 +2254,7 @@ impl TransitionJourney {
             }
             Step::Quality(which) => {
                 app.viewport_mut().reset();
-                app.preferences.processing_quality =
+                app.preferences.value.processing_quality =
                     [ProcessingQuality::Quality, ProcessingQuality::Speed][which as usize];
                 app.submit_photos();
             }
@@ -2236,9 +2272,9 @@ impl TransitionJourney {
                 app.viewport_mut().zoom_by(4.);
             }
             Step::Pan => app.viewport_mut().pan_to(egui::vec2(0.7, 0.3)),
-            Step::ViewportScopes => app.preferences.scope_viewport = true,
+            Step::ViewportScopes => app.preferences.value.scope_viewport = true,
             Step::Fit => app.viewport_mut().reset(),
-            Step::WholeScopes => app.preferences.scope_viewport = false,
+            Step::WholeScopes => app.preferences.value.scope_viewport = false,
             Step::HeldSupersession => {
                 let index = self.single.ok_or("no single photo for delivery hold")?;
                 let revision = app.view_images.last_request_id().next().0;
@@ -2289,7 +2325,7 @@ impl TransitionJourney {
                 }
             }
             Step::BeforeZoom => {
-                app.preferences.processing_quality = ProcessingQuality::Speed;
+                app.preferences.value.processing_quality = ProcessingQuality::Speed;
                 app.viewport_mut().zoom_by(20.);
                 app.submit_photos();
             }
@@ -2302,15 +2338,23 @@ impl TransitionJourney {
                     .ok_or("missing photograph before inspection")?;
                 self.photograph_task =
                     Some((frame.diagnostic_task.id, frame.diagnostic_task.revision));
-                let output = foveonic::inspection::image_outputs(
-                    app.smoke_recipe(),
-                    app.selected_metadata().as_deref(),
-                )
-                .into_iter()
-                .find(|output| {
-                    output.name != "final" && output.channels == foveonic::inspection::Channels::Rgb
-                })
-                .ok_or("no RGB inspection output for this photo")?;
+                let metadata = app.selected_metadata();
+                let output = metadata
+                    .as_deref()
+                    .map(|metadata| {
+                        foveonic::inspection::image_outputs(
+                            app.smoke_recipe(),
+                            metadata.record.family,
+                            Some(metadata),
+                        )
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|output| {
+                        output.name != "final"
+                            && output.channels == foveonic::inspection::Channels::Rgb
+                    })
+                    .ok_or("no RGB inspection output for this photo")?;
                 self.inspection_output = Some(output.name.into());
                 app.output = output.name.into();
                 app.channel = -1;
@@ -2324,7 +2368,7 @@ impl TransitionJourney {
                 app.submit_photos();
             }
             Step::Restore => {
-                app.preferences.processing_quality = ProcessingQuality::Speed;
+                app.preferences.value.processing_quality = ProcessingQuality::Speed;
                 app.browser.set_actions(vec![(
                     crate::shortcuts::BrowserAction::SelectAll,
                     egui::Modifiers::COMMAND,

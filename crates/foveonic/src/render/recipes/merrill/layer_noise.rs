@@ -14,13 +14,14 @@ pub(super) fn prepare_row_guard(
     model: &noise_model::Model,
 ) -> Result<row_guard::Prepared> {
     let iso = metadata
+        .record
         .properties
         .get("ISO")
         .ok_or("missing camera ISO for native row correction")?
         .parse::<u32>()?;
     row_guard::Prepared::new(
-        [metadata.width as u32, metadata.height as u32],
-        calibration::rectangle(metadata, "ActiveImageArea")?,
+        metadata.record.extent.stored,
+        metadata.record.extent.window,
         metadata.fixed::<9>("ColorNoiseModel")?.map(|v| v as f32),
         iso,
         model,
@@ -34,7 +35,7 @@ pub(super) fn prepare(
     columns: bool,
     model: &noise_model::Model,
 ) -> Result<(shield_noise::Prepared, multiscale::Prepared)> {
-    let extent = [metadata.width as u32, metadata.height as u32];
+    let extent = metadata.record.extent.stored;
     let shield_noise::Regions {
         active,
         bottom,

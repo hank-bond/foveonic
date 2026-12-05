@@ -10,7 +10,7 @@ use crate::{
     source::{Result, Source},
 };
 
-pub(in crate::render::recipes) fn build(
+pub(super) fn build(
     engine: &Engine,
     source: &Source,
     settings: &Settings,

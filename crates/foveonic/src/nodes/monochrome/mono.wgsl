@@ -88,8 +88,10 @@ fn bounds(x:u32,y:u32)->vec2<f32>{let w=params.source.x;let a=neighbor_pixels[(y
 @compute @workgroup_size(8,8)
 fn despeckle(@builtin(global_invocation_id)id:vec3<u32>){
     if !valid(id){return;}let w=params.source.x;let h=params.source.y;let p=id.y*w+id.x;var value=input_pixels[p];
-    if id.x>=2u && id.x+3u<w && id.y>=2u && id.y+2u<h{
-        let x=id.x;let y=id.y;var left_x=x-1u;var middle_x=x;if x<=3u{left_x=x-2u;}if x==2u{middle_x=x-1u;}
+    // The edge comes from DESPECKLE_EDGE, which also sets this stage's reach.
+    let edge=params.spatial.z;
+    if id.x>=edge && id.x+edge+1u<w && id.y>=edge && id.y+edge<h{
+        let x=id.x;let y=id.y;var left_x=x-1u;var middle_x=x;if x<=edge+1u{left_x=x-2u;}if x==edge{middle_x=x-1u;}
         let left=bounds(left_x,y);let middle=bounds(middle_x,y);let right=bounds(x+1u,y);
         let center=neighbor_pixels[p];let above=neighbor_pixels[p-w];let below=neighbor_pixels[p+w];
         var corrected=false;

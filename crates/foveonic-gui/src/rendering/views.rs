@@ -22,21 +22,18 @@ impl App {
         let offered = if self.output == "final" || selected {
             Vec::new()
         } else {
-            let family = self
-                .browser
-                .metadata_summary(path)
-                .and_then(|summary| summary.family);
+            let family = self.browser.family(path);
             settings
                 .zip(metadata.as_deref())
                 .map(|(settings, metadata)| {
-                    foveonic::inspection::image_outputs_with_family(
-                        settings,
-                        Some(metadata),
-                        family,
-                    )
-                    .iter()
-                    .map(|offered| offered.name)
-                    .collect()
+                    family
+                        .map(|family| {
+                            foveonic::inspection::image_outputs(settings, family, Some(metadata))
+                        })
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|offered| offered.name)
+                        .collect()
                 })
                 .unwrap_or_default()
         };
@@ -56,12 +53,15 @@ impl App {
             offered,
             compares: self.comparison.requested()
                 && settings.is_some_and(|settings| {
-                    foveonic::inspection::comparison_input(
-                        settings,
-                        &self.output,
-                        metadata.as_deref(),
-                    )
-                    .is_some()
+                    self.browser.family(path).is_some_and(|family| {
+                        foveonic::inspection::comparison_input(
+                            settings,
+                            family,
+                            &self.output,
+                            metadata.as_deref(),
+                        )
+                        .is_some()
+                    })
                 }),
             framing: self.frames(path),
         }
@@ -111,7 +111,7 @@ impl App {
 
     /// What planning needs about each viewport photo, read from the app.
     fn viewport_photo_facts(&self) -> Vec<PhotoFacts> {
-        let policy = self.preferences.processing_quality;
+        let policy = self.preferences.value.processing_quality;
         self.planned_photos()
             .into_iter()
             .map(|path| {
@@ -187,11 +187,11 @@ impl App {
             selected: self.selected.as_deref(),
             editing: self.edit_selection.paths(),
             history: self.multi_edit.retained_paths(),
-            policy: self.preferences.processing_quality,
+            policy: self.preferences.value.processing_quality,
             calibration: self
                 .noise_calibration
-                .selected(self.preferences.noise_profile),
-            background_completion: self.preferences.background_full_image_completion,
+                .selected(self.preferences.value.noise_profile),
+            background_completion: self.preferences.value.background_full_image_completion,
             now,
         };
         let worker = &self.worker;

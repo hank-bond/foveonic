@@ -6,7 +6,7 @@ use crate::{
     nodes::color::weighted_white_balance::{self, Prepared},
     profile::Profile,
     recipe::Key,
-    render::{recipes::RecipeInput, source_preparation::StatisticKind, Engine},
+    render::{recipes::RecipeInput, source_preparation::StatisticKind, Engine, Keep, Preparation},
     source::{Metadata, Result, Source},
 };
 fn scalar(m: &Metadata, name: &str, fallback: f64) -> Result<f64> {
@@ -17,7 +17,8 @@ fn scalar(m: &Metadata, name: &str, fallback: f64) -> Result<f64> {
     }
 }
 fn property(m: &Metadata, name: &str, fallback: f64) -> f64 {
-    m.properties
+    m.record
+        .properties
         .get(name)
         .and_then(|v| v.parse().ok())
         .unwrap_or(fallback)
@@ -34,7 +35,11 @@ pub(crate) fn estimate(
     if prepare::capture_iso(source.metadata())? >= RANGE_RECONSTRUCTION_ISO
         && white_balance.eq_ignore_ascii_case("Incandescent")
     {
-        let prepared = mean_preparation(source.metadata())?;
+        // Each preparation is a whole calibration, built once per photograph.
+        let prepared =
+            engine.prepared(source.metadata(), Key::default(), Keep::ForPhoto, || {
+                mean_preparation(source.metadata())
+            })?;
         result.mean = Some(engine.source_statistic(
             source,
             StatisticKind::ChannelMean,
@@ -43,16 +48,20 @@ pub(crate) fn estimate(
         )?);
     }
     if auto {
-        if let Some(p) = preparation(source.metadata())? {
+        let prepared =
+            engine.prepared(source.metadata(), Key::default(), Keep::ForPhoto, || {
+                preparation(source.metadata())
+            })?;
+        if let Some(p) = prepared.as_ref() {
             result.neutral = Some(engine.source_statistic(
                 source,
                 StatisticKind::Neutral,
-                neutral_key(&p),
+                neutral_key(p),
                 |original| {
-                    let pixels = engine
-                        .gpu
-                        .upload_sensor("Original layers for white balance", &original.pixels)?;
-                    weighted_white_balance::estimate(&engine.gpu, &pixels, &p, profile)
+                    let gpu = engine.gpu.context(crate::gpu::Owner::Preparation);
+                    let pixels =
+                        gpu.upload_sensor("Original layers for white balance", &original.pixels)?;
+                    weighted_white_balance::estimate(&gpu, &pixels, p, profile)
                 },
             )?);
         }
@@ -83,6 +92,7 @@ struct MeanPreparation {
     estimate_drift: bool,
     drift: [f32; 3],
 }
+impl Preparation for MeanPreparation {}
 impl MeanPreparation {
     fn key(&self) -> Key {
         Key::pod(&self.extent)
@@ -97,7 +107,7 @@ fn mean_preparation(metadata: &Metadata) -> Result<MeanPreparation> {
     let p = &prepared.correction.params;
     let drift_value = |i: usize| p.drift[i / 2][(i % 2) * 2] + p.drift[i / 2][(i % 2) * 2 + 1];
     Ok(MeanPreparation {
-        extent: [metadata.width as u32, metadata.height as u32],
+        extent: metadata.record.extent.stored,
         shields: p.shields,
         estimate_drift: p.drift_controls[2] != 0,
         drift: std::array::from_fn(|c| (drift_value(3 + c) + drift_value(9 + c)) * 0.5),
@@ -110,11 +120,10 @@ fn gray_mean(
     prepared: &MeanPreparation,
     profile: &mut Profile,
 ) -> Result<[f64; 3]> {
-    let pixels = engine
-        .gpu
-        .upload_sensor("Original layers for gray-world statistics", &source.pixels)?;
+    let gpu = engine.gpu.context(crate::gpu::Owner::Preparation);
+    let pixels = gpu.upload_sensor("Original layers for gray-world statistics", &source.pixels)?;
     weighted_white_balance::mean(
-        &engine.gpu,
+        &gpu,
         &pixels,
         prepared.extent,
         prepared.shields,
@@ -144,7 +153,11 @@ fn preparation(m: &Metadata) -> Result<Option<Prepared>> {
     for (i, v) in tone.iter_mut().enumerate() {
         *v *= mean / response[i / 3] * f64::from(input.ratio);
     }
-    let model = m.properties.get("CAMMODEL").map_or("", String::as_str);
+    let model = m
+        .record
+        .properties
+        .get("CAMMODEL")
+        .map_or("", String::as_str);
     let shutter =
         scalar(m, "CaptureShutter", 0.)? / super::policy::calibration_shutter_units(model.trim());
     let shutter = if shutter > 0. {
@@ -170,13 +183,14 @@ fn preparation(m: &Metadata) -> Result<Option<Prepared>> {
     let drift_value =
         |i: usize| correction.drift[i / 2][(i % 2) * 2] + correction.drift[i / 2][(i % 2) * 2 + 1];
     let p = Prepared {
-        extent: [m.width as u32, m.height as u32],
+        extent: m.record.extent.stored,
         camera,
         tone,
         saturation: m.fixed("SaturationLevel")?,
         brightness,
         scale,
         flash: m
+            .record
             .properties
             .get("FLASH")
             .is_some_and(|s| !matches!(s.trim(), "OFF" | "0" | "None")),
@@ -320,6 +334,7 @@ fn source_free_statistics_survive_engine_eviction_and_reject_changed_descriptors
         .is_some());
     let mut changed = (*metadata).clone();
     changed
+        .record
         .properties
         .insert("EXIF_EXPOSURE_BIAS".into(), "123".into());
     let changed = Arc::new(changed);

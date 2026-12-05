@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -175,7 +175,7 @@ impl Evidence {
     }
     pub(crate) fn apply(
         &self,
-        gpu: &Gpu,
+        gpu: &Context,
         input: &ReadGuard,
         profile: &mut Profile,
     ) -> Result<ReadGuard> {
@@ -188,8 +188,8 @@ impl Evidence {
             "Pooled original highlight evidence",
             u64::from(w) * u64::from(h) * 32,
         )?;
-        let params = gpu.uniform(&self.params);
-        let grid = gpu.uniform(&self.grid);
+        let params = gpu.uniform(&self.params)?;
+        let grid = gpu.uniform(&self.grid)?;
         let matrix = gpu.upload("Highlight evidence camera matrices", &self.matrix)?;
         let [logical_width, logical_height] = self.grid.logical_extent();
         // Large native cells need bounded per-invocation work. Ordinary cells
@@ -285,7 +285,7 @@ pub(crate) struct EvidenceInput<'a> {
     pub unfiltered: &'a ReadGuard,
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     evidence: Option<EvidenceInput<'_>>,
     prepared: &Prepared,
@@ -306,7 +306,7 @@ pub(crate) fn apply(
     let (evidence, unfiltered) = evidence
         .map(|evidence| (evidence.controls, evidence.unfiltered))
         .unwrap_or((input, input));
-    let params = gpu.uniform(&prepared.params);
+    let params = gpu.uniform(&prepared.params)?;
     let matrix = gpu.upload("Highlight camera matrices", &prepared.matrix)?;
     // Three RGB work planes and four scalar classifications share one allocation.
     let mut work = gpu.storage(
@@ -315,7 +315,7 @@ pub(crate) fn apply(
     )?;
     let mut rgb = gpu.storage("Restored RGB", cells * 12)?;
     let mut mask = gpu.storage("Highlight green mask", cells * 4)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 5);
+    let mut trace = gpu.trace(profile.mode.gpu(), 4);
     let recovery_mask = if prepared.has_recovery_mask() {
         Some(super::dynamic_range::prepare(
             gpu,
@@ -360,15 +360,9 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::HighlightHorizontal,
+        Kernel::HighlightInterpolate,
         &mut [(1, Read(&params)), (3, Write(work.write()))],
-        [h.div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::HighlightVertical,
-        &mut [(1, Read(&params)), (3, Write(work.write()))],
-        [w.div_ceil(64), 1],
+        [w.div_ceil(8), h.div_ceil(8)],
         &mut trace,
     );
     gpu.dispatch(

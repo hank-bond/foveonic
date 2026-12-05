@@ -13,13 +13,21 @@ pub(crate) use super::highlight::prepare as prepare_highlight;
 
 use crate::nodes::sensor::fixed_point::{Correction, Transform};
 
+#[derive(Clone)]
 pub struct Prepared {
     pub correction: Correction,
     pub final_gain: [f64; 3],
     pub color: ColorInput,
 }
 
+impl crate::render::Preparation for Prepared {
+    fn account(&self, retained: &mut crate::recipe::RetainedBytes) {
+        self.correction.knots.account(retained);
+    }
+}
+
 /// White-balance-derived inputs retained until the recipe reaches camera color.
+#[derive(Clone)]
 pub struct ColorInput {
     pub(super) monochrome: bool,
     pub(super) camera: [f64; 9],
@@ -50,7 +58,7 @@ pub struct Color {
 
 /// Reject unsupported request branches before preparing calibration.
 pub(crate) fn validate_request(metadata: &Metadata, settings: &Settings) -> Result<()> {
-    crate::render::ControlCapabilities::from_metadata(metadata)?.validate(settings)?;
+    crate::render::Family::validate(&super::Classic, settings)?;
     if scalar(metadata, "SkipStepFlags", 0.)? as u32 & !(1 << 11) != 0 {
         return Err("Classic rendering encountered an unsupported processing-step flag".into());
     }
@@ -66,6 +74,7 @@ pub(crate) fn validate_request(metadata: &Metadata, settings: &Settings) -> Resu
 
 pub(super) fn capture_iso(metadata: &Metadata) -> Result<f64> {
     let request = metadata
+        .record
         .properties
         .get("ISO")
         .ok_or("missing ISO")?
@@ -137,10 +146,11 @@ mod color;
 mod reconstruction;
 
 pub(crate) use appearance::{
-    prepare_dng_appearance, prepare_photographic, prepare_root, prepare_root_on_grid,
+    cached_adaptive_basis, cached_photographic, prepare_dng_appearance, prepare_root,
+    prepare_root_on_grid,
 };
 pub(crate) use calibration::{
-    geometry, prepare, prepare_despeckle, prepare_red_detail, prepare_with_white_balance,
+    geometry, prepare, prepare_despeckle, prepare_red_detail, prepare_with_white_balance, window,
 };
 pub(crate) use color::{
     prepare_color, prepare_unselected_color, selected_camera, validate_color_mode,

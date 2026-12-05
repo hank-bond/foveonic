@@ -9,6 +9,14 @@ struct Work {
     priority: Priority,
     revision: u32,
     rank: usize,
+    kind: Kind,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Kind {
+    Patch,
+    Whole,
+    Other,
 }
 
 impl Job for Work {
@@ -21,12 +29,16 @@ impl Job for Work {
             Priority::Viewport => Purpose::Edit,
             Priority::Auxiliary => Purpose::Auxiliary,
             Priority::Thumbnail => Purpose::Thumbnail,
+            Priority::Summary => unreachable!("no render job reads summaries"),
             Priority::Export => Purpose::Export,
             Priority::Speculative => Purpose::Speculative,
         }
     }
     fn rank(&self) -> usize {
         self.rank
+    }
+    fn waits_behind(&self, ahead: &Self) -> bool {
+        self.kind == Kind::Whole && ahead.kind == Kind::Patch
     }
 }
 
@@ -36,6 +48,7 @@ fn work(target: &'static str, priority: Priority, revision: u32) -> Work {
         priority,
         revision,
         rank: 0,
+        kind: Kind::Other,
     }
 }
 
@@ -152,5 +165,62 @@ fn deferred_speculative_work_neither_runs_nor_holds_a_tier_until_memory_changes(
     queue.put_back(queued);
     assert_eq!(queue.best_tier(), None);
     queue.memory_changed();
+    assert_eq!(next(&queue), Some(("whole", 1)));
+}
+
+/// At the start of a drag in the owner's trace, the latest value's patches did
+/// not fit beside the running work and whole images took their place. Patches
+/// come first: whole images wait behind a patch waiting for room, patches
+/// still take turns, and other work such as a pick is not held.
+#[test]
+fn a_patch_short_of_room_holds_back_whole_images_until_memory_changes() {
+    let of = |target, rank, kind| Work {
+        rank,
+        kind,
+        ..work(target, Priority::Viewport, 1)
+    };
+    let mut queue = Queue::new();
+    queue.submit(of("patch a", 0, Kind::Patch));
+    queue.submit(of("patch b", 0, Kind::Patch));
+    queue.submit(of("whole a", 1, Kind::Whole));
+    queue.submit(of("pick", usize::MAX, Kind::Other));
+    let mut patch = queue.take(&"patch a").unwrap();
+    patch.deferred = true;
+    patch.short_of_room = true;
+    queue.put_back(patch);
+    assert_eq!(next(&queue), Some(("patch b", 1)), "patches take turns");
+    queue.take(&"patch b");
+    assert_eq!(next(&queue), Some(("pick", 1)), "a pick is not held");
+    queue.take(&"pick");
+    assert_eq!(next(&queue), None, "the whole image waits behind the patch");
+    queue.memory_changed();
+    assert_eq!(next(&queue), Some(("patch a", 1)));
+}
+
+/// What a deferred job waits for is room at its own tier. A replacement at
+/// another tier is admitted by that tier's rules, so it tries again and holds
+/// nothing back.
+#[test]
+fn a_replacement_at_another_tier_is_no_longer_deferred() {
+    let mut queue = Queue::new();
+    queue.submit(Work {
+        kind: Kind::Patch,
+        ..work("patch", Priority::Speculative, 1)
+    });
+    queue.submit(Work {
+        kind: Kind::Whole,
+        rank: 1,
+        ..work("whole", Priority::Viewport, 1)
+    });
+    let mut patch = queue.take(&"patch").unwrap();
+    patch.deferred = true;
+    patch.short_of_room = true;
+    queue.put_back(patch);
+    queue.submit(Work {
+        kind: Kind::Patch,
+        ..work("patch", Priority::Viewport, 2)
+    });
+    assert_eq!(next(&queue), Some(("patch", 2)));
+    queue.take(&"patch");
     assert_eq!(next(&queue), Some(("whole", 1)));
 }

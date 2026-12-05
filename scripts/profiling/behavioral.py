@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from file_hash import digest
-from worker_resources import FAMILIES, validate_case_memory
+from worker_resources import FAMILIES, resolve_worker_memory_mb, validate_case_memory
 
 SECTIONS = ('WhiteBalance', 'Mix', 'Tone', 'Saturation', 'ColorEditor', 'Noise', 'Detail', 'Sharpening', 'Corrections')
 
@@ -26,6 +26,8 @@ def select(fixtures, cases, fixture_names=(), families=(), case_names=(), themes
     """Select declared work without silently accepting misspelled or empty selections."""
     known_fixtures = {row['name'] for row in fixtures}
     known_cases = {row['name'] for row in cases}
+    if len(known_fixtures) != len(fixtures) or len(known_cases) != len(cases):
+        raise ValueError('fixture and case names must be unique')
     known_families = {row['family'] for row in fixtures}
     for requested, available, label in ((set(fixture_names), known_fixtures, 'fixtures'),
                                        (set(families), known_families, 'families'),
@@ -92,7 +94,24 @@ def validate(fixtures, cases):
         names.add(name)
 
 
-def report_coverage(fixtures, results):
+def stripe(jobs, index, count):
+    """Every `count`th (fixture, theme) pair of the selected runs, from the `index`th, in selection order,
+    with all of each pair's runs, so hosts can split a selection without splitting a session group.
+    """
+    pairs = list(dict.fromkeys((fixture['name'], theme) for fixture, _, theme in jobs))
+    kept = set(pairs[index::count])
+    return [(fixture, case, theme) for fixture, case, theme in jobs if (fixture['name'], theme) in kept]
+
+
+def selected_runs(fixtures, cases, stripe_of=None):
+    jobs = select(fixtures, cases)[2]
+    return stripe(jobs, *stripe_of) if stripe_of else jobs
+
+
+def coverage_facts(fixtures, results):
+    """What coverage is judged from: the fixtures, the controls each passed run tested, the controls
+    each run's evidence observed, and the passed runs. Facts from several partial runs combine.
+    """
     tested, observed = set(), {}
     for result in results:
         key = (result['fixture'], result['theme'], result.get('processing_quality'))
@@ -108,25 +127,58 @@ def report_coverage(fixtures, results):
             continue
         for control in inventory:
             if control.get('pointer'):
-                row = {'fixture':key[0], 'theme':key[1], 'processing_quality':key[2], 'pointer':control['pointer'],
-                       'label':control['label'], 'enabled':control['enabled'], 'visible':control['visible']}
-                existing = observed.get((*key, control['pointer']))
-                if existing:
-                    row['enabled'] |= existing['enabled']
-                    row['visible'] |= existing['visible']
-                observed[(*key, control['pointer'])] = row
+                observed.setdefault((*key, control['pointer']), []).append(
+                    {'label':control['label'], 'enabled':control['enabled'], 'visible':control['visible']})
+    return {'fixtures':[{'name':fixture['name'], 'family':fixture['family']} for fixture in fixtures],
+            'tested':sorted(tested),
+            'observed':[{'key':list(key), 'controls':controls} for key, controls in sorted(observed.items())],
+            'passed':sorted({(row['fixture'], row['family'], row.get('processing_quality')) for row in results if row.get('passed')})}
+
+
+def judge_coverage(facts):
+    tested = {tuple(key) for key in facts['tested']}
+    observed = {}
+    for entry in facts['observed']:
+        key = tuple(entry['key'])
+        for control in entry['controls']:
+            row = observed.setdefault(key, {'fixture':key[0], 'theme':key[1], 'processing_quality':key[2],
+                                            'pointer':key[3], 'label':control['label'], 'enabled':False, 'visible':False})
+            row['enabled'] |= control['enabled']
+            row['visible'] |= control['visible']
+    passed = {tuple(run) for run in facts['passed']}
+    fixtures = facts['fixtures']
     missing = sorted(set(FAMILIES)-{fixture['family'] for fixture in fixtures})
-    untested_families = sorted(set(FAMILIES)-{row['family'] for row in results if row.get('passed')})
+    untested_families = sorted(set(FAMILIES)-{family for _, family, _ in passed})
     untested = [row for key,row in sorted(observed.items()) if key not in tested]
     missing_modes = [{'fixture':fixture['name'], 'processing_quality':policy}
                      for fixture in fixtures for policy in ('quality','speed')
-                     if not any(row['fixture']==fixture['name'] and row.get('processing_quality')==policy and row.get('passed') for row in results)]
+                     if not any(name==fixture['name'] and quality==policy for name, _, quality in passed)]
     return {'missing_processing_modes':missing_modes, 'missing_families': missing, 'untested_families': untested_families, 'observed_controls': len(observed),
             'tested_controls': len(tested), 'observed_untested': untested,
             'complete_for_observed_controls': bool(observed) and not missing and not missing_modes and not untested_families and not untested,
+            'facts': facts,
             'limits': ['Only controls drawn by the declared recipes are inventoried.',
                        'Camera family and RAW size are supplied by the fixture manifest, not independently verified.',
                        'Other camera RAW sizes, modes and conditional controls require declared fixtures and cases.']}
+
+
+def report_coverage(fixtures, results):
+    return judge_coverage(coverage_facts(fixtures, results))
+
+
+def combine_coverage(coverages):
+    """One coverage from the coverages of runs that together made one selection, such as its stripes."""
+    facts = [coverage['facts'] for coverage in coverages]
+    if not facts or any(fact['fixtures'] != facts[0]['fixtures'] for fact in facts):
+        raise ValueError('combined coverage needs runs over the same fixtures')
+    observed = {}
+    for fact in facts:
+        for entry in fact['observed']:
+            observed.setdefault(tuple(entry['key']), []).extend(entry['controls'])
+    return judge_coverage({'fixtures':facts[0]['fixtures'],
+                           'tested':sorted({tuple(key) for fact in facts for key in fact['tested']}),
+                           'observed':[{'key':list(key), 'controls':controls} for key, controls in sorted(observed.items())],
+                           'passed':sorted({tuple(run) for fact in facts for run in fact['passed']})})
 
 
 def run_scenario(command, log):
@@ -149,8 +201,10 @@ def run_scenario(command, log):
         raise
 
 
-def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, disk_cache_bytes=0, background=True, selection=None, provenance=None, compare_images=None, max_memory_mb=None, reuse_session=False,
-        *, workers=1, memory_budget_mb=None, cohort=None, batch_image_verification=False, prune_verified_images=False):
+def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, disk_cache_bytes=0, background=True, selection=None, provenance=None, compare_images=None, max_memory_mb=None, clean_start=False,
+        *, workers=1, memory_budget_mb=None, cohort=None, batch_image_verification=False, prune_verified_images=False,
+        stripe_of=None):
+    """`stripe_of`: (index, count) to run only that stripe of the selection; see `stripe`."""
     binary = binary.resolve(strict=True)
     validate(fixtures, cases)
     if not fixtures or not cases:
@@ -167,36 +221,36 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         raise ValueError('batch image verification requires Off correctness mode and a fresh renderer')
     if prune_verified_images and (mode != 'off' or compare_images is None):
         raise ValueError('verified-image pruning requires Off mode and independent image verification')
-    if reuse_session and (mode != 'off' or compare_images is None):
-        raise ValueError('session reuse requires Off correctness mode and a fresh image renderer')
+    if not clean_start and (mode != 'off' or compare_images is None):
+        raise ValueError('reused sessions require Off correctness mode and a fresh image renderer; use --clean-start otherwise')
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
         raise ValueError('workers must be a positive integer')
+    jobs = selected_runs(fixtures, cases, stripe_of)
+    case_order = {(fixture['name'], case['name'], theme, case['processing_quality']): index
+                  for index, (fixture, case, theme) in enumerate(jobs)}
     groups, guards = None, None
     if workers > 1:
         if cohort is not None:
             raise ValueError('nested correctness worker pools are not supported')
         from slider_sessions import group_jobs
         from correctness_workers import validate_options
-        groups = group_jobs(select(fixtures, cases)[2], concurrent=True, guard_mb=max_memory_mb)
+        groups = group_jobs(jobs, concurrent=True, guard_mb=max_memory_mb)
         guards = validate_options(groups, workers, memory_budget_mb, max_memory_mb,
-                                  mode, reuse_session, compare_images, background)
+                                  mode, not clean_start, compare_images, background)
     elif memory_budget_mb is not None:
         raise ValueError('a guarded-child memory budget requires concurrent workers')
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     report = {'schema_version':1, 'kind':'slider-behavior-matrix', 'mode':mode,
               'binary':str(binary), 'disk_cache_bytes':disk_cache_bytes, 'background':background, 'batch_image_verification':batch_image_verification,
-              'selection':selection, 'provenance':provenance, 'passed':False, 'results':[],
+              'selection':selection, 'selected_runs':len(jobs), 'provenance':provenance, 'passed':False, 'results':[],
               'limits':['Passed describes the declared selected cases; inspect coverage for untested controls and configurations.']}
-    if workers > 1:
-        from correctness_workers import run_parallel
-        return run_parallel(binary, compare_images, groups, guards, directory, workers,
-                            memory_budget_mb, report, disk_cache_bytes, batch_image_verification=batch_image_verification, prune_verified_images=prune_verified_images)
-    def prepare_case(fixture, case, theme):
+
+    def prepare_case(fixture, case, theme, root=directory, memory_mb=max_memory_mb):
         recipes = case['recipes']
         name = fixture['name']+'--'+case['name']+'--'+theme+'--'+case['processing_quality']
-        out = directory/name
-        inputs = directory/(name+'-inputs.json')
+        out = root/name
+        inputs = root/(name+'-inputs.json')
         inputs.write_text(json.dumps([{'source':source,'settings':recipe} for source,recipe in zip(fixture['sources'],recipes)],indent=2)+'\n')
         cmd = [sys.executable, str(Path(__file__).with_name('scenarios.py')), '--binary',str(binary),
                '--cases',str(inputs), '--directory',str(out), '--scenario','slider-drag',
@@ -210,45 +264,84 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
             cmd.append('--prune-verified-images')
         if batch_image_verification:
             cmd.append('--batch-image-verification')
-        if max_memory_mb is not None:
-            cmd += ['--max-memory-mb',str(max_memory_mb)]
+        if memory_mb is not None:
+            cmd += ['--max-memory-mb',str(memory_mb)]
         if trace_processor:
             cmd += ['--trace-processor',str(trace_processor)]
         if background:
             cmd += ['--background']
         return name, out, cmd
 
-    def append_result(fixture, case, theme, name, out, returncode):
-        result_path = out/'trial-00/evidence/scenario-result.json'
-        native = json.loads(result_path.read_text()) if result_path.exists() else {}
-        failure = native.get('failure')
-        shared_path = out/'trial-00/evidence/test-result.json'
-        if not failure and shared_path.exists():
-            failure = json.loads(shared_path.read_text()).get('failure')
-        if not native:
-            failure = 'scenario did not produce a result; inspect the log'
-        elif returncode and not failure:
-            failure = 'scenario runner failed; inspect the log'
-        report['results'].append({'fixture':fixture['name'], 'family':fixture['family'],
-            'raw_size':fixture.get('raw_size','unspecified'), 'case':case['name'], 'theme':theme,
-            'pointer':case['pointer'], 'processing_quality':case['processing_quality'], 'directory':str(out), 'passed':returncode==0 and native.get('passed') is True,
-            'failure':failure})
-        row = report['results'][-1]
-        if row['passed'] and prune_verified_images:
-            receipt = out/'sample-retention.json'
-            row['sample_retention'] = {'path': str(receipt), 'sha256': digest(receipt)}
-        if reuse_session:
-            row['session'] = native.get('session')
-            report['results'].sort(key=lambda r: case_order[(r['fixture'], r['case'], r['theme'], r['processing_quality'])])
-        print(name+': '+('passed' if row['passed'] else 'FAILED'),flush=True)
+    def launch_case(fixture, case, theme, root=directory, memory_mb=max_memory_mb):
+        """Run one case in its own app launch."""
+        name, out, cmd = prepare_case(fixture, case, theme, root, memory_mb)
+        with (root/(name+'.log')).open('w') as log:
+            returncode = run_scenario(cmd, log)
+        return name, out, *case_outcome(out, returncode)
+
+    def write_report():
         report['coverage'] = report_coverage(fixtures, report['results'])
         (directory/'behavioral-report.json').write_text(json.dumps(report, indent=2)+'\n')
 
+    def append_result(fixture, case, theme, name, out, passed, failure, unverified=False):
+        report['results'].append({'fixture':fixture['name'], 'family':fixture['family'],
+            'raw_size':fixture.get('raw_size','unspecified'), 'case':case['name'], 'theme':theme,
+            'pointer':case['pointer'], 'processing_quality':case['processing_quality'], 'directory':str(out), 'passed':passed,
+            'failure':failure})
+        row = report['results'][-1]
+        if unverified:
+            row['outcome'] = 'unrun'
+        if row['passed'] and prune_verified_images:
+            receipt = out/'sample-retention.json'
+            row['sample_retention'] = {'path': str(receipt), 'sha256': digest(receipt)}
+        if not clean_start:
+            row['session'] = native_result(out).get('session')
+            report['results'].sort(key=lambda r: case_order[(r['fixture'], r['case'], r['theme'], r['processing_quality'])])
+        print(name+': '+('passed' if row['passed'] else 'FAILED'),flush=True)
+        write_report()
+
+    def rerun_with_clean_start(rows):
+        """Rerun a failed session's cases in their own launches, up to where the session stopped.
+
+        A case that passes alone failed only because of what earlier cases left behind.
+        A sampled memory-guard stop is a capacity outcome and is not rerun.
+        """
+        reruns = report.setdefault('clean_start_reruns', [])
+        root = directory/'clean-start-reruns'
+        root.mkdir(exist_ok=True)
+        for row in rows:
+            if row.get('outcome') == 'unrun':
+                break
+            if not row['passed'] and not verifier_guard_stopped(Path(row['directory'])):
+                fixture, case, theme = jobs[case_order[(row['fixture'], row['case'], row['theme'], row['processing_quality'])]]
+                # A concurrent group ran under its resolved guard; keep it for the rerun.
+                memory_mb = (resolve_worker_memory_mb(fixture, max_memory_mb, case=case)
+                             if workers > 1 else max_memory_mb)
+                name, out, passed, failure = launch_case(fixture, case, theme, root, memory_mb)
+                reruns.append({'fixture':row['fixture'], 'case':row['case'], 'theme':row['theme'],
+                               'processing_quality':row['processing_quality'],
+                               'reused_session':{'directory':row['directory'], 'failure':row['failure']},
+                               'clean_start':{'directory':str(out), 'passed':passed, 'failure':failure},
+                               'finding':'carry-over' if passed else 'case'})
+                print(name+': '+('passed with a clean start; carry-over between cases' if passed
+                                 else 'also FAILED with a clean start'), flush=True)
+                write_report()
+            if native_result(Path(row['directory'])).get('passed') is not True:
+                break
+
+    if workers > 1:
+        from correctness_workers import run_parallel
+        report = run_parallel(binary, compare_images, groups, guards, directory, workers,
+                              memory_budget_mb, report, disk_cache_bytes, batch_image_verification=batch_image_verification, prune_verified_images=prune_verified_images)
+        for group in report['worker_groups']:
+            if group['outcome'] == 'failed' and Path(group['report']).is_file():
+                rerun_with_clean_start(json.loads(Path(group['report']).read_text())['results'])
+        return report
     try:
-        _,_,jobs = select(fixtures,cases)
-        case_order = {(fixture['name'], case['name'], theme, case['processing_quality']): index
-                      for index, (fixture, case, theme) in enumerate(jobs)}
-        if reuse_session:
+        if clean_start:
+            for fixture, case, theme in jobs:
+                append_result(fixture, case, theme, *launch_case(fixture, case, theme))
+        else:
             from slider_sessions import group_jobs, run_group
             from scenarios import argument_parser
             report.update(session_reuse=True, timing_valid=False, session_groups=[])
@@ -269,22 +362,50 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
                                     **({} if cohort is None else {'cohort': cohort}))
                 entry.update(id=session['id'], passed=session['passed'], status=session['status'], pid=session.get('pid'))
                 for (fixture, case, theme, name, out, _), outcome in zip(prepared, session['cases']):
-                    append_result(fixture, case, theme, name, out, 0 if outcome['passed'] else 1)
+                    if outcome.get('outcome') == 'unrun':
+                        append_result(fixture, case, theme, name, out, False, outcome['failure'], unverified=True)
+                    else:
+                        append_result(fixture, case, theme, name, out, *case_outcome(out, 0 if outcome['passed'] else 1))
                 if not session['passed']:
+                    if cohort is None:
+                        names = {str(out) for *_, out, _ in prepared}
+                        rerun_with_clean_start([row for row in report['results'] if row['directory'] in names])
                     break
-        else:
-            for fixture, case, theme in jobs:
-                name, out, cmd = prepare_case(fixture, case, theme)
-                with (directory/(name+'.log')).open('w') as log:
-                    returncode = run_scenario(cmd, log)
-                append_result(fixture, case, theme, name, out, returncode)
-        report['passed'] = (bool(report['results']) and len(report['results']) == len(jobs)
+        # A stripe may hold no runs; any other selection holds some, or select refused it.
+        report['passed'] = ((bool(report['results']) or stripe_of is not None) and len(report['results']) == len(jobs)
                             and all(row['passed'] for row in report['results'])
-                            and (not reuse_session or all(group['passed'] for group in report['session_groups'])))
+                            and (clean_start or all(group['passed'] for group in report['session_groups'])))
     finally:
-        report['coverage'] = report_coverage(fixtures, report['results'])
-        (directory/'behavioral-report.json').write_text(json.dumps(report, indent=2)+'\n')
+        write_report()
     return report
+
+
+def native_result(out):
+    path = out/'trial-00/evidence/scenario-result.json'
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def verifier_guard_stopped(out):
+    """Whether every failed check of a case is a sampled memory-guard stop."""
+    path = out/'trial-00/evidence/test-result.json'
+    if not path.exists():
+        return False
+    failed = [check for check in json.loads(path.read_text()).get('assertions', []) if check['outcome'] != 'passed']
+    return bool(failed) and all(check.get('failure_kind') == 'memory_guard' for check in failed)
+
+
+def case_outcome(out, returncode):
+    """Whether a case passed, and its first recorded failure."""
+    native = native_result(out)
+    failure = native.get('failure')
+    shared_path = out/'trial-00/evidence/test-result.json'
+    if not failure and shared_path.exists():
+        failure = json.loads(shared_path.read_text()).get('failure')
+    if not native:
+        failure = 'scenario did not produce a result; inspect the log'
+    elif returncode and not failure:
+        failure = 'scenario runner failed; inspect the log'
+    return returncode == 0 and native.get('passed') is True, failure
 
 
 def main():
@@ -298,12 +419,13 @@ def main():
     parser.add_argument('--family',action='append',choices=FAMILIES,default=[],help='select a camera family; repeat to include more')
     parser.add_argument('--case',action='append',default=[],help='select a case by name; repeat to include more')
     parser.add_argument('--theme',action='append',choices=['dark','light'],default=[],help='select a theme; repeat to include both')
+    parser.add_argument('--stripe',metavar='INDEX/COUNT',help='run every COUNTth (fixture, theme) pair of the selection from the INDEXth')
     parser.add_argument('--list',action='store_true',help='show the selected runs without opening the app')
     parser.add_argument('--mode',choices=['off','wall'],default='off')
-    parser.add_argument('--reuse-session',action='store_true',help='opt-in slider correctness groups sharing one app per fixture, theme and quality; requires --mode off and --compare-images')
+    parser.add_argument('--clean-start',action='store_true',help='launch the app for each case instead of sharing one per fixture, theme and quality; required unless --mode off and --compare-images')
     parser.add_argument('--trace-processor',type=Path)
     parser.add_argument('--compare-images',type=Path,metavar='RENDERER',help='compare settled app frames with fresh renders')
-    parser.add_argument('--disk-cache-bytes',type=int,default=0,help='optional owned decoded-cache budget; disabled by default')
+    parser.add_argument('--disk-cache-bytes',type=int,default=0,help='optional owned disk-cache budget; disabled by default')
     parser.add_argument('--foreground',action='store_true',help='show scenario windows in the foreground')
     parser.add_argument('--max-memory-mb',type=int,help='guard each owned app and fresh renderer physical footprint on macOS')
     parser.add_argument('--prune-verified-images',action='store_true',help='keep JSON proofs while pruning only independently checked successful raw samples')
@@ -318,17 +440,24 @@ def main():
         if not args.list and not args.full and not any(filters.values()):
             raise ValueError('choose subset selectors, or explicitly request --full')
         fixtures,cases,jobs=select(json.loads(args.fixtures.read_text()),json.loads(args.cases.read_text()),args.fixture,args.family,args.case,args.theme)
+        stripe_of = None
+        if args.stripe:
+            stripe_of = tuple(int(part) for part in args.stripe.split('/'))
+            if len(stripe_of) != 2 or not 0 <= stripe_of[0] < stripe_of[1]:
+                raise ValueError('--stripe needs INDEX/COUNT with 0 <= INDEX < COUNT')
+            jobs = stripe(jobs, *stripe_of)
         if args.list:
             print(json.dumps({'count':len(jobs),'runs':[{'fixture':fixture['name'],'family':fixture['family'],
                   'case':case['name'],'pointer':case['pointer'],'theme':theme,'processing_quality':case['processing_quality']} for fixture,case,theme in jobs]},indent=2))
             return
         if args.binary is None or args.directory is None:
             raise ValueError('a run needs --binary and --directory')
-        selection={'full':args.full, **filters}
+        selection={'full':args.full, **filters, 'stripe':args.stripe}
         provenance={name:{'path':str(path.resolve()),'sha256':digest(path)} for name,path in
                     (('fixtures',args.fixtures),('cases',args.cases),('runner',Path(__file__)),('scenario_runner',Path(__file__).with_name('scenarios.py')))}
-        result=run(args.binary,fixtures,cases,args.directory,args.mode,args.trace_processor,args.disk_cache_bytes,not args.foreground,selection,provenance,args.compare_images,args.max_memory_mb,args.reuse_session,
-                   workers=args.workers,memory_budget_mb=args.memory_budget_mb,batch_image_verification=args.batch_image_verification,prune_verified_images=args.prune_verified_images)
+        result=run(args.binary,fixtures,cases,args.directory,args.mode,args.trace_processor,args.disk_cache_bytes,not args.foreground,selection,provenance,args.compare_images,args.max_memory_mb,args.clean_start,
+                   workers=args.workers,memory_budget_mb=args.memory_budget_mb,batch_image_verification=args.batch_image_verification,prune_verified_images=args.prune_verified_images,
+                   stripe_of=stripe_of)
     except (OSError,ValueError,KeyError,RuntimeError,json.JSONDecodeError,subprocess.TimeoutExpired) as error:
         parser.exit(1,str(error)+'\n')
     if not result['passed']:

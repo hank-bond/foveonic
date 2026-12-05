@@ -13,13 +13,16 @@ Keep measurement orchestration outside the Rust processing and GUI layers. Do no
 ### Directories
 
 - **[classic/](./classic/AGENTS.md)** Classic experiment tools capture bounded reference implementation fixtures for signed processing operations.
+- **[coordinator/](./coordinator/AGENTS.md)** The test coordinator plans jobs onto registered hosts, runs them through Rex and merges one result.
 - **[help-examples/](./help-examples/AGENTS.md)** Python tooling renders photographic help and standalone comparison grids through the shared renderer.
 - **[profiling/](./profiling/AGENTS.md)** Profiling tools record owned native sessions, summarize shared JSON reports, and flag known overlapping workloads.
 
 ### Source files
 
 - **[build_cache.py](./build_cache.py)** Fingerprint compatible CI dependencies and export the actual checkout identity.
+- **[change_gate.py](./change_gate.py)** Run the checks required on every change on a macOS GPU host, stopping at the first failure.
 - **[color_field_report.py](./color_field_report.py)** Build a private, color-managed, toggleable report from saved-edit GPU comparisons.
+- **[coordinate.py](./coordinate.py)** Run selected test jobs for one revision on registered hosts through Rex and merge their results, or put back what an interrupted run left on a host.
 - **[generate_signed_node_fixtures.py](./generate_signed_node_fixtures.py)** Generate bounded native fixtures for signed chroma and direct root/detail operations.
 - **[setup_tests.py](./setup_tests.py)** Prepare shared test tools, Python dependencies and reproducible example images.
 - **[verify_gui_release.py](./verify_gui_release.py)** Verify a packaged release reaches real native GUI smoke checkpoints on a desktop.

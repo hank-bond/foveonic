@@ -174,15 +174,13 @@ fn camera_noise_parameters_match_reference() {
             );
         }
         let mut small = (*source.metadata).clone();
-        small.width = 1;
-        small.height = 1;
+        small.record.extent.stored[0] = 1;
+        small.record.extent.stored[1] = 1;
         assert!(couplings(&small, "Sunlight", Controls::default()).is_ok());
         assert!(prepare(&small, "Sunlight", Controls::default()).is_err());
         assert_eq!(p.column_area, [0; 4]);
         let column = column_parameters(&source.metadata, p).unwrap();
-        let active =
-            crate::nodes::sensor::calibration::rectangle(&source.metadata, "ActiveImageArea")
-                .unwrap();
+        let active = source.metadata.record.extent.window;
         assert_eq!(column.column_area[1], active[1]);
         assert_eq!(column.column_area[3], active[3]);
         assert_eq!(
@@ -227,7 +225,7 @@ fn camera_noise_parameters_match_reference() {
             );
         }
         let mut incomplete = (*source.metadata).clone();
-        incomplete.matrices.remove("DarkShieldTop");
+        incomplete.calibration.matrices.remove("DarkShieldTop");
         assert!(prepare(&incomplete, "Sunlight", Controls::default()).is_ok());
         assert!(column_parameters(&incomplete, p).is_err());
     }
@@ -284,15 +282,11 @@ fn adaptive_sampling_support_invalidates_only_the_noise_base() {
 
 #[test]
 fn pattern_thresholds_extrapolated_below_zero_select_nothing() {
-    let metadata = Metadata {
-        width: 0,
-        height: 0,
-        rotation: 0,
-        processing_version: None,
-        properties: [("ISO".to_owned(), "6400".to_owned())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [0, 0],
+        [("ISO".to_owned(), "6400".to_owned())].into(),
+    );
     let mut params: Parameters = bytemuck::Zeroable::zeroed();
     params.tile = [80, 72, 0, 0];
     params.window = [0, 0, 1, 1];

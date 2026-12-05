@@ -8,7 +8,7 @@ use foveonic::platform::sync::Mutex;
 use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
 use foveonic::{
-    decode_cache::Cache,
+    disk_cache::Cache,
     importing::{self, ConflictPolicy, Disposition, History, Identity, Record},
     profile::Profile,
     render::{Engine, NativePhoto, Settings},
@@ -129,9 +129,18 @@ pub struct Worker {
     recorded: Arc<Mutex<Option<Recorded>>>,
     scans: Arc<Mutex<Option<Scanned>>>,
     directory: Arc<Mutex<Option<(PathBuf, bool)>>>,
+    thread: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Worker {
-    pub fn new(engine: Engine, cache: Arc<Cache>, context: egui::Context) -> Self {
+    /// An export leaves spare storage on the device the render thread
+    /// shares. `trim` asks that thread, which trims memory, to do so when an
+    /// export ends. Tests that run no render thread pass none.
+    pub fn new(
+        engine: Engine,
+        cache: Arc<Cache>,
+        context: egui::Context,
+        trim: Option<crate::rendering::worker::TrimRequest>,
+    ) -> Self {
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let progress = Arc::new(Mutex::new(Progress::default()));
         let slot = pending.clone();
@@ -144,7 +153,6 @@ impl Worker {
             lookups.clone(),
             recorded.clone(),
             progress.clone(),
-            cache.clone(),
             context.clone(),
         );
         let directory = Arc::new(Mutex::new(None));
@@ -153,6 +161,12 @@ impl Worker {
         let builder = foveonic::platform::thread::Builder::new().name("batch".into());
         let spawned = builder.spawn(move || {
             let mut unavailable_directory = None;
+            // A newer scan replaces this one; closing the app ends it, so it is
+            // checked before waiting for a turn as well as after.
+            let abandoned = || {
+                let state = slot.0.lock().unwrap();
+                state.stop || state.scan.is_some()
+            };
             loop {
                 let (scan, batch, directory) = {
                     let mut state = slot.0.lock().unwrap();
@@ -246,8 +260,10 @@ impl Worker {
                 if let Some(scan) = scan {
                     let result = cache.background(|| {
                         read_settings(&scan, &cache, || {
-                            cache.background(|| ());
-                            slot.0.lock().unwrap().scan.is_some()
+                            abandoned() || {
+                                cache.background(|| ());
+                                abandoned()
+                            }
                         })
                     });
                     // A stale scan can be discarded. Batch completion never waits for UI receipt.
@@ -259,15 +275,17 @@ impl Worker {
                     engine.set_noise_calibration(batch.calibration.clone());
                     let _demand = cache.priority().demand(Priority::Export);
                     cache.priority().run(Priority::Export, || {
-                        run_batch(&engine, &cache, batch, &status, &context, || {
+                        run_batch(&engine, batch, &status, &context, || {
                             let (stop, scan) = {
                                 let mut state = slot.0.lock().unwrap();
                                 (state.stop, state.scan.take())
                             };
                             if let Some(scan) = scan {
                                 let result = read_settings(&scan, &cache, || {
-                                    cache.priority().run(Priority::Export, || ());
-                                    slot.0.lock().unwrap().scan.is_some()
+                                    abandoned() || {
+                                        cache.priority().run(Priority::Export, || ());
+                                        abandoned()
+                                    }
                                 });
                                 if result.is_some() {
                                     *scanned.lock().unwrap() = result;
@@ -279,12 +297,15 @@ impl Worker {
                     });
                     engine.clear_preparation();
                     engine.set_noise_calibration(None);
+                    if let Some(trim) = &trim {
+                        trim.send();
+                    }
                     status.lock().unwrap().running = false;
                 }
                 context.request_repaint();
             }
         });
-        spawned
+        let thread = spawned
             .inspect_err(|error| {
                 support::report_error(
                     "batch.spawn",
@@ -304,6 +325,7 @@ impl Worker {
             recorded,
             scans,
             directory,
+            thread: Some(thread),
         }
     }
     pub fn scan(&self, scan: Scan) {
@@ -355,14 +377,22 @@ impl Worker {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        let mut state = self.pending.0.lock().unwrap();
-        state.stop = true;
-        state.scan = None;
-        state.batch = None;
-        state.directory = None;
-        self.pending.1.notify_one();
+        {
+            let mut state = self.pending.0.lock().unwrap();
+            state.stop = true;
+            state.scan = None;
+            state.batch = None;
+            state.directory = None;
+            self.pending.1.notify_one();
+        }
         self.lookups.0.lock().unwrap().stop = true;
         self.lookups.1.notify_one();
+        // The thread's engine can hold the last handles to shared pipelines,
+        // so it can drop GPU objects after `main` returns and the driver
+        // unloads. Wait for it; an export stops before its next photo.
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -372,7 +402,6 @@ fn start_history_lookups(
     lookups: Arc<(Mutex<Lookups>, Condvar)>,
     recorded: Arc<Mutex<Option<Recorded>>>,
     progress: Arc<Mutex<Progress>>,
-    cache: Arc<Cache>,
     context: egui::Context,
 ) {
     foveonic::platform::thread::Builder::new()
@@ -389,14 +418,14 @@ fn start_history_lookups(
                 state.next.take().unwrap()
             };
             let completed = progress.lock().unwrap().imported.len();
-            *recorded.lock().unwrap() = Some(read_history(&lookup, completed, &cache));
+            *recorded.lock().unwrap() = Some(read_history(&lookup, completed));
             context.request_repaint();
         })
         .expect("start import history thread");
 }
 
 /// Matching uses filesystem metadata only, so it never waits for rendering.
-fn read_history(lookup: &Lookup, completed_imports: usize, cache: &Cache) -> Recorded {
+fn read_history(lookup: &Lookup, completed_imports: usize) -> Recorded {
     let _context = trace::enabled().then(|| {
         trace::enter(trace::Context {
             task: 0,
@@ -442,11 +471,7 @@ fn read_history(lookup: &Lookup, completed_imports: usize, cache: &Cache) -> Rec
     };
     for path in &lookup.files {
         // The settings pass reports unreadable files.
-        let Ok(identity) = cache
-            .import_identity(path)
-            .map(Ok)
-            .unwrap_or_else(|| Identity::read(path))
-        else {
+        let Ok(identity) = Identity::read(path) else {
             continue;
         };
         if let Some(disposition) = history.disposition(&lookup.destination, &identity) {
@@ -496,11 +521,7 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
         if superseded() {
             return None;
         }
-        let identity = match cache
-            .import_identity(&path)
-            .map(Ok)
-            .unwrap_or_else(|| Identity::read(&path))
-        {
+        let identity = match Identity::read(&path) {
             Ok(identity) => identity,
             Err(error) => {
                 scan_failure(
@@ -518,7 +539,7 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
                 selection
                     .settings
                     .map(Ok)
-                    .unwrap_or_else(|| scan.defaults.from_properties(&selection.properties))
+                    .unwrap_or_else(|| scan.defaults.for_record(&selection.record))
             } else {
                 let saved = foveonic::sidecar::load(&path)?;
                 if let foveonic::sidecar::Saved::Malformed(error) = &saved {
@@ -530,10 +551,10 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
                     );
                     result.errors.push(format!("{}: {error}", path.display()));
                 }
-                saved.settings().map(Ok).unwrap_or_else(|| {
-                    scan.defaults
-                        .from_properties(&cache.metadata_summary(&path)?.properties)
-                })
+                saved
+                    .settings()
+                    .map(Ok)
+                    .unwrap_or_else(|| scan.defaults.for_record(&cache.metadata_summary(&path)?))
             }
         })()
         .map_err(|error| {
@@ -610,7 +631,6 @@ fn apply_decisions(history: &mut History, destination: &std::path::Path, decisio
 
 fn run_batch(
     engine: &Engine,
-    cache: &Cache,
     batch: Batch,
     progress: &Mutex<Progress>,
     context: &egui::Context,
@@ -671,7 +691,6 @@ fn run_batch(
             let result = if let Some(history) = &mut history {
                 import_photo(
                     engine,
-                    cache,
                     photo,
                     &batch.destination,
                     &batch.output,
@@ -712,7 +731,6 @@ fn run_batch(
             } else {
                 export_photo(
                     engine,
-                    cache,
                     photo,
                     &batch.destination,
                     &batch.output,
@@ -759,7 +777,6 @@ fn run_batch(
 
 fn export_photo(
     engine: &Engine,
-    cache: &Cache,
     photo: &Photo,
     destination: &std::path::Path,
     output: &Output,
@@ -777,12 +794,9 @@ fn export_photo(
         serde_json::json!({"operation":photo_context(&operation_id, photo, destination, output, phase, &published)}),
     );
     let result = (|| -> Result<()> {
-        // Exports consume cache hits without filling the browsing cache on a miss.
-        // Writing a whole decode/preview bundle here competes with the requested output.
-        let source = match cache.open_cached(&photo.path, |_| {}) {
-            Some(source) => source,
-            None => Arc::new(foveonic::source::Source::open(&photo.path)?),
-        };
+        // Exports decode without filling the browsing cache, which would
+        // compete with the requested output.
+        let source = Arc::new(foveonic::source::Source::open(&photo.path)?);
         source_loaded(&photo.path, &source, None);
         let mut session = NativePhoto::new(source);
         for &format in &output.formats {
@@ -826,7 +840,6 @@ fn export_photo(
 
 fn import_photo(
     engine: &Engine,
-    cache: &Cache,
     photo: &Photo,
     destination: &std::path::Path,
     output: &Output,
@@ -872,9 +885,7 @@ fn import_photo(
         reserved.extend(rendered.iter().cloned());
 
         phase = "copy-original";
-        if !cache.copy_original(&photo.path, &original, &photo.identity, output.conflict)? {
-            importing::copy_original(&photo.path, &original, &photo.identity, output.conflict)?;
-        }
+        importing::copy_original(&photo.path, &original, &photo.identity, output.conflict)?;
         published.push(original.clone());
         published_artifact(&operation_id, &photo.path, &original, "original");
         phase = "write-sidecar";
@@ -897,22 +908,9 @@ fn import_photo(
                 "rating_file":ratings.to_string_lossy(),"rating":photo.rating}),
         );
         if !formats.is_empty() {
-            // Reuse the source cache after copying. A miss reads the completed local copy.
-            let cached = if cache
-                .import_identity(&photo.path)
-                .or_else(|| Identity::read(&photo.path).ok())
-                .as_ref()
-                == Some(&photo.identity)
-            {
-                cache.open_cached(&photo.path, |_| {})
-            } else {
-                None
-            };
+            // Decode the completed local copy rather than the card.
             phase = "open-imported-source";
-            let source = match cached {
-                Some(source) => source,
-                None => Arc::new(foveonic::source::Source::open(&original)?),
-            };
+            let source = Arc::new(foveonic::source::Source::open(&original)?);
             source_loaded(&photo.path, &source, Some(&original));
             let mut session = NativePhoto::new(source);
             for (&format, path) in formats.iter().zip(rendered) {
@@ -1012,30 +1010,26 @@ fn source_loaded(
     source: &foveonic::source::Source,
     copied: Option<&std::path::Path>,
 ) {
-    let cached = source
-        .load_timings()
-        .iter()
-        .any(|t| t.stage == "decoded cache read");
     support::event(
         Level::Info,
         "batch.source_ready",
         "Batch source opened",
         serde_json::json!({
             "source":path.to_string_lossy(),
-            "camera":source.metadata.properties.get("CAMMODEL"),
-            "input":if cached {"decoded-cache"}else if copied.is_some(){"copied-original"}else{"original"},
-            "read_from":if cached {None}else{Some(copied.unwrap_or(path).to_string_lossy())},
-            "extent":[source.metadata.width,source.metadata.height],
+            "camera":source.metadata.record.properties.get("CAMMODEL"),
+            "input":if copied.is_some(){"copied-original"}else{"original"},
+            "read_from":copied.unwrap_or(path).to_string_lossy(),
+            "extent":[source.metadata.width(),source.metadata.height()],
         }),
     );
     if crate::timing::enabled() {
         crate::timing::emit("source_load", || {
             serde_json::json!({
                 "frontend":"batch","source":path,"timings":source.load_timings(),
-                "camera":source.metadata.properties.get("CAMMODEL"),
-                "input":if cached {"decoded-cache"}else if copied.is_some(){"copied-original"}else{"original"},
-                "read_from":if cached {None}else{Some(copied.unwrap_or(path))},
-                "extent":[source.metadata.width,source.metadata.height],
+                "camera":source.metadata.record.properties.get("CAMMODEL"),
+                "input":if copied.is_some(){"copied-original"}else{"original"},
+                "read_from":copied.unwrap_or(path),
+                "extent":[source.metadata.width(),source.metadata.height()],
             })
         });
     }

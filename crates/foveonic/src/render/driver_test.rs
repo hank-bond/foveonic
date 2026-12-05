@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::{
-    inspection::Content,
     profile::{Mode, Timing},
     render::{ReducedPhoto, ReducedPreparation, Scale},
     source::Source,
@@ -37,7 +36,7 @@ pub(crate) fn fixture() -> Arc<Source> {
 
 pub(crate) fn settings() -> Settings {
     let mut settings = Settings::new("Sunlight", "Standard");
-    settings.working_scale = Scale::new(8).unwrap();
+    settings.parameters.working_scale = Scale::new(8).unwrap();
     settings.exposure_auto = false;
     settings
         .reconstruction
@@ -82,9 +81,7 @@ pub(super) fn image(result: PhotoRender) -> crate::image::RenderedImage {
         panic!("completed reduced render")
     };
     assert_eq!(artifacts.len(), 1);
-    let Content::Image(image) = artifacts.remove(0).content else {
-        panic!("photographic image")
-    };
+    let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     *image
 }
 
@@ -144,6 +141,23 @@ fn begin(
     }
 }
 
+fn step_job(engine: &Engine, working: &mut WorkingSet, execution: &mut RenderExecution) -> bool {
+    step(engine, working, execution, &|| false).unwrap()
+}
+
+/// Render once on a working photo of its own, so the device has learned
+/// what every operation costs. Unmeasured work is waited for once as it is
+/// submitted, and would leave nothing in flight.
+pub(crate) fn learn_costs(engine: &Engine, source: &Arc<Source>, settings: &Settings) {
+    let mut working = working(engine, source, settings);
+    let mut profile = profile();
+    let mut execution = begin(engine, &mut working, settings, &mut profile);
+    while step_job(engine, &mut working, &mut execution) {}
+    execution
+        .finish(engine, &mut working, Ok(()), &mut profile)
+        .unwrap();
+}
+
 /// One step alone in its own tick.
 fn step(
     engine: &Engine,
@@ -153,8 +167,8 @@ fn step(
 ) -> crate::source::Result<bool> {
     let tick = engine.tick();
     let more = execution.step(engine, working, cancel);
-    let waited = tick.complete(true)?;
-    execution.complete_tick(engine, waited, &|_| {});
+    let waited = tick.complete(engine.last_submission())?;
+    execution.complete_tick(waited, &|_| {});
     more
 }
 
@@ -245,7 +259,7 @@ fn an_edit_replaces_its_stages_and_keeps_no_earlier_values() {
 fn stages_for_a_whole_image_edit(patch_between: bool) -> usize {
     let engine = Engine::new().unwrap();
     let mut whole = settings();
-    whole.working_scale = Scale::NATIVE;
+    whole.parameters.working_scale = Scale::NATIVE;
     let mut working = WorkingSet::new();
     working
         .insert_native(
@@ -275,7 +289,7 @@ fn stages_for_a_whole_image_edit(patch_between: bool) -> usize {
     render(&mut working, &whole);
     if patch_between {
         let mut patch = whole.clone();
-        patch.preview_region = Some([600, 600, 800, 800]);
+        patch.parameters.preview_region = Some([600, 600, 800, 800]);
         render(&mut working, &patch);
     }
     whole.exposure = 0.25;
@@ -296,7 +310,7 @@ fn an_edited_patch_keeps_the_stages_its_whole_image_restarts_from() {
 fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
     let engine = Engine::new().unwrap();
     let mut whole = settings();
-    whole.working_scale = Scale::NATIVE;
+    whole.parameters.working_scale = Scale::NATIVE;
     whole.reconstruction = Some(Default::default());
     let mut working = WorkingSet::new();
     working
@@ -312,7 +326,7 @@ fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
     for chroma in [1, 3, 0, 4] {
         whole.reconstruction.as_mut().unwrap().chroma = chroma;
         let mut patch = whole.clone();
-        patch.preview_region = Some([600, 600, 800, 800]);
+        patch.parameters.preview_region = Some([600, 600, 800, 800]);
         for settings in [&patch, &whole] {
             engine
                 .render_native(
@@ -342,14 +356,15 @@ fn job_stopped_between_steps_retires_the_step_it_left_in_flight() {
     let engine = Engine::new().unwrap();
     let source = fixture();
     let settings = settings();
+    learn_costs(&engine, &source, &settings);
     let mut working = working(&engine, &source, &settings);
     let mut profile = profile();
     let mut execution = begin(&engine, &mut working, &settings, &mut profile);
-    while !engine.gpu.has_work_in_flight() {
+    while !engine.gpu.has_unfinished_work() {
         let tick = engine.tick();
         assert!(execution.step(&engine, &mut working, &|| false).unwrap());
-        let waited = tick.complete(false).unwrap();
-        execution.complete_tick(&engine, waited, &|_| {});
+        let waited = tick.complete(None).unwrap();
+        execution.complete_tick(waited, &|_| {});
     }
     assert!(matches!(
         execution
@@ -362,7 +377,7 @@ fn job_stopped_between_steps_retires_the_step_it_left_in_flight() {
             .unwrap(),
         PhotoRender::Superseded
     ));
-    assert!(!engine.gpu.has_work_in_flight());
+    assert!(!engine.gpu.has_unfinished_work());
 }
 
 #[test]
@@ -434,7 +449,7 @@ fn session_execution_matches_ordinary_pixels_geometry_and_completed_progress_und
 
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-fn live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend() {
+fn live_graph_shares_one_inventory_with_sessions_and_frontend() {
     let engine = Engine::new().unwrap();
     let source = fixture();
     let settings = settings();
@@ -447,14 +462,14 @@ fn live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend() {
         let graph = &execution.recipe.traversal;
         let retained: HashMap<_, _> = working
             .memory_buffers()
-            .map(|buffer| (buffer.identity().0, buffer.size()))
+            .map(|buffer| (buffer.identity().0, buffer.capacity()))
             .collect();
         let mut union = retained.clone();
         let mut frontend = MemoryReservation::default();
         frontend.exclusive_bytes = 257;
         for buffer in graph.buffers() {
             cursor_only_seen |= !retained.contains_key(&buffer.identity().0);
-            union.insert(buffer.identity().0, buffer.size());
+            union.insert(buffer.identity().0, buffer.capacity());
             frontend.add_buffer(buffer);
             frontend.add_buffer(buffer);
         }
@@ -489,21 +504,136 @@ fn live_graph_and_scratch_share_one_inventory_with_sessions_and_frontend() {
         cursor_only_seen,
         "exercise buffers owned by the cursor rather than checkpoints"
     );
-    assert!(
-        execution
-            .recipe
-            .profile
-            .nodes
-            .iter()
-            .any(|node| node.memory_after_retirement.scratch_bytes > 0),
-        "exercise spare scratch in the live inventory"
-    );
     image(
         execution
             .finish(&engine, &mut working, Ok(()), &mut profile)
             .unwrap(),
     );
     working.clear().unwrap();
+}
+
+/// Random edits, Before views, cancelled jobs and trims on one working photo.
+/// The cache may restart from any stage it kept, in a recycled or rewritten
+/// buffer, so every completed render is compared with a fresh one.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn random_edits_views_cancels_and_trims_match_fresh_renders() {
+    const STEPS: usize = 30;
+    let engine = Engine::new().unwrap();
+    let source = fixture();
+    let key = PhotoKey {
+        photo: 1,
+        resolution: Resolution::Reduced,
+    };
+    let retained = MemoryReservation::default();
+    let check = |working: &mut WorkingSet, settings: &Settings, purpose: Purpose, label: &str| {
+        // An evicted photo is prepared again, as the app does.
+        if !working.contains(key) {
+            working
+                .insert_reduced(1, session(&engine, &source, settings), &engine, purpose)
+                .unwrap();
+        }
+        let observed = image(
+            working
+                .render_reduced(
+                    &engine,
+                    1,
+                    settings,
+                    purpose,
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap()
+                .unwrap(),
+        );
+        let mut fresh = session(&engine, &source, settings);
+        let expected = image(
+            engine
+                .render_reduced_photo(
+                    &mut fresh,
+                    settings,
+                    &["final"],
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(observed.description, expected.description, "{label}");
+        assert_eq!(observed.view, expected.view, "{label}");
+        assert!(
+            engine.readback_image(&observed).unwrap() == engine.readback_image(&expected).unwrap(),
+            "{label}: pixels differ from a fresh render"
+        );
+    };
+    for seed in [3_u64, 11, 29, 57] {
+        let mut state = seed;
+        // A fixed linear congruential sequence keeps failures reproducible.
+        let mut random = |bound: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % bound
+        };
+        let mut current = settings();
+        // Large enough that released images are storage the recycler keeps.
+        current.parameters.working_scale = Scale::new(4).unwrap();
+        current.reconstruction = Some(Default::default());
+        let before = current.clone();
+        let mut working = working(&engine, &source, &current);
+        for index in 0..STEPS {
+            let label = format!("seed {seed} step {index}");
+            match random(8) {
+                0..=3 => {
+                    // Small value tables revisit earlier values, which the cache may still hold.
+                    let value = random(3);
+                    let detail = current.reconstruction.as_mut().unwrap();
+                    match random(6) {
+                        0 => current.exposure = [-0.5, 0., 0.6][value],
+                        1 => current.tone.contrast = [0., 0.25, -0.2][value],
+                        2 => current.saturation = [1., 1.2, 0.8][value],
+                        3 => detail.chroma = [0, 1, 3][value],
+                        4 => detail.texture.fine = [0., 0.4, 1.2][value],
+                        _ => current.sharpen_amount = [None, Some(0.5), Some(1.)][value],
+                    }
+                    check(&mut working, &current, Purpose::Edit, &label);
+                }
+                4 => check(&mut working, &before, Purpose::View, &label),
+                5 if working.contains(key) => {
+                    let mut profile = profile();
+                    let mut execution = begin(&engine, &mut working, &current, &mut profile);
+                    let submitted = engine.gpu_activity().submissions;
+                    let mut more = true;
+                    while more && engine.gpu_activity().submissions == submitted {
+                        more = step_job(&engine, &mut working, &mut execution);
+                    }
+                    let outcome = if more {
+                        step(&engine, &mut working, &mut execution, &|| true).map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    execution
+                        .finish(&engine, &mut working, outcome, &mut profile)
+                        .unwrap();
+                }
+                6 => {
+                    let total = engine.memory_resources(&working, &retained).total_bytes;
+                    engine.trim_memory(&mut working, total * random(4) as u64 / 4, &retained);
+                }
+                _ => {
+                    working.set_eviction_protected([key]);
+                    engine.trim_memory(&mut working, 0, &retained);
+                    working.set_eviction_protected([]);
+                }
+            }
+        }
+        check(
+            &mut working,
+            &current,
+            Purpose::Edit,
+            &format!("seed {seed} final"),
+        );
+        working.clear().unwrap();
+    }
 }
 
 #[test]
@@ -681,14 +811,14 @@ fn native_final_matches_ordinary_pixels_geometry_progress_and_reuses_retained_in
         super::super::ProcessingQuality::Speed,
     ] {
         let mut base = settings();
-        base.working_scale = Scale::NATIVE;
-        base.preview_region = Some([600, 600, 800, 800]);
-        base.processing_quality = quality;
+        base.parameters.working_scale = Scale::NATIVE;
+        base.parameters.preview_region = Some([600, 600, 800, 800]);
+        base.parameters.processing_quality = quality;
         let mut edited = base.clone();
         edited.exposure = 0.25;
         edited.reconstruction.as_mut().unwrap().chroma = 1;
         let mut panned = edited.clone();
-        panned.preview_region = Some([900, 700, 1100, 900]);
+        panned.parameters.preview_region = Some([900, 700, 1100, 900]);
         let mut ordinary = super::super::NativePhoto::new(source.clone());
         let mut working = WorkingSet::new();
         working
@@ -765,8 +895,8 @@ fn native_final_missing_failure_and_submitted_cancel_preserve_attempted_settings
     let engine = Engine::new().unwrap();
     let source = fixture();
     let mut settings = settings();
-    settings.working_scale = Scale::NATIVE;
-    settings.preview_region = Some([600, 600, 800, 800]);
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = Some([600, 600, 800, 800]);
     let mut working = WorkingSet::new();
     let mut profile = profile();
     let before = engine.gpu_activity();
@@ -928,14 +1058,7 @@ fn resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_out
         .filter(|(_, cost)| bytes(cost) > 0)
         .map(|(index, _)| recipe.prepared.built.graph.nodes[index].operation.kind())
         .collect();
-    for audited in [
-        "Texture",
-        "TiledColor",
-        "TiledColorDq",
-        "ProjectColorTiles",
-        "ResampleRgb",
-        "Tone",
-    ] {
+    for audited in ["Texture", "StitchLayers", "Color", "ColorDq", "Tone"] {
         assert!(operations.contains(&audited), "{audited} in {operations:?}");
     }
     let graph_forecast: u64 = reservation.costs.iter().map(bytes).sum();
@@ -996,14 +1119,14 @@ fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
         let source = Arc::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut views = vec![(Scale::new(4).unwrap(), None)];
         let mut regional = Settings::new("Sunlight", "Standard");
-        regional.preview_region = Some([256, 256, 768, 768]);
+        regional.parameters.preview_region = Some([256, 256, 768, 768]);
         if regional.regional_preview_available(&source.metadata) {
-            views.push((Scale::NATIVE, regional.preview_region));
+            views.push((Scale::NATIVE, regional.parameters.preview_region));
         }
         for (scale, region) in views {
             let mut settings = Settings::new("Sunlight", "Standard");
-            settings.working_scale = scale;
-            settings.preview_region = region;
+            settings.parameters.working_scale = scale;
+            settings.parameters.preview_region = region;
             let mut estimates = Vec::new();
             for mode in [Mode::Off, Mode::Wall] {
                 let mut working = WorkingSet::new();
@@ -1063,4 +1186,78 @@ fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
             );
         }
     }
+}
+
+/// Whether `result` failed because its GPU work did not run.
+#[cfg(target_os = "macos")]
+fn did_not_run<T>(result: crate::source::Result<T>) -> bool {
+    result.is_err_and(|error| crate::gpu::work_failed(error.as_ref()))
+}
+
+/// A bare graph whose GPU work did not run is neither kept nor delivered:
+/// preparation keeps no sensor data from it, and an export encodes nothing
+/// from it.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[cfg(target_os = "macos")]
+fn a_graph_whose_work_did_not_run_is_not_kept_or_encoded() {
+    let engine = Engine::new().unwrap();
+    let source = fixture();
+    let settings = settings();
+    engine.gpu.fail_submission(1);
+    assert!(did_not_run(engine.prepare_reduced_photo(
+        source.clone(),
+        &settings,
+        || false,
+        &mut Profile::default()
+    )));
+    // Cancelled after its failed first submission, it still fails for the
+    // work that did not run.
+    let submissions = engine.gpu_activity().submissions;
+    engine.gpu.fail_submission(1);
+    assert!(did_not_run(engine.prepare_reduced_photo(
+        source.clone(),
+        &settings,
+        || engine.gpu_activity().submissions > submissions,
+        &mut Profile::default()
+    )));
+    let mut photo = session(&engine, &source, &settings);
+    let rendered = image(
+        engine
+            .render_reduced_photo(
+                &mut photo,
+                &settings,
+                &["final"],
+                || false,
+                &mut Profile::default(),
+            )
+            .unwrap(),
+    );
+    engine.gpu.fail_submission(1);
+    assert!(did_not_run(
+        engine.encode_image(&rendered, &mut Profile::default())
+    ));
+}
+
+/// A native render run alone, as a color pick is, keeps none of the stages
+/// it stored when its GPU work did not run.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[cfg(target_os = "macos")]
+fn a_native_render_whose_work_did_not_run_keeps_none_of_its_stages() {
+    let engine = Engine::new().unwrap();
+    let source = fixture();
+    let mut settings = settings();
+    settings.parameters.working_scale = Scale::NATIVE;
+    settings.parameters.preview_region = Some([600, 600, 800, 800]);
+    let mut photo = super::super::NativePhoto::new(source);
+    engine.gpu.fail_submission(1);
+    assert!(did_not_run(engine.render_native_photo(
+        &mut photo,
+        &settings,
+        &["final"],
+        || false,
+        &mut Profile::default(),
+    )));
+    assert!(photo.checkpoints().entries.is_empty());
 }

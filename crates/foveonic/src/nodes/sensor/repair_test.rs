@@ -2,18 +2,17 @@
 
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     source::{Matrix, MatrixEncoding, Metadata},
 };
 
 fn metadata(width: usize, height: usize, records: &[Vec<f64>]) -> Metadata {
-    Metadata {
-        processing_version: None,
-        width,
-        height,
-        rotation: 0,
-        properties: Default::default(),
-        lists: Default::default(),
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [width as u32, height as u32],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [(
             "BadPixelsF20".into(),
             Matrix {
@@ -24,7 +23,8 @@ fn metadata(width: usize, height: usize, records: &[Vec<f64>]) -> Metadata {
             },
         )]
         .into(),
-    }
+        ..Default::default()
+    })
 }
 
 #[test]
@@ -42,9 +42,17 @@ fn preparation_preserves_duplicate_order_masks_and_validates_records() {
     let p = super::prepare(&m, 2).unwrap();
     assert_eq!(p.records, [[27, 0x43ff], [28, 0x4397], [27, 0x13a0]]);
     assert_eq!(p.params, [8, 8, 3, 0]);
-    m.matrices.get_mut("BadPixelsF20").unwrap().values[1] = 8.;
+    m.calibration
+        .matrices
+        .get_mut("BadPixelsF20")
+        .unwrap()
+        .values[1] = 8.;
     assert!(super::prepare(&m, 2).is_err());
-    m.matrices.get_mut("BadPixelsF20").unwrap().values[1] = 3.5;
+    m.calibration
+        .matrices
+        .get_mut("BadPixelsF20")
+        .unwrap()
+        .values[1] = 3.5;
     assert!(super::prepare(&m, 2).is_err());
     assert!(super::prepare(&metadata(2, 8, &[]), 0).is_err());
     assert!(super::prepare(&metadata(8, 8, &[]), 0)
@@ -80,7 +88,7 @@ fn gpu_camera_repair_matches_reference_masks_order_borders_and_sentinels() {
         .iter()
         .map(|v| v.as_f64().unwrap() as f32)
         .collect();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for (reverse, key) in [(false, "output"), (true, "reverse_output")] {
         let mut selected = records.clone();
         if reverse {
@@ -95,7 +103,7 @@ fn gpu_camera_repair_matches_reference_masks_order_borders_and_sentinels() {
                 .unwrap();
             gpu.copy(&source, output.write(), source.size());
             let rec = gpu.upload("Ordered camera records", &p.records).unwrap();
-            let uniform = gpu.uniform(&p.params);
+            let uniform = gpu.uniform(&p.params).unwrap();
             gpu.dispatch(
                 Kernel::Repair,
                 &mut [
@@ -137,11 +145,11 @@ fn leaf_camera_record_block_is_repaired_before_despeckle_with_independent_artifa
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("glossy-leaves-and-buds.x3f");
     let source = Source::open(path).unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let engine = Engine::from_device(
-        gpu.device.clone(),
-        gpu.queue.clone(),
-        gpu.adapter_name.clone(),
+        gpu.executor().device.clone(),
+        gpu.executor().queue.clone(),
+        gpu.executor().adapter_name.clone(),
     )
     .unwrap();
     let settings = Settings::new("Sunlight", "Standard");
@@ -168,7 +176,7 @@ fn leaf_camera_record_block_is_repaired_before_despeckle_with_independent_artifa
         })
         .collect();
     for (x, y) in [(2800, 1589), (2801, 1589), (2800, 1590), (2801, 1590)] {
-        let p = (y * source.metadata.width + x) * 3;
+        let p = (y * source.metadata.width() + x) * 3;
         assert!(
             samples[1][p] < samples[0][p] * 0.7,
             "({x},{y}): {} -> {}",

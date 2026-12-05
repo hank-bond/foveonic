@@ -6,16 +6,29 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 from file_hash import digest
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / 'rust_test_inventory.json'
 RESOURCES = {'gpu', 'gpu_sdk', 'exiftool', 'gpu_exiftool'}
+# Rust's target_os names for the platforms the app ships on.
+PLATFORMS = ('macos', 'windows', 'linux')
+HOST_PLATFORM = {'darwin': 'macos', 'win32': 'windows', 'linux': 'linux'}.get(sys.platform)
 
 
 def _simple(value):
     return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_-]+', value) is not None
+
+
+def _platforms(row):
+    """The platforms a group or exclusion compiles on. Without a list, every one."""
+    platforms = row.get('platforms', list(PLATFORMS))
+    if (not isinstance(platforms, list) or not platforms
+            or len(platforms) != len(set(platforms)) or not set(platforms) <= set(PLATFORMS)):
+        raise ValueError('platforms must list distinct supported platforms')
+    return frozenset(platforms)
 
 
 def validate_inventory(document):
@@ -28,20 +41,22 @@ def validate_inventory(document):
         if (not _simple(suite['id']) or suite['id'] in suites
                 or key in [s['key'] for s in suites.values()]):
             raise ValueError('inventory suite identities must be unique')
-        suites[suite['id']] = {'key': key, 'tests': set()}
+        suites[suite['id']] = {'key': key, 'tests': {}}
     for group in document['groups']:
         if (not _simple(group['id']) or group['id'] in groups
                 or group['suite'] not in suites or group['resource'] not in RESOURCES
                 or group['environment'] not in document['environments']
-                or not isinstance(group['one_test_per_process'], bool) or not group['tests']):
+                or not isinstance(group['one_test_per_process'], bool) or not group['tests']
+                or not isinstance(group.get('change_gate', False), bool)):
             raise ValueError('invalid required test group')
         groups.add(group['id'])
+        platforms = _platforms(group)
         for name in group['tests']:
             identity = (group['suite'], name)
             if not isinstance(name, str) or not name or identity in identities:
                 raise ValueError('test classification must be unique and explicit')
             identities.add(identity)
-            suites[group['suite']]['tests'].add(name)
+            suites[group['suite']]['tests'][name] = platforms
     for row in document['excluded']:
         identity = (row['suite'], row['test'])
         if (row['suite'] not in suites or not isinstance(row['test'], str) or not row['test']
@@ -49,7 +64,7 @@ def validate_inventory(document):
                 or not row['requirements'].strip() or not row['source'].strip()):
             raise ValueError('excluded tests need unique names, reasons and explicit dependencies')
         identities.add(identity)
-        suites[row['suite']]['tests'].add(row['test'])
+        suites[row['suite']]['tests'][row['test']] = _platforms(row)
     if not identities:
         raise ValueError('inventory is empty')
     for names in document['input_sets'].values():
@@ -70,6 +85,9 @@ def validate_inventory(document):
     return suites
 
 
+LIBRARY_KINDS = {'lib', 'rlib', 'staticlib', 'cdylib', 'dylib'}
+
+
 def compiler_artifacts(text):
     """Read Cargo's JSON messages, including compiler-reported test executable paths."""
     artifacts, build_finished = {}, 0
@@ -87,9 +105,13 @@ def compiler_artifacts(text):
         if build_finished:
             raise ValueError('test artifact appears after build-finished')
         target = row['target']
-        if len(target['kind']) != 1:
+        kinds = set(target['kind'])
+        # A library also built for linking, such as a static library, still runs one lib test.
+        if len(kinds) > 1 and kinds <= LIBRARY_KINDS:
+            kinds = {'lib'}
+        if len(kinds) != 1:
             raise ValueError('ambiguous test target kind')
-        key = (target['kind'][0], target['name'])
+        key = (kinds.pop(), target['name'])
         artifact = {'kind': key[0], 'target': key[1], 'package_id': row['package_id'],
                     'executable': str(Path(row['executable']).resolve(strict=True))}
         if key in artifacts and artifacts[key] != artifact:
@@ -131,7 +153,10 @@ def discover(artifacts, runner=subprocess.run):
     return found
 
 
-def reconcile(document, discovered):
+def reconcile(document, discovered, platform=HOST_PLATFORM):
+    """Match each suite's listing to the tests declared for the platform the binaries were built for."""
+    if platform not in PLATFORMS:
+        raise ValueError(f'unsupported platform: {platform}')
     suites = validate_inventory(document)
     by_key = {}
     for row in discovered:
@@ -151,7 +176,8 @@ def reconcile(document, discovered):
             raise ValueError(f'missing compiler test target: {identity}')
         row = by_key[suite['key']]
         actual = set(row['ignored'])
-        unknown, missing = actual - suite['tests'], suite['tests'] - actual
+        expected = {name for name, platforms in suite['tests'].items() if platform in platforms}
+        unknown, missing = actual - expected, expected - actual
         if unknown or missing:
             raise ValueError(f'{identity}: unclassified={sorted(unknown)}; missing={sorted(missing)}')
         result[identity] = row
@@ -199,14 +225,57 @@ def verify_inputs(document, hashes, directories):
     return receipts
 
 
-def command_plan(document, discovered, fixtures, environ=None):
+def library_path(executable):
+    """Directories Cargo adds to the library search path when it runs a test itself.
+
+    Windows finds the staged DirectX shader compiler DLLs only through this path,
+    because Cargo builds test executables under build/*/out, away from them.
+    """
+    path = Path(executable)
+    for parent in path.parents:
+        if parent.name in ('build', 'deps'):
+            return [str(parent.parent / 'deps'), str(parent.parent)]
+    return [str(path.parent)]
+
+
+def libtest_arguments(executable, names, resource):
+    """A serial libtest command running exactly the named ignored tests."""
+    arguments = [executable, *names, '--ignored', '--exact', '--test-threads=1']
+    if resource in ('exiftool', 'gpu_exiftool'):
+        arguments.append('--nocapture')
+    return arguments
+
+
+def stripe(commands, selected):
+    """A group's plan commands narrowed to the stripe `selected`, given as INDEX/COUNT: every COUNTth
+    test from the INDEXth, in plan order, so hosts can split the group. Commands left with no test
+    are dropped.
+    """
+    try:
+        index, count = (int(part) for part in selected.split('/'))
+    except ValueError:
+        raise ValueError(f'a stripe is INDEX/COUNT, not {selected!r}') from None
+    if not 0 <= index < count:
+        raise ValueError(f'stripe {selected} needs 0 <= INDEX < COUNT')
+    narrowed, position = [], 0
+    for command in commands:
+        tests = command['tests']
+        kept = [test for offset, test in enumerate(tests) if (position + offset) % count == index]
+        position += len(tests)
+        if kept:
+            narrowed.append({**command, 'tests': kept,
+                             'argv': libtest_arguments(command['argv'][0], kept, command['resource'])})
+    return narrowed
+
+
+def command_plan(document, discovered, fixtures, environ=None, platform=HOST_PLATFORM):
     """Print ordinary serial libtest groups; this module never executes these commands."""
-    matched = reconcile(document, discovered)
+    matched = reconcile(document, discovered, platform)
     rules = document['unset_environment']
     unset = sorted(set(rules['names']) | {name for name in (os.environ if environ is None else environ)
                    if name.startswith(tuple(rules['prefixes'])) or name.endswith(tuple(rules['suffixes']))})
-    commands = []
-    for group in document['groups']:
+    commands, groups = [], [g for g in document['groups'] if platform in _platforms(g)]
+    for group in groups:
         artifact = matched[group['suite']]
         environment = {}
         for name, binding in document['environments'][group['environment']].items():
@@ -218,18 +287,19 @@ def command_plan(document, discovered, fixtures, environ=None):
                 environment[name] = binding['value']
         selections = [[name] for name in group['tests']] if group['one_test_per_process'] else [group['tests']]
         for index, names in enumerate(selections):
-            arguments = [artifact['executable'], *names, '--ignored', '--exact', '--test-threads=1']
-            if group['resource'] in ('exiftool', 'gpu_exiftool'):
-                arguments.append('--nocapture')
             commands.append({'group': group['id'], 'partition': index, 'resource': group['resource'],
+                             'change_gate': group.get('change_gate', False),
                              'serial_per_adapter': True, 'suite': group['suite'],
                              'binary_sha256': artifact['binary_sha256'], 'tests': names,
-                             'argv': arguments,
+                             'argv': libtest_arguments(artifact['executable'], names, group['resource']),
                              'unset_environment': unset, 'environment': environment,
-                             'environment_order': 'unset first, then apply environment; preserve other host settings and pinned runtime DLL paths'})
+                             'library_path': library_path(artifact['executable']),
+                             'environment_order': 'unset first, then apply environment, then prepend library_path to PATH; preserve other host settings'})
     return {'schema_version': 1, 'classification_complete': True, 'test_execution_performed': False,
             'scope': document['scope'], 'fixture_policy': document['fixture_policy'],
-            'counts': {'required': sum(len(g['tests']) for g in document['groups']),
+            'platform': platform,
+            'other_platform_groups': [g['id'] for g in document['groups'] if platform not in _platforms(g)],
+            'counts': {'required': sum(len(g['tests']) for g in groups),
                        'excluded': len(document['excluded']), 'commands': len(commands)},
             'discovered': discovered, 'fixtures': fixtures, 'commands': commands,
             'excluded': document['excluded']}

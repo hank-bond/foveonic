@@ -4,7 +4,7 @@ use super::uv_repair;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -15,11 +15,15 @@ use crate::{
 // UV classification and the blend that protects the original RGB values.
 const GUIDE_BLEND_START: f32 = 200.;
 const GUIDE_BLEND_WIDTH: f32 = 25.;
+/// The workgroup declared in rgb_prefilter_range.wgsl, which a kernel test checks.
+pub(crate) const RANGE_WORKGROUP_WIDTH: u32 = 16;
+pub(crate) const RANGE_WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
     shape: [u32; 4],
+    // The range pass reads `controls[3]` as its checkerboard-taps flag.
     controls: [f32; 4],
     gains: [f32; 4],
 }
@@ -108,6 +112,10 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
+    pub(crate) fn with_checkerboard_taps(mut self) -> Self {
+        self.params.controls[3] = 1.;
+        self
+    }
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
             .join(self.uv.key())
@@ -118,7 +126,7 @@ impl Prepared {
 }
 
 fn gain(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mut output: ReadGuard,
     prepared: &Prepared,
@@ -127,7 +135,7 @@ fn gain(
 ) -> Result<ReadGuard> {
     let mut params = prepared.params;
     params.shape[3] = u32::from(inverse);
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::RgbPrefilterGain,
@@ -144,7 +152,7 @@ fn gain(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -153,12 +161,13 @@ pub(crate) fn apply(
     if input.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
         return Err("RGB prefilter input does not match its extent".into());
     }
-    let balanced = gpu.storage("Camera RGB gain", input.size())?;
+    let balanced = gpu.output_storage("Camera RGB gain", input.size())?;
     let balanced = gain(gpu, input, balanced, prepared, false, profile)?;
-    let yuv = uv_repair::convert(gpu, &balanced, extent, false, profile)?;
+    let yuv = uv_repair::convert(gpu, &balanced, extent, uv_repair::RGB_TO_YUV, profile)?;
     let classified = uv_repair::apply(gpu, &balanced, &yuv, &prepared.uv, profile)?;
-    let restored = uv_repair::convert(gpu, &classified.yuv, extent, true, profile)?;
-    let uniform = gpu.uniform(&prepared.params);
+    let restored =
+        uv_repair::convert(gpu, &classified.yuv, extent, uv_repair::YUV_TO_RGB, profile)?;
+    let uniform = gpu.uniform(&prepared.params)?;
     let mut repaired = yuv;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     // The wrapper blends into the converted/repaired image; its separate
@@ -194,7 +203,10 @@ pub(crate) fn apply(
             (5, Read(&range)),
             (6, Write(filtered.write())),
         ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+        [
+            extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
+            extent[1].div_ceil(RANGE_WORKGROUP_HEIGHT),
+        ],
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;
@@ -279,7 +291,7 @@ impl RangePrepared {
 }
 
 pub(crate) fn apply_range(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &RangePrepared,
     profile: &mut Profile,
@@ -289,11 +301,11 @@ pub(crate) fn apply_range(
     if input.size() != bytes {
         return Err("standalone RGB range input size does not match extent".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let model = gpu.upload("Standalone RGB range noise model", &prepared.model)?;
     let intensity = gpu.upload("Standalone RGB range conditioning", &prepared.intensity)?;
     let range = gpu.upload("Standalone RGB range weights", &prepared.range)?;
-    let mut output = gpu.storage("Standalone RGB range filter", bytes)?;
+    let mut output = gpu.output_storage("Standalone RGB range filter", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     // The standalone mode never reads the mask binding; reuse immutable source
     // backing instead of allocating an unused full-image zero mask.
@@ -308,7 +320,10 @@ pub(crate) fn apply_range(
             (5, Read(&range)),
             (6, Write(output.write())),
         ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+        [
+            extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
+            extent[1].div_ceil(RANGE_WORKGROUP_HEIGHT),
+        ],
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;

@@ -6,9 +6,9 @@ use foveonic::platform::sync::mpsc;
 use foveonic::platform::sync::Condvar;
 use foveonic::platform::sync::Mutex;
 use foveonic::platform::thread::JoinHandle;
-use foveonic::source::MetadataSummary;
 use foveonic::{render::Settings, sidecar};
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,6 +27,13 @@ enum Reply {
     Saved(PathBuf, Settings, Result<(), String>),
     Resolved(u64, PathBuf, Settings, Option<String>),
 }
+/// Whether a drag may still be changing settings, so their files should
+/// wait. A window that lost focus may never see the button released, so it
+/// is not editing.
+pub fn edit_in_progress(input: &egui::InputState) -> bool {
+    input.pointer.any_down() && input.focused
+}
+
 pub struct Resolved {
     pub path: PathBuf,
     pub settings: Settings,
@@ -39,7 +46,7 @@ fn restore(
     path: &std::path::Path,
     defaults: &foveonic::render::RecipeDefaults,
     enabled: bool,
-    cache: &foveonic::decode_cache::Cache,
+    cache: &foveonic::disk_cache::Cache,
 ) -> (Settings, Option<String>) {
     let _restore = trace::scope_with(trace::Category::Cpu, "sidecars.restore", |fields| {
         fields
@@ -94,51 +101,12 @@ fn restore(
     // including explicit neutral values, are complete edits.
     let settings = saved.unwrap_or_else(|| {
         cached
-            .map(|s| Ok(MetadataSummary::from_properties(s.properties)))
-            .unwrap_or_else(|| cache.metadata_summary(path))
-            .ok()
-            .and_then(|summary| source_defaults(summary, defaults).ok())
+            .map(|selection| selection.record)
+            .or_else(|| cache.metadata_summary(path).ok())
+            .and_then(|record| defaults.for_record(&record).ok())
             .unwrap_or_default()
     });
     (settings, warning)
-}
-
-/// An immutable recipe snapshot for optional work on already-local sources.
-/// Resolution stays here with foreground recipe restoration and never probes a card.
-#[derive(Clone, PartialEq)]
-pub(crate) struct CachedRecipes {
-    defaults: foveonic::render::RecipeDefaults,
-    enabled: bool,
-    recent: BTreeMap<PathBuf, Settings>,
-}
-impl CachedRecipes {
-    pub fn resolve(
-        &self,
-        path: &std::path::Path,
-        selection: foveonic::decode_cache::Selection,
-    ) -> foveonic::source::Result<Settings> {
-        if let Some(settings) = self.recent.get(path) {
-            return Ok(settings.clone());
-        }
-        if let Some(settings) = selection.settings.filter(|_| self.enabled) {
-            return Ok(settings);
-        }
-        source_defaults(
-            MetadataSummary::from_properties(selection.properties),
-            &self.defaults,
-        )
-    }
-}
-
-fn source_defaults(
-    summary: MetadataSummary,
-    defaults: &foveonic::render::RecipeDefaults,
-) -> foveonic::source::Result<Settings> {
-    if defaults.is_empty() {
-        capture_defaults(summary)
-    } else {
-        defaults.from_properties(&summary.properties)
-    }
 }
 
 struct Store {
@@ -147,7 +115,7 @@ struct Store {
     thread: Option<JoinHandle<()>>,
 }
 impl Store {
-    fn new(ctx: egui::Context, enabled: bool, cache: Arc<foveonic::decode_cache::Cache>) -> Self {
+    fn new(ctx: egui::Context, enabled: bool, cache: Arc<foveonic::disk_cache::Cache>) -> Self {
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let slot = pending.clone();
         let (sender, replies) = mpsc::channel();
@@ -261,6 +229,8 @@ pub struct Session {
     store: Store,
     enabled: bool,
     unsaved: BTreeMap<PathBuf, Settings>,
+    /// Photos whose unsaved edit waits for `commit` before it is written.
+    held: BTreeSet<PathBuf>,
     errors: BTreeMap<PathBuf, String>,
     memory_only: bool,
     requested: BTreeMap<PathBuf, Settings>,
@@ -268,16 +238,13 @@ pub struct Session {
     resolved: Vec<Resolved>,
 }
 impl Session {
-    pub fn new(
-        ctx: egui::Context,
-        enabled: bool,
-        cache: Arc<foveonic::decode_cache::Cache>,
-    ) -> Self {
+    pub fn new(ctx: egui::Context, enabled: bool, cache: Arc<foveonic::disk_cache::Cache>) -> Self {
         Self {
             defaults: Default::default(),
             store: Store::new(ctx, enabled, cache),
             enabled,
             unsaved: BTreeMap::new(),
+            held: BTreeSet::new(),
             errors: BTreeMap::new(),
             memory_only: false,
             requested: BTreeMap::new(),
@@ -285,12 +252,15 @@ impl Session {
             resolved: Vec::new(),
         }
     }
+    pub fn defaults(&self) -> &foveonic::render::RecipeDefaults {
+        &self.defaults
+    }
     pub fn set_defaults(&mut self, defaults: &foveonic::render::RecipeDefaults) {
         self.defaults = defaults.clone();
     }
 
     /// Import review retains requested edits until another folder is opened.
-    /// Already queued ordinary-folder saves still finish on the existing writer.
+    /// Ordinary-folder edits already recorded are still saved.
     pub fn set_memory_only(&mut self, enabled: bool) {
         self.memory_only = enabled;
         self.requested.clear();
@@ -300,20 +270,6 @@ impl Session {
     /// Batch submission uses the latest controls even after an asynchronous save finishes.
     pub fn requested_settings(&self, path: &std::path::Path) -> Option<&Settings> {
         self.requested.get(path).or_else(|| self.unsaved.get(path))
-    }
-
-    pub fn cached_recipes(&self, paths: &[PathBuf]) -> CachedRecipes {
-        CachedRecipes {
-            defaults: self.defaults.clone(),
-            enabled: self.enabled,
-            recent: paths
-                .iter()
-                .filter_map(|path| {
-                    self.requested_settings(path)
-                        .map(|settings| (path.clone(), settings.clone()))
-                })
-                .collect(),
-        }
     }
 
     /// Resolve one replaceable editing subset on the existing background recipe owner.
@@ -398,15 +354,28 @@ impl Session {
             }
         }
     }
-    /// Record a photo's edited settings and save them through the coalescing writer.
+    /// Record a photo's edited settings. `commit` saves them.
     pub fn apply(&mut self, path: PathBuf, settings: Settings) {
         if self.requested.get(&path) == Some(&settings) {
             return;
         }
         self.requested.insert(path.clone(), settings.clone());
         if self.enabled && !self.memory_only {
-            self.unsaved.insert(path.clone(), settings.clone());
-            self.store.save(path, settings);
+            self.unsaved.insert(path.clone(), settings);
+            self.held.insert(path);
+        }
+    }
+    /// Call once a frame. Recorded edits are saved through the coalescing
+    /// writer as soon as `editing` says no drag is still changing them, so a
+    /// drag writes each photo's recipe once.
+    pub fn commit(&mut self, editing: bool) {
+        if editing {
+            return;
+        }
+        for path in std::mem::take(&mut self.held) {
+            if let Some(settings) = self.unsaved.get(&path) {
+                self.store.save(path, settings.clone());
+            }
         }
     }
     pub fn warning(&self) -> Option<String> {
@@ -430,12 +399,8 @@ impl Session {
         }
     }
 }
-
-/// Resolve scalar source defaults off the UI thread, before launch choices and
-/// edits are applied. CAMF preset catalogues arrive separately with full metadata.
-pub(crate) fn capture_defaults(summary: MetadataSummary) -> foveonic::source::Result<Settings> {
-    if summary.family.is_none() {
-        return Ok(Settings::default());
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.commit(false);
     }
-    foveonic::render::camera_settings_from_properties(summary.properties)
 }

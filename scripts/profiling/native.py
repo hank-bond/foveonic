@@ -9,6 +9,8 @@ import math
 import os
 import re
 from pathlib import Path
+import shutil
+import tempfile
 import signal
 import subprocess
 import sys
@@ -34,8 +36,31 @@ def recording_environment(home, mode):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('FOVEONIC_GUI_SMOKE_', 'FOVEONIC_GUI_SCENARIO_', 'FOVEONIC_DIAGNOSTICS_')) and k not in
            ['FOVEONIC_PROFILE', 'FOVEONIC_UI_TIMING', 'FOVEONIC_UI_GPU_PROFILE']}
+    # NVIDIA's Linux driver keeps its shader cache under home, so a new home would compile every pipeline
+    # again on each launch (about 1.1 s on an RTX 3050). Keep the host user's own driver caches, as macOS
+    # and Windows do by keeping theirs outside home. Mesa's setting is its default, made explicit in case
+    # it also follows home. An explicit setting still wins.
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+    env.setdefault('__GL_SHADER_DISK_CACHE_PATH', str(cache / 'nvidia'))
+    env.setdefault('MESA_SHADER_CACHE_DIR', str(cache))
     env.update(HOME=str(home), FOVEONIC_PROFILE=mode)
     return env
+
+
+def remove_diagnostic_cache(namespace, environment=None):
+    """Delete the disk cache of one generated diagnostics namespace.
+
+    Each namespace is a separate cache with its own budget, and the app only
+    removes it when the owner clears the cache or the machine restarts. A run
+    that generated its namespace must remove it, or every run leaves up to one
+    budget of files behind.
+    """
+    if re.fullmatch(r'[A-Za-z0-9_-]{1,64}', namespace) is None:
+        raise ValueError('cache namespace must be one ASCII alphanumeric, dash or underscore component')
+    environment = os.environ if environment is None else environment
+    root = Path(environment.get('TMPDIR') or environment.get('TEMP') or tempfile.gettempdir())
+    for directory in (root / 'foveonic-disk-cache-v1').glob('*/diagnostics/' + namespace):
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def source_tree_hash(root):
@@ -103,7 +128,8 @@ def workload_monitor(output, cancelled=lambda: False, *, cohort=None):
 
 def record(args):
     namespace=getattr(args,'cache_namespace',None)
-    if namespace is None:namespace='record-'+uuid.uuid4().hex
+    generated=namespace is None
+    if generated:namespace='record-'+uuid.uuid4().hex
     if re.fullmatch(r'[A-Za-z0-9_-]{1,64}',namespace) is None:
         raise ValueError('cache namespace must be one ASCII alphanumeric, dash or underscore component (up to 64 characters)')
     directory = args.directory.resolve()
@@ -159,6 +185,7 @@ def record(args):
                 finally:
                     if process.poll() is None:stop(None,None)
                     process.wait()
+        if generated:remove_diagnostic_cache(namespace, env)
         contention = concurrent_workloads(monitor_output, owned_pids=[process.pid])
         manifest.update(contention=contention, timing_valid=contention['checked'] and contention['uncontended'])
         captures=[]

@@ -84,7 +84,7 @@ impl BrowserJourney {
                 }
                 self.observations
                     .push(json!({"step":"rate-and-pick", "paths":paths, "rating":3}));
-                app.preferences.multi_edit_limit = 2;
+                app.preferences.value.multi_edit_limit = 2;
                 self.phase = Phase::Limited;
             }
             Phase::Limited => {
@@ -102,7 +102,7 @@ impl BrowserJourney {
                     .ok_or("source filename missing")?
                     .to_string_lossy()
                     .into_owned();
-                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("browser search")));
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("browser search")));
                 smoke.direct_events.push_back(vec![egui::Event::Text(name)]);
                 self.phase = Phase::Searched;
             }
@@ -119,7 +119,7 @@ impl BrowserJourney {
                     repeat: false,
                     modifiers,
                 };
-                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("browser search")));
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("browser search")));
                 smoke.direct_events.push_back(vec![
                     key(egui::Key::A, egui::Modifiers::COMMAND),
                     key(egui::Key::Backspace, egui::Modifiers::NONE),
@@ -132,7 +132,7 @@ impl BrowserJourney {
                 }
                 self.observations
                     .push(json!({"step":"clear-search", "visible":paths}));
-                app.preferences.browser_sort = crate::browser::Sort {
+                app.preferences.value.browser_sort = crate::browser::Sort {
                     field: crate::browser::Field::Name,
                     reverse: true,
                 };
@@ -145,14 +145,14 @@ impl BrowserJourney {
                 }
                 self.observations
                     .push(json!({"step":"reverse-name", "visible":reverse}));
-                app.preferences.browser_sort = crate::browser::Sort::default();
+                app.preferences.value.browser_sort = crate::browser::Sort::default();
                 self.phase = Phase::RestoredOrder;
             }
             Phase::RestoredOrder => {
                 if visible(app) != *paths {
                     return Ok(false);
                 }
-                app.preferences.organizer = crate::preferences::Organizer::List;
+                app.preferences.value.organizer = crate::preferences::Organizer::List;
                 app.browser.set_actions(vec![(
                     BrowserAction::Arrow(egui::Key::ArrowDown),
                     egui::Modifiers::NONE,
@@ -165,7 +165,7 @@ impl BrowserJourney {
                 }
                 self.observations
                     .push(json!({"step":"navigate-down", "selected":paths[1]}));
-                app.preferences.multi_edit_limit = paths.len();
+                app.preferences.value.multi_edit_limit = paths.len();
                 app.browser
                     .set_actions(vec![(BrowserAction::SelectAll, egui::Modifiers::COMMAND)]);
                 self.phase = Phase::RestoredSelection;

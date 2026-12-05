@@ -33,7 +33,7 @@ def tables(events):
 
 def scenario():
     common={'step':1,'action':'warm-edit','coverage':'direct-command','photo_count':2,'scale_divisor':8,'expected_scale_divisor':8}
-    return [(0,'scenario.step',{**common,'phase':'begin','expect_original_reads':0,'expect_local_reads':0}),
+    return [(0,'scenario.step',{**common,'phase':'begin','expect_original_reads':0}),
             (2,'image_accepted',{'task':22,'revision':7,'photo':2,'scale':8}),
             (3,'scenario.step',{**common,'phase':'current','source':'B.x3f','task':22,'revision':7,'photo':2}),
             (4,'image_accepted',{'task':11,'revision':7,'photo':1,'scale':8}),
@@ -87,7 +87,7 @@ class TraceAnalysisTests(unittest.TestCase):
             rows=scenario();mutate(rows)
             self.assertFalse(analyze_tables(tables(rows),{'complete':True})['behavior_valid'])
 
-    def test_original_and_local_payloads_are_distinct_from_preview_io(self):
+    def test_original_payloads_are_distinct_from_preview_io(self):
         rows=scenario()+[(1,'source.read.complete',{'storage':'original-preview','bytes':999,'complete':True}),
                          (1,'source.read.complete',{'storage':'original','bytes':100,'complete':True})]
         result=analyze_tables(tables(rows),{'complete':True})
@@ -96,11 +96,10 @@ class TraceAnalysisTests(unittest.TestCase):
         self.assertEqual(result['steps'][0]['payload_read_bytes'],100)
 
     def test_explicit_reuse_checks_target_work_and_retains_identities(self):
-        for event in [('source.read.complete', {'photo': 1, 'task': 77, 'storage': 'decoded-cache', 'bytes': 20, 'complete': True}),
+        for event in [('source.read.complete', {'photo': 1, 'task': 77, 'storage': 'original', 'bytes': 20, 'complete': True}),
                       ('gpu.encode.dispatch', {'photo': 1, 'task': 77, 'purpose': 'current'})]:
             rows = scenario()
             rows[0][2].pop('expect_original_reads')
-            rows[0][2].pop('expect_local_reads')
             rows[0][2]['expected_work'] = 'reuse'
             result = analyze_tables(tables(rows + [(1, *event)]), {'complete': True})
             self.assertFalse(result['behavior_valid'])
@@ -110,7 +109,6 @@ class TraceAnalysisTests(unittest.TestCase):
             self.assertEqual(observed[0]['task'], 77)
         rows = scenario()
         rows[0][2].pop('expect_original_reads')
-        rows[0][2].pop('expect_local_reads')
         rows[0][2]['expected_work'] = 'reuse'
         rows += [(1, 'gpu.encode.dispatch', {'photo': 999, 'task': 9, 'purpose': 'current'}),
                  (1, 'source.read.complete', {'photo': 999, 'task': 0, 'storage': 'original', 'bytes': 10})]
@@ -179,7 +177,7 @@ class TraceAnalysisTests(unittest.TestCase):
 
     def test_unrelated_prefetch_is_separate_but_a_retained_photo_reread_fails(self):
         rows = scenario()
-        unrelated = (1, 'source.read.complete', {'task': 0, 'purpose': 'decode-prefetch', 'photo': 999,
+        unrelated = (1, 'source.read.complete', {'task': 0, 'purpose': 'selection-prefetch', 'photo': 999,
                                               'storage': 'original', 'bytes': 100, 'complete': True})
         result = analyze_tables(tables(rows + [unrelated]), {'complete': True})
         self.assertTrue(result['behavior_valid'])
@@ -192,22 +190,22 @@ class TraceAnalysisTests(unittest.TestCase):
             self.assertFalse(analyze_tables(tables(rows + [reread]), {'complete': True})['behavior_valid'])
 
     def test_unrelated_noncoordinator_reads_do_not_depend_on_purpose_names(self):
-        for purpose in ('thumb_prefetch', 'decode-prefetch', 'other-background-work'):
+        for purpose in ('selection-prefetch', 'other-background-work'):
             with self.subTest(purpose=purpose):
                 read = (1, 'source.read.complete', {'task': 0, 'purpose': purpose,
-                        'photo': 999, 'storage': 'decoded-cache', 'bytes': 0,
+                        'photo': 999, 'storage': 'original', 'bytes': 0,
                         'complete': False})
                 result = analyze_tables(tables(scenario() + [read]), {'complete': True})
                 self.assertTrue(result['behavior_valid'])
                 self.assertEqual(result['steps'][0]['background_payload_read_counts'],
-                                 {'decoded-cache': 1})
+                                 {'original': 1})
                 read[2]['photo'] = 1
                 self.assertFalse(analyze_tables(tables(scenario() + [read]),
                                                {'complete': True})['behavior_valid'])
 
     def test_reader_cancelled_before_io_is_distinct_from_failed_or_incomplete_io(self):
-        fields = {'task': 0, 'photo': 1, 'purpose': 'thumb_prefetch',
-                  'storage': 'decoded-cache', 'bytes': 0, 'read_operations': 0,
+        fields = {'task': 0, 'photo': 1, 'purpose': 'selection-prefetch',
+                  'storage': 'original', 'bytes': 0, 'read_operations': 0,
                   'read_errors': 0, 'complete': False}
         rows = scenario() + [(1, 'source.read.complete', fields)]
         result = analyze_tables(tables(rows), {'complete': True})
@@ -337,13 +335,12 @@ class TraceAnalysisTests(unittest.TestCase):
     def test_smoke_reuse_assertions_share_scenario_work_count_validation(self):
         common = {'suite': 'smart', 'step_count': 1, 'step': 1, 'target': 'cache-reopen'}
         rows = [(0, 'smoke.step', {**common, 'phase': 'begin', 'expect_original_reads': 0,
-                                 'expect_local_reads': 0, 'expect_photographic_dispatches': 0}),
+                                 'expect_photographic_dispatches': 0}),
                 (4, 'smoke.step', {**common, 'phase': 'checked', 'worker_busy': False}),
                 (5, 'smoke.completed', {'suite': 'smart', 'step_count': 1, 'checked_steps': 1})]
         self.assertTrue(analyze_tables(tables(rows), {'complete': True})['behavior_valid'])
         for event in [('gpu.encode.dispatch', {'purpose': 'current'}),
-                      ('source.read.complete', {'storage': 'original', 'complete': True}),
-                      ('source.read.complete', {'storage': 'decoded-cache', 'complete': True})]:
+                      ('source.read.complete', {'storage': 'original', 'complete': True})]:
             result = analyze_tables(tables(rows + [(2, *event)]), {'complete': True})
             self.assertFalse(result['behavior_valid'], event)
 
@@ -401,73 +398,18 @@ class TraceAnalysisTests(unittest.TestCase):
         self.assertEqual(result['steps'],[])
 
 
-class PrefetchCancellationTests(unittest.TestCase):
-    def test_preparation_counts_decoded_io_and_checks_original_and_damage(self):
+class PayloadReadTests(unittest.TestCase):
+    def test_original_reads_are_counted_and_checked_for_damage(self):
         read = {'id':'read', 'parent_id':None, 'name':'source.read.complete',
-                'args':{'task':7,'photo':1,'purpose':'current','storage':'decoded-cache',
+                'args':{'task':7,'photo':1,'purpose':'current','storage':'original',
                         'read_operations':1,'bytes':64,'read_errors':0,'complete':True}}
-        setup = {'expect_original_reads':0}
-        warm = {'expect_original_reads':0,'expect_local_reads':0}
-        work, issues = expected_work([read], setup, {1})
+        work, issues = expected_work([read], {}, {1})
         self.assertEqual(issues, [])
-        self.assertEqual(work['target_payload_read_counts'], {'decoded-cache':1})
+        self.assertEqual(work['target_payload_read_counts'], {'original':1})
         self.assertEqual(work['payload_read_bytes'], 64)
-        self.assertTrue(expected_work([read], warm, {1})[1])
-        original = {**read, 'args':{**read['args'], 'storage':'original'}}
-        self.assertTrue(expected_work([original], setup, {1})[1])
-        disk_disabled, issues = expected_work([original], {}, {1})
-        self.assertEqual(issues, [])
-        self.assertEqual(disk_disabled['target_payload_read_counts'], {'original':1})
-        self.assertTrue(expected_work([original], warm, {1})[1])
+        self.assertTrue(expected_work([read], {'expect_original_reads':0}, {1})[1])
         damaged = {**read, 'args':{**read['args'], 'complete':False}}
-        self.assertTrue(expected_work([damaged], setup, {1})[1])
-        self.assertTrue(expected_work([{**original, 'args':{**original['args'], 'complete':False}}], {}, {1})[1])
-
-    def events(self):
-        return [
-            {'id': '1', 'parent_id': None, 'name': 'cache.processing.prefetch', 'args': {'source': 'A.x3f'}},
-            {'id': '2', 'parent_id': '1', 'name': 'cache.decoded.lookup', 'args': {}},
-            {'id': '3', 'parent_id': '2', 'name': 'source.read.complete', 'args': {
-                'task': 0, 'photo': 1, 'purpose': 'thumb_prefetch', 'source': 'A.x3f', 'storage': 'decoded-cache',
-                'read_operations': 1, 'bytes': 64, 'read_errors': 0, 'complete': False}},
-            {'id': '5', 'parent_id': '2', 'name': 'cache.decoded.miss',
-             'args': {'source': 'A.x3f', 'reason': 'lower-priority work interrupted'}},
-            {'id': '4', 'parent_id': '1', 'name': 'cache.processing.prefetch_result',
-             'args': {'source': 'A.x3f', 'outcome': 'interrupted'}},
-        ]
-
-    def test_interrupted_read_is_not_an_io_failure_and_still_counts_physical_work(self):
-        work, issues = expected_work(self.events(), {}, {1})
-        self.assertEqual(issues, [])
-        self.assertEqual(work['payload_read_counts'], {'decoded-cache': 1})
-        self.assertEqual(work['payload_read_bytes'], 64)
-        self.assertEqual(work['cancelled_payload_read_count'], 1)
-        self.assertEqual(work['cancelled_payload_read_bytes'], 64)
-        for expectations in ({'expect_local_reads': 0}, {'expected_work': 'reuse'}):
-            self.assertTrue(expected_work(self.events(), expectations, {1})[1],
-                            'cancellation must not hide unnecessary reads')
-
-    def test_missing_or_unrelated_interruption_does_not_excuse_incomplete_reads(self):
-        for change in ['missing', 'scope', 'source', 'outcome', 'read_error', 'foreground',
-                       'missing_miss', 'miss_scope', 'miss_source', 'checksum', 'storage',
-                       'purpose', 'missing_errors']:
-            events = self.events()
-            if change == 'missing': events.pop()
-            if change == 'scope': events[-1]['parent_id'] = 'other-scope'
-            if change == 'source': events[-1]['args']['source'] = 'B.x3f'
-            if change == 'outcome': events[-1]['args']['outcome'] = 'not-retained'
-            if change == 'read_error': events[2]['args']['read_errors'] = 1
-            if change == 'foreground': events[2]['args']['task'] = 1
-            if change == 'missing_miss': events.pop(3)
-            if change == 'miss_scope': events[3]['parent_id'] = 'other-lookup'
-            if change == 'miss_source': events[3]['args']['source'] = 'B.x3f'
-            if change == 'checksum': events[3]['args']['reason'] = 'checksum mismatch'
-            if change == 'storage': events[2]['args']['storage'] = 'original'
-            if change == 'purpose': events[2]['args']['purpose'] = 'current'
-            if change == 'missing_errors': events[2]['args'].pop('read_errors')
-            work, issues = expected_work(events, {}, {1})
-            self.assertIn('a source payload read failed or was incomplete', issues, change)
-            self.assertEqual(work['cancelled_payload_read_count'], 0)
+        self.assertTrue(expected_work([damaged], {}, {1})[1])
 
 
 if __name__=='__main__':unittest.main()

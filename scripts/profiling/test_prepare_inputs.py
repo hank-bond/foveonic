@@ -24,6 +24,7 @@ class PrepareInputTests(unittest.TestCase):
         definitions = {'sample_hashes': {'camera.x3f': checksum},
                        'aliases': {'second.x3f': 'camera.x3f'},
                        'render_cases': [{'label': 'camera', 'source': 'camera.x3f', 'family': 'tiger'}],
+                       'fingerprint_cases': [{'label': 'camera-mono', 'source': 'second.x3f', 'family': 'tiger'}],
                        'scenario_cases': [{'source': 'camera.x3f', 'settings': {'exposure': 0.15}}],
                        'checkpoint_cases': [{'source': 'camera.x3f', 'edits': [{'label': 'exposure', 'a': {'exposure': 0.1}, 'b': {'exposure': 0.2}}]}],
                        'regional_cases': [{'source': 'camera.x3f', 'settings': {'rotation': {'degrees': 17.}}}],
@@ -76,13 +77,12 @@ class PrepareInputTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(), 'existing run')
 
     def test_missing_or_tampered_rust_inputs_fail_before_any_output(self):
-        for mutation in ('missing_provided', 'changed', 'length', 'set_escape'):
+        for mutation in ('missing', 'changed', 'length', 'set_escape'):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary).resolve()
                 source, definitions, inventory = self.rust_fixture(root)
-                name = next(name for name, row in inventory['additional_inputs'].items()
-                            if row.get('origin', {}).get('status') == 'provided_file')
-                if mutation == 'missing_provided':
+                name = inventory['input_sets']['standard'][0]
+                if mutation == 'missing':
                     (source / name).unlink()
                 elif mutation == 'changed':
                     (source / name).write_bytes(b'tampered')
@@ -92,8 +92,8 @@ class PrepareInputTests(unittest.TestCase):
                     inventory['input_sets']['../escape'] = inventory['input_sets']['standard']
                 with self.assertRaises(ValueError) as error:
                     prepare(source, root / 'generated', definitions, [], rust_inventory=inventory)
-                if mutation == 'missing_provided':
-                    self.assertIn('provide the exact inventory-pinned files', str(error.exception))
+                if mutation == 'missing':
+                    self.assertIn('missing declared test originals', str(error.exception))
                 self.assertFalse((root / 'generated').exists())
                 self.assertEqual((source / 'camera.x3f').stat().st_nlink, 1)
 

@@ -50,19 +50,20 @@ mod tests {
             dimensions: vec![1],
             values: vec![v],
         };
-        let mut metadata = Metadata {
-            width: 5888,
-            height: 3672,
-            rotation: 0,
+        let mut metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [5888, 3672],
+            Default::default(),
+        )
+        .calibrated(crate::source::Calibration {
             processing_version: Some([3, 1, 2, 0]),
-            properties: Default::default(),
-            lists: Default::default(),
             matrices: [
                 ("CAMERAID".into(), scalar(81.)),
                 ("SensorISO".into(), scalar(100.)),
             ]
             .into(),
-        };
+            ..Default::default()
+        });
         let preserve = prepare(&metadata, false).unwrap();
         let correct = prepare(&metadata, true).unwrap();
         assert_eq!(preserve.extent(), [2944, 1836]);
@@ -70,11 +71,15 @@ mod tests {
         // The same numerical model is seeded by the ordinary model-22 wrapper.
         for camera in 80..=83 {
             metadata
+                .calibration
                 .matrices
                 .insert("CAMERAID".into(), scalar(f64::from(camera)));
             assert!(prepare(&metadata, false).unwrap().key() == preserve.key());
         }
-        metadata.matrices.insert("SensorISO".into(), scalar(200.));
+        metadata
+            .calibration
+            .matrices
+            .insert("SensorISO".into(), scalar(200.));
         assert!(prepare(&metadata, false).unwrap().key() != preserve.key());
     }
     #[test]

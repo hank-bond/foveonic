@@ -17,6 +17,15 @@ pub const MINIMUM_CAPTURES: usize = 7;
 pub const RECOMMENDED_CAPTURES: usize = 14;
 const FORMAT_VERSION: u32 = 1;
 const MAXIMUM_BODY_DEFECTS: usize = 262144;
+/// Bounds an accidental or damaged file without limiting real calibrations
+/// or capture lists.
+pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Whether the camera's family renders with a cap calibration.
+fn applies_to(camera_model: &str) -> bool {
+    ProcessingFamily::from_camera_model(camera_model)
+        .is_some_and(|family| crate::render::family(family).uses_cap_calibration())
+}
 
 fn valid_serial(value: &str) -> bool {
     !value.is_empty()
@@ -34,15 +43,18 @@ pub struct Condition {
     pub shutter_micros: u64,
 }
 impl Condition {
-    pub fn from_properties(properties: &BTreeMap<String, String>) -> Result<Self> {
+    /// The condition a photograph was captured under, when its family uses
+    /// a cap calibration.
+    pub fn from_record(record: &source::MetadataSummary) -> Result<Self> {
+        if !crate::render::family(record.family).uses_cap_calibration() {
+            return Err("Cap calibration supports Merrill X3Fs".into());
+        }
+        let properties = &record.properties;
         let camera_model = properties
             .get("CAMMODEL")
             .ok_or("missing camera model")?
             .trim()
             .to_owned();
-        if ProcessingFamily::from_camera_model(&camera_model) != Some(ProcessingFamily::Merrill) {
-            return Err("Cap calibration supports Merrill X3Fs".into());
-        }
         let iso = properties
             .get("ISO")
             .ok_or("missing camera ISO")?
@@ -73,8 +85,7 @@ impl Condition {
     fn validate(&self) -> Result<()> {
         if self.iso == 0
             || self.shutter_micros == 0
-            || ProcessingFamily::from_camera_model(&self.camera_model)
-                != Some(ProcessingFamily::Merrill)
+            || !applies_to(&self.camera_model)
             || self
                 .serial
                 .as_ref()
@@ -93,15 +104,12 @@ pub struct Capture {
 }
 impl Capture {
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
-        let properties = source::read_capture_properties(&path)?;
-        Self::from_properties(path, &properties)
+        let record = crate::render::read_summary(&path)?;
+        Self::from_record(path, &record)
     }
-    pub fn from_properties(
-        path: impl AsRef<Path>,
-        properties: &BTreeMap<String, String>,
-    ) -> Result<Self> {
+    pub fn from_record(path: impl AsRef<Path>, record: &source::MetadataSummary) -> Result<Self> {
         let path = path.as_ref().canonicalize()?;
-        let condition = Condition::from_properties(properties)?;
+        let condition = Condition::from_record(record)?;
         Ok(Self { path, condition })
     }
 }
@@ -205,10 +213,13 @@ impl Calibration {
         })
     }
 
-    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        let profile: Self = serde_json::from_reader(std::fs::File::open(path)?)?;
+    /// The saved calibration, or `None` when there is no file.
+    pub fn load(path: impl AsRef<Path>) -> Result<Option<Self>> {
+        let Some(profile) = crate::json_file::load::<Self>(path.as_ref(), MAX_FILE_BYTES)? else {
+            return Ok(None);
+        };
         profile.validate()?;
-        Ok(profile)
+        Ok(Some(profile))
     }
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         self.validate()?;
@@ -217,11 +228,7 @@ impl Calibration {
             .parent()
             .ok_or("calibration needs a parent directory")?;
         std::fs::create_dir_all(parent)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(temporary.as_file_mut(), self)?;
-        temporary.as_file_mut().sync_all()?;
-        temporary.persist(path)?;
-        Ok(())
+        crate::json_file::save(path, self, MAX_FILE_BYTES)
     }
     fn validate(&self) -> Result<()> {
         if self.version != FORMAT_VERSION {
@@ -257,15 +264,15 @@ impl Calibration {
         Ok(())
     }
     pub(crate) fn matching_defects(&self, metadata: &source::Metadata) -> Option<&SensorDefects> {
-        let camera_model = metadata.properties.get("CAMMODEL")?;
-        let serial = metadata.properties.get("CAMSERIAL")?.trim();
+        let camera_model = metadata.record.properties.get("CAMMODEL")?;
+        let serial = metadata.record.properties.get("CAMSERIAL")?.trim();
         if !valid_serial(serial) {
             return None;
         }
         self.defects.iter().find(|map| {
             map.camera_model == *camera_model
                 && map.serial == serial
-                && map.extent == [metadata.width as u32, metadata.height as u32]
+                && map.extent == metadata.record.extent.stored
         })
     }
 }

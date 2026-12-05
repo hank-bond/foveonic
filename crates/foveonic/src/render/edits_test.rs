@@ -4,19 +4,15 @@ use super::*;
 use crate::render::{MerrillNoiseMethod, PhotographicMethod, Scale, TiffColorSpace};
 
 fn classic_metadata() -> Metadata {
-    Metadata {
-        processing_version: None,
-        width: 1,
-        height: 1,
-        rotation: 0,
-        properties: [
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [1, 1],
+        [
             ("CAMMODEL".into(), "SIGMA SD14".into()),
             ("EXPCOMP".into(), "-1.5".into()),
         ]
         .into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    }
+    )
 }
 
 #[test]
@@ -136,8 +132,11 @@ fn tool_recipes_do_not_overwrite_other_tools_or_output_preferences() {
     source.photographic.perceptual.contrast = -0.4;
     source.photographic.brightness = 0.6;
     source.highlight_restoration = false;
-    source.adaptive_tone_tuning.natural.shadows = 0.9;
-    assert_eq!(snapshot(&source).adaptive_tone_tuning, Default::default());
+    source.parameters.adaptive_tone_tuning.natural.shadows = 0.9;
+    assert_eq!(
+        snapshot(&source).parameters.adaptive_tone_tuning,
+        Default::default()
+    );
     let mut target = Settings {
         rotation: crate::rotation::Rotation {
             turns: 1,
@@ -147,10 +146,13 @@ fn tool_recipes_do_not_overwrite_other_tools_or_output_preferences() {
             bounds: [0.1, 0.2, 0.8, 0.9],
             ..Default::default()
         },
-        working_scale: Scale::new(2).unwrap(),
-        preview_region: Some([0, 0, 20, 30]),
-        output_size: Some([200, 300]),
-        tiff_color_space: Some(TiffColorSpace::ProPhotoRgb),
+        parameters: crate::render::RenderParameters {
+            working_scale: Scale::new(2).unwrap(),
+            preview_region: Some([0, 0, 20, 30]),
+            output_size: Some([200, 300]),
+            tiff_color_space: Some(TiffColorSpace::ProPhotoRgb),
+            ..Default::default()
+        },
         ..Default::default()
     };
     Scope::Tool(Section::Tone).apply(&source, &mut target, ProcessingFamily::Merrill);
@@ -183,11 +185,14 @@ fn tool_recipes_do_not_overwrite_other_tools_or_output_preferences() {
             degrees: 12.
         }
     );
-    assert_eq!(target.working_scale, Scale::new(2).unwrap());
-    assert_eq!(target.preview_region, Some([0, 0, 20, 30]));
-    assert_eq!(target.output_size, Some([200, 300]));
-    assert_eq!(target.tiff_color_space, Some(TiffColorSpace::ProPhotoRgb));
-    assert_eq!(target.adaptive_tone_tuning, Default::default());
+    assert_eq!(target.parameters.working_scale, Scale::new(2).unwrap());
+    assert_eq!(target.parameters.preview_region, Some([0, 0, 20, 30]));
+    assert_eq!(target.parameters.output_size, Some([200, 300]));
+    assert_eq!(
+        target.parameters.tiff_color_space,
+        Some(TiffColorSpace::ProPhotoRgb)
+    );
+    assert_eq!(target.parameters.adaptive_tone_tuning, Default::default());
     assert!(!target.highlight_restoration);
 }
 
@@ -273,7 +278,7 @@ fn shadow_neutralization_follows_merrill_noise_scope() {
     Scope::Tool(Section::Noise).apply(&source, &mut target, ProcessingFamily::Merrill);
     assert_eq!(target.neutralize_shadows, source.neutralize_shadows);
     let original = target.clone();
-    target.processing_sections.noise = false;
+    target.parameters.processing_sections.noise = false;
     assert!(target
         .processing_settings(ProcessingFamily::Merrill)
         .neutralize_shadows

@@ -5,7 +5,7 @@ status: archived
 
 # Cache and Smart preview cleanup
 
-The owner requested a structural review of the current work before further changes. Preserve the accepted [decode cache](../../docs/specs/decode-cache.md), [browser previews](../../docs/specs/browser-previews.md), and [Smart preview](../../docs/specs/smart-preview.md) behavior.
+The owner requested a structural review of the current work before further changes. Preserve the accepted [decode cache](../../docs/specs/disk-cache.md), [browser previews](../../docs/specs/browser-previews.md), and [Smart preview](../../docs/specs/smart-preview.md) behavior.
 
 - [x] Separate cache scheduling from persistence and shared preview preparation from browser UI.
 - [x] Keep Smart orchestration with its controller and move inspection tests beside the implementation.

@@ -5,6 +5,137 @@ kind: reference
 
 # Changelog
 
+## 0.10.0
+
+### New features
+
+- Linux: Packaged builds, as an AppImage and a tar.gz, alongside macOS and Windows.
+- macOS: Choose how Finder's space-bar preview renders. Settings has a Finder previews group with the size (reduced or full), the processing (Speed or Quality) and, for each camera family, the recipe: camera defaults, your family default or one of your whole-editor presets. Changes apply to the next preview.
+
+### Performance improvements
+
+Measured against 0.9.3 on an Apple Silicon Mac (M1 Pro, 120 Hz display). Times are medians of two passes of 5 runs each, averaged, and count whole 120 Hz frames (8.3 ms); drags are pooled over 6 launches.
+
+| | 0.9.3 | 0.10.0 | |
+|---|---|---|---|
+| Open eight photographs together | 1500 ms | 1020 ms | 1.5× faster |
+| Open one photograph | 238 ms | 147 ms | 1.6× faster |
+| Edit eight photographs at once | 92 ms | 33 ms | 2.8× faster |
+| Edit while short of memory | 150 ms | 79 ms | 1.9× faster |
+| Rapid edits replacing each other | 184 ms | 95 ms | 1.9× faster |
+| Drag Exposure on six Quattro photographs, time between updates | 89 ms | 23 ms | 3.9× faster |
+| Drag Exposure on eight Classic photographs | 67 ms | 27 ms | 2.5× faster |
+| Drag a noise control on four Merrill photographs | 172 ms | 56 ms | 3.1× faster |
+| Drag a noise control on eight Merrill photographs | 217 ms | 128 ms | 1.7× faster |
+| Peak memory, eight photographs | 2.1 GB | 1.3 GB | 36% less |
+| Peak memory, eight photographs with the disk cache warm | 3.2 GB | 2.0 GB | 36% less |
+
+The window kept drawing at the display's 120 Hz throughout every drag on both versions. Opening a single photograph in Speed peaks about 240 MB higher than in 0.9.3.
+
+- Sliders update the photo sooner while you drag, most of all when editing several photographs at once. The app now uses wgpu 30, each photograph waits only for its own GPU work, and GPU work for the photos on screen is admitted against a small time budget so the window keeps drawing smoothly.
+- Zoomed Merrill photographs at every RAW size, and zoomed Quattro photographs, show the visible part first and then the whole image. The visible part now matches the same part of the whole image exactly, rotated photographs included.
+
+### Bug fixes
+
+- The app no longer stops responding for up to about a minute, with a spinning cursor on macOS, when the computer is short of memory. Loading a photograph onto the GPU no longer holds up drawing the window.
+- macOS: When the graphics driver abandons GPU work, the render runs once more, and fails with an error if that fails too. The app used to show and cache an image the GPU never finished.
+- A render that runs out of GPU memory runs once more on its own instead of crashing the app.
+- sd Quattro: Photographs taken with manual or adapted lenses open instead of being reported as damaged ("nonfinite camera matrix"). The camera records no aperture for such lenses, so processing uses the stand-in aperture the camera itself records (f/8).
+- The window's toolbar no longer jumps to two rows and back while the window is resized.
+- Linux: The app no longer crashes or hangs when quitting with NVIDIA drivers. Threads that still held GPU resources could outlive the app's exit.
+- Merrill: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the left, right and bottom edges of a photograph. Their brightness guide read the sensor's masked border as black image, which shifted tones in a band several hundred pixels deep along those edges. Photographs edited with either control change there. Local Contrast changes slightly at the very edge. Photographs at default settings are unchanged.
+- Classic: Tonal Ranges and Adaptive Tone no longer misjudge brightness near the edges of a photograph, for the same reason. These photographs are small, so the change reaches up to about 600 pixels in from every edge. Universal sharpening no longer reads the masked border at the outermost pixels. Photographs at default settings are unchanged.
+- DNG export with Universal saturation no longer applies a saved Reference saturation amount on top of it. A photograph whose Reference amount had been moved away from 1 before switching to Universal exported more or less saturated than it looked.
+
+### Behavior changes
+
+- Universal saturation, Color Editor and advanced color saturation change very slightly for colors near the edge of the color gamut, by at most about 1 in 65,000 on well under one percent of samples. The gamut boundary is now found to full precision, so colors already on the edge are no longer pulled slightly inward.
+- Photographs are decoded from their files only when shown or exported. Nothing decodes or prepares nearby photos ahead of time any more, and the disk cache no longer stores decoded sensor data, which lowers memory use while browsing and editing. Opening a photo takes a little longer, about 40 ms for a Merrill. The cache still reads nearby photos' capture details and previews ahead, now without reading whole files, and covers every camera family. The cache status dots beside filenames and the per-camera cache switches are gone.
+- Merrill: Color photographs change very slightly along the seams between processing tiles, by at most a few 8-bit codes on a small fraction of one percent of pixels. Color conversion and ColorDQ now run once on the whole image instead of on each tile before the tiles are joined.
+
+### Breaking changes
+
+- Application settings start from their defaults once after updating. They now live in their own `settings.json` and are saved when you change them, so preferences, presets and camera-family defaults saved by earlier versions are not carried over. We are sorry for the lost setup. The earlier values are not deleted; they stay, unused, in the application folder's `app.ron`.
+- The disk cache settings start from their defaults once, and the cache built by earlier versions is deleted when the app first starts. Its stored previews and capture details are read again as you browse.
+
+## 0.9.3
+
+Open photographs faster by decoding them on every processor core, and render and pan Quattro photographs with less waiting.
+
+### Performance improvements
+
+- Open original photographs faster. Each compressed sensor layer, and the camera calibration, is split into pieces decoded on all processor cores, and each piece decodes four parts at once on its core. Classic SD9, SD10 and SD14 photographs decode four rows at once. Opening times on an Apple Silicon Mac, compared with 0.9.2:
+
+  | Photograph | 0.9.2 | 0.9.3 | |
+  |---|---|---|---|
+  | Merrill, HI | 130 ms | 37 ms | 3.5× faster |
+  | DP3 Merrill, MED | 69 ms | 24 ms | 2.9× faster |
+  | DP3 Merrill, LOW | 40 ms | 16 ms | 2.5× faster |
+  | DP0 Quattro | 275 ms | 57 ms | 4.9× faster |
+  | DP2 Quattro | 244 ms | 48 ms | 5.1× faster |
+  | sd Quattro H | 316 ms | 56 ms | 5.7× faster |
+
+  This matters most where nothing is decoded ahead of time, such as opening a photograph from Finder or Preview. The trade-off is memory: decoding every layer at once holds more while a photograph opens, so peak memory is up to about 100 MB higher than in 0.9.2, and after browsing several photographs memory can stay about that much higher.
+- Quattro: Pan around a zoomed photograph faster when Reference sharpening is off, by preparing a smaller margin around each region.
+- Quattro: Render with less memory and work by reusing intermediate buffers, applying the reconstruction residual in place and converting limited chroma straight to camera RGB. Full-size renders are up to 28% faster, for example 881 → 634 ms for a DP0 Quattro in Speed.
+- Quattro: In Speed, shorten two filters below their ISO limits and sample half the taps of the coarse color filter at native size.
+- Use less memory for Clarity: its six blur levels share one buffer instead of allocating two for each level.
+- Merrill: In Speed, sample highlight restoration's donor colors on a grid of at most about a million points.
+- Repair Quattro's sparse blue defects in one pass instead of one per cluster.
+- Measure Dehaze's brightness with direct histograms when its color is set manually.
+
+### Behavior changes
+
+- Classic: Open photographs with noise reduction on, as Merrill photographs already do, including in Finder previews and from the command line. Photographs with a saved recipe keep their setting. Noise reduction makes a full-size Classic render about 65 ms slower on an M1 Pro.
+- Speed may look very slightly different from Quality in Quattro photographs below ISO 400 or 800, and in Merrill photographs with clipped highlights. Quality is unchanged.
+
+### Bug fixes
+
+- Quattro: Render sd Quattro photographs that failed with "blue mismatch first scan row would read an uninitialized reference counter" ([#3](https://github.com/hank-bond/foveonic/issues/3)). A blue repair run may now start on the first row it scans.
+- macOS: Show the app's own Dock icon, including its dark version when the Dark icon style is selected, instead of a fixed light image.
+- Windows: Keep the window clear of the taskbar wherever it sits, and shrink a remembered window that no longer fits the screen. On a screen too small for the minimum window size, the minimum gives way so the whole window stays reachable.
+
+### Sources for the faster decoding
+
+- **[Parallelising Huffman decoding](https://dougallj.wordpress.com/2022/07/30/parallelising-huffman-decoding-and-x86-disassembly-by-synchronising-non-self-synchronising-prefix-codes/)** (Dougall Johnson, 2022). The method we use to find safe places to split a compressed stream so its pieces can decode at the same time. We use it for both the sensor data and the camera calibration.
+- **[Parallel Huffman Decoding with Applications to JPEG Files](https://www.openu.ac.il/home/wiseman/computer2003.pdf)** (Klein and Wiseman, 2003). The research behind it: why this kind of stream falls back into step soon after an arbitrary split.
+- **[Huff0](https://github.com/Cyan4973/FiniteStateEntropy)** (Yann Collet), the Huffman decoder in zstd, and Klaus Post's [Go port](https://pkg.go.dev/github.com/klauspost/compress/huff0). It decodes four independent streams interleaved on one core so their lookups overlap. We decode four verified lanes of each piece the same way.
+- **[Prefix Sums and Their Applications](https://www.cs.cmu.edu/~guyb/papers/Ble93.pdf)** (Guy Blelloch, 1993). How the camera-calibration pieces fit back together: each piece decodes as if it started from zero, then is shifted by the running total of the pieces before it.
+- **[FlashRAW 0.5.0](https://github.com/ybouane/flashraw/tree/v0.5.0).** Its [bit reader](https://github.com/ybouane/flashraw/blob/v0.5.0/crates/flashraw-core/src/bits.rs) shaped ours, and its [parallel entropy decoder](https://github.com/ybouane/flashraw/blob/v0.5.0/crates/flashraw-codecs/src/par_entropy.rs) showed the same idea working in other raw formats.
+
+## 0.9.2
+
+Preview X3F photographs in Finder with the space bar, and render the same camera defaults from the command line as in the app.
+
+### Performance improvements
+
+- Merrill: Edit Fine detail without recomputing the broad blur when Coarse detail is unchanged.
+- Quattro: Compute the detail mask only when sharpening needs it, so Universal and disabled sharpening skip it.
+- Quattro: Reuse intermediate image buffers and speed up shading and blue filtering. On an Apple M1 Pro, native Quality rendering completed 5.3% faster on the DP3 Quattro and 1.9% faster on the DP2 Quattro. Rendered images are unchanged.
+- Use less memory for command-line renders and Quick Look previews: GPU pipelines are built only when a photograph needs them, and Quattro processing reuses its intermediate buffers. On an Apple M1 Pro, peak memory when rendering a full-size photograph in Quality:
+
+  | Photograph | 0.9.1 | 0.9.2 |
+  | --- | --- | --- |
+  | SD9 | 0.41 GiB | 0.32 GiB |
+  | SD14 | 0.55 GiB | 0.47 GiB |
+  | DP3 Merrill | 0.75 GiB | 0.68 GiB |
+  | DP2 Quattro | 1.84 GiB | 1.62 GiB |
+  | sd Quattro H | 2.50 GiB | 2.22 GiB |
+
+### New functionality
+
+- Preview an X3F photograph in Finder and Quick Look with the space bar. The preview renders the camera's default recipe at a size that fills the screen, or shows the camera's embedded image if rendering fails.
+- Show X3F thumbnails in Finder from the camera's embedded image, upright and framed like the photograph.
+- Show X3F capture details in Finder's gallery panel, Get Info and Spotlight search: camera, lens, focal length, aperture, shutter speed, ISO, exposure compensation, exposure program, metering, size and date taken. Finder treats X3F files as camera raw images while Foveonic is installed, so it also offers Convert Image for them, which macOS cannot perform for X3F and which produces an empty file.
+
+### Behavior changes
+
+- Exported files describe the lens from its recorded focal length and aperture (for example "30mm F2.8", or "24-70mm" for a zoom) instead of recording a numeric lens ID. The exported lens specification now covers ranges recorded largest-first, records a zoom's widest aperture only for the end it was shot at, and no longer records the narrowest aperture as the widest at the long end. A bracketed frame records its own exposure bias rather than the dial setting.
+- The information panel and the browser's columns and sorting use the camera's own EXIF where the file carries it, as exports do, so Quattro files show details that were missing.
+- The command line starts each photograph from its camera defaults, as the app does. Merrill photographs render with noise reduction on, and a Merrill photograph taken in Monochrome renders in monochrome unless `--rendering color` is given.
+- Open Merrill photographs edited in 0.3.0 or 0.4.0 with Noise and Detail switched off using the camera default, noise reduction on. Photographs switched off in later versions stay off.
+- `--wb` and `--mode` are optional. Without them, the command line uses the white balance and color mode recorded in the photograph, called As Shot in the app.
+
 ## 0.9.1
 
 Treat every photograph in a group alike: update them together, and crop or rotate any of them.

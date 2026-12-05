@@ -14,7 +14,8 @@ from rust_test_inventory import MANIFEST, input_hashes, validate_inventory, veri
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 DEFINITIONS = HERE / 'test_inputs.json'
-CASE_FILES = {'render_cases': 'render-cases.json', 'scenario_cases': 'scenario-cases.json',
+CASE_FILES = {'render_cases': 'render-cases.json', 'fingerprint_cases': 'fingerprint-cases.json',
+              'scenario_cases': 'scenario-cases.json',
               'choice_cases': 'choice-cases.json', 'regional_cases': 'regional-cases.json',
               'checkpoint_cases': 'checkpoint-cases.json', 'native_zoom_cases': 'native-zoom-cases.json'}
 
@@ -41,10 +42,7 @@ def prepare(source_dir, directory, definitions, external_samples, *, rust_invent
         raise ValueError('aliases must name distinct copies of declared originals')
     missing = [name for name in required_hashes if not (source_dir / name).is_file()]
     if missing:
-        provided = [] if rust_inventory is None else [name for name in missing
-                    if rust_inventory['additional_inputs'].get(name, {}).get('origin', {}).get('status') == 'provided_file']
-        raise ValueError('missing declared test originals: ' + ', '.join(missing)
-                         + ('; provide the exact inventory-pinned files: ' + ', '.join(provided) if provided else ''))
+        raise ValueError('missing declared test originals: ' + ', '.join(missing))
     for name, checksum in required_hashes.items():
         if digest(source_dir / name) != checksum:
             raise ValueError(f'{source_dir / name}: pinned test input SHA-256 mismatch')

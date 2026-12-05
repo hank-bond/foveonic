@@ -46,7 +46,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::UNIX_EPOCH;
 use web_time::Instant;
 use web_time::SystemTime;
 
@@ -1180,7 +1179,10 @@ fn prune(dir: &Path) -> io::Result<()> {
             .open(&lock_path)?;
         if lock.try_lock_exclusive().is_ok() {
             candidates.push((
-                entry.metadata()?.modified().unwrap_or(UNIX_EPOCH),
+                entry
+                    .metadata()?
+                    .modified()
+                    .unwrap_or(std::time::UNIX_EPOCH),
                 path,
                 lock_path,
                 lock,

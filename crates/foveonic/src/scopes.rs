@@ -2,7 +2,7 @@
 
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     image::{RenderedImage, Space},
     profile::Profile,
     source::Result,
@@ -53,24 +53,34 @@ impl Scopes {
 pub type Region = [u32; 4];
 
 pub(crate) fn analyze(
-    gpu: &Gpu,
+    gpu: &Context,
     image: &RenderedImage,
     region: Option<Region>,
     profile: &mut Profile,
 ) -> Result<Scopes> {
     let mut params = image.params();
-    let [width, height] = image.view().extent;
+    let view = image.view();
+    let [width, height] = view.extent;
     let [left, top, right, bottom] = region.unwrap_or([0, 0, width, height]);
     if left >= right || top >= bottom || right > width || bottom > height {
         return Err("scope region must be nonempty and inside the oriented image".into());
     }
     let [w, h] = [right - left, bottom - top];
+    // A patch measures its part of the whole view, where the whole view samples it.
+    let crate::image::Sampling {
+        crop,
+        extent: whole,
+        offset,
+        origin,
+    } = view.whole();
+    params.crop = crop;
     let region = gpu.uniform(&[
-        left as f32 / width as f32,
-        top as f32 / height as f32,
-        right as f32 / width as f32,
-        bottom as f32 / height as f32,
-    ]);
+        (offset[0] + left) as f32 / whole[0] as f32,
+        (offset[1] + top) as f32 / whole[1] as f32,
+        (offset[0] + right) as f32 / whole[0] as f32,
+        (offset[1] + bottom) as f32 / whole[1] as f32,
+    ])?;
+    let origin = gpu.uniform(&[origin[0], origin[1], 0, 0])?;
     let factor = (512. / w as f32).min(512. / h as f32).min(1.);
     let samples = [
         (w as f32 * factor).round().max(1.) as u32,
@@ -102,7 +112,7 @@ pub(crate) fn analyze(
             _ => 0,
         },
     ];
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let white = gpu.uniform(&[
         if matches!(space, Space::LinearRgb(_)) {
             image.description().linear_white as f32
@@ -112,7 +122,7 @@ pub(crate) fn analyze(
         0.,
         0.,
         0.,
-    ]);
+    ])?;
     let mut counts = gpu.storage("Scope counts", COUNT as u64 * 4)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
@@ -123,6 +133,7 @@ pub(crate) fn analyze(
             (2, Write(counts.write())),
             (3, Read(&region)),
             (4, Read(&white)),
+            (5, Read(&origin)),
         ],
         [samples[0].div_ceil(16), samples[1].div_ceil(16)],
         &mut trace,

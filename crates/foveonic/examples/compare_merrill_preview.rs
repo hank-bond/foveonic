@@ -9,7 +9,8 @@ use foveonic::{
 };
 use image::ImageEncoder;
 use serde_json::{json, Value};
-use std::{fs, io::BufReader, path::Path, sync::Arc, time::Instant};
+use std::{fs, io::BufReader, path::Path, sync::Arc};
+use web_time::Instant;
 
 const VARIANTS: [&str; 3] = ["full", "reduced", "skip-speckle"];
 const SCENES: [&str; 6] = [
@@ -27,9 +28,9 @@ const JPEG_QUALITY: u8 = 100;
 fn settings(variant: &str) -> Settings {
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
-    settings.tiff_color_space = Some(TiffColorSpace::Srgb);
+    settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     if variant != "full" {
-        settings.working_scale = Scale::new(2).unwrap();
+        settings.parameters.working_scale = Scale::new(2).unwrap();
     }
     settings.despeckle = variant != "skip-speckle";
     settings
@@ -44,7 +45,7 @@ fn complete(
     let _texture = engine.view_texture(&image, None, &mut Profile::default())?;
     engine
         .device()
-        .poll(wgpu::PollType::Wait)
+        .poll(wgpu::PollType::wait_indefinitely())
         .expect("GPU polling failed");
     Ok((image, began.elapsed().as_secs_f64() * 1000.))
 }

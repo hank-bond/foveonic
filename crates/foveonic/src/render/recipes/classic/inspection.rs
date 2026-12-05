@@ -3,7 +3,11 @@
 use super::route::Route;
 use crate::{render::Settings, source::Metadata};
 
-pub(crate) fn outputs(metadata: &Metadata, settings: &Settings) -> Vec<&'static str> {
+/// Without full metadata, only the planes that decoding establishes.
+pub(super) fn outputs(metadata: Option<&Metadata>, settings: &Settings) -> Vec<&'static str> {
+    let Some(metadata) = metadata else {
+        return vec!["sensor.layers"];
+    };
     let route = Route::new(metadata, settings);
     let mut names = vec!["final", "sensor.layers", "calibration.layers"];
     if route.repair {
@@ -42,12 +46,12 @@ pub(crate) fn outputs(metadata: &Metadata, settings: &Settings) -> Vec<&'static 
     names
 }
 
-pub(crate) fn comparison(
+pub(super) fn comparison(
     metadata: &Metadata,
     settings: &Settings,
     output: &str,
 ) -> Option<&'static str> {
-    let names = outputs(metadata, settings);
+    let names = outputs(Some(metadata), settings);
     if !names.contains(&output) {
         return None;
     }
@@ -89,17 +93,16 @@ mod tests {
     use crate::source::{Matrix, MatrixEncoding};
 
     fn metadata(iso: f64, blur: f64, fir_disabled: f64) -> Metadata {
-        Metadata {
-            processing_version: None,
-            width: 2304,
-            height: 1531,
-            rotation: 0,
-            properties: [
+        Metadata::synthetic(
+            crate::source::ProcessingFamily::Classic,
+            [2304, 1531],
+            [
                 ("CAMMODEL".into(), "SIGMA SD10".into()),
                 ("ISO".into(), iso.to_string()),
             ]
             .into(),
-            lists: Default::default(),
+        )
+        .calibrated(crate::source::Calibration {
             matrices: [
                 ("ChromaBlur", blur),
                 ("FIR_DisableStep", fir_disabled),
@@ -118,7 +121,8 @@ mod tests {
                 )
             })
             .collect(),
-        }
+            ..Default::default()
+        })
     }
 
     #[test]
@@ -126,7 +130,7 @@ mod tests {
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
         let low = metadata(100., 128., 0.);
-        let names = outputs(&low, &settings);
+        let names = outputs(Some(&low), &settings);
         assert!(names.contains(&"red-detail.layers"));
         assert!(names.contains(&"color.codes"));
         assert!(names.contains(&"chroma.rgb-codes"));
@@ -141,23 +145,23 @@ mod tests {
             Some("color.codes")
         );
         let high = metadata(400., 128., 0.);
-        let names = outputs(&high, &settings);
+        let names = outputs(Some(&high), &settings);
         assert!(names.contains(&"reconstruction.codes"));
         assert!(!names.contains(&"color.codes"));
         assert!(!names.contains(&"chroma.layers"));
         assert_eq!(comparison(&high, &settings, "reconstruction.codes"), None);
         settings.reconstruction = None;
-        assert!(!outputs(&low, &settings).contains(&"reconstruction.codes"));
-        assert!(!outputs(&low, &settings).contains(&"chroma.layers"));
-        assert!(outputs(&low, &settings).contains(&"color.gained-codes"));
-        assert!(!outputs(&disabled, &settings).contains(&"color.gained-codes"));
+        assert!(!outputs(Some(&low), &settings).contains(&"reconstruction.codes"));
+        assert!(!outputs(Some(&low), &settings).contains(&"chroma.layers"));
+        assert!(outputs(Some(&low), &settings).contains(&"color.gained-codes"));
+        assert!(!outputs(Some(&disabled), &settings).contains(&"color.gained-codes"));
         assert_eq!(
             comparison(&low, &settings, "color.gained-codes"),
             Some("color.codes")
         );
-        for name in outputs(&low, &settings) {
+        for name in outputs(Some(&low), &settings) {
             if let Some(input) = comparison(&low, &settings, name) {
-                assert!(outputs(&low, &settings).contains(&input));
+                assert!(outputs(Some(&low), &settings).contains(&input));
             }
         }
         assert_eq!(comparison(&low, &settings, "calibration.layers"), None);
@@ -170,7 +174,7 @@ mod tests {
         settings.rendering = crate::render::Rendering::Monochrome;
         settings.reconstruction = Some(Default::default());
         let low = metadata(100., 128., 0.);
-        let names = outputs(&low, &settings);
+        let names = outputs(Some(&low), &settings);
         assert!(names.contains(&"chroma.small-layers"));
         assert!(names.contains(&"color.codes"));
         for absent in [
@@ -187,13 +191,13 @@ mod tests {
             );
         }
         let high = metadata(3200., 128., 0.);
-        assert!(outputs(&high, &settings).contains(&"reconstruction.codes"));
-        assert!(!outputs(&high, &settings).contains(&"color.codes"));
+        assert!(outputs(Some(&high), &settings).contains(&"reconstruction.codes"));
+        assert!(!outputs(Some(&high), &settings).contains(&"color.codes"));
         settings.reconstruction = None;
-        assert!(!outputs(&low, &settings).contains(&"chroma.small-layers"));
-        assert!(!outputs(&low, &settings).contains(&"color.gained-codes"));
+        assert!(!outputs(Some(&low), &settings).contains(&"chroma.small-layers"));
+        assert!(!outputs(Some(&low), &settings).contains(&"color.gained-codes"));
         // The high-ISO color conversion still runs without spatial filtering.
-        assert!(outputs(&high, &settings).contains(&"reconstruction.codes"));
+        assert!(outputs(Some(&high), &settings).contains(&"reconstruction.codes"));
     }
 
     #[test]
@@ -202,7 +206,7 @@ mod tests {
         let source = crate::source::Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
-        let names = outputs(&source.metadata, &settings);
+        let names = outputs(Some(&source.metadata), &settings);
         // Final aliases the photographic tone output. Request each alias separately.
         let intermediate: Vec<_> = names
             .iter()

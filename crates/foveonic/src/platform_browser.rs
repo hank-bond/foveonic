@@ -38,8 +38,31 @@ fn wait_among(waiters: &std::sync::Mutex<Vec<u32>>, timeout: Option<Duration>) {
 pub mod thread {
     use super::cooperative;
     use std::sync::Arc;
-    // Scoped threads stay real. Only disk-cache prefetch uses them, and the browser build never enables it.
-    pub use std::thread::{available_parallelism, current, panicking, scope, Result};
+    pub use std::thread::{available_parallelism, current, panicking, Result};
+
+    /// Scoped work runs inline when spawned. Callers fan work out to use more
+    /// cores and collect results afterwards, so none waits on a sibling.
+    pub fn scope<'env, F, T>(body: F) -> T
+    where
+        F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> T,
+    {
+        body(&Scope(std::marker::PhantomData))
+    }
+    pub struct Scope<'scope, 'env: 'scope>(std::marker::PhantomData<(&'scope (), &'env ())>);
+    pub struct ScopedJoinHandle<'scope, T>(T, std::marker::PhantomData<&'scope ()>);
+    impl<'scope> Scope<'scope, '_> {
+        pub fn spawn<F: FnOnce() -> T + 'scope, T: 'scope>(
+            &'scope self,
+            body: F,
+        ) -> ScopedJoinHandle<'scope, T> {
+            ScopedJoinHandle(body(), std::marker::PhantomData)
+        }
+    }
+    impl<T> ScopedJoinHandle<'_, T> {
+        pub fn join(self) -> Result<T> {
+            Ok(self.0)
+        }
+    }
 
     struct Outcome<T> {
         value: std::sync::Mutex<Option<T>>,

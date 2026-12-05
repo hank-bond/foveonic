@@ -4,20 +4,52 @@
 
 use super::bytes::{product, Bytes};
 use super::huffman::Table;
-use crate::input_error::damaged;
 use crate::source::{Matrix, MatrixEncoding, PropertyList, Result};
+use crate::{decode_pool, diagnostics, input_error::damaged, profile::Timing};
 use std::collections::BTreeMap;
+use web_time::Instant;
 
 pub(super) type Lists = BTreeMap<String, PropertyList>;
+type Decoded = (Vec<u8>, BTreeMap<String, Matrix>, Lists);
 
 const PACKED_HUFFMAN_COMPRESSION: u32 = 4;
+const BYTE_HUFFMAN_COMPRESSION: u32 = 5;
+const COMPRESSED_LENGTH_OFFSET: usize = 56;
 const MATRIX_BLOCK_VERSION: u32 = 0x0002_0000;
 const LIST_BLOCK_VERSION: u32 = 0x0001_0000;
 const BLOCK_HEADER_BYTES: usize = 20;
 const MAXIMUM_DECODED_BYTES: usize = 64 * 1024 * 1024;
 const BYTE_METADATA_CAPACITY: usize = 0x85bcb8;
+// A lens without electronic contacts cannot report its aperture, so the
+// camera records this matrix as NaN. It is left out as unrecorded.
+const MANUAL_LENS_NAN_MATRIX: &str = "CaptureAperture";
 
-pub(super) fn decompress(section: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn read(section: &[u8], timings: &mut Vec<Timing>) -> Result<Decoded> {
+    let bytes = Bytes(section);
+    // Both Huffman types keep the compressed length at the same offset.
+    let fragments =
+        super::huffman::fragments([bytes.offset(COMPRESSED_LENGTH_OFFSET).unwrap_or(0)])[0];
+    let start = Instant::now();
+    let camf = {
+        let _scope = diagnostics::scope(diagnostics::Category::Cpu, "decode.camf.decompress");
+        decompress(section, fragments)?
+    };
+    timings.push(Timing::elapsed("CAMF decompress", start));
+    decode_pool::cpu(|| {
+        let start = Instant::now();
+        let (matrices, lists) = {
+            let _scope = diagnostics::scope(diagnostics::Category::Cpu, "decode.camf.parse");
+            parse(&camf)?
+        };
+        timings.push(Timing::elapsed("CAMF parse", start));
+        Ok((camf, matrices, lists))
+    })
+}
+
+/// Decompress the camera metadata. Huffman streams split into `fragments` and
+/// join them from this caller, outside the processing pool. A byte stream that
+/// cannot split replays serially in the pool.
+fn decompress(section: &[u8], fragments: usize) -> Result<Vec<u8>> {
     let bytes = Bytes(section);
     if bytes.range(0, 4)? != b"SECc" {
         return Err(damaged("invalid camera metadata signature"));
@@ -44,7 +76,7 @@ pub(super) fn decompress(section: &[u8]) -> Result<Vec<u8>> {
             })
             .collect());
     }
-    if bytes.u32(8)? == 5 {
+    if bytes.u32(8)? == BYTE_HUFFMAN_COMPRESSION {
         let declared = bytes.offset(12)?;
         if !(BLOCK_HEADER_BYTES..=BYTE_METADATA_CAPACITY).contains(&declared) {
             return Err(damaged("invalid camera metadata size"));
@@ -54,11 +86,17 @@ pub(super) fn decompress(section: &[u8]) -> Result<Vec<u8>> {
             .collect::<Result<Vec<_>>>()?;
         // Native decoding zeroes a fixed-capacity tail. Only the declared block
         // prefix belongs to the metadata stream, so retain no allocation padding.
-        return Table::packed(&words)?.decode_bytes(
-            bytes.range(60, bytes.offset(56)?)?,
-            declared,
-            bytes.u16(16)? as u8,
-        );
+        let table = Table::packed(&words)?;
+        let input = bytes.range(60, bytes.offset(COMPRESSED_LENGTH_OFFSET)?)?;
+        let seed = bytes.u16(16)? as u8;
+        if fragments > 1 {
+            if let Some(output) = table.decode_byte_fragments(input, declared, seed, fragments)? {
+                return Ok(output);
+            }
+        }
+        // Whole streams, and a failed split replayed from the start, keep the
+        // scalar damage cause.
+        return decode_pool::cpu(|| table.decode_bytes(input, declared, seed));
     }
     if bytes.u32(8)? != PACKED_HUFFMAN_COMPRESSION {
         return Err("unsupported camera metadata compression".into());
@@ -87,8 +125,24 @@ pub(super) fn decompress(section: &[u8]) -> Result<Vec<u8>> {
     if bytes.u16(54)? != 0 {
         return Err(damaged("unterminated camera metadata code table"));
     }
-    let input = bytes.range(60, bytes.offset(56)?)?;
-    let plane = Table::new(&codes)?.decode(input, width, height, seed as u16)?;
+    let input = bytes.range(60, bytes.offset(COMPRESSED_LENGTH_OFFSET)?)?;
+    let table = Table::new(&codes)?;
+    let plane = super::huffman::Plane {
+        input,
+        width,
+        height,
+        seed: seed as u16,
+    };
+    let scope = |_| diagnostics::scope(diagnostics::Category::Cpu, "decode.camf.plane");
+    let [(plane, _)]: [_; 1] = table
+        .decode_planes(
+            [plane],
+            super::huffman::SAMPLE_MAX as u16,
+            [fragments],
+            scope,
+        )?
+        .try_into()
+        .expect("one plane");
     let mut output = Vec::with_capacity(product(count / 2, 3)?);
     // Two twelve-bit samples occupy three bytes: aaaaaaaa aaaabbbb bbbbbbbb.
     for pair in plane.as_chunks::<2>().0 {
@@ -131,7 +185,13 @@ pub(crate) fn parse(data: &[u8]) -> Result<(BTreeMap<String, Matrix>, Lists)> {
                 {
                     return Err(damaged("duplicate camera matrix name"));
                 }
-                matrices.insert(name, matrix);
+                if name == MANUAL_LENS_NAN_MATRIX && matrix.values.iter().all(|v| v.is_nan()) {
+                    // Left out as unrecorded.
+                } else if !matrix.values.iter().all(|v| v.is_finite()) {
+                    return Err(damaged("nonfinite camera matrix"));
+                } else {
+                    matrices.insert(name, matrix);
+                }
             }
             b"CMbP" => {
                 if block.u32(4)? != LIST_BLOCK_VERSION {
@@ -194,23 +254,17 @@ fn matrix(block: Bytes<'_>, payload: usize) -> Result<Matrix> {
         MatrixEncoding::Uint8 => (1, "u32"),
         MatrixEncoding::Uint16 => (2, "u32"),
     };
-    let raw = Bytes(block.range(offset, product(count, size)?)?);
-    let mut values = Vec::with_capacity(count);
-    for i in 0..count {
-        let position = i * size;
-        let value = match encoding {
-            MatrixEncoding::Int16 => raw.u16(position)? as i16 as f64,
-            MatrixEncoding::Int32 => raw.u32(position)? as i32 as f64,
-            MatrixEncoding::Uint32 => raw.u32(position)? as f64,
-            MatrixEncoding::Float32 => f32::from_bits(raw.u32(position)?) as f64,
-            MatrixEncoding::Uint8 => raw.0[position] as f64,
-            MatrixEncoding::Uint16 => raw.u16(position)? as f64,
-        };
-        if !value.is_finite() {
-            return Err(damaged("nonfinite camera matrix"));
-        }
-        values.push(value);
-    }
+    let raw = block.range(offset, product(count, size)?)?;
+    let pairs = raw.as_chunks::<2>().0.iter();
+    let quads = raw.as_chunks::<4>().0.iter();
+    let values: Vec<f64> = match encoding {
+        MatrixEncoding::Int16 => pairs.map(|&b| i16::from_le_bytes(b) as f64).collect(),
+        MatrixEncoding::Int32 => quads.map(|&b| i32::from_le_bytes(b) as f64).collect(),
+        MatrixEncoding::Uint32 => quads.map(|&b| u32::from_le_bytes(b) as f64).collect(),
+        MatrixEncoding::Float32 => quads.map(|&b| f32::from_le_bytes(b) as f64).collect(),
+        MatrixEncoding::Uint8 => raw.iter().map(|&b| b as f64).collect(),
+        MatrixEncoding::Uint16 => pairs.map(|&b| u16::from_le_bytes(b) as f64).collect(),
+    };
     Ok(Matrix {
         encoding,
         representation,
@@ -224,21 +278,28 @@ mod tests {
     use super::*;
 
     fn block(encoding: u32, values: &[u8]) -> Vec<u8> {
-        let mut block = vec![0; 52];
+        named_block("x", encoding, 2, values)
+    }
+
+    fn named_block(name: &str, encoding: u32, extent: u32, values: &[u8]) -> Vec<u8> {
+        // Header, terminated name padded to four bytes, then a rank-one payload.
+        let payload = 20 + (name.len() + 1).next_multiple_of(4);
+        let data = payload + 28;
+        let mut block = vec![0; data];
         block[..4].copy_from_slice(b"CMbM");
         for (at, value) in [
             (4, 0x20000),
-            (8, 52 + values.len() as u32),
+            (8, (data + values.len()) as u32),
             (12, 20),
-            (16, 24),
-            (24, encoding),
-            (28, 1),
-            (32, 52),
-            (36, 2),
+            (16, payload as u32),
+            (payload, encoding),
+            (payload + 4, 1),
+            (payload + 8, data as u32),
+            (payload + 12, extent),
         ] {
             block[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
-        block[20] = b'x';
+        block[20..20 + name.len()].copy_from_slice(name.as_bytes());
         block.extend_from_slice(values);
         block
     }
@@ -279,13 +340,104 @@ mod tests {
         }
         section[56..60].copy_from_slice(&(compressed.len() as u32).to_le_bytes());
         section.extend_from_slice(&compressed);
-        assert_eq!(decompress(&section).unwrap(), expected);
+        assert_eq!(decompress(&section, 1).unwrap(), expected);
         assert_eq!(
-            parse(&decompress(&section).unwrap()).unwrap().0["x"].values,
+            parse(&decompress(&section, 1).unwrap()).unwrap().0["x"].values,
             [1., 2.]
         );
-        section.pop();
-        assert!(decompress(&section).is_err());
+        section.truncate(section.len() - 2);
+        let length = section.len() - 60;
+        section[56..60].copy_from_slice(&(length as u32).to_le_bytes());
+        let scalar = decompress(&section, 1).unwrap_err();
+        let split = decompress(&section, 4).unwrap_err();
+        assert_eq!(split.to_string(), scalar.to_string());
+    }
+
+    #[test]
+    fn packed_planes_decode_the_same_in_fragments_and_report_the_same_damage() {
+        // Thirteen four-bit category prefixes; category 1 carries one sign bit.
+        let codes: Vec<(u16, u8)> = (0..13).map(|i| (i << 8, 4)).collect();
+        let pattern = ["0000", "00011", "0000", "00010", "00011", "00011", "00010"];
+        let (width, height) = (64, 8);
+        let bits: String = (0..width * height)
+            .map(|i| pattern[i % pattern.len()])
+            .collect();
+        let mut compressed = vec![0; bits.len().div_ceil(8)];
+        for (index, bit) in bits.bytes().enumerate() {
+            compressed[index / 8] |= (bit - b'0') << (7 - index % 8);
+        }
+        let declared = width * height / 2 * 3;
+        let mut section = vec![0; 60];
+        section[..4].copy_from_slice(b"SECc");
+        section[8..12].copy_from_slice(&PACKED_HUFFMAN_COMPRESSION.to_le_bytes());
+        section[12..16].copy_from_slice(&(declared as u32).to_le_bytes());
+        section[16..20].copy_from_slice(&512_u32.to_le_bytes());
+        section[20..24].copy_from_slice(&(width as u32).to_le_bytes());
+        section[24..28].copy_from_slice(&(height as u32).to_le_bytes());
+        for (i, &(code, length)) in codes.iter().enumerate() {
+            section[28 + i * 2] = length;
+            section[29 + i * 2] = (code >> 4) as u8;
+        }
+        section[56..60].copy_from_slice(&(compressed.len() as u32).to_le_bytes());
+        section.extend_from_slice(&compressed);
+
+        let plane = Table::new(&codes)
+            .unwrap()
+            .decode(&compressed, width, height, 512, 4095)
+            .unwrap();
+        let expected: Vec<u8> = plane
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|pair| {
+                [
+                    (pair[0] >> 4) as u8,
+                    ((pair[0] << 4) | (pair[1] >> 8)) as u8,
+                    pair[1] as u8,
+                ]
+            })
+            .collect();
+        for fragments in [1, 2, 3] {
+            assert_eq!(
+                decompress(&section, fragments).unwrap(),
+                expected,
+                "{fragments}"
+            );
+        }
+
+        section.truncate(section.len() - 8);
+        let length = section.len() - 60;
+        section[56..60].copy_from_slice(&(length as u32).to_le_bytes());
+        let serial = Table::new(&codes)
+            .unwrap()
+            .decode(&section[60..], width, height, 512, 4095)
+            .unwrap_err()
+            .to_string();
+        for fragments in [1, 3] {
+            assert_eq!(
+                decompress(&section, fragments).unwrap_err().to_string(),
+                serial
+            );
+        }
+    }
+
+    #[test]
+    fn byte_fragments_join_with_wrapping_carries_and_ignore_the_trailer() {
+        let table = Table::packed(&[1, 0x8002]).unwrap();
+        let codes = "1011011000".repeat(65);
+        let mut compressed = vec![0; codes.len().div_ceil(8)];
+        for (index, bit) in codes.bytes().enumerate() {
+            compressed[index / 8] |= (bit - b'0') << (7 - index % 8);
+        }
+        compressed.push(0xff);
+        let expected = table.decode_bytes(&compressed, 260, 255).unwrap();
+        assert_eq!(&expected[..8], &[0, 1, 0, 0, 1, 2, 1, 1]);
+        for fragments in [2, 4, 8] {
+            let actual = table
+                .decode_byte_fragments(&compressed, 260, 255, fragments)
+                .unwrap();
+            assert_eq!(actual.as_deref(), Some(expected.as_slice()));
+        }
     }
 
     #[test]
@@ -346,6 +498,21 @@ mod tests {
         bad[36..40].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(parse(&bad).is_err());
     }
+
+    #[test]
+    fn aperture_recorded_as_nan_by_a_manual_lens_is_unrecorded() {
+        let nan = f32::NAN.to_le_bytes();
+        let iso = named_block("CaptureISO", 3, 1, &320_f32.to_le_bytes());
+        let aperture = named_block("CaptureAperture", 3, 1, &nan);
+        let (matrices, _) = parse(&[aperture, iso].concat()).unwrap();
+        assert!(!matrices.contains_key("CaptureAperture"));
+        assert_eq!(matrices["CaptureISO"].values, [320.]);
+        assert!(parse(&named_block("CaptureISO", 3, 1, &nan)).is_err());
+        let infinite = f32::INFINITY.to_le_bytes();
+        assert!(parse(&named_block("CaptureAperture", 3, 1, &infinite)).is_err());
+        let partly = [nan, 4_f32.to_le_bytes()].concat();
+        assert!(parse(&named_block("CaptureAperture", 3, 2, &partly)).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -372,7 +539,7 @@ fn legacy_metadata_matches_reference_bytes() {
             )
         })
         .unwrap();
-    let decoded = decompress(section).unwrap();
+    let decoded = decompress(section, 1).unwrap();
     assert_eq!(
         decoded,
         std::fs::read(std::env::var_os("CLASSIC_CAMF_REFERENCE").unwrap()).unwrap()

@@ -13,18 +13,13 @@ mod huffman;
 
 use crate::input_error::damaged;
 use crate::profile::Timing;
-use crate::source::{Metadata, Result, SensorSamples, Source, SourceStorage};
+use crate::source::{Metadata, MetadataParts, Result, SensorSamples, Source, SourceStorage};
 use crate::{diagnostics, diagnostics::Category};
 use bytes::{product, Bytes};
-use huffman::Table;
+use huffman::{Plane, Table};
 use std::collections::BTreeMap;
 use std::path::Path;
 use web_time::Instant;
-
-// All three independent streams use the same processing CPU pool as Classic
-// rows and speculative photos. The input format, rather than a CPU cap, supplies
-// three plane tasks per photo.
-use crate::decode_pool::planes as decode_planes;
 
 const MINIMUM_FILE_BYTES: u64 = 44; // Forty-byte base header and trailing directory pointer.
 const MAXIMUM_FILE_BYTES: u64 = 1024 * 1024 * 1024;
@@ -53,43 +48,20 @@ const PROPERTY_ENTRY_BYTES: usize = 8;
 // Bound both the encoded section and its independently owned decoded strings.
 const MAXIMUM_PROPERTY_BYTES: usize = 1024 * 1024;
 
-pub(crate) use camf::parse as cached_camera_metadata;
 pub(crate) use exif::color_space as jpeg_color_space;
 pub(crate) use exif::thumbnail as jpeg_thumbnail;
 
-/// Cache preparation also uses the already-read original to build display assets.
-pub(crate) fn read_owned(path: &Path, read_complete: impl FnOnce()) -> Result<(Source, Vec<u8>)> {
+/// The one path that decodes an original.
+pub(crate) fn read_owned(path: &Path, read_complete: impl FnOnce()) -> Result<Source> {
+    crate::source::record_decode(path);
     let identity = crate::source::FileIdentity::read(path)?;
     let (data, read) = read_original(path, read_complete)?;
-    let (mut source, original) = crate::decode_pool::cpu(|| decode_owned(data, read))?;
+    let mut source = decode_owned(data, read)?;
     if crate::source::FileIdentity::read(path)? != identity {
         return Err("X3F file changes during decoding".into());
     }
     source.origin = crate::source::SourceOrigin::File(identity);
-    Ok((source, original))
-}
-
-/// Inspect cache eligibility from the same original buffer before spending CPU on its sensor planes.
-pub(crate) fn read_cacheable(
-    path: &Path,
-    permits: impl Fn(crate::source::ProcessingFamily) -> bool,
-) -> Result<Option<(Source, Vec<u8>)>> {
-    let identity = crate::source::FileIdentity::read(path)?;
-    let (data, read) = read_original(path, || {})?;
-    let properties = capture::read(&mut std::io::Cursor::new(&data))?;
-    let family = properties
-        .get("CAMMODEL")
-        .and_then(|m| crate::source::ProcessingFamily::from_camera_model(m))
-        .ok_or("unknown cache source family")?;
-    if !permits(family) {
-        return Ok(None);
-    }
-    let (mut source, original) = crate::decode_pool::cpu(|| decode_owned(data, read))?;
-    if crate::source::FileIdentity::read(path)? != identity {
-        return Err("X3F file changes during decoding".into());
-    }
-    source.origin = crate::source::SourceOrigin::File(identity);
-    Ok(Some((source, original)))
+    Ok(source)
 }
 
 fn read_original(path: &Path, read_complete: impl FnOnce()) -> Result<(Vec<u8>, Timing)> {
@@ -162,10 +134,10 @@ fn read_original_bytes(file: &mut impl std::io::Read, length: u64) -> Result<Vec
 
 pub(crate) fn decode_bytes(data: Vec<u8>) -> Result<Source> {
     let read = Timing::elapsed("file read", Instant::now());
-    crate::decode_pool::cpu(|| decode_owned(data, read)).map(|(source, _)| source)
+    crate::decode_pool::cpu(|| decode_owned(data, read))
 }
 
-fn decode_owned(data: Vec<u8>, read: Timing) -> Result<(Source, Vec<u8>)> {
+fn decode_owned(data: Vec<u8>, read: Timing) -> Result<Source> {
     let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Cpu, "decode.source");
     let start = Instant::now();
     let mut source = decode(&data)?;
@@ -174,7 +146,7 @@ fn decode_owned(data: Vec<u8>, read: Timing) -> Result<(Source, Vec<u8>)> {
     // part of the same decode twice. Metadata parsing is included here too.
     let decode = Timing::elapsed("X3F decode wall", start);
     source.timings.splice(0..0, [read, decode]);
-    Ok((source, data))
+    Ok(source)
 }
 
 fn validate_header(data: &[u8]) -> Result<(u32, Option<[u16; 4]>)> {
@@ -191,7 +163,46 @@ fn validate_header(data: &[u8]) -> Result<(u32, Option<[u16; 4]>)> {
 }
 
 fn decode(data: &[u8]) -> Result<Source> {
-    let sections_scope = diagnostics::scope(Category::Cpu, "decode.sections");
+    let sections = crate::decode_pool::cpu(|| read_sections(data))?;
+    // The file caller joins plane work so a processing worker cannot pause on
+    // an unrelated, lower-priority task while waiting for its own fragments.
+    let (width, height, storage, pixels, mut timings) = read_pixels(sections.raw)?;
+    crate::priority::checkpoint_or_cancel()?;
+    let camera = sections
+        .camera
+        .ok_or_else(|| damaged("missing X3F camera metadata"))?;
+    let (camf, matrices, lists) = camf::read(camera, &mut timings)?;
+    Ok(Source {
+        origin: Default::default(),
+        metadata: std::sync::Arc::new(Metadata::new(MetadataParts {
+            stored: [width, height],
+            rotation: sections.rotation,
+            declared: sections.recorded_extent,
+            properties: sections.properties,
+            calibration: crate::source::Calibration {
+                processing_version: sections.processing_version,
+                matrices,
+                lists,
+            },
+        })?),
+        pixels,
+        storage,
+        camf,
+        timings,
+    })
+}
+
+struct Sections<'a> {
+    raw: &'a [u8],
+    camera: Option<&'a [u8]>,
+    rotation: u32,
+    processing_version: Option<[u16; 4]>,
+    recorded_extent: Option<[u32; 2]>,
+    properties: BTreeMap<String, String>,
+}
+
+fn read_sections(data: &[u8]) -> Result<Sections<'_>> {
+    let _sections_scope = diagnostics::scope(Category::Cpu, "decode.sections");
     let bytes = Bytes(data);
     let (rotation, processing_version) = validate_header(data)?;
     let end = data
@@ -280,36 +291,13 @@ fn decode(data: &[u8]) -> Result<Source> {
         adjustments::read(&data[..ranges[0].0])?,
         data,
     )?;
-    let raw = raw.ok_or_else(|| damaged("missing X3F sensor image"))?;
-    drop(sections_scope);
-    let (width, height, storage, pixels, mut timings) = read_pixels(raw)?;
-    let start = Instant::now();
-    let camf = {
-        let _scope = diagnostics::scope(Category::Cpu, "decode.camf.decompress");
-        camf::decompress(camera.ok_or_else(|| damaged("missing X3F camera metadata"))?)?
-    };
-    timings.push(Timing::elapsed("CAMF decompress", start));
-    let start = Instant::now();
-    let (matrices, lists) = {
-        let _scope = diagnostics::scope(Category::Cpu, "decode.camf.parse");
-        camf::parse(&camf)?
-    };
-    timings.push(Timing::elapsed("CAMF parse", start));
-    Ok(Source {
-        origin: Default::default(),
-        metadata: std::sync::Arc::new(Metadata {
-            width,
-            height,
-            rotation,
-            processing_version,
-            properties,
-            matrices,
-            lists,
-        }),
-        pixels,
-        storage,
-        camf,
-        timings,
+    Ok(Sections {
+        raw: raw.ok_or_else(|| damaged("missing X3F sensor image"))?,
+        camera,
+        rotation,
+        processing_version,
+        recorded_extent: recorded_extent(data)?,
+        properties,
     })
 }
 
@@ -328,7 +316,7 @@ fn complete_properties(
     }
     properties.extend(adjustments);
     properties.insert("X3F_MARK_BITS".into(), mark_bits(header)?.to_string());
-    record_image_geometry(properties, header)
+    Ok(())
 }
 
 /// Older PROP records keep their authoritative camera choices and exposure units.
@@ -344,24 +332,21 @@ fn merge_preview_properties(
     }));
 }
 
-/// Keep the declared photograph size and orientation separate from compressed
-/// sensor storage, so the shown size is known before decoding.
-fn record_image_geometry(properties: &mut BTreeMap<String, String>, header: &[u8]) -> Result<()> {
-    properties.insert("X3F_ROTATION".into(), rotation(header)?.to_string());
+/// The photograph size the header declares, before orientation and
+/// separate from compressed sensor storage. Some files leave it zero.
+pub(super) fn recorded_extent(header: &[u8]) -> Result<Option<[u32; 2]>> {
     let bytes = Bytes(header);
     let offset = if bytes.u32(4)? >= 0x40000 { 40 } else { 28 };
     let extent = [bytes.u32(offset)?, bytes.u32(offset + 4)?];
     if extent.contains(&0) {
-        return Ok(());
+        return Ok(None);
     }
     if extent.iter().any(|v| *v > u16::MAX as u32)
         || u64::from(extent[0]) * u64::from(extent[1]) > huffman::MAXIMUM_PLANE_SAMPLES as u64
     {
         return Err(damaged("invalid X3F photograph dimensions"));
     }
-    properties.insert("X3F_IMAGE_WIDTH".into(), extent[0].to_string());
-    properties.insert("X3F_IMAGE_HEIGHT".into(), extent[1].to_string());
-    Ok(())
+    Ok(Some(extent))
 }
 
 /// Clockwise presentation degrees. Version 4 moves image geometry twelve bytes
@@ -505,7 +490,7 @@ fn read_pixels(section: &[u8]) -> Result<SensorRead> {
             width,
             height,
             decoded.storage,
-            decoded.pixels.into(),
+            SensorSamples::Unsigned(decoded.pixels),
             vec![Timing::elapsed("sensor compressed planes", start)],
         ));
     }
@@ -533,17 +518,19 @@ fn read_pixels(section: &[u8]) -> Result<SensorRead> {
     }
     let table = Table::new(&codes)?;
     // Validate all plane slices before starting the three bounded, independent workers.
-    let mut inputs = [(&[][..], 0_u16); 3];
+    let mut inputs = [Plane::default(); 3];
     let mut start: usize = 76;
     for (channel, input) in inputs.iter_mut().enumerate() {
         let length = bytes.offset(64 + channel * 4)?;
         if length == 0 {
             return Err(damaged("empty compressed sensor plane"));
         }
-        *input = (
-            bytes.range(start, length)?,
-            bytes.u16(28 + channel * 2)? & 0b11_1111_1111,
-        );
+        *input = Plane {
+            input: bytes.range(start, length)?,
+            width,
+            height,
+            seed: bytes.u16(28 + channel * 2)? & 0b11_1111_1111,
+        };
         let aligned = length
             .checked_add(15)
             .ok_or_else(|| damaged("plane length overflow"))?
@@ -556,23 +543,7 @@ fn read_pixels(section: &[u8]) -> Result<SensorRead> {
     let start_time = Instant::now();
     let planes = {
         let _scope = diagnostics::scope(Category::Cpu, "decode.sensor.planes");
-        decode_planes(|layer| {
-            let (input, seed) = inputs[layer];
-            let _scope = sensor_plane_scope(layer, width, height, input.len(), format);
-            let start = Instant::now();
-            let pixels = table.decode(input, width, height, seed)?;
-            Ok((
-                pixels,
-                Timing::elapsed(
-                    [
-                        "sensor plane bottom",
-                        "sensor plane middle",
-                        "sensor plane top",
-                    ][layer],
-                    start,
-                ),
-            ))
-        })?
+        table.decode_sensor_planes(inputs, huffman::SAMPLE_MAX as u16, format)?
     };
     let mut timings = vec![Timing::elapsed("sensor planes wall", start_time)];
     timings.extend(planes.iter().map(|(_, timing)| timing.clone()));
@@ -599,22 +570,12 @@ mod tests {
             let offset = if version >= 0x40000 { 40 } else { 28 };
             header[offset..offset + 4].copy_from_slice(&3264_u32.to_le_bytes());
             header[offset + 4..offset + 8].copy_from_slice(&2176_u32.to_le_bytes());
-            let mut properties = BTreeMap::new();
-            record_image_geometry(&mut properties, &header).unwrap();
-            assert_eq!(properties["X3F_IMAGE_WIDTH"], "3264");
-            assert_eq!(properties["X3F_IMAGE_HEIGHT"], "2176");
-            assert_eq!(properties["X3F_ROTATION"], "0");
-            assert!(record_image_geometry(&mut properties, &header[..offset + 7]).is_err());
+            assert_eq!(recorded_extent(&header).unwrap(), Some([3264, 2176]));
+            assert!(recorded_extent(&header[..offset + 7]).is_err());
             header[offset..offset + 4].fill(255);
-            assert!(record_image_geometry(&mut properties, &header).is_err());
+            assert!(recorded_extent(&header).is_err());
             header[offset..offset + 8].fill(0);
-            let mut properties = BTreeMap::new();
-            record_image_geometry(&mut properties, &header).unwrap();
-            assert_eq!(
-                properties.keys().collect::<Vec<_>>(),
-                ["X3F_ROTATION"],
-                "an unrecorded size leaves only the orientation"
-            );
+            assert_eq!(recorded_extent(&header).unwrap(), None);
         }
     }
 

@@ -18,7 +18,7 @@ fn retained_settings_count_string_capacity_without_inline_controls() {
 
 #[test]
 fn base_response_is_saved_scoped_and_deferred_to_dng_with_tone_bypass() {
-    use crate::render::{BaseResponse, ControlCapabilities, EditScope, EditSection};
+    use crate::render::{BaseResponse, EditScope, EditSection};
     use crate::source::ProcessingFamily;
     let mut settings: Settings = serde_json::from_str("{}").unwrap();
     assert_eq!(settings.photographic.base_response, BaseResponse::Camera);
@@ -47,7 +47,7 @@ fn base_response_is_saved_scoped_and_deferred_to_dng_with_tone_bypass() {
         BaseResponse::Camera
     );
     target.tone_enabled = true;
-    target.processing_sections.tone = false;
+    target.parameters.processing_sections.tone = false;
     assert_eq!(
         target
             .processing_settings(ProcessingFamily::Merrill)
@@ -57,10 +57,10 @@ fn base_response_is_saved_scoped_and_deferred_to_dng_with_tone_bypass() {
     );
     assert_eq!(target.photographic.base_response, BaseResponse::Natural);
     for family in [ProcessingFamily::Classic, ProcessingFamily::Quattro] {
-        let caps = ControlCapabilities::from_family(family);
-        caps.validate(&settings).unwrap();
+        let family = crate::render::family(family);
+        family.validate(&settings).unwrap();
         let mut normalized = settings.clone();
-        caps.normalize(&mut normalized);
+        family.normalize(&mut normalized);
         assert_eq!(normalized.photographic.base_response, BaseResponse::Natural);
     }
 }
@@ -245,11 +245,11 @@ fn monochrome_native_methods_follow_mono_noise_and_independent_banding_policy() 
     assert!(!settings.directional_banding_selected());
     settings.merrill_banding.enabled = true;
     settings.merrill_noise_method = MerrillNoiseMethod::MultiscaleRows;
-    settings.processing_sections.noise = false;
+    settings.parameters.processing_sections.noise = false;
     assert!(!settings.multiscale_noise_selected());
     assert!(!settings.directional_banding_selected());
     assert!(!settings.reference_rows_selected());
-    settings.processing_sections.noise = true;
+    settings.parameters.processing_sections.noise = true;
     settings.merrill_banding.method = crate::render::MerrillBandingMethod::Reference;
     assert_eq!(settings.sensor_noise_controls().banding, 4);
 }
@@ -265,18 +265,18 @@ fn saturation_is_independent_of_tone_method_and_section_bypass() {
     assert!(settings.universal_saturation_active());
     assert_eq!(settings.reference_saturation(), 1.);
     assert_eq!(settings.active_tone_settings().tone.shadows, 0.4);
-    settings.processing_sections.tone = false;
+    settings.parameters.processing_sections.tone = false;
     let active = settings.processing_settings(crate::source::ProcessingFamily::Classic);
     assert!(active.universal_saturation_active());
     assert_eq!(active.tone, Default::default());
     drop(active);
-    settings.processing_sections.tone = true;
-    settings.processing_sections.saturation = false;
+    settings.parameters.processing_sections.tone = true;
+    settings.parameters.processing_sections.saturation = false;
     let active = settings.processing_settings(crate::source::ProcessingFamily::Classic);
     assert!(!active.universal_saturation_active());
     assert_eq!(active.tone.shadows, 0.4);
     drop(active);
-    settings.processing_sections.saturation = true;
+    settings.parameters.processing_sections.saturation = true;
     settings.photographic.saturation_method = PhotographicMethod::Reference;
     assert_eq!(settings.reference_saturation(), 1.8);
     assert_eq!(
@@ -313,14 +313,14 @@ fn metadata() -> Metadata {
         row[12] = [0.5, 0.75, 1., 1.25, 1.5][r];
         row
     });
-    Metadata {
-        processing_version: None,
-        width: 1,
-        height: 1,
-        rotation: 0,
-        properties: [("ISO", "200"), ("APERTURE", "8"), ("SHUTTER", "0.01")]
+    Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [1, 1],
+        [("ISO", "200"), ("APERTURE", "8"), ("SHUTTER", "0.01")]
             .map(|(k, v)| (k.into(), v.into()))
             .into(),
+    )
+    .calibrated(crate::source::Calibration {
         matrices: [
             ("WB", matrix(vec![3], vec![1.; 3])),
             ("ISONoiseSettings", matrix(vec![2, 13], rows.concat())),
@@ -351,16 +351,20 @@ fn metadata() -> Metadata {
             PropertyList::new(vec![("Sunlight".into(), "WB".into())]).unwrap(),
         )]
         .into(),
-    }
+        ..Default::default()
+    })
 }
 
 #[test]
 fn classic_auto_sharpening_matches_recipe_default_without_merrill_descriptors() {
     let mut metadata = metadata();
+    metadata.record.family = crate::source::ProcessingFamily::Classic;
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA SD14".into());
-    metadata.matrices.clear();
+    metadata.redescribe();
+    metadata.calibration.matrices.clear();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.sharpen_amount = None;
     assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), 1.);
@@ -379,8 +383,10 @@ fn classic_auto_sharpening_matches_recipe_default_without_merrill_descriptors() 
 fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one() {
     let mut metadata = metadata();
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
+    metadata.redescribe();
     let mut settings = Settings::new("Sunlight", "Standard");
     assert_eq!(settings.sharpen_amount, None);
     let camera_base = |settings: &Settings, metadata: &Metadata| {
@@ -405,8 +411,8 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
         });
         let base = camera_base(&settings, &metadata);
         assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), base);
-        settings.output_size = Some([9, 17]);
-        settings.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
+        settings.parameters.output_size = Some([9, 17]);
+        settings.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
         assert_eq!(
             settings.effective_sharpen_amount(&metadata).unwrap(),
             base,
@@ -420,18 +426,27 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
     assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), 0.75);
     settings.sharpen_amount = None;
     let mut zero = metadata.clone();
-    let table = zero.matrices.get_mut("ISONoiseSettings").unwrap();
+    let table = zero
+        .calibration
+        .matrices
+        .get_mut("ISONoiseSettings")
+        .unwrap();
     table.values[12] = -1.;
     table.values[25] = -2.;
     assert_eq!(settings.effective_sharpen_amount(&zero).unwrap(), 0.);
     settings.rendering = Rendering::Monochrome;
     assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), 1.25);
     assert_eq!(
-        crate::inspection::comparison_input(&settings, "sharpen.rgb", None),
+        crate::inspection::comparison_input(
+            &settings,
+            crate::source::ProcessingFamily::Merrill,
+            "sharpen.rgb",
+            None
+        ),
         Some("monochrome.rgb")
     );
     settings.rendering = Rendering::Color;
-    metadata.matrices.remove("Histogram");
+    metadata.calibration.matrices.remove("Histogram");
     assert!(settings.effective_sharpen_amount(&metadata).is_err());
 }
 
@@ -446,9 +461,14 @@ fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recip
         ] {
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.sharpen_amount = amount;
-            settings.tiff_color_space = destination;
-            let bytes = crate::sidecar::encode(&settings).unwrap();
-            assert_eq!(crate::sidecar::decode(&bytes).unwrap(), settings);
+            let mut exported = settings.clone();
+            exported.parameters.tiff_color_space = destination;
+            let bytes = crate::sidecar::encode(&exported).unwrap();
+            assert_eq!(
+                crate::sidecar::decode(&bytes).unwrap(),
+                settings,
+                "an export's destination is not saved with the recipe"
+            );
         }
     }
     let numeric =
@@ -495,21 +515,17 @@ fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recip
     edited.sharpen_amount = Some(0.);
     assert_eq!(settings.changed_parameters(&edited), ["sharpen"]);
     edited = settings.clone();
-    edited.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
+    edited.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
     assert_eq!(settings.changed_parameters(&edited), ["tiff-color-space"]);
 }
 
 #[test]
-fn camera_validation_requires_only_active_photographic_choices() {
-    let mut metadata = crate::source::Metadata {
-        processing_version: None,
-        width: 1,
-        height: 1,
-        rotation: 0,
-        properties: [("CAMMODEL".into(), "SIGMA DP2".into())].into(),
-        matrices: Default::default(),
-        lists: Default::default(),
-    };
+fn camera_validation_accepts_recorded_as_shot_and_ignores_inactive_choices() {
+    let mut metadata = crate::source::Metadata::synthetic(
+        crate::source::ProcessingFamily::Classic,
+        [1, 1],
+        [("CAMMODEL".into(), "SIGMA DP2".into())].into(),
+    );
     let mut settings = Settings::new("", "Standard");
     settings.rendering = Rendering::Monochrome;
     assert!(
@@ -518,15 +534,18 @@ fn camera_validation_requires_only_active_photographic_choices() {
     );
     settings.color_mode.clear();
     assert!(
-        settings.validate_for_camera(&metadata).is_err(),
-        "Classic mono color mode is active"
+        settings.validate_for_camera(&metadata).is_ok(),
+        "Classic As Shot falls back to the camera's Standard mode"
     );
+    metadata.record.family = crate::source::ProcessingFamily::Merrill;
     metadata
+        .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
+    metadata.redescribe();
     assert!(
         settings.validate_for_camera(&metadata).is_err(),
-        "Merrill mono needs WB"
+        "Merrill mono uses WB, and this file recorded none"
     );
     settings.white_balance = "Sunlight".into();
     assert!(
@@ -539,7 +558,7 @@ fn camera_validation_requires_only_active_photographic_choices() {
 fn working_scale_is_transient_and_invalidates_active_rendering() {
     let full = Settings::new("Sunlight", "Standard");
     let mut fast = full.clone();
-    fast.working_scale = Scale::new(2).unwrap();
+    fast.parameters.working_scale = Scale::new(2).unwrap();
     assert_eq!(full.changed_parameters(&fast), ["working-scale"]);
     assert_eq!(
         crate::sidecar::encode(&full).unwrap(),
@@ -548,6 +567,7 @@ fn working_scale_is_transient_and_invalidates_active_rendering() {
     assert_eq!(
         crate::sidecar::decode(&crate::sidecar::encode(&fast).unwrap())
             .unwrap()
+            .parameters
             .working_scale,
         Scale::NATIVE
     );
@@ -557,7 +577,7 @@ fn working_scale_is_transient_and_invalidates_active_rendering() {
 fn preview_region_is_transient_and_invalidates_only_regional_work() {
     let full = Settings::new("Sunlight", "Standard");
     let mut region = full.clone();
-    region.preview_region = Some([100, 200, 500, 600]);
+    region.parameters.preview_region = Some([100, 200, 500, 600]);
     assert_eq!(full.changed_parameters(&region), ["preview-region"]);
     assert_eq!(
         crate::sidecar::encode(&full).unwrap(),
@@ -635,8 +655,8 @@ fn color_editor_roundtrips_and_stays_separate_from_technical_dng_settings() {
     settings.photographic.tone_method = super::PhotographicMethod::Universal;
     settings.tone.shadows = 0.3;
     settings.tone.highlights = -0.2;
-    settings.working_scale = super::Scale::new(2).unwrap();
-    settings.preview_region = Some([10, 10, 200, 200]);
+    settings.parameters.working_scale = super::Scale::new(2).unwrap();
+    settings.parameters.preview_region = Some([10, 10, 200, 200]);
     let stored = serde_json::to_value(&settings).unwrap();
     assert!(stored["photographic"]
         .get("monochrome_sensitivity")
@@ -654,8 +674,8 @@ fn color_editor_roundtrips_and_stays_separate_from_technical_dng_settings() {
     assert_eq!(dng.tone.highlights, 0.);
     assert_eq!(settings.tone.shadows, 0.3);
     assert_eq!(settings.tone.highlights, -0.2);
-    assert_eq!(dng.working_scale, super::Scale::NATIVE);
-    assert!(dng.preview_region.is_none());
+    assert_eq!(dng.parameters.working_scale, super::Scale::NATIVE);
+    assert!(dng.parameters.preview_region.is_none());
 }
 
 #[test]
@@ -669,7 +689,7 @@ fn batch_section_exclusions_leave_authored_sidecars_and_values_unchanged() {
     settings.photographic.sharpening.amount = 1.2;
     settings.reconstruction = Some(Default::default());
     let authored = serde_json::to_vec(&settings).unwrap();
-    settings.processing_sections = ProcessingSections {
+    settings.parameters.processing_sections = ProcessingSections {
         tone: false,
         saturation: false,
         color_editor: false,
@@ -705,14 +725,14 @@ fn color_editor_bypass_is_independent_and_retains_authored_values() {
         effective.photographic.color_editor,
         settings.photographic.color_editor
     );
-    settings.processing_sections.color_editor = false;
+    settings.parameters.processing_sections.color_editor = false;
     let effective = settings.processing_settings(crate::source::ProcessingFamily::Classic);
     assert!(!effective.color_editor_enabled);
     assert_eq!(
         effective.photographic.color_editor,
         settings.photographic.color_editor
     );
-    settings.processing_sections = Default::default();
+    settings.parameters.processing_sections = Default::default();
     settings.tone_enabled = true;
     settings.color_editor_enabled = false;
     let stored = serde_json::to_value(&settings).unwrap();
@@ -734,10 +754,10 @@ fn merrill_speckles_follow_noise_scope_and_validate_controls() {
     use crate::source::ProcessingFamily;
     let mut s = Settings::default();
     let original = s.clone();
-    s.processing_sections.corrections = false;
+    s.parameters.processing_sections.corrections = false;
     assert!(s.processing_settings(ProcessingFamily::Merrill).despeckle);
     assert!(!s.processing_settings(ProcessingFamily::Classic).despeckle);
-    s.processing_sections.noise = false;
+    s.parameters.processing_sections.noise = false;
     assert!(!s.processing_settings(ProcessingFamily::Merrill).despeckle);
     assert!(s.despeckle);
     for threshold in [0., f32::NAN, 5.] {
@@ -827,14 +847,16 @@ fn auto_exposure_defaults_resolve_each_photos_compensation_without_saving_the_re
         for (compensation, expected) in [("1.3", -1.3), ("-0.7", 0.7), ("0", 0.)] {
             let mut metadata = metadata();
             metadata
+                .record
                 .properties
                 .insert("EXPCOMP".into(), compensation.into());
+            metadata.redescribe();
             let effective = recipe.resolved_exposure(&metadata);
             assert_eq!(effective.exposure, expected);
             assert!(!effective.exposure_auto);
             assert_eq!(effective.resolved_exposure(&metadata).exposure, expected);
             let mut bypass = recipe.clone();
-            bypass.processing_sections.tone = false;
+            bypass.parameters.processing_sections.tone = false;
             let resolved = bypass.resolved_exposure(&metadata);
             assert_eq!(resolved.processing_settings(family).exposure, 0.);
         }
@@ -855,18 +877,25 @@ fn auto_exposure_uses_finite_capture_compensation_and_neutral_missing_metadata()
     settings.exposure_auto = true;
     settings.exposure = 2.;
     for value in ["", "bad", "NaN", "inf", "1000", "-1000"] {
-        m.properties.insert("EXPCOMP".into(), value.into());
+        m.record.properties.insert("EXPCOMP".into(), value.into());
+        m.redescribe();
         assert_eq!(
-            crate::source::inverse_exposure_compensation(&m.properties),
+            crate::source::AutoExposureCompensation::Both.inverse(
+                crate::source::CaptureExposureCompensation::from_properties(&m.record.properties)
+            ),
             None
         );
         assert_eq!(settings.resolved_exposure(&m).exposure, 0.);
     }
-    m.properties
+    m.record
+        .properties
         .insert("EXIF_EXPOSURE_BIAS".into(), " 0.5 ".into());
+    m.redescribe();
     assert_eq!(settings.resolved_exposure(&m).exposure, -0.5);
-    m.properties.insert("EXPCOMP".into(), "0".into());
-    m.properties.insert("EXPNET".into(), "+1.00".into());
+    m.record.properties.insert("EXPCOMP".into(), "0".into());
+    m.redescribe();
+    m.record.properties.insert("EXPNET".into(), "+1.00".into());
+    m.redescribe();
     assert_eq!(
         settings.resolved_exposure(&m).exposure,
         -1.,
@@ -884,12 +913,13 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
     };
     use crate::source::{CaptureExposureCompensation, ProcessingFamily};
     let mut metadata = metadata();
-    metadata.properties.extend([
+    metadata.record.properties.extend([
         ("EXPCOMP".into(), "+0.50".into()),
         ("EXPNET".into(), "+1.50".into()),
         ("BRACKET".into(), "3 of 3".into()),
     ]);
-    let values = CaptureExposureCompensation::from_properties(&metadata.properties);
+    metadata.redescribe();
+    let values = metadata.record.choices.exposure_compensation;
     assert_eq!(
         values,
         CaptureExposureCompensation {
@@ -919,13 +949,15 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
         assert!(applied.exposure_auto);
         assert_eq!(applied.exposure, 1.75);
     }
-    metadata.properties.remove("EXPNET");
-    let unknown = CaptureExposureCompensation::from_properties(&metadata.properties);
+    metadata.record.properties.remove("EXPNET");
+    metadata.redescribe();
+    let unknown = CaptureExposureCompensation::from_properties(&metadata.record.properties);
     assert_eq!(Dial.inverse(unknown), Some(-0.5));
     assert_eq!(Bracket.inverse(unknown), None);
     assert_eq!(Both.inverse(unknown), None);
-    metadata.properties.remove("BRACKET");
-    let unbracketed = CaptureExposureCompensation::from_properties(&metadata.properties);
+    metadata.record.properties.remove("BRACKET");
+    metadata.redescribe();
+    let unbracketed = CaptureExposureCompensation::from_properties(&metadata.record.properties);
     assert_eq!(Bracket.inverse(unbracketed), Some(0.));
     assert_eq!(Both.inverse(unbracketed), Some(-0.5));
     assert_eq!(Settings::default().exposure_auto_compensation, Both);
@@ -951,7 +983,7 @@ fn corrections_bypass_is_saved_scoped_and_preserves_noise_and_authored_values() 
         ProcessingFamily::Quattro,
     ] {
         let effective = settings.processing_settings(family);
-        assert!(!effective.processing_sections.corrections);
+        assert!(!effective.parameters.processing_sections.corrections);
         assert_eq!(effective.dehaze.amount, 0.);
         assert!(!effective.highlight_restoration);
         assert!(effective.repair.is_none());
@@ -978,4 +1010,63 @@ fn corrections_bypass_is_saved_scoped_and_preserves_noise_and_authored_values() 
             .amount,
         25.
     );
+}
+
+#[test]
+fn quattro_as_shot_waits_for_recorded_white_balance_and_keeps_explicit_choices() {
+    use crate::source::PropertyList;
+    let mut metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Quattro,
+        [5888, 3672],
+        [
+            ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+            ("WB_DESC".into(), "Auto".into()),
+            ("CM_DESC".into(), "Standard".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration {
+        processing_version: Some([3, 1, 2, 0]),
+        lists: [(
+            "ColorModeCompensations".into(),
+            PropertyList::new(vec![("Standard".into(), "standard".into())]).unwrap(),
+        )]
+        .into(),
+        ..Default::default()
+    });
+    let family = crate::render::family_of(&metadata).unwrap();
+    let mut settings = Settings::new(crate::render::AS_SHOT, crate::render::AS_SHOT);
+    family.normalize(&mut settings);
+    assert!(settings.white_balance.is_empty());
+    // No recorded white-balance preset: As Shot cannot render, and the request is unchanged.
+    assert_eq!(
+        settings.with_camera_choices(&metadata).white_balance,
+        crate::render::AS_SHOT
+    );
+    assert!(settings.validate_for_camera(&metadata).is_err());
+    metadata.calibration.lists.insert(
+        "WhiteBalanceGains".into(),
+        PropertyList::new(vec![("Auto".into(), "auto_gain".into())]).unwrap(),
+    );
+    metadata.redescribe();
+    let resolved = settings.with_camera_choices(&metadata);
+    assert_eq!(resolved.white_balance, "Auto");
+    assert_eq!(resolved.color_mode, "Standard");
+    assert!(settings.white_balance.is_empty() && settings.color_mode.is_empty());
+    settings.white_balance = "Shade".into();
+    settings.color_mode = "Vivid".into();
+    family.normalize(&mut settings);
+    let resolved = settings.with_camera_choices(&metadata);
+    assert_eq!(resolved.white_balance, "Shade");
+    assert_eq!(resolved.color_mode, "Vivid");
+}
+
+#[test]
+fn a_dng_under_universal_saturation_keeps_no_saved_reference_amount() {
+    let mut settings = Settings::new("Daylight", "Standard");
+    settings.saturation = 0.5;
+    assert_eq!(settings.dng_settings().reference_saturation(), 0.5);
+    settings.photographic.saturation_method = PhotographicMethod::Universal;
+    assert_eq!(settings.reference_saturation(), 1.);
+    assert_eq!(settings.dng_settings().reference_saturation(), 1.);
 }

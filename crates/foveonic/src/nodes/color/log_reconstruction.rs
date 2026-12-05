@@ -10,9 +10,10 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
+    recipe::{RetainedBytes, Shared},
     source::Result,
 };
 // Log signal uses a recovered quantized inverse-exponential table. Keep its
@@ -45,7 +46,7 @@ pub struct Prepared {
     /// 7: normalized edge-map power. 8: color matrix green-row gain.
     /// 9: digital gain. The last two determine Q12 reconstruction strength.
     pub(crate) controls: [f32; 10],
-    tables: Vec<f32>,
+    tables: Shared<f32>,
     range: u32,
 }
 impl Prepared {
@@ -74,15 +75,15 @@ impl Prepared {
             native_extent: extent,
             scale: crate::render::Scale::NATIVE,
             controls,
-            tables,
+            tables: tables.into(),
             range,
         })
     }
     /// Allocation padding supplies context; decay distances remain measured
     /// over the unpadded native sensor in physical pixel units.
     pub(crate) fn on_grid(mut self, grid: crate::render::WorkingGrid) -> Result<Self> {
-        if grid.native != self.native_extent || grid.extent.iter().any(|v| *v < 4) {
-            return Err("log reconstruction grid does not match its native sensor".into());
+        if grid.extent.iter().any(|v| *v < 4) {
+            return Err("log reconstruction grid is too small".into());
         }
         self.extent = grid.extent;
         self.scale = grid.scale;
@@ -93,7 +94,10 @@ impl Prepared {
             .with(&self.native_extent)
             .with(&self.scale.divisor())
             .slice(&self.controls)
-            .slice(&self.tables)
+            .join(self.tables.key())
+    }
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.tables.account(retained);
     }
     fn params(
         &self,
@@ -122,7 +126,7 @@ impl Prepared {
             .exp()
     }
 }
-fn image(gpu: &Gpu, label: &str, extent: [u32; 2], channels: u32) -> Result<ReadGuard> {
+fn image(gpu: &Context, label: &str, extent: [u32; 2], channels: u32) -> Result<ReadGuard> {
     gpu.storage(
         label,
         u64::from(extent[0]) * u64::from(extent[1]) * u64::from(channels) * 4,
@@ -131,7 +135,7 @@ fn image(gpu: &Gpu, label: &str, extent: [u32; 2], channels: u32) -> Result<Read
 
 /// Recursive passes keep complete rows in queue order. Camera identity never enters the worker.
 fn recursive(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: &ReadGuard,
     params: Params,
@@ -149,7 +153,7 @@ fn recursive(
             u64::from(extent[0]) * u64::from(extent[1]) * u64::from(channels) * 4,
         );
     }
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         Kernel::LogForward,
@@ -178,7 +182,7 @@ fn recursive(
     Ok(output)
 }
 fn edge(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     slope: f32,
@@ -189,7 +193,7 @@ fn edge(
     let mut stats = gpu.storage("Compensated gradient row statistics", u64::from(h) * 16)?;
     let mut guide = image(gpu, "Sigmoid edge guidance", p.extent, 1)?;
     let mut deviation = gpu.storage("Gradient standard deviation", 16)?;
-    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., slope));
+    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., slope))?;
     let mut trace = gpu.trace(profile.mode.gpu(), 4);
     gpu.dispatch(
         Kernel::LogGradient,
@@ -236,7 +240,7 @@ fn edge(
     Ok(guide)
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &ReadGuard,
     filtered: &ReadGuard,
     p: &Prepared,
@@ -245,7 +249,7 @@ pub(crate) fn apply(
     let [w, h] = p.extent;
     let groups = [w.div_ceil(8), h.div_ceil(8)];
     let tables = gpu.upload("Log reconstruction numerical tables", &p.tables)?;
-    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., 0.));
+    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., 0.))?;
     let mut power = image(gpu, "Power-domain reference RGB", p.extent, 3)?;
     let mut residual = image(gpu, "Log RGB residual", p.extent, 3)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

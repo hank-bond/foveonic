@@ -209,9 +209,11 @@ impl ChoiceJourney {
                     }
                 }
                 app.preferences
+                    .value
                     .editing_sections
                     .retain(|section| *section != EditingSection::Tone);
                 app.preferences
+                    .value
                     .editing_sections
                     .insert(0, EditingSection::Tone);
                 automation::reveal(Some("Tone"));

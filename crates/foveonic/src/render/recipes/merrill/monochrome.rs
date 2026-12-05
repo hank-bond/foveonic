@@ -13,20 +13,6 @@ use crate::{
 };
 use std::sync::Arc;
 
-/// Scalar despeckle and sharpening read six pixels at a tile edge. Texture
-/// restoration adds four binomial levels and their interpolated neighbors.
-pub(super) fn support(settings: &Settings) -> u32 {
-    if settings.is_monochrome() {
-        2 + if settings.monochrome.detail().is_some() {
-            68
-        } else {
-            0
-        }
-    } else {
-        0
-    }
-}
-
 fn guide_controls(settings: &Settings) -> crate::render::MonochromeControls {
     let mut controls = settings.monochrome;
     // The reference amount controls its selected banding method only. The
@@ -126,19 +112,23 @@ pub(super) fn build(
     } else {
         mix
     };
-    let (mono, neighbors) = if settings.processing_sections.noise && prepared.params.filter[1] > 0.
-    {
-        let filtered = node!(Stage::Histogram, &[column, directional]);
-        (filtered, filtered)
-    } else {
-        (column, directional)
-    };
+    let (mono, neighbors) =
+        if settings.parameters.processing_sections.noise && prepared.params.filter[1] > 0. {
+            let filtered = node!(Stage::Histogram, &[column, directional]);
+            (filtered, filtered)
+        } else {
+            (column, directional)
+        };
     let (mono, neighbors) = if let Some(region) = region {
         // Column blocks and histogram recurrences retain the native strip geometry.
         // Extract their results only after those whole-frame operations have completed.
-        let source = [metadata.width as u32, metadata.height as u32];
+        let source = metadata.record.extent.stored;
+        let patch = region.sampling.is_some();
         let mut extract = |input, output| {
-            recipe.graph.retain_for_session(input);
+            // A moved patch cuts the same whole-frame results again.
+            if patch {
+                recipe.graph.retain_for_session(input);
+            }
             recipe.graph.add(
                 Operation::ImageRegion {
                     prepared: crate::nodes::finish::image_region::Prepared::new(
@@ -158,11 +148,24 @@ pub(super) fn build(
         } else {
             extract(neighbors, "region.mono-neighbors")?
         };
+        if patch {
+            recipe.graph.mark_patch_input(local_mono);
+            recipe.graph.mark_patch_input(local_neighbors);
+        }
         let mut local = MonoPrepared {
             params: prepared.params,
         };
         local.params.source[..2].copy_from_slice(&region.encode.source[..2]);
         prepared = Arc::new(local);
+        // Later outputs lie on the rectangle, not the stored sensor.
+        recipe.params = region.encode;
+        recipe.rgb_extent = [region.encode.source[0], region.encode.source[1]];
+        recipe.rgb_bounds = region.rgb_bounds;
+        recipe.rgb_to_native = region.to_native();
+        recipe.sampling = region.sampling;
+        let view = region.view();
+        recipe.graph.set_view(local_mono, view);
+        recipe.graph.set_view(local_neighbors, view);
         (local_mono, local_neighbors)
     } else {
         (mono, neighbors)
@@ -176,7 +179,7 @@ pub(super) fn build(
         corrected = recipe.graph.add(
             Operation::MonoTexture {
                 controls: texture,
-                scale: settings.working_scale.factor(),
+                scale: settings.parameters.working_scale.factor(),
             },
             &[corrected],
         )?;
@@ -197,18 +200,8 @@ pub(super) fn build(
         execution.check()?;
     }
     recipe.final_id = linear;
-    recipe.rgb_to_native = grid.map_or_else(
-        || {
-            let origin = region.map_or([0, 0], |r| [r.physical[0], r.physical[1]]);
-            [
-                [1., 0., f64::from(origin[0])],
-                [0., 1., f64::from(origin[1])],
-            ]
-        },
-        |grid| grid.grid.native_mapping(),
-    );
-    if let Some(region) = region {
-        recipe.rgb_bounds = region.rgb_bounds;
+    if let Some(grid) = grid {
+        recipe.rgb_to_native = grid.grid.native_mapping();
     }
     if requested(&recipe.graph, names) {
         return Ok(Prepared::Requested(recipe));

@@ -179,8 +179,8 @@ fn macos_command_output(program: &str, arguments: &[&str], limit: u64) -> std::i
     use std::{
         io::{Read, Seek},
         process::{Command, Stdio},
-        time::{Duration, Instant},
     };
+    use web_time::{Duration, Instant};
     let mut file = tempfile::tempfile()?;
     let mut child = Command::new(program)
         .args(arguments)

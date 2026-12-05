@@ -667,15 +667,13 @@ fn camera_choice_widget(
     value: &mut String,
     enabled: bool,
 ) -> bool {
-    let choices = metadata.map(|metadata| {
-        if key == "WhiteBalanceGains" {
-            metadata.white_balance_presets()
+    let choices = metadata.and_then(|metadata| {
+        let family = foveonic::render::family_of(metadata).ok()?;
+        Some(if key == "WhiteBalanceGains" {
+            foveonic::render::white_balance_options(metadata)
         } else {
-            foveonic::render::ControlCapabilities::from_metadata(metadata).map_or_else(
-                |_| metadata.color_mode_presets(),
-                |c| c.color_mode_presets(metadata),
-            )
-        }
+            family.color_mode_options(metadata)
+        })
     });
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -689,7 +687,8 @@ fn camera_choice_widget(
         );
         let response = ui
             .add_enabled_ui(
-                enabled && choices.as_ref().is_some_and(|list| !list.is_empty()),
+                // As Shot alone offers no choice.
+                enabled && choices.as_ref().is_some_and(|list| list.len() > 1),
                 |ui| {
                     let combo = egui::ComboBox::from_id_salt(key)
                         .width(
@@ -702,27 +701,25 @@ fn camera_choice_widget(
                             .max(1.),
                         )
                         .truncate()
-                        .selected_text(if value.is_empty() {
-                            "As Shot"
-                        } else {
-                            value.as_str()
-                        });
+                        .selected_text(foveonic::render::option_label(value));
                     crate::widgets::dropdown(ui, combo, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
-                        changed |= crate::widgets::menu_value(ui, value, String::new(), "As Shot")
-                            .changed();
                         if let Some(list) = &choices {
-                            for name in list.iter().copied() {
+                            for option in list.iter().copied() {
                                 if !crate::multi_edit_controls::camera_choice_available(
                                     ui.ctx(),
                                     white_balance,
-                                    name,
+                                    option,
                                 ) {
                                     continue;
                                 }
-                                changed |=
-                                    crate::widgets::menu_value(ui, value, name.to_owned(), name)
-                                        .changed();
+                                changed |= crate::widgets::menu_value(
+                                    ui,
+                                    value,
+                                    option.to_owned(),
+                                    foveonic::render::option_label(option),
+                                )
+                                .changed();
                             }
                         }
                     })
@@ -744,9 +741,11 @@ fn camera_choice_widget(
 pub(super) fn tone(
     ui: &mut egui::Ui,
     settings: &Settings,
+    family: &dyn foveonic::render::Family,
     compensation: Option<foveonic::source::CaptureExposureCompensation>,
 ) -> bool {
-    tone_with_exposure_range(ui, settings, -4. ..=4., compensation)
+    let [low, high] = family.exposure_range();
+    tone_with_exposure_range(ui, settings, low..=high, compensation)
 }
 
 pub(super) fn tone_with_exposure_range(
@@ -997,13 +996,19 @@ pub(super) fn sharpening(
     settings: &Settings,
     metadata: Option<&Metadata>,
 ) -> bool {
-    sharpening_with_range(ui, settings, metadata, 0. ..=2.)
+    let calculated = metadata.and_then(|metadata| {
+        let mut automatic = settings.clone();
+        automatic.sharpen_amount = None;
+        automatic.sharpening_enabled = true;
+        automatic.effective_sharpen_amount(metadata).ok()
+    });
+    sharpening_with_range(ui, settings, calculated, 0. ..=2.)
 }
 
 pub(super) fn sharpening_with_range(
     ui: &mut egui::Ui,
     settings: &Settings,
-    metadata: Option<&Metadata>,
+    calculated: Option<f32>,
     reference_range: RangeInclusive<f32>,
 ) -> bool {
     let mut changed = section_switch(
@@ -1013,12 +1018,6 @@ pub(super) fn sharpening_with_range(
         crate::multi_edit_controls::field::SHARPENING_ENABLED,
         settings.sharpening_enabled,
     );
-    let calculated = metadata.and_then(|metadata| {
-        let mut automatic = settings.clone();
-        automatic.sharpen_amount = None;
-        automatic.sharpening_enabled = true;
-        automatic.effective_sharpen_amount(metadata).ok()
-    });
     ui.add_enabled_ui(settings.sharpening_enabled, |ui| {
         changed |= method_choice(
             ui,

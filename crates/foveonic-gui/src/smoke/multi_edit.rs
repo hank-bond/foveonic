@@ -24,9 +24,11 @@ pub(super) const TARGETS: &[&str] = &[
     "multi-crop-done",
     "multi-shift",
     "multi-space",
+    // Direct Color picks first: a white-balance pick on a photo filled by one
+    // colour neutralizes that colour, leaving Direct Color nothing to select.
+    "multi-color",
     "multi-white-balance",
     "multi-dehaze",
-    "multi-color",
     "multi-choice",
 ];
 
@@ -49,7 +51,7 @@ const CROP_TARGETS: [&str; 3] = ["multi-crop", "multi-crop-one", "multi-crop-don
 /// a landscape photograph into a portrait one, which would re-arrange the
 /// view if the arrangement did not hold while the tool is armed.
 const CROPPED_BOUNDS: [f64; 4] = [0.1, 0.1, 0.5, 0.9];
-const PICK_TARGETS: [&str; 3] = ["multi-white-balance", "multi-dehaze", "multi-color"];
+const PICK_TARGETS: [&str; 3] = ["multi-color", "multi-white-balance", "multi-dehaze"];
 /// Image points tried in order until a pick's sample is usable, since a photo's
 /// centre can be neutral or dark.
 const PICK_POINTS: [[f32; 2]; 5] = [[0.5, 0.5], [0.3, 0.3], [0.7, 0.3], [0.3, 0.7], [0.7, 0.7]];
@@ -135,15 +137,7 @@ impl App {
         if PICK_TARGETS.contains(&target) && !smoke.awaiting {
             self.smoke_multi_pick_outcome(ctx, &mut smoke, target);
         }
-        let screenshot = ctx.input(|input| {
-            input.events.iter().find_map(|event| {
-                if let egui::Event::Screenshot { image, .. } = event {
-                    Some(image.clone())
-                } else {
-                    None
-                }
-            })
-        });
+        let screenshot = smoke.screenshot("settled");
         if let Some(image) = screenshot {
             let progress = self.worker.progress.snapshot();
             if target != "preview" {
@@ -169,7 +163,7 @@ impl App {
                             .unwrap();
                         (
                             std::sync::Arc::downgrade(&frame.texture),
-                            frame.artifact.settings.working_scale,
+                            frame.artifact.settings.parameters.working_scale,
                         )
                     })
                     .unzip();
@@ -210,7 +204,7 @@ impl App {
                     serde_json::json!({"path":path,"requested":self.multi_edit.settings(path),
                     "delivered":frame.map(|frame| &frame.request.settings),
                     "revision":frame.map(|frame| frame.request.id),
-                    "scale":frame.map(|frame| frame.artifact.settings.working_scale.divisor()),
+                    "scale":frame.map(|frame| frame.artifact.settings.parameters.working_scale.divisor()),
                     "extent":frame.map(|frame| frame.texture.description().extent),
                     "same_cached_texture":frame.zip(cached.as_ref()).map(|(frame,cached)| std::sync::Arc::ptr_eq(&frame.texture,cached))})
                 })
@@ -264,6 +258,7 @@ impl App {
                     self.multi_edit.replace(
                         std::slice::from_ref(path),
                         &settings,
+                        &|path| self.browser.family(path),
                         &mut self.sidecars,
                     );
                     smoke
@@ -279,7 +274,7 @@ impl App {
                         self.smoke_multi_check_layout(&mut smoke, target);
                     }
                     smoke.awaiting = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                    smoke.request_screenshot(ctx, "settled");
                 }
             }
         } else {
@@ -384,10 +379,10 @@ impl App {
                         &frame.request.settings,
                         expected,
                     )
-                }) && frame.processing_quality() == self.preferences.processing_quality
-                    && frame.artifact.settings.working_scale.divisor()
+                }) && frame.processing_quality() == self.preferences.value.processing_quality
+                    && frame.artifact.settings.parameters.working_scale.divisor()
                         <= self
-                            .preview_scale_for(path, self.preferences.processing_quality)
+                            .preview_scale_for(path, self.preferences.value.processing_quality)
                             .map_or(0, |scale| scale.divisor())
             })
         })
@@ -412,17 +407,17 @@ impl App {
                     .unwrap();
                 assert_eq!(
                     frame.processing_quality(),
-                    self.preferences.processing_quality
+                    self.preferences.value.processing_quality
                 );
                 let bound = super::automatic_scale_bound(
                     frame,
                     self.viewports.view(Some(path)),
-                    self.preferences.processing_quality,
+                    self.preferences.value.processing_quality,
                     self.context.pixels_per_point(),
                 )
                 .unwrap();
                 assert!(
-                    frame.artifact.settings.working_scale.divisor() <= bound.divisor(),
+                    frame.artifact.settings.parameters.working_scale.divisor() <= bound.divisor(),
                     "multi-photo preview is coarser than physical display demand"
                 );
             }
@@ -500,10 +495,10 @@ impl App {
                     .or_else(|| self.photo_layers(path)[0])
                     .unwrap();
                 assert_eq!(
-                    frame.artifact.settings.working_scale, smoke.multi_cached_scales[index],
+                    frame.artifact.settings.parameters.working_scale, smoke.multi_cached_scales[index],
                     "selecting an unchanged overview photo changed its working scale: target={target}, path={}, scale={:?}, zoom={:?}, explicit_zoom={}, rectangles={:?}, task={}, task_revision={}, purpose={}, app_revision={}, requested_scale={:?}",
                     path.display(),
-                    self.preview_scale_for(path, self.preferences.processing_quality),
+                    self.preview_scale_for(path, self.preferences.value.processing_quality),
                     self.viewports.view(Some(path)).zoom_percent(self.context.pixels_per_point()),
                     self.viewports.view(Some(path)).explicit_zoom(),
                     self.viewports.view(Some(path)).image_rectangles(),
@@ -511,7 +506,7 @@ impl App {
                     frame.diagnostic_task.revision,
                     frame.diagnostic_task.purpose,
                     self.view_images.last_request_id(),
-                    frame.request.settings.working_scale,
+                    frame.request.settings.parameters.working_scale,
                 );
                 assert!(
                     std::sync::Arc::ptr_eq(&cached, &frame.texture),
@@ -555,13 +550,15 @@ impl App {
                 self.open(folder, crate::preferences::FolderMode::Import);
             }
             "multi-eight" => {
-                self.preferences.multi_edit_limit = 8;
+                self.preferences.value.multi_edit_limit = 8;
                 // The navigator and scopes stay open: the layout check needs them.
-                self.preferences.collapsed = [Section::Metadata].into();
+                self.preferences.value.collapsed = [Section::Metadata].into();
                 self.preferences
+                    .value
                     .editing_sections
                     .retain(|section| *section != crate::preferences::EditingSection::Tone);
                 self.preferences
+                    .value
                     .editing_sections
                     .insert(0, crate::preferences::EditingSection::Tone);
                 crate::photo_tools::pointer(ctx);
@@ -593,6 +590,7 @@ impl App {
                 assert!(self.multi_edit.edit(
                     self.edit_selection.paths(),
                     &crate::multi_edit_runtime::Change::Fields(vec![edit]),
+                    &|path| self.browser.family(path),
                     &mut self.sidecars,
                 ));
                 for path in self.edit_selection.paths() {
@@ -679,6 +677,7 @@ impl App {
                 assert!(self.multi_edit.edit(
                     self.edit_selection.paths(),
                     &crate::multi_edit_runtime::Change::Fields(vec![edit]),
+                    &|path| self.browser.family(path),
                     &mut self.sidecars,
                 ));
                 for (index, path) in smoke.multi_paths.iter().enumerate() {
@@ -957,6 +956,7 @@ impl App {
             self.multi_edit.edit(
                 self.edit_selection.paths(),
                 &crate::multi_edit_runtime::Change::Fields(vec![edit]),
+                &|path| self.browser.family(path),
                 &mut self.sidecars,
             ),
             "multi-edit sweep reached the exposure limit"

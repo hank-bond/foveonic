@@ -40,14 +40,8 @@ fn extent(metadata: &Metadata, grid: WorkingGrid) -> Result<[u32; 2]> {
     Ok(super::output_grid(metadata, grid)?.extent)
 }
 fn lce_crop(metadata: &Metadata, grid: WorkingGrid) -> Result<[u32; 4]> {
-    let area = metadata.fixed::<4>("ActiveImageArea")?;
-    if area
-        .iter()
-        .any(|v| !v.is_finite() || *v < 0. || *v >= u32::MAX as f64 || v.fract() != 0.)
-    {
-        return Err("invalid Stage3 active rectangle".into());
-    }
-    Ok(super::output_grid(metadata, grid)?.filter_bounds(area.map(|v| v as u32)))
+    let area = super::calibration::recorded_window(metadata)?;
+    Ok(super::output_grid(metadata, grid)?.filter_bounds(area))
 }
 pub(super) fn prepare_lce(
     metadata: &Metadata,
@@ -452,12 +446,15 @@ mod tests {
             captured_crop
         );
         let original = read("main-input-rgb.u16");
-        let input = gpu.upload("Original pre-LCE RGB", &original).unwrap();
+        let input = gpu
+            .test_context()
+            .upload("Original pre-LCE RGB", &original)
+            .unwrap();
         let size = extent(&source.metadata, WorkingGrid::NATIVE).unwrap();
         let start = web_time::Instant::now();
         let lab = crate::nodes::color::packed_lab::apply(
-            &gpu,
-            &input,
+            &gpu.test_context(),
+            input,
             &crate::nodes::color::packed_lab::Prepared::new(
                 size,
                 crate::nodes::color::packed_lab::Direction::Forward,
@@ -468,15 +465,15 @@ mod tests {
         )
         .unwrap();
         let adjusted = wavelet_contrast::apply(
-            &gpu,
+            &gpu.test_context(),
             &lab,
             &prepare_lce(&source.metadata, 6, "Standard", None, WorkingGrid::NATIVE).unwrap(),
             &mut Default::default(),
         )
         .unwrap();
         let output = crate::nodes::color::packed_lab::apply(
-            &gpu,
-            &adjusted,
+            &gpu.test_context(),
+            adjusted,
             &crate::nodes::color::packed_lab::Prepared::new(
                 size,
                 crate::nodes::color::packed_lab::Direction::Inverse,
@@ -543,20 +540,22 @@ mod tests {
         let mut profile = Default::default();
         let extent = extent(&source.metadata, WorkingGrid::NATIVE).unwrap();
         let image = gpu
+            .test_context()
             .upload("Native monochrome Stage3 mixed RGB", &input)
             .unwrap();
         let detail = gpu
+            .test_context()
             .upload("Native monochrome Stage3 detail", &detail)
             .unwrap();
         let lab = packed_lab::apply(
-            &gpu,
-            &image,
+            &gpu.test_context(),
+            image,
             &Prepared::new(extent, Direction::Forward, RGB_TO_XYZ).unwrap(),
             &mut profile,
         )
         .unwrap();
         let adjusted = wavelet_contrast::apply(
-            &gpu,
+            &gpu.test_context(),
             &lab,
             &prepare_lce(
                 &source.metadata,
@@ -570,14 +569,14 @@ mod tests {
         )
         .unwrap();
         let rgb = packed_lab::apply(
-            &gpu,
-            &adjusted,
+            &gpu.test_context(),
+            adjusted,
             &Prepared::new(extent, Direction::Inverse, XYZ_TO_RGB).unwrap(),
             &mut profile,
         )
         .unwrap();
         let output = proportional_sharpen::apply(
-            &gpu,
+            &gpu.test_context(),
             &rgb,
             &detail,
             &super::super::monochrome::prepare_sharpen(&source.metadata, 6, 0.).unwrap(),

@@ -9,6 +9,9 @@ use wgpu::naga::{
 pub(super) struct FieldKernels {
     pipelines: Vec<wgpu::ComputePipeline>,
     pub(super) bindings: Vec<(u32, u32)>,
+    /// Invocations per workgroup of each kernel.
+    #[cfg(test)]
+    group_sizes: Vec<u64>,
 }
 
 /// Failed lazy compilation stays shared without losing its first typed report.
@@ -46,8 +49,17 @@ impl Gpu {
         if index >= Kernel::FieldPrepare as usize {
             &self.field_data().pipelines[index - Kernel::FieldPrepare as usize]
         } else {
-            &self.pipelines[index]
+            self.kernel_pipeline(index)
         }
+    }
+    /// Invocations per workgroup, as the kernel's shader declares.
+    #[cfg(test)]
+    pub(super) fn group_size(&self, kernel: Kernel) -> u64 {
+        let index = kernel as usize;
+        if index >= Kernel::FieldPrepare as usize {
+            return self.field_data().group_sizes[index - Kernel::FieldPrepare as usize];
+        }
+        super::kernels::group_size(&self.sources[index], index)
     }
     #[cfg(test)]
     pub(super) fn write_mask(&self, kernel: Kernel) -> u32 {
@@ -58,14 +70,22 @@ impl Gpu {
         }
     }
 }
+
+/// The color field's two shader modules, as compiled.
+pub(crate) fn modules() -> [String; 2] {
+    [
+        super::kernels::with_clipping_layout(format!(
+            "{}\n{}",
+            include_str!("../nodes/sensor/color_field_math.wgsl"),
+            include_str!("../nodes/sensor/color_field.wgsl")
+        )),
+        include_str!("../nodes/sensor/color_field_solver.wgsl").to_owned(),
+    ]
+}
+
 fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
     let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.field.compile");
-    let field = format!(
-        "{}\n{}",
-        include_str!("../nodes/sensor/color_field_math.wgsl"),
-        include_str!("../nodes/sensor/color_field.wgsl")
-    );
-    let solver = include_str!("../nodes/sensor/color_field_solver.wgsl");
+    let [field, solver] = modules();
     let groups = [
         (
             field.as_str(),
@@ -90,7 +110,7 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
             ][..],
         ),
         (
-            solver,
+            solver.as_str(),
             &[
                 "initialize",
                 "initialize_state",
@@ -107,6 +127,8 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
     let mut result = FieldKernels {
         pipelines: Vec::new(),
         bindings: Vec::new(),
+        #[cfg(test)]
+        group_sizes: Vec::new(),
     };
     for (code, entries) in groups {
         let module = wgsl::parse_str(code).map_err(|error| {
@@ -131,11 +153,8 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
                     serde_json::json!({"entries":entries}),
                 )
             })?;
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Color-field optional kernels"),
-            source: wgpu::ShaderSource::Wgsl(code.into()),
-        });
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = super::kernels::shader_module(device, "Color-field optional kernels", code);
         for &entry in entries {
             let _scope = crate::diagnostics::scope_with(
                 crate::diagnostics::Category::Gpu,
@@ -163,6 +182,14 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
                 }
             }
             result.bindings.push((used, writes));
+            #[cfg(test)]
+            result.group_sizes.push(
+                module.entry_points[ep]
+                    .workgroup_size
+                    .iter()
+                    .map(|&side| u64::from(side))
+                    .product(),
+            );
             result.pipelines.push(device.create_compute_pipeline(
                 &wgpu::ComputePipelineDescriptor {
                     label: Some(entry),
@@ -174,7 +201,7 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
                 },
             ));
         }
-        if let Some(error) = super::completion::block_on(device.pop_error_scope()) {
+        if let Some(error) = super::completion::block_on(scope.pop()) {
             return Err(super::failure(
                 "compile-color-field",
                 error.into(),

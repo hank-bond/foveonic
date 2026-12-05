@@ -2,7 +2,6 @@
 
 use crate::{preview_image::PreparedPreview, shortcuts::BrowserAction};
 use eframe::egui;
-use foveonic::decode_cache::EntryState;
 use foveonic::platform::sync::mpsc;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -27,10 +26,6 @@ pub struct Selection {
     pub preserve_viewport: bool,
 }
 
-// Leave a quiet status column beside the filename, outside photographic content.
-const STATUS_RADIUS: f32 = 3.;
-const STATUS_INSET: f32 = 10.;
-const STATUS_GUTTER: f32 = 20.;
 const THUMBNAIL_BYTES_PER_PIXEL: u64 = 8;
 const PREVIEW_CACHE_ENTRIES: usize = 8;
 // Texture uploads must leave time for input and the selected image every frame.
@@ -49,17 +44,6 @@ const MIN_BROWSER_WIDTH: f32 = 200.;
 pub fn minimum_panel_width(style: &egui::Style) -> f32 {
     MIN_BROWSER_WIDTH + egui::Frame::side_top_panel(style).inner_margin.sum().x
 }
-fn cache_color(state: EntryState) -> egui::Color32 {
-    match state {
-        EntryState::Disabled | EntryState::Unsupported | EntryState::Unavailable => {
-            egui::Color32::from_gray(100)
-        }
-        EntryState::Queued => egui::Color32::from_rgb(158, 136, 75),
-        EntryState::Ready => egui::Color32::from_rgb(85, 137, 99),
-        EntryState::Uncached => egui::Color32::from_rgb(155, 91, 88),
-    }
-}
-
 #[derive(Clone)]
 pub struct Thumbnail {
     pub texture: crate::display_image::Texture,
@@ -135,8 +119,6 @@ pub struct Browser {
     review_clicked: bool,
     focus_requested: bool,
     advance_hidden: bool,
-    pub decode_states: Arc<HashMap<PathBuf, EntryState>>,
-    pub cache_enabled: bool,
     prefetch_dirty: bool,
     selection_generation: u64,
     thumbnail_worker: Loader,
@@ -162,6 +144,16 @@ pub struct Browser {
     thumbnail_bytes: u64,
     resource_revision: u64,
     reveal_selection: bool,
+    scroll_state: Option<ScrollState>,
+    scrolled: bool,
+}
+/// Where the grid was scrolled to in the last frame, and the sizes that
+/// offset was measured against.
+#[derive(Clone, Copy)]
+struct ScrollState {
+    offset: egui::Vec2,
+    content: egui::Vec2,
+    view: egui::Vec2,
 }
 impl Drop for Browser {
     fn drop(&mut self) {
@@ -171,6 +163,24 @@ impl Drop for Browser {
         self.preview_worker.stop();
     }
 }
+/// A photo's metadata summary, or why there is none.
+#[derive(Clone, Copy, Debug)]
+pub enum Summary<'a> {
+    /// The read has not finished.
+    Pending,
+    /// The file cannot be read or its camera is not supported.
+    Unreadable,
+    Read(&'a foveonic::source::MetadataSummary),
+}
+impl<'a> Summary<'a> {
+    pub fn read(self) -> Option<&'a foveonic::source::MetadataSummary> {
+        match self {
+            Self::Read(summary) => Some(summary),
+            Self::Pending | Self::Unreadable => None,
+        }
+    }
+}
+
 impl Browser {
     #[cfg(test)]
     pub fn new(context: egui::Context) -> Self {
@@ -178,14 +188,14 @@ impl Browser {
     }
     pub fn with_cache(
         context: egui::Context,
-        cache: Option<Arc<foveonic::decode_cache::Cache>>,
+        cache: Option<Arc<foveonic::disk_cache::Cache>>,
         render_state: eframe::egui_wgpu::RenderState,
     ) -> Self {
         Self::start(context, cache, Some(render_state))
     }
     fn start(
         context: egui::Context,
-        cache: Option<Arc<foveonic::decode_cache::Cache>>,
+        cache: Option<Arc<foveonic::disk_cache::Cache>>,
         render_state: Option<eframe::egui_wgpu::RenderState>,
     ) -> Self {
         let (ready, receiver) = mpsc::sync_channel(loader::REPLY_CAPACITY);
@@ -232,8 +242,6 @@ impl Browser {
             review_clicked: false,
             focus_requested: false,
             advance_hidden: false,
-            decode_states: Arc::new(HashMap::new()),
-            cache_enabled: false,
             prefetch_dirty: true,
             selection_generation: 0,
             thumbnail_worker,
@@ -257,6 +265,8 @@ impl Browser {
             thumbnail_bytes: 0,
             resource_revision: 0,
             reveal_selection: false,
+            scroll_state: None,
+            scrolled: false,
         }
     }
     #[cfg(test)]
@@ -305,7 +315,6 @@ impl Browser {
         self.cursor = None;
         self.last_active = None;
         self.clear_selection = false;
-        self.decode_states = Arc::new(HashMap::new());
         self.resource_revision = self.resource_revision.wrapping_add(1);
         self.cache.clear();
         self.thumbnail_bytes = 0;
@@ -317,6 +326,8 @@ impl Browser {
         self.preview_demand.clear();
         self.preview_checked.clear();
         self.preview_attempts.clear();
+        self.scroll_state = None;
+        self.scrolled = false;
         self.rendered_revisions.clear();
         self.order.clear();
     }
@@ -430,7 +441,7 @@ impl Browser {
         }
         #[cfg(test)]
         {
-            pixels.validate(foveonic::decode_cache::PREVIEW_MAX_SIDE)?;
+            pixels.validate(foveonic::disk_cache::PREVIEW_MAX_SIDE)?;
             Ok(pixels.headless(_ctx))
         }
         #[cfg(not(test))]
@@ -640,6 +651,9 @@ impl Browser {
     pub fn set_thumbnail_budget(&mut self, bytes: u64) {
         self.thumbnail_budget_bytes = bytes;
     }
+    pub fn thumbnail_budget(&self) -> u64 {
+        self.thumbnail_budget_bytes
+    }
     fn thumbnail_bytes(thumbnail: &Thumbnail) -> u64 {
         let [width, height] = thumbnail.texture.size();
         width as u64 * height as u64 * THUMBNAIL_BYTES_PER_PIXEL
@@ -699,16 +713,30 @@ impl Browser {
     pub fn reveal_selection(&mut self) {
         self.reveal_selection = true;
     }
+    pub fn take_scrolled(&mut self) -> bool {
+        std::mem::take(&mut self.scrolled)
+    }
     pub fn thumbnails_ready(&self) -> bool {
         self.pending.is_empty() && self.cache.values().all(Option::is_some)
     }
-    /// The photo's metadata summary, once read. Every listed photo's is read
-    /// in the background; `need_summaries` reads some at once.
-    pub fn metadata_summary(&self, path: &Path) -> Option<&foveonic::source::MetadataSummary> {
-        self.records
+    /// How far reading the photo's metadata summary has got. Every listed
+    /// photo's is read in the background; `need_summaries` reads some at once.
+    pub fn summary(&self, path: &Path) -> Summary<'_> {
+        if !self.metadata_loaded.contains(path) {
+            return Summary::Pending;
+        }
+        match self
+            .records
             .get(path)
-            .filter(|_| self.metadata_loaded.contains(path))
-            .map(|entry| &entry.summary)
+            .and_then(|entry| entry.summary.as_ref())
+        {
+            Some(summary) => Summary::Read(summary),
+            None => Summary::Unreadable,
+        }
+    }
+    /// The photo's camera family, once its summary is read.
+    pub fn family(&self, path: &Path) -> Option<foveonic::source::ProcessingFamily> {
+        self.summary(path).read().map(|summary| summary.family)
     }
 
     /// Read these photos' metadata summaries now, without yielding to rendering.
@@ -745,30 +773,20 @@ impl Browser {
             .copied()
             .unwrap_or_default()
     }
-    fn cache_state(&self, path: &Path) -> EntryState {
-        if !self.cache_enabled {
-            EntryState::Disabled
-        } else {
-            self.decode_states
-                .get(path)
-                .copied()
-                .unwrap_or(EntryState::Queued)
-        }
-    }
     fn file_help(&self, path: &Path) -> String {
         let mut lines = vec![path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned()];
-        if let Some(entry) = self.records.get(path) {
-            lines.extend(crate::metadata::capture_values(&entry.summary.properties));
+        if let Some(summary) = self
+            .records
+            .get(path)
+            .and_then(|entry| entry.summary.as_ref())
+        {
+            lines.extend(crate::metadata::capture_values(&summary.capture));
         }
         lines.join("\n")
-    }
-    fn cache_badge(&self, ui: &egui::Ui, path: &Path, center: egui::Pos2) {
-        let color = cache_color(self.cache_state(path));
-        ui.painter().circle_filled(center, STATUS_RADIUS, color);
     }
     fn photo_click(
         &mut self,
@@ -985,7 +1003,7 @@ impl Browser {
         let reveal_selection = std::mem::take(&mut self.reveal_selection);
         let reveal = active.filter(|_| chosen.is_some() || reveal_selection);
         let highlighted = self.highlighted.clone();
-        scroll.show_viewport(ui, |ui, viewport| {
+        let output = scroll.show_viewport(ui, |ui, viewport| {
             ui.set_height(layout.height + header_height);
             ui.set_width(width);
             let origin = ui.max_rect().min;
@@ -1100,6 +1118,22 @@ impl Browser {
                 );
             }
         });
+        let current_scroll = ScrollState {
+            offset: output.state.unclamped_offset(),
+            content: output.content_size,
+            view: output.inner_rect.size(),
+        };
+        if !reveal_selection
+            && reveal.is_none()
+            && self.scroll_state.is_some_and(|previous| {
+                previous.content == current_scroll.content
+                    && previous.view == current_scroll.view
+                    && previous.offset != current_scroll.offset
+            })
+        {
+            self.scrolled = true;
+        }
+        self.scroll_state = Some(current_scroll);
         // Background history updates may conceal a row, but must not move the
         // viewed photo or trigger another render as each import completes.
         let advance_hidden = std::mem::take(&mut self.advance_hidden);
@@ -1144,6 +1178,7 @@ mod interaction_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::DiscardTextures as _;
     #[test]
     fn file_tooltips_show_only_filename_and_available_capture_values() {
         let mut browser = super::Browser::new(eframe::egui::Context::default());
@@ -1153,17 +1188,22 @@ mod tests {
         browser.records.insert(
             path.into(),
             super::query::Entry::new(
-                foveonic::source::MetadataSummary::from_properties(
-                    [
-                        ("SHUTTER", "0.00625"),
-                        ("APERTURE", "5.6"),
-                        ("FLENGTH", "19"),
-                        ("ISO", "100"),
-                        ("EXPCOMP", "0"),
-                    ]
-                    .into_iter()
-                    .map(|(key, value)| (key.into(), value.into()))
-                    .collect(),
+                Some(
+                    foveonic::source::MetadataSummary::new(
+                        [
+                            ("SHUTTER", "0.00625"),
+                            ("APERTURE", "5.6"),
+                            ("FLENGTH", "19"),
+                            ("ISO", "100"),
+                            ("EXPCOMP", "0"),
+                            ("CAMMODEL", "SIGMA DP2 Merrill"),
+                        ]
+                        .into_iter()
+                        .map(|(key, value)| (key.into(), value.into()))
+                        .collect(),
+                        Default::default(),
+                    )
+                    .unwrap(),
                 ),
                 None,
                 Default::default(),
@@ -1435,21 +1475,23 @@ mod tests {
         let mut browser = super::Browser::new(context.clone());
         browser.open(folder.path()).unwrap();
         let draw = |browser: &mut super::Browser| {
-            context.run(
-                eframe::egui::RawInput {
-                    screen_rect: Some(eframe::egui::Rect::from_min_size(
-                        eframe::egui::Pos2::ZERO,
-                        eframe::egui::vec2(350., 400.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                        browser.organizer(ui, None, crate::preferences::Organizer::Icons);
-                    });
-                    browser.finish_previews();
-                },
-            )
+            context
+                .run_ui(
+                    eframe::egui::RawInput {
+                        screen_rect: Some(eframe::egui::Rect::from_min_size(
+                            eframe::egui::Pos2::ZERO,
+                            eframe::egui::vec2(350., 400.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        eframe::egui::CentralPanel::default().show(ui, |ui| {
+                            browser.organizer(ui, None, crate::preferences::Organizer::Icons);
+                        });
+                        browser.finish_previews();
+                    },
+                )
+                .discard_textures()
         };
         let _ = draw(&mut browser);
         assert!(!browser.visible.is_empty());
@@ -1505,6 +1547,7 @@ mod tests {
 #[cfg(test)]
 mod selection_generation_tests {
     use super::*;
+    use crate::DiscardTextures as _;
     #[test]
     fn ordered_selection_generation_changes_for_inputs_and_stays_idle_between_them() {
         let ctx = egui::Context::default();
@@ -1519,5 +1562,109 @@ mod selection_generation_tests {
         assert_eq!(browser.selection_generation(), selected);
         browser.invalidate_prefetch();
         assert!(browser.selection_generation() > selected);
+    }
+
+    #[test]
+    fn scrolling_browser_marks_scrolled_until_taken() {
+        let ctx = egui::Context::default();
+        let mut browser = Browser::new(ctx.clone());
+        let files: Vec<PathBuf> = (0..40)
+            .map(|index| PathBuf::from(format!("photo-{index:02}.x3f")))
+            .collect();
+        browser.open_discovered("photos".into(), files.clone());
+        let mut time = 0.0_f64;
+        let mut run_frame = |browser: &mut Browser,
+                             selected: Option<&Path>,
+                             events: Vec<egui::Event>,
+                             dt: f64| {
+            time += dt;
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(260., 220.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            browser.organizer(ui, selected, crate::preferences::Organizer::Icons);
+                        });
+                    },
+                )
+                .discard_textures();
+        };
+        run_frame(&mut browser, None, Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "initial browser layout must not report scroll motion"
+        );
+
+        run_frame(
+            &mut browser,
+            None,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(100., 120.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -120.),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.016,
+        );
+        assert!(
+            browser.take_scrolled(),
+            "scrolling the browser strip should report scroll motion"
+        );
+        assert!(!browser.take_scrolled());
+
+        // Let egui's smooth-scroll decay finish before checking an idle frame.
+        for _ in 0..8 {
+            run_frame(&mut browser, None, Vec::new(), 0.1);
+            let _ = browser.take_scrolled();
+        }
+        run_frame(&mut browser, None, Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "an idle frame without scroll motion must not re-mark scrolled"
+        );
+
+        // Programmatic reveal_selection must not trigger a user scroll pause.
+        browser.reveal_selection();
+        run_frame(&mut browser, Some(&files[39]), Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "programmatic reveal_selection must not report user scroll motion"
+        );
+
+        // Shrinking content while scrolled down clamps offset without user scrolling.
+        browser.open_discovered("photos".into(), files[..4].to_vec());
+        run_frame(&mut browser, None, Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "opening a shorter folder must not report user scroll motion"
+        );
+
+        // Re-open long list, scroll to bottom, then shrink visible content via exclusion.
+        browser.open_discovered("photos".into(), files.clone());
+        run_frame(&mut browser, None, Vec::new(), 0.016);
+        browser.reveal_selection();
+        run_frame(&mut browser, Some(&files[39]), Vec::new(), 0.016);
+        assert!(!browser.take_scrolled());
+        for path in &files[10..] {
+            browser.excluded.insert(path.clone());
+        }
+        browser.invalidate_organizer();
+        run_frame(&mut browser, Some(&files[0]), Vec::new(), 0.016);
+        assert!(
+            !browser.take_scrolled(),
+            "content-shrink offset clamping must not report user scroll motion"
+        );
     }
 }
