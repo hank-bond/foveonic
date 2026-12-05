@@ -124,7 +124,7 @@ Unknown or missing fields, and missing files, fail before anything runs.
 
 ### Windows desktop sessions
 
-A Windows Rex server serves one user on the named pipe `\\.\pipe\rex-<SID>`. An `ssh://` address reaches the server on that pipe, and starts one in session 0 when none is running. Start the server at sign-in with `rex server install --user`, so the one on the pipe runs in the desktop session, and keep that user signed in. A second server for the same user can run with its own `REX_RUNTIME_DIR`, which adds a suffix to its pipe name, but an `ssh://` address cannot reach it.
+A Windows Rex server serves one user on the named pipe `\\.\pipe\rex-<SID>`. An `ssh://` address reaches the server on that pipe, and starts one in session 0 when none is running. Start the server at sign-in in the desktop session, and keep that user signed in. The [install script](../scripts/coordinator/install/windows.ps1) registers a sign-in task that retries until Tailscale has its address, since a server started earlier cannot bind the tailnet listener and exits. `rex server install --user` writes a Run entry instead, which starts once and can fail that way. A second server for the same user can run with its own `REX_RUNTIME_DIR`, which adds a suffix to its pipe name, but an `ssh://` address cannot reach it.
 
 ### What a run does
 

@@ -8,6 +8,11 @@ param([switch]$Apply)
 $RexPort = 7297
 $MinimumPython = [version]'3.10'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$RexTask = 'Rex Server at sign-in'
+# A server started before Tailscale has its address fails to bind the tailnet listener and exits,
+# so the sign-in task tries again this often, this many times.
+$RexStartAttempts = 30
+$RexStartIntervalSeconds = 10
 # Where the Rex installers put rex.exe: per user, then for the whole machine.
 $RexCandidates = @("$env:LOCALAPPDATA\Programs\Rex Server\rex.exe", "$env:ProgramFiles\Rex Server\rex.exe")
 $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -102,15 +107,31 @@ if (-not (Test-Path $tailscale)) {
 }
 
 # The Rex server starts at sign-in, in the desktop session that GPU and GUI tests need, and listens
-# on the tailnet so the coordinator reaches it through Tailscale identity.
+# on the tailnet so the coordinator reaches it through Tailscale identity. A scheduled task starts it
+# rather than the Run entry that `rex server install --user` writes, because a Run entry runs once
+# and is often too early for the tailnet address.
 if ($rex) {
-    $entry = (Get-ItemProperty $RunKey -ErrorAction SilentlyContinue).'Rex Server'
-    if ($entry -and $entry -like "*--extra-listen tailnet://:$RexPort*") {
-        Ok 'the Rex server starts at sign-in with the tailnet listener'
+    $startCommand = "& '$rex' server start --extra-listen tailnet://:$RexPort"
+    $loop = "for (`$i = 0; `$i -lt $RexStartAttempts; `$i++) { $startCommand; if (`$LASTEXITCODE -eq 0) { break }; Start-Sleep $RexStartIntervalSeconds }"
+    $arguments = "-NoProfile -WindowStyle Hidden -Command `"$loop`""
+    $task = Get-ScheduledTask -TaskName $RexTask -ErrorAction SilentlyContinue
+    if ($task -and $task.Actions[0].Arguments -eq $arguments) {
+        Ok 'the Rex server starts at sign-in with the tailnet listener, retrying until Tailscale is up'
     } else {
-        Change 'start the Rex server at sign-in with the tailnet listener' { & $rex server install --user -- --extra-listen "tailnet://:$RexPort" }
-        # Restarting the server ends the terminals it holds, perhaps this one.
-        Owner 'sign out and in again, or restart the Rex server from the desktop session'
+        Change 'start the Rex server at sign-in with the tailnet listener, retrying until Tailscale is up' {
+            $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
+            $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+            $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
+            $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
+            Register-ScheduledTask -TaskName $RexTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+        }
+    }
+    if ((Get-ItemProperty $RunKey -ErrorAction SilentlyContinue).'Rex Server') {
+        Change 'remove the Run entry that starts the Rex server once at sign-in' { Remove-ItemProperty $RunKey -Name 'Rex Server' }
+    }
+    # Session 0 is outside the desktop, where a server started over SSH would run.
+    if (-not (Get-Process rex -ErrorAction SilentlyContinue | Where-Object SessionId -ne 0)) {
+        Owner "sign out and in again, or run the sign-in task: Start-ScheduledTask -TaskName '$RexTask'"
     }
 }
 
