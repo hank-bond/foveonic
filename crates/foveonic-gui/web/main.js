@@ -1,10 +1,16 @@
-// Spike page: hosts the desktop interface on one canvas and hands it the chosen files.
+// Hosts the interface on one canvas and hands it the files the person chooses.
 import init, { folder_chosen, register_file } from "./pkg/foveonic-gui.js";
 import { addFile, attach } from "./event_loop.js";
 
-if (!("gpu" in navigator) || !("Suspending" in WebAssembly)) {
-  document.body.textContent = "This spike needs WebGPU and WebAssembly JSPI (current desktop Chrome or Edge).";
-  throw new Error("unsupported browser");
+// The engine waits for the GPU and for file reads by suspending its call
+// stack, which needs JSPI. Chromium browsers ship both features.
+const missing = [];
+if (!("Suspending" in WebAssembly)) missing.push("WebAssembly JSPI");
+if (!(await navigator.gpu?.requestAdapter())) missing.push("WebGPU");
+if (missing.length) {
+  document.getElementById("unsupported").hidden = false;
+  document.getElementById("missing").textContent = missing.join(" and ");
+  throw new Error(`unsupported browser: no ${missing.join(" or ")}`);
 }
 
 // Chosen files appear to the interface under this made-up folder path.

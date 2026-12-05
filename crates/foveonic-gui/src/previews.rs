@@ -128,9 +128,8 @@ impl Previews {
                     state.revision = state.revision.wrapping_add(1);
                     job
                 };
-                // Spike: a browser has no disk cache to keep this preview in, and
-                // preparing it would hold the page's only thread.
-                if cfg!(target_arch = "wasm32") {
+                // The prepared preview is for the disk cache.
+                if !foveonic::platform::CAPABILITIES.disk_cache {
                     worker.0.lock().unwrap().active = None;
                     continue;
                 }

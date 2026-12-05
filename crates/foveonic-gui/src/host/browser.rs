@@ -1,14 +1,18 @@
-//! Spike: starts the desktop interface in a browser page and receives the folder the page chose.
+//! Starts the interface in a browser page, and receives the files and folders the page chose.
 
 use eframe::{egui, egui_wgpu, wgpu};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
 const CANVAS_ID: &str = "foveonic";
 /// The page function that opens its folder picker.
 const PAGE_PICKER: &str = "foveonicPickFolder";
+const DOWNLOADS: &str = "/downloads";
+/// eframe's browser painter reports no paint stages. The page placed the
+/// canvas before starting the module, so startup need not wait for a present.
+pub const REPORTS_PRESENT: bool = false;
 
 thread_local! {
     static CHOSEN: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
@@ -19,9 +23,9 @@ thread_local! {
 /// The page registers each chosen file before announcing its folder.
 #[wasm_bindgen]
 pub fn register_file(path: String, handle: u32, length: f64, modified_milliseconds: f64) {
-    foveonic::platform::files::register(
+    foveonic::platform::page::register(
         PathBuf::from(path),
-        foveonic::platform::files::Entry {
+        foveonic::platform::page::Chosen {
             handle,
             length: length as u64,
             modified_milliseconds: modified_milliseconds as u64,
@@ -41,16 +45,35 @@ pub fn take_chosen_folder() -> Option<PathBuf> {
     CHOSEN.take()
 }
 
-pub fn request_folder() {
+/// Page storage is keyed by path, so any stable folder name serves.
+pub fn storage_directory() -> Option<PathBuf> {
+    Some(Path::new("/").join(crate::preferences::APP_ID))
+}
+
+/// The page answers later, so this returns nothing and the choice arrives
+/// through `take_chosen_folder`.
+pub fn pick_folder(_title: &str, _start: Option<&Path>) -> Option<PathBuf> {
     let picker = js_sys::Reflect::get(&js_sys::global(), &PAGE_PICKER.into())
         .ok()
         .and_then(|value| value.dyn_into::<js_sys::Function>().ok());
     if let Some(picker) = picker {
         let _ = picker.call0(&JsValue::NULL);
     }
+    None
 }
 
-pub fn start() {
+/// Exports go to the browser's downloads, which a page cannot choose a folder
+/// within. Any destination name serves, since only file names reach the page.
+pub fn pick_destination(_title: &str, _start: Option<&Path>) -> Option<PathBuf> {
+    Some(PathBuf::from(DOWNLOADS))
+}
+
+/// Noise calibration chooses files natively only.
+pub fn pick_files(_filter: &str, _extensions: &[&str]) -> Option<Vec<PathBuf>> {
+    None
+}
+
+pub fn main() {
     console_error_panic_hook::set_once();
     let began = web_time::Instant::now();
     let observations = crate::startup::Observations::new(began);
@@ -63,7 +86,7 @@ pub fn start() {
         }),
         ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
     };
-    setup.instance_descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
+    setup.instance_descriptor.backends = foveonic::platform::CAPABILITIES.gpu_backends;
     let surface_gate = crate::display::SurfaceGate::default();
     let options = eframe::WebOptions {
         wgpu_options: crate::display::configure(

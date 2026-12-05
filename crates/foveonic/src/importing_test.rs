@@ -1,6 +1,7 @@
 //! Checks import copies, compact history, metadata matching, and protected destinations.
 
 use super::*;
+use std::time::UNIX_EPOCH;
 
 #[test]
 fn copy_preserves_samples_and_mtime_without_touching_source_or_existing_destination() {

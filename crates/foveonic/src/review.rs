@@ -4,8 +4,6 @@ use crate::platform::sync::Mutex;
 use crate::source::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -52,21 +50,14 @@ pub fn path(folder: &Path) -> PathBuf {
 
 /// Keys are sibling filenames. Missing files mean every photograph is unrated.
 pub fn load(folder: &Path) -> Result<BTreeMap<PathBuf, Rating>> {
-    let file = match fs::File::open(path(folder)) {
-        Ok(file) => file,
-        // Spike: a browser page has no ratings file to read yet.
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound || cfg!(target_arch = "wasm32") =>
-        {
-            return Ok(BTreeMap::new())
+    let bytes = match crate::json_file::read(&path(folder), MAX_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(BTreeMap::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return Err("ratings file exceeds 1 MiB".into())
         }
         Err(error) => return Err(error.into()),
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("ratings file exceeds 1 MiB".into());
-    }
     let record: Record = serde_json::from_slice(&bytes)?;
     if record.format != FORMAT || record.version != VERSION {
         return Err("unsupported ratings file".into());
@@ -123,19 +114,12 @@ pub fn save_many(folder: &Path, changes: &BTreeMap<PathBuf, Rating>) -> Result<(
         return Err("ratings file exceeds 1 MiB".into());
     }
     let destination = path(folder);
-    match fs::create_dir(destination.parent().unwrap()) {
+    match crate::platform::files::create_dir(destination.parent().unwrap()) {
         Ok(()) => (),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error.into()),
     }
-    crate::importing::write_output(
-        &destination,
-        crate::importing::ConflictPolicy::Overwrite,
-        |temporary| {
-            fs::write(temporary, &bytes)?;
-            Ok(())
-        },
-    )
+    Ok(crate::json_file::replace(&destination, &bytes)?)
 }
 
 #[cfg(test)]

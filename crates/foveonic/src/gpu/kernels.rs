@@ -849,7 +849,7 @@ impl Gpu {
                 compilation_options,
                 cache: None,
             });
-        match super::completion::block_on(errors.pop()) {
+        match crate::platform::block_on(errors.pop()) {
             None => Ok(pipeline),
             Some(error) => Err(super::failure(
                 "compile-pipelines",

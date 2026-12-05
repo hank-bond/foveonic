@@ -709,18 +709,16 @@ impl Engine {
             return Err("output file already exists".into());
         }
         let encoded = self.encode(image, options.native_jxl(format), profile)?;
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
+        let mut file = std::io::BufWriter::new(crate::platform::files::create_new(path)?);
         crate::output::write(
-            std::io::BufWriter::new(file),
+            &mut file,
             &encoded,
             format,
             options,
             &image.metadata,
             profile,
         )?;
+        crate::platform::files::finish(file.into_inner().map_err(|error| error.into_error())?)?;
         Ok(encoded.extent)
     }
 

@@ -500,7 +500,7 @@ impl Gpu {
         }
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let resource = create(&self.device);
-        match completion::block_on(scope.pop()) {
+        match crate::platform::block_on(scope.pop()) {
             None => Ok((resource, self.attribution.charge(owner, bytes))),
             Some(_) => out_of_memory(),
         }
@@ -757,7 +757,7 @@ impl Gpu {
         #[cfg(test)]
         test_trace("adapter-start", format_args!(""));
         let adapter =
-            completion::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            crate::platform::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: None,
                 force_fallback_adapter: false,
@@ -778,7 +778,7 @@ impl Gpu {
         test_trace("adapter-ready", format_args!("adapter={info:?}"));
         let adapter_name = info.name.clone();
         let (device, queue) =
-            completion::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            crate::platform::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("Foveonic image engine"),
                 required_limits: adapter.limits(),
                 required_features: device_features(adapter.features()),

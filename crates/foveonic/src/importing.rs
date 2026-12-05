@@ -2,7 +2,6 @@
 
 use crate::source::Result;
 use serde::{Deserialize, Serialize};
-use std::time::UNIX_EPOCH;
 use std::{
     collections::HashSet,
     fs::{self, File, FileTimes},
@@ -25,36 +24,19 @@ pub struct Identity {
 }
 impl Identity {
     pub fn read(path: &Path) -> Result<Self> {
-        // A chosen browser file reports its size and time through the page's registry.
-        #[cfg(target_arch = "wasm32")]
-        {
-            let entry = crate::platform::files::entry(path)?;
-            return Ok(Self {
-                filename: path
-                    .file_name()
-                    .ok_or("source has no filename")?
-                    .as_encoded_bytes()
-                    .to_vec(),
-                modified_seconds: entry.modified_milliseconds / 1000,
-                modified_nanos: (entry.modified_milliseconds % 1000) as u32 * 1_000_000,
-                length: entry.length,
-            });
-        }
-        #[allow(unreachable_code)]
-        let metadata = fs::metadata(path)?;
-        if !metadata.is_file() {
+        let metadata = crate::platform::files::metadata(path)?;
+        if !metadata.is_file {
             return Err("import source is not a regular file".into());
         }
-        let modified = metadata.modified()?.duration_since(UNIX_EPOCH)?;
         Ok(Self {
             filename: path
                 .file_name()
                 .ok_or("source has no filename")?
                 .as_encoded_bytes()
                 .to_vec(),
-            modified_seconds: modified.as_secs(),
-            modified_nanos: modified.subsec_nanos(),
-            length: metadata.len(),
+            modified_seconds: metadata.modified.as_secs(),
+            modified_nanos: metadata.modified.subsec_nanos(),
+            length: metadata.length,
         })
     }
 }

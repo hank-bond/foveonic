@@ -132,11 +132,6 @@ fn read_original_bytes(file: &mut impl std::io::Read, length: u64) -> Result<Vec
     Ok(data)
 }
 
-pub(crate) fn decode_bytes(data: Vec<u8>) -> Result<Source> {
-    let read = Timing::elapsed("file read", Instant::now());
-    crate::decode_pool::cpu(|| decode_owned(data, read))
-}
-
 fn decode_owned(data: Vec<u8>, read: Timing) -> Result<Source> {
     let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Cpu, "decode.source");
     let start = Instant::now();

@@ -14,12 +14,13 @@ mod automation;
 mod batch;
 mod browser;
 mod channels;
+mod host;
+use host::main;
 mod chromaticity;
 mod comparison_view;
 mod controls;
 mod crop_tool;
 mod diagnostics;
-mod dialogs;
 mod display;
 mod display_image;
 mod display_motion;
@@ -62,11 +63,9 @@ mod timing;
 mod toolbar;
 mod viewport;
 mod viewport_selection;
-#[cfg(target_arch = "wasm32")]
-mod web;
 mod widgets;
 
-use eframe::{egui, egui_wgpu, wgpu};
+use eframe::{egui, egui_wgpu};
 use foveonic::{
     render::{Engine, Settings},
     source::Metadata,
@@ -1030,13 +1029,13 @@ impl App {
                         FolderMode::Import => "Import from folder",
                     };
                     if let Some(path) =
-                        dialogs::pick_folder(title, self.preferences.value.last_folder.as_deref())
+                        host::pick_folder(title, self.preferences.value.last_folder.as_deref())
                     {
                         self.open(path, mode);
                     }
                 }
                 if actions.destination {
-                    if let Some(path) = dialogs::pick_destination(
+                    if let Some(path) = host::pick_destination(
                         "Processing destination",
                         self.preferences.value.processing_destination.as_deref(),
                     ) {
@@ -1747,13 +1746,8 @@ impl photo_tools::PickPhotos for App {
     }
 }
 impl eframe::App for App {
-    #[cfg(target_arch = "wasm32")]
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(folder) = web::take_chosen_folder() {
+        if let Some(folder) = host::take_chosen_folder() {
             self.open(folder, FolderMode::Browse);
         }
         if let Some(smoke) = &mut self.smoke {
@@ -2058,205 +2052,6 @@ impl eframe::App for App {
 const SUPPORT_CONTEXT_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 fn multi_photo_overview(paths: &[PathBuf], active: Option<&std::path::Path>) -> bool {
     paths.len() > 1 && active.is_some_and(|active| paths.iter().any(|path| path == active))
-}
-#[cfg(target_arch = "wasm32")]
-fn main() {
-    web::start();
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn main() -> std::process::ExitCode {
-    let guard = support::initialize();
-    let result = run();
-    if let Err(error) = &result {
-        foveonic::support::report_error("application.run", error, Default::default());
-        let message = format!(
-            "{error}\n\nSupport logs: {}",
-            guard.log_directory().display()
-        );
-        #[cfg(target_os = "windows")]
-        show_startup_error(&message);
-        #[cfg(not(target_os = "windows"))]
-        eprintln!("{message}");
-    }
-    let success = result.is_ok() && !support::startup_failed();
-    support::shutdown(guard, success);
-    if success {
-        std::process::ExitCode::SUCCESS
-    } else {
-        std::process::ExitCode::FAILURE
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn show_startup_error(message: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-    let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    let title: Vec<u16> = "Foveonic".encode_utf16().chain(Some(0)).collect();
-    // The pointers remain valid for the duration of this synchronous call.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONERROR,
-        );
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn run() -> eframe::Result {
-    let startup_began = web_time::Instant::now();
-    timing::configure().map_err(eframe::Error::AppCreation)?;
-    let mut path = None;
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
-            "--help" => {
-                println!("foveonic-gui [X3F_OR_FOLDER]");
-                return Ok(());
-            }
-            _ => {
-                if path.is_some() || arg.starts_with('-') {
-                    let message = format!("Unexpected argument: {arg}");
-                    return Err(eframe::Error::AppCreation(
-                        std::io::Error::new(std::io::ErrorKind::InvalidInput, message).into(),
-                    ));
-                }
-                path = Some(PathBuf::from(arg));
-            }
-        }
-    }
-    let startup_observations = startup::Observations::new(startup_began);
-    foveonic::support::update_context(
-        "startup_request",
-        serde_json::json!({"source":path.as_deref().map(|path|path.to_string_lossy())}),
-    );
-    startup_observations.record(
-        "startup.entry_to_arguments",
-        startup_began,
-        web_time::Instant::now(),
-    );
-    let startup_capture = startup::Capture::new(startup_observations.clone())
-        .map_err(|error| eframe::Error::AppCreation(error.into()))?;
-    let options_began = web_time::Instant::now();
-    let setup = egui_wgpu::WgpuSetupCreateNew {
-        #[cfg(target_os = "windows")]
-        instance_descriptor: foveonic::gpu_instance_descriptor(),
-        device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
-            label: Some("Shared GUI/image device"),
-            required_features: foveonic::gpu_device_features(adapter.features()),
-            required_limits: adapter.limits(),
-            memory_hints: foveonic::gpu_memory_hints(&adapter.get_info()),
-            ..Default::default()
-        }),
-        ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
-    };
-    let background = std::env::var_os("FOVEONIC_GUI_SCENARIO_BACKGROUND").is_some();
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_app_id(preferences::DESKTOP_ID)
-        .with_inner_size(if smoke::screenshot_active() {
-            smoke::screenshot_recipe().window_size
-        } else {
-            [1440., 1000.]
-        })
-        .with_min_inner_size([1000., 600.]);
-    // macOS takes the Dock icon, with its dark appearance, from the app bundle.
-    // An empty icon tells eframe not to replace it with egui's own.
-    #[cfg(target_os = "macos")]
-    {
-        viewport = viewport.with_icon(egui::IconData::default());
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        viewport = viewport.with_icon(icon::window_icon());
-    }
-    if background {
-        viewport = viewport
-            .with_active(false)
-            .with_window_level(egui::WindowLevel::AlwaysOnBottom);
-    }
-    #[cfg(target_os = "macos")]
-    let event_loop_builder = background.then(|| {
-        Box::new(|builder: &mut eframe::EventLoopBuilder<_>| {
-            use winit::platform::macos::EventLoopBuilderExtMacOS;
-            builder.with_activate_ignoring_other_apps(false);
-        }) as eframe::EventLoopBuilderHook
-    });
-    #[cfg(not(target_os = "macos"))]
-    let event_loop_builder = None;
-    let workspace_viewport = Arc::new(foveonic::platform::sync::Mutex::new(None));
-    let surface_gate = display::SurfaceGate::default();
-    let options = eframe::NativeOptions {
-        window_builder: Some({
-            let workspace = workspace_viewport.clone();
-            Box::new(move |viewport| {
-                *workspace.lock().unwrap() = Some(viewport.clone());
-                startup::compact_window(viewport)
-            })
-        }),
-        renderer: eframe::Renderer::Wgpu,
-        // eframe would otherwise name its storage folder after the window ID.
-        persistence_path: preferences::storage_directory().map(|d| d.join("app.ron")),
-        viewport,
-        event_loop_builder,
-        wgpu_options: display::configure(
-            egui_wgpu::WgpuConfiguration {
-                wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
-                on_paint_stage: Some({
-                    let observations = startup_observations.clone();
-                    Arc::new(move |value| observations.paint(value))
-                }),
-                on_surface_status: {
-                    let observations = startup_observations.clone();
-                    let upstream = egui_wgpu::WgpuConfiguration::default().on_surface_status;
-                    Arc::new(move |status| {
-                        if matches!(status, wgpu::CurrentSurfaceTexture::Occluded) {
-                            observations.occluded();
-                        }
-                        upstream(status)
-                    })
-                },
-                on_setup_stage: timing::requested_mode().map(|_| {
-                    let observations = startup_observations.clone();
-                    Arc::new(move |value| observations.setup(value))
-                        as Arc<dyn Fn(egui_wgpu::SetupTiming) + Send + Sync>
-                }),
-                ..Default::default()
-            },
-            &surface_gate,
-        ),
-        ..Default::default()
-    };
-    startup_observations.record(
-        "startup.window_options",
-        options_began,
-        web_time::Instant::now(),
-    );
-    foveonic::support::event(
-        foveonic::support::Level::Info,
-        "startup.graphics",
-        "Creating native window and GPU device",
-        serde_json::Value::Null,
-    );
-    eframe::run_native(
-        preferences::APP_NAME,
-        options,
-        Box::new(move |cc| {
-            let workspace = workspace_viewport
-                .lock()
-                .unwrap()
-                .take()
-                .expect("native workspace viewport");
-            Ok(Box::new(startup::Startup::new(
-                cc,
-                path,
-                startup_capture,
-                startup_observations,
-                workspace,
-                surface_gate,
-            )?))
-        }),
-    )
 }
 /// Headless test frames have no renderer to upload egui's texture changes to.
 #[cfg(test)]

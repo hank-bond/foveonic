@@ -202,9 +202,7 @@ pub fn save(input: &Path, settings: &Settings) -> Result<()> {
     let destination = path(input);
     load_at(&destination)?;
     // Create only our direct child. A missing source folder remains an error.
-    // Browser storage is keyed by path and has no folders.
-    #[cfg(not(target_arch = "wasm32"))]
-    match std::fs::create_dir(destination.parent().unwrap()) {
+    match crate::platform::files::create_dir(destination.parent().unwrap()) {
         Ok(()) => (),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error.into()),

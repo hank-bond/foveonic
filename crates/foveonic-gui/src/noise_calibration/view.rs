@@ -50,7 +50,7 @@ impl State {
                 .add_enabled(!busy, egui::Button::new("Add files…"))
                 .clicked()
             {
-                if let Some(paths) = crate::dialogs::pick_files("Merrill X3F", &["x3f", "X3F"]) {
+                if let Some(paths) = crate::host::pick_files("Merrill X3F", &["x3f", "X3F"]) {
                     self.import(paths);
                 }
             }
@@ -58,7 +58,7 @@ impl State {
                 .add_enabled(!busy, egui::Button::new("Add directory…"))
                 .clicked()
             {
-                if let Some(path) = crate::dialogs::pick_destination("Add directory", None) {
+                if let Some(path) = crate::host::pick_destination("Add directory", None) {
                     self.import(vec![path]);
                 }
             }

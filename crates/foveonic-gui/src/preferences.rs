@@ -16,17 +16,6 @@ pub const DESKTOP_ID: &str = "app.foveonic.Foveonic";
 /// replace the user's presets with defaults.
 const UNREADABLE_FILE: &str = "settings.unreadable.json";
 
-/// Where the application keeps its own files. Smoke runs use their own folder.
-pub fn storage_directory() -> Option<std::path::PathBuf> {
-    // Browser page storage is keyed by path, so any stable folder name serves.
-    #[cfg(target_arch = "wasm32")]
-    return Some(std::path::Path::new("/").join(APP_ID));
-    #[cfg(not(target_arch = "wasm32"))]
-    std::env::var_os("FOVEONIC_GUI_SMOKE_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| eframe::storage_dir(APP_ID))
-}
-
 /// Application display limits. The window always remains host color managed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -340,7 +329,7 @@ pub struct AppSettings {
 }
 impl AppSettings {
     pub fn load() -> Self {
-        Self::at(storage_directory().map(|directory| directory.join(SETTINGS_FILE)))
+        Self::at(crate::host::storage_directory().map(|directory| directory.join(SETTINGS_FILE)))
     }
     fn at(path: Option<std::path::PathBuf>) -> Self {
         let saved = path.as_deref().map_or(Ok(None), |path| {

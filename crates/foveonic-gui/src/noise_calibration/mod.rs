@@ -111,7 +111,7 @@ impl State {
         slot: &mut Slot,
         trim: crate::rendering::worker::TrimRequest,
     ) -> Self {
-        let directory = crate::preferences::storage_directory();
+        let directory = crate::host::storage_directory();
         let mut error = None;
         let user = directory.as_ref().and_then(|d| {
             let path = d.join(PROFILE_FILE);

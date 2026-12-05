@@ -164,11 +164,13 @@ impl Cache {
     /// A cache whose work follows `gate`. The app gives it the gate of the
     /// GPU device, so decoding, rendering and display motion share one order.
     pub fn sharing(gate: Arc<Gate>) -> Self {
-        // A browser has no temporary directory. The cache stays inactive there.
-        #[cfg(target_arch = "wasm32")]
-        let root = PathBuf::from("/").join(NAMESPACE);
-        #[cfg(not(target_arch = "wasm32"))]
-        let root = std::env::temp_dir().join(NAMESPACE).join(boot_key());
+        // A target without a disk cache has no temporary directory to ask for,
+        // and `reserve` admits nothing there.
+        let root = if crate::platform::CAPABILITIES.disk_cache {
+            std::env::temp_dir().join(NAMESPACE).join(boot_key())
+        } else {
+            PathBuf::from(NAMESPACE)
+        };
         let namespace = std::env::var_os("FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE");
         Self::at_sharing(
             diagnostic_root(root, namespace.as_deref())
@@ -447,7 +449,6 @@ fn diagnostic_root(root: PathBuf, namespace: Option<&std::ffi::OsStr>) -> Result
     Ok(root.join("diagnostics").join(name))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn boot_key() -> String {
     #[cfg(target_os = "macos")]
     let boot = std::process::Command::new("/usr/sbin/sysctl")

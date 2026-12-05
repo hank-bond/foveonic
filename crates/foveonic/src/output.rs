@@ -11,20 +11,25 @@ use std::io::{Seek, Write};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod jxl;
+/// libjxl does not build for browsers. `CAPABILITIES.jpeg_xl_export` says so up front.
+#[cfg(target_arch = "wasm32")]
+mod jxl {
+    pub(super) fn encode(
+        _: &mut impl std::io::Write,
+        _: &[u16],
+        _: u32,
+        _: u32,
+        _: crate::color_space::TiffColorSpace,
+        _: super::EncodingOptions,
+        _: &[u8],
+    ) -> crate::source::Result<()> {
+        Err("JPEG XL export is unavailable in this build".into())
+    }
+}
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::decode_jxl;
-
-#[cfg(target_arch = "wasm32")]
-thread_local! {
-    pub(crate) static BROWSER_EXPORT: std::cell::Cell<Option<Vec<u8>>> = const { std::cell::Cell::new(None) };
-}
-/// Take the file encoded by the last browser export.
-#[cfg(target_arch = "wasm32")]
-pub fn take_browser_export() -> Option<Vec<u8>> {
-    BROWSER_EXPORT.take()
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Format {
@@ -305,9 +310,6 @@ pub fn write<W: Write + Seek>(
                 start
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        Format::Jxl => return Err("JPEG XL export is unavailable in the browser".into()),
-        #[cfg(not(target_arch = "wasm32"))]
         Format::Jxl => {
             let pixels = repack_rgb16(bytes, profile);
             let start = web_time::Instant::now();

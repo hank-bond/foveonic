@@ -8,9 +8,9 @@ use web_time::{Duration, Instant};
 // A render waits many times, once per tick, so a coarse interval adds up.
 // Keep 100 us polling for fast interactive passes (< 2 ms), then back off
 // gently on long GPU waits so polling does not hammer wgpu device locks.
-// The interval is a sleep, not a timed channel wait: Windows rounds timed
-// parking up to its 15.6 ms timer tick, while sleep uses a high-resolution
-// timer. Callbacks run inside `poll`, so waking on the channel gains little.
+// Native targets sleep for the interval (see `platform::sync::mpsc::pause_for`).
+// Callbacks run inside `poll` there, so waking on the channel gains little. A
+// browser delivers them from its event loop and wakes the waiting task.
 const FAST_POLL_INTERVAL: Duration = Duration::from_micros(100);
 const MEDIUM_POLL_INTERVAL: Duration = Duration::from_micros(250);
 const SLOW_POLL_INTERVAL: Duration = Duration::from_micros(500);
@@ -61,7 +61,7 @@ pub(super) fn wait<T>(
         match receiver.try_recv() {
             Ok(value) => return Ok(value),
             Err(mpsc::TryRecvError::Empty) => {
-                crate::platform::thread::sleep(poll_interval(started.elapsed()))
+                mpsc::pause_for(&receiver, poll_interval(started.elapsed()))
             }
             Err(error) => {
                 return Err(super::failure(
@@ -72,29 +72,6 @@ pub(super) fn wait<T>(
             }
         }
     }
-}
-
-/// Wait for a GPU future on the calling thread.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    pollster::block_on(future)
-}
-/// Browser futures resolve on the event loop. The host page must enter the
-/// module through a suspendable export for this wait to return.
-#[cfg(target_arch = "wasm32")]
-pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    let mut future = std::pin::pin!(future);
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    loop {
-        if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
-        event_loop_turn();
-    }
-}
-#[cfg(target_arch = "wasm32")]
-fn event_loop_turn() {
-    crate::cooperative::yield_turn()
 }
 
 #[cfg(test)]

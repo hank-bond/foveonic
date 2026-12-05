@@ -1,6 +1,7 @@
 //! Discovers descendant X3Fs and lays out folder groups for virtualized browsing.
 
 use eframe::egui;
+use foveonic::platform::files::Kind;
 use std::{
     io,
     ops::Range,
@@ -10,39 +11,31 @@ use std::{
 /// Keep files in their own folder before visiting its sorted subdirectories.
 /// Hidden metadata entries and symbolic links do not belong to the photo tree.
 pub(crate) fn discover(root: &Path) -> io::Result<Vec<PathBuf>> {
-    // In a browser the chosen files stand in for the folder tree.
-    #[cfg(target_arch = "wasm32")]
-    return Ok(foveonic::platform::files::list(root)
-        .into_iter()
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("x3f"))
-        })
-        .collect());
-    #[allow(unreachable_code)]
     let mut pending = vec![root.to_owned()];
     let mut files = Vec::new();
     while let Some(directory) = pending.pop() {
-        let entries = std::fs::read_dir(&directory).map_err(|error| {
+        let entries = foveonic::platform::files::list(&directory).map_err(|error| {
             io::Error::new(error.kind(), format!("{}: {error}", directory.display()))
         })?;
         let mut children = Vec::new();
         let mut photographs = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            if entry.file_name().to_string_lossy().starts_with('.') {
+        for (path, kind) in entries {
+            if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+            {
                 continue;
             }
-            let kind = entry.file_type()?;
-            let path = entry.path();
-            if kind.is_dir() {
-                children.push(path);
-            } else if kind.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("x3f"))
-            {
-                photographs.push(path);
+            match kind {
+                Kind::Folder => children.push(path),
+                Kind::File
+                    if path
+                        .extension()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("x3f")) =>
+                {
+                    photographs.push(path)
+                }
+                _ => {}
             }
         }
         photographs.sort();

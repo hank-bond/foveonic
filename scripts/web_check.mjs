@@ -98,6 +98,8 @@ try {
   await send("Runtime.enable");
   await send("Page.enable");
   await send("Log.enable");
+  // Panics report their stack, and the engine's frames sit below the panic machinery.
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: "Error.stackTraceLimit = 64;" });
   await send("Page.navigate", { url: `${origin}/` });
   for (const step of steps) {
     if (step.wait) await pause(step.wait);

@@ -269,7 +269,7 @@ impl Controller {
                 .clicked()
             {
                 if let Some(directory) = self.default_directory.clone().or_else(|| {
-                    crate::dialogs::pick_destination("Save diagnostic capture folder", None)
+                    crate::host::pick_destination("Save diagnostic capture folder", None)
                 }) {
                     action = Some(Action::StopSave(unique_directory(directory)));
                 }

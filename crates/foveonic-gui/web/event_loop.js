@@ -88,6 +88,29 @@ export function store_write(key, keyBytes, value, valueBytes) {
   }
 }
 
+// Exports leave as downloads, since a page cannot write into a folder.
+export function download(name, nameBytes, bytes, length) {
+  try {
+    // Copy out of module memory, which can grow and detach this view.
+    const file = new Blob([new Uint8Array(wasm.memory.buffer, bytes, length).slice()]);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(file);
+    link.download = text(name, nameBytes);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), DOWNLOAD_URL_LIFETIME_MS);
+    return 0;
+  } catch (error) {
+    console.error("download failed", error);
+    return -1;
+  }
+}
+// The browser has started reading the file well before this.
+const DOWNLOAD_URL_LIFETIME_MS = 60_000;
+
+export function report(message, messageBytes) {
+  console.error(text(message, messageBytes));
+}
+
 export function unpark(task) {
   const wait = waiting.get(task);
   if (!wait) return;

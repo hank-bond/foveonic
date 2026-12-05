@@ -27,7 +27,7 @@ fn preparation_waits_for_presentation_and_recorder_without_blocking_updates() {
     });
     preparation.start_if_ready(false, true, &context).unwrap();
     preparation.start_if_ready(true, false, &context).unwrap();
-    assert!(preparation.work.is_some());
+    assert!(preparation.launch.is_some());
     assert!(started.try_recv().is_err());
     preparation.start_if_ready(true, true, &context).unwrap();
     assert_eq!(

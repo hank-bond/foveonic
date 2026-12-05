@@ -233,12 +233,17 @@ struct Progress {
     total: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-type Prepare<T> = Box<dyn FnOnce(Arc<Mutex<Progress>>) -> Result<T, String> + Send>;
-#[cfg(target_arch = "wasm32")]
-type Prepare<T> = Box<dyn FnOnce(Arc<Mutex<Progress>>) -> Result<T, String>>;
+/// Spawns the preparation thread. Only the work it runs moves to that thread,
+/// so the launcher itself needs no `Send` bound.
+type Launch<T> = Box<
+    dyn FnOnce(
+        Arc<Mutex<Progress>>,
+        mpsc::SyncSender<Result<T, String>>,
+        egui::Context,
+    ) -> std::io::Result<()>,
+>;
 struct Preparation<T> {
-    work: Option<Prepare<T>>,
+    launch: Option<Launch<T>>,
     receiver: Option<mpsc::Receiver<Result<T, String>>>,
     progress: Arc<Mutex<Progress>>,
 }
@@ -249,7 +254,16 @@ impl<T: foveonic::platform::MaybeSend + 'static> Preparation<T> {
             + 'static,
     ) -> Self {
         Self {
-            work: Some(Box::new(work)),
+            launch: Some(Box::new(move |progress, sender, context| {
+                foveonic::platform::thread::Builder::new()
+                    .name("graphics-startup".into())
+                    .spawn(move || {
+                        let result = work(progress);
+                        let _ = sender.send(result);
+                        context.request_repaint();
+                    })
+                    .map(drop)
+            })),
             receiver: None,
             progress: Arc::default(),
         }
@@ -263,27 +277,18 @@ impl<T: foveonic::platform::MaybeSend + 'static> Preparation<T> {
         if !window_settled || !recorder_ready {
             return Ok(());
         }
-        let Some(work) = self.work.take() else {
+        let Some(launch) = self.launch.take() else {
             return Ok(());
         };
         let (sender, receiver) = mpsc::sync_channel(1);
-        let progress = self.progress.clone();
-        let context = context.clone();
-        foveonic::platform::thread::Builder::new()
-            .name("graphics-startup".into())
-            .spawn(move || {
-                let result = work(progress);
-                let _ = sender.send(result);
-                context.request_repaint();
-            })
-            .map_err(|error| {
-                foveonic::support::report_error(
-                    "startup.spawn_preparation",
-                    &error,
-                    Default::default(),
-                );
-                format!("Cannot start graphics preparation: {error}")
-            })?;
+        launch(self.progress.clone(), sender, context.clone()).map_err(|error| {
+            foveonic::support::report_error(
+                "startup.spawn_preparation",
+                &error,
+                Default::default(),
+            );
+            format!("Cannot start graphics preparation: {error}")
+        })?;
         self.receiver = Some(receiver);
         Ok(())
     }
@@ -603,10 +608,8 @@ impl eframe::App for Startup {
         self.observations.flush();
         if self.error.is_none() {
             // An occluded window presents nothing, so it has nothing to wait for.
-            // eframe's browser painter reports no paint stages, and the page
-            // has already placed the canvas.
             if let Err(error) = self.preparation.start_if_ready(
-                cfg!(target_arch = "wasm32")
+                !crate::host::REPORTS_PRESENT
                     || self.observations.presented.load(Ordering::Acquire)
                     || self.observations.occluded.load(Ordering::Acquire),
                 !self.capture.controller().starting(),

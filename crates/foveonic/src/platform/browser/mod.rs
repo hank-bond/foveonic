@@ -1,44 +1,66 @@
-//! Spike: browser stand-ins for threads, blocking locks, channels and files, built on cooperative tasks.
+//! Browser stand-ins for threads, blocking locks, channels, files and records, built on cooperative tasks.
 //!
-//! Everything runs on one thread, so the `Send` and `Sync` claims below are
-//! sound only while the build has no worker threads.
+//! The browser build has no worker threads ([`super::Threads::Cooperative`]):
+//! every task runs on the page's one thread. That is what makes the `Send` and
+//! `Sync` claims below sound, since no value is ever reached from two threads.
+//!
+//! A task gives way only where it would block, or at a priority checkpoint once
+//! its time slice is spent. Every wait parks the task until something wakes it.
+//! No task suspends while it holds a lock (see [`cooperative`]), so the page's
+//! own calls, such as drawing a frame, never find a lock held.
 
-use crate::cooperative;
+mod cooperative;
+pub mod page;
+
 use std::time::Duration;
 
-/// Polling waits spin through this many event-loop turns before backing off,
-/// so an active pipeline stays quick and an idle one stays cheap.
-const QUICK_POLLS: u32 = 200;
-const IDLE_POLL: Duration = Duration::from_millis(4);
-
-/// Give way inside a polling wait. `attempt` counts polls since the wait began.
-#[track_caller]
-pub fn pause(attempt: u32) {
-    if cooperative::current() == cooperative::HOST {
-        panic!("the page's own call would block here; only a task can wait");
+/// Tasks parked until a change they wait for. Wakes can be spurious, so
+/// a woken task rechecks its condition.
+#[derive(Default, Debug)]
+pub struct Waiters(std::sync::Mutex<Vec<u32>>);
+impl Waiters {
+    pub const fn new() -> Self {
+        Self(std::sync::Mutex::new(Vec::new()))
     }
-    if attempt < QUICK_POLLS {
+    /// Park the running task until woken or until `timeout` passes.
+    #[track_caller]
+    pub fn wait(&self, timeout: Option<Duration>) {
+        self.0.lock().unwrap().push(cooperative::current());
+        cooperative::wait(timeout);
+    }
+    pub fn wake_all(&self) {
+        let waiting = std::mem::take(&mut *self.0.lock().unwrap());
+        for task in waiting {
+            cooperative::wake(task);
+        }
+    }
+}
+
+/// Browser futures resolve on the event loop, so the wait gives way each turn.
+/// The page enters the module through a suspendable export for this to return.
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
         cooperative::yield_turn();
-    } else {
-        cooperative::wait(Some(IDLE_POLL));
     }
-}
-
-fn wake_all(waiters: &std::sync::Mutex<Vec<u32>>) {
-    let waiting = std::mem::take(&mut *waiters.lock().unwrap());
-    for task in waiting {
-        cooperative::wake(task);
-    }
-}
-fn wait_among(waiters: &std::sync::Mutex<Vec<u32>>, timeout: Option<Duration>) {
-    waiters.lock().unwrap().push(cooperative::current());
-    cooperative::wait(timeout);
 }
 
 pub mod thread {
     use super::cooperative;
+    pub use cooperative::TaskLocal;
     use std::sync::Arc;
     pub use std::thread::{available_parallelism, current, panicking, Result};
+
+    /// Give way to the page if this task has run for its whole time slice.
+    /// Priority checkpoints call this, so long processing keeps the page responsive.
+    #[track_caller]
+    pub fn yield_if_due() {
+        cooperative::yield_if_due();
+    }
 
     /// Scoped work runs inline when spawned. Callers fan work out to use more
     /// cores and collect results afterwards, so none waits on a sibling.
@@ -66,10 +88,10 @@ pub mod thread {
 
     struct Outcome<T> {
         value: std::sync::Mutex<Option<T>>,
-        joiners: std::sync::Mutex<Vec<u32>>,
+        joiners: super::Waiters,
     }
     pub struct JoinHandle<T>(Arc<Outcome<T>>);
-    // SAFETY: the browser build runs every task on one thread.
+    // SAFETY: the browser build has no worker threads; see the module notes.
     unsafe impl<T> Send for JoinHandle<T> {}
     unsafe impl<T> Sync for JoinHandle<T> {}
     impl<T> JoinHandle<T> {
@@ -81,7 +103,7 @@ pub mod thread {
                 if let Some(value) = self.0.value.lock().unwrap().take() {
                     return Ok(value);
                 }
-                super::wait_among(&self.0.joiners, None);
+                self.0.joiners.wait(None);
             }
         }
     }
@@ -113,13 +135,13 @@ pub mod thread {
         ) -> std::io::Result<JoinHandle<T>> {
             let outcome = Arc::new(Outcome {
                 value: std::sync::Mutex::new(None),
-                joiners: std::sync::Mutex::new(Vec::new()),
+                joiners: super::Waiters::new(),
             });
             let finished = outcome.clone();
             cooperative::start(self.stack_bytes, move || {
                 let value = body();
                 *finished.value.lock().unwrap() = Some(value);
-                super::wake_all(&finished.joiners);
+                finished.joiners.wake_all();
             });
             Ok(JoinHandle(outcome))
         }
@@ -128,6 +150,7 @@ pub mod thread {
         Builder::new().spawn(body).unwrap()
     }
     /// The page's own calls cannot sleep, so there this returns at once.
+    #[track_caller]
     pub fn sleep(duration: std::time::Duration) {
         if cooperative::current() == cooperative::HOST {
             return;
@@ -150,14 +173,18 @@ pub mod thread {
 
 pub mod sync {
     use super::cooperative;
+    pub use super::Waiters;
     use std::ops::{Deref, DerefMut};
     use std::sync::{LockResult, TryLockError, TryLockResult};
     use std::time::Duration;
 
-    /// A lock whose contended waiters give way instead of blocking the thread.
+    /// A lock whose contended waiters park until it is released.
     #[derive(Default, Debug)]
-    pub struct Mutex<T>(std::sync::Mutex<T>);
-    // SAFETY: the browser build runs every task on one thread.
+    pub struct Mutex<T> {
+        value: std::sync::Mutex<T>,
+        waiters: super::Waiters,
+    }
+    // SAFETY: the browser build has no worker threads; see the module notes.
     unsafe impl<T> Send for Mutex<T> {}
     unsafe impl<T> Sync for Mutex<T> {}
     pub struct MutexGuard<'a, T> {
@@ -166,29 +193,33 @@ pub mod sync {
     }
     impl<T> Mutex<T> {
         pub const fn new(value: T) -> Self {
-            Self(std::sync::Mutex::new(value))
+            Self {
+                value: std::sync::Mutex::new(value),
+                waiters: super::Waiters::new(),
+            }
         }
         #[track_caller]
         pub fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
-            let mut attempt = 0;
             loop {
                 match self.try_lock() {
                     Ok(guard) => return Ok(guard),
+                    // No task suspends while it holds a lock, so the page's
+                    // own calls can only meet one they hold themselves.
                     Err(_) if cooperative::current() == cooperative::HOST => panic!(
-                        "the page's own call needs a lock that a waiting task holds, at {}",
+                        "the page's own call met a lock it already holds, at {}",
                         std::panic::Location::caller()
                     ),
-                    Err(_) => super::pause(attempt),
+                    Err(_) => self.waiters.wait(None),
                 }
-                attempt += 1;
             }
         }
         pub fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
-            let guard = match self.0.try_lock() {
+            let guard = match self.value.try_lock() {
                 Ok(guard) => guard,
                 Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
                 Err(TryLockError::WouldBlock) => return Err(TryLockError::WouldBlock),
             };
+            cooperative::lock_acquired();
             Ok(MutexGuard {
                 guard: Some(guard),
                 mutex: self,
@@ -196,13 +227,13 @@ pub mod sync {
         }
         pub fn into_inner(self) -> LockResult<T> {
             Ok(self
-                .0
+                .value
                 .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner))
         }
         pub fn get_mut(&mut self) -> LockResult<&mut T> {
             Ok(self
-                .0
+                .value
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner))
         }
@@ -214,6 +245,13 @@ pub mod sync {
     impl<T> From<T> for Mutex<T> {
         fn from(value: T) -> Self {
             Self::new(value)
+        }
+    }
+    impl<T> Drop for MutexGuard<'_, T> {
+        fn drop(&mut self) {
+            drop(self.guard.take());
+            cooperative::lock_released();
+            self.mutex.waiters.wake_all();
         }
     }
     impl<T> Deref for MutexGuard<'_, T> {
@@ -237,17 +275,18 @@ pub mod sync {
 
     #[derive(Default)]
     pub struct Condvar {
-        waiters: std::sync::Mutex<Vec<u32>>,
+        waiters: super::Waiters,
     }
-    // SAFETY: the browser build runs every task on one thread.
+    // SAFETY: the browser build has no worker threads; see the module notes.
     unsafe impl Send for Condvar {}
     unsafe impl Sync for Condvar {}
     impl Condvar {
         pub const fn new() -> Self {
             Self {
-                waiters: std::sync::Mutex::new(Vec::new()),
+                waiters: super::Waiters::new(),
             }
         }
+        #[track_caller]
         fn release_and_wait<'a, T>(
             &self,
             guard: MutexGuard<'a, T>,
@@ -255,12 +294,14 @@ pub mod sync {
         ) -> MutexGuard<'a, T> {
             let mutex = guard.mutex;
             drop(guard);
-            super::wait_among(&self.waiters, timeout);
+            self.waiters.wait(timeout);
             mutex.lock().unwrap()
         }
+        #[track_caller]
         pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> LockResult<MutexGuard<'a, T>> {
             Ok(self.release_and_wait(guard, None))
         }
+        #[track_caller]
         pub fn wait_while<'a, T>(
             &self,
             mut guard: MutexGuard<'a, T>,
@@ -271,6 +312,7 @@ pub mod sync {
             }
             Ok(guard)
         }
+        #[track_caller]
         pub fn wait_timeout<'a, T>(
             &self,
             guard: MutexGuard<'a, T>,
@@ -280,6 +322,7 @@ pub mod sync {
             let guard = self.release_and_wait(guard, Some(timeout));
             Ok((guard, WaitTimeoutResult(began.elapsed() >= timeout)))
         }
+        #[track_caller]
         pub fn wait_timeout_while<'a, T>(
             &self,
             mut guard: MutexGuard<'a, T>,
@@ -297,34 +340,34 @@ pub mod sync {
         }
         pub fn notify_one(&self) {
             // Waits may wake spuriously, so waking every waiter is allowed.
-            super::wake_all(&self.waiters)
+            self.waiters.wake_all()
         }
         pub fn notify_all(&self) {
-            super::wake_all(&self.waiters)
+            self.waiters.wake_all()
         }
     }
 
-    /// Standard channels whose blocking calls give way. Sends and disconnects
-    /// wake waiting receivers.
+    /// Standard channels whose blocking calls park the task. Sends, receives
+    /// and disconnects wake the channel's waiters, which recheck.
     pub mod mpsc {
         pub use std::sync::mpsc::{
             RecvError, RecvTimeoutError, SendError, TryRecvError, TrySendError,
         };
-        use std::sync::{mpsc, Arc, Mutex};
+        use std::sync::{mpsc, Arc};
         use std::time::Duration;
 
-        type Waiters = Arc<Mutex<Vec<u32>>>;
+        type Waiters = Arc<super::super::Waiters>;
         struct WakeOnDrop(Waiters);
         impl Drop for WakeOnDrop {
             fn drop(&mut self) {
-                super::super::wake_all(&self.0)
+                self.0.wake_all()
             }
         }
 
         pub struct Sender<T>(mpsc::Sender<T>, Arc<WakeOnDrop>);
         pub struct SyncSender<T>(mpsc::SyncSender<T>, Arc<WakeOnDrop>);
         pub struct Receiver<T>(mpsc::Receiver<T>, Waiters);
-        // SAFETY: the browser build runs every task on one thread.
+        // SAFETY: the browser build has no worker threads; see the module notes.
         unsafe impl<T> Send for Sender<T> {}
         unsafe impl<T> Sync for Sender<T> {}
         unsafe impl<T> Send for SyncSender<T> {}
@@ -358,53 +401,65 @@ pub mod sync {
                 Receiver(receiver, waiters),
             )
         }
+
+        /// Park for up to `interval`, or until `receiver`'s channel changes.
+        #[track_caller]
+        pub fn pause_for<T>(receiver: &Receiver<T>, interval: Duration) {
+            receiver.1.wait(Some(interval));
+        }
+
         impl<T> Sender<T> {
             pub fn send(&self, value: T) -> Result<(), SendError<T>> {
                 let sent = self.0.send(value);
-                super::super::wake_all(&self.1 .0);
+                self.1 .0.wake_all();
                 sent
             }
         }
         impl<T> SyncSender<T> {
             pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
                 let sent = self.0.try_send(value);
-                super::super::wake_all(&self.1 .0);
+                self.1 .0.wake_all();
                 sent
             }
             #[track_caller]
             pub fn send(&self, mut value: T) -> Result<(), SendError<T>> {
-                let mut attempt = 0;
                 loop {
                     match self.try_send(value) {
                         Ok(()) => return Ok(()),
                         Err(TrySendError::Disconnected(value)) => return Err(SendError(value)),
                         Err(TrySendError::Full(returned)) => value = returned,
                     }
-                    super::super::pause(attempt);
-                    attempt += 1;
+                    self.1 .0.wait(None);
                 }
             }
         }
         impl<T> Receiver<T> {
+            /// A full bounded channel's sender waits for this receive.
+            fn received(&self, value: T) -> T {
+                self.1.wake_all();
+                value
+            }
             pub fn try_recv(&self) -> Result<T, TryRecvError> {
-                self.0.try_recv()
+                self.0.try_recv().map(|value| self.received(value))
             }
-            pub fn try_iter(&self) -> mpsc::TryIter<'_, T> {
-                self.0.try_iter()
+            pub fn try_iter(&self) -> impl Iterator<Item = T> + '_ {
+                std::iter::from_fn(|| self.try_recv().ok())
             }
+            #[track_caller]
             pub fn recv(&self) -> Result<T, RecvError> {
                 loop {
-                    match self.0.try_recv() {
+                    match self.try_recv() {
                         Ok(value) => return Ok(value),
                         Err(TryRecvError::Disconnected) => return Err(RecvError),
-                        Err(TryRecvError::Empty) => super::super::wait_among(&self.1, None),
+                        Err(TryRecvError::Empty) => self.1.wait(None),
                     }
                 }
             }
+            #[track_caller]
             pub fn recv_timeout(&self, timeout: Duration) -> Result<T, RecvTimeoutError> {
                 let began = web_time::Instant::now();
                 loop {
-                    match self.0.try_recv() {
+                    match self.try_recv() {
                         Ok(value) => return Ok(value),
                         Err(TryRecvError::Disconnected) => {
                             return Err(RecvTimeoutError::Disconnected)
@@ -414,7 +469,7 @@ pub mod sync {
                     let Some(left) = timeout.checked_sub(began.elapsed()) else {
                         return Err(RecvTimeoutError::Timeout);
                     };
-                    super::super::wait_among(&self.1, Some(left));
+                    self.1.wait(Some(left));
                 }
             }
             pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
@@ -424,145 +479,143 @@ pub mod sync {
     }
 }
 
-/// Chosen browser files, addressed by the paths the page registered them under.
-/// The page keeps the file handles and serves byte ranges on request.
+/// Files the page chose, addressed by the paths it registered them under, and
+/// exports the page offers as downloads.
 pub mod files {
-    use super::cooperative;
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
-    use std::io::{Read, Seek, SeekFrom};
+    use super::page;
+    use std::io::{self, Read, Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
-    #[link(wasm_import_module = "foveonic_event_loop")]
-    extern "C" {
-        fn read_file(task: u32, file: u32, offset: f64, target: *mut u8, bytes: u32) -> i32;
-    }
-
-    #[derive(Clone, Copy)]
-    pub struct Entry {
-        pub handle: u32,
+    pub struct Metadata {
+        pub is_file: bool,
+        pub is_folder: bool,
         pub length: u64,
-        pub modified_milliseconds: u64,
+        /// Time since the Unix epoch.
+        pub modified: Duration,
     }
-    thread_local! {
-        static FILES: RefCell<BTreeMap<PathBuf, Entry>> = RefCell::default();
+
+    pub fn metadata(path: &Path) -> io::Result<Metadata> {
+        if let Some(file) = page::chosen(path) {
+            return Ok(Metadata {
+                is_file: true,
+                is_folder: false,
+                length: file.length,
+                modified: Duration::from_millis(file.modified_milliseconds),
+            });
+        }
+        if page::is_folder(path) {
+            return Ok(Metadata {
+                is_file: false,
+                is_folder: true,
+                length: 0,
+                modified: Duration::ZERO,
+            });
+        }
+        Err(page::missing(path))
     }
-    pub fn register(path: PathBuf, entry: Entry) {
-        FILES.with_borrow_mut(|files| files.insert(path, entry));
+    /// A chosen file's registered path is its only location.
+    pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
+        metadata(path).map(|_| path.to_owned())
     }
-    fn missing(path: &Path) -> std::io::Error {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("{} is not a chosen file", path.display()),
-        )
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        File,
+        Folder,
+        Other,
     }
-    pub fn entry(path: &Path) -> std::io::Result<Entry> {
-        FILES
-            .with_borrow(|files| files.get(path).copied())
-            .ok_or_else(|| missing(path))
+    /// Entries directly inside `folder`, in no particular order. Folders are
+    /// the parents of chosen files.
+    pub fn list(folder: &Path) -> io::Result<Vec<(PathBuf, Kind)>> {
+        Ok(page::listed(folder))
     }
-    pub fn is_folder(path: &Path) -> bool {
-        FILES.with_borrow(|files| files.keys().any(|file| file.parent() == Some(path)))
-    }
-    pub fn list(folder: &Path) -> Vec<PathBuf> {
-        FILES.with_borrow(|files| {
-            files
-                .keys()
-                .filter(|file| file.parent() == Some(folder))
-                .cloned()
-                .collect()
-        })
+    /// Folders exist only as the parents of chosen files and downloads.
+    pub fn create_dir(_path: &Path) -> io::Result<()> {
+        Ok(())
     }
 
     /// Reads byte ranges of a chosen file. Each read suspends the calling task.
     pub struct File {
-        entry: Entry,
+        file: page::Chosen,
         position: u64,
     }
-    pub fn open(path: &Path) -> std::io::Result<File> {
+    pub fn open(path: &Path) -> io::Result<File> {
         Ok(File {
-            entry: entry(path)?,
+            file: page::chosen(path).ok_or_else(|| page::missing(path))?,
             position: 0,
         })
     }
-    pub fn length(file: &File) -> std::io::Result<u64> {
-        Ok(file.entry.length)
+    pub fn length(file: &File) -> io::Result<u64> {
+        Ok(file.file.length)
     }
     impl Read for File {
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            let count = (buffer.len() as u64).min(self.entry.length.saturating_sub(self.position));
-            if count == 0 {
-                return Ok(0);
-            }
-            let task = cooperative::suspend();
-            // SAFETY: the page writes at most `count` bytes into this buffer.
-            let read = unsafe {
-                read_file(
-                    task,
-                    self.entry.handle,
-                    self.position as f64,
-                    buffer.as_mut_ptr(),
-                    count as u32,
-                )
-            };
-            cooperative::resumed(task);
-            if read < 0 {
-                return Err(std::io::Error::other("the browser could not read the file"));
-            }
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = page::read(&self.file, self.position, buffer)?;
             self.position += read as u64;
-            Ok(read as usize)
+            Ok(read)
         }
     }
     impl Seek for File {
-        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
             let position = match to {
                 SeekFrom::Start(offset) => Some(offset),
-                SeekFrom::End(offset) => self.entry.length.checked_add_signed(offset),
+                SeekFrom::End(offset) => self.file.length.checked_add_signed(offset),
                 SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
             };
-            self.position =
-                position.ok_or_else(|| std::io::Error::other("seek before file start"))?;
+            self.position = position.ok_or_else(|| io::Error::other("seek before file start"))?;
             Ok(self.position)
+        }
+    }
+
+    /// An export held in memory until `finish` hands it to the page as a download.
+    pub struct NewFile {
+        path: PathBuf,
+        bytes: io::Cursor<Vec<u8>>,
+    }
+    pub fn create_new(path: &Path) -> io::Result<NewFile> {
+        Ok(NewFile {
+            path: path.to_owned(),
+            bytes: io::Cursor::new(Vec::new()),
+        })
+    }
+    pub fn finish(file: NewFile) -> io::Result<()> {
+        page::download_file(&file.path, file.bytes.get_ref())
+    }
+    impl Write for NewFile {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.bytes.write(buffer)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Seek for NewFile {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.bytes.seek(to)
         }
     }
 }
 
-/// Small named records kept by the page between visits.
+/// Small records, such as settings and editing recipes, kept in the page's
+/// storage under their native paths.
 pub mod storage {
-    #[link(wasm_import_module = "foveonic_event_loop")]
-    extern "C" {
-        // Returns the record's byte length and holds it for `store_read`, or a negative value.
-        fn store_length(key: *const u8, key_bytes: u32) -> i32;
-        fn store_read(target: *mut u8);
-        fn store_write(key: *const u8, key_bytes: u32, value: *const u8, value_bytes: u32) -> i32;
-    }
-    pub fn get(key: &str) -> Option<Vec<u8>> {
-        // SAFETY: the page reads the key and then fills exactly the length it reported.
-        unsafe {
-            let length = store_length(key.as_ptr(), key.len() as u32);
-            if length < 0 {
-                return None;
-            }
-            let mut bytes = vec![0; length as usize];
-            store_read(bytes.as_mut_ptr());
-            Some(bytes)
-        }
-    }
-    pub fn put(key: &str, value: &[u8]) -> std::io::Result<()> {
-        // SAFETY: the page only reads the two byte ranges.
-        let stored = unsafe {
-            store_write(
-                key.as_ptr(),
-                key.len() as u32,
-                value.as_ptr(),
-                value.len() as u32,
-            )
+    use super::page;
+    use std::io;
+    use std::path::Path;
+
+    pub fn read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+        let Some(bytes) = page::stored(&path.to_string_lossy()) else {
+            return Ok(None);
         };
-        if stored < 0 {
-            return Err(std::io::Error::other(
-                "the browser refused to store the record",
+        if bytes.len() as u64 > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} exceeds {limit} bytes", path.display()),
             ));
         }
-        Ok(())
+        Ok(Some(bytes))
+    }
+    pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        page::store(&path.to_string_lossy(), bytes)
     }
 }

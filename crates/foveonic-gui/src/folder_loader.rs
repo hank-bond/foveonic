@@ -21,17 +21,8 @@ pub fn discover(path: &Path) -> std::io::Result<Discovery> {
     let _scope = trace::scope_with(trace::Category::Io, "folder.discover", |fields| {
         fields.str("path", &path.to_string_lossy());
     });
-    #[cfg(not(target_arch = "wasm32"))]
-    let (is_folder, is_file) = {
-        let info = std::fs::metadata(path)?;
-        (info.is_dir(), info.is_file())
-    };
-    // In a browser the chosen files stand in for the folder tree.
-    #[cfg(target_arch = "wasm32")]
-    let (is_folder, is_file) = (
-        foveonic::platform::files::is_folder(path),
-        foveonic::platform::files::entry(path).is_ok(),
-    );
+    let info = foveonic::platform::files::metadata(path)?;
+    let (is_folder, is_file) = (info.is_folder, info.is_file);
     let (folder, selected) = if is_folder {
         (path.to_owned(), None)
     } else if is_file {
@@ -49,7 +40,7 @@ pub fn discover(path: &Path) -> std::io::Result<Discovery> {
         ));
     };
     let files = crate::browser::folders::discover(&folder)?;
-    let canonical = std::fs::canonicalize(&folder).ok();
+    let canonical = foveonic::platform::files::canonicalize(&folder).ok();
     Ok(Discovery {
         folder,
         files,

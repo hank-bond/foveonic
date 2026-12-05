@@ -5,8 +5,6 @@ use std::cell::Cell;
 
 use crate::platform::sync::Condvar;
 use crate::platform::sync::Mutex;
-#[cfg(not(target_arch = "wasm32"))]
-use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
@@ -533,7 +531,8 @@ pub(crate) struct Context {
     interrupt_epoch: Option<u64>,
     attempt_epoch: Option<(Priority, u64)>,
     /// Decoding children of export and speculative work run at utility QoS.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// Only macOS sets a QoS class.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     decoding: bool,
     priority: Priority,
 }
@@ -562,27 +561,16 @@ impl std::fmt::Display for Interrupted {
 }
 impl std::error::Error for Interrupted {}
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "linux")]
 thread_local! {
-    static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
-    #[cfg(target_os = "linux")]
     static PRIORITY_APPLIED: Cell<bool> = const { Cell::new(false) };
 }
-// Browser tasks share one thread, so each task keeps its own context.
-#[cfg(target_arch = "wasm32")]
-static CONTEXT: std::sync::LazyLock<crate::cooperative::TaskLocal<Option<Context>>> =
-    std::sync::LazyLock::new(Default::default);
+crate::task_local!(context_slot: Option<Context>);
 pub(crate) fn context() -> Option<Context> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return CONTEXT.with(|c| c.borrow().clone());
-    #[cfg(target_arch = "wasm32")]
-    CONTEXT.get()
+    context_slot::get()
 }
 fn replace_context(next: Option<Context>) -> Option<Context> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return CONTEXT.with(|c| c.replace(next));
-    #[cfg(target_arch = "wasm32")]
-    CONTEXT.replace(next)
+    context_slot::replace(next)
 }
 
 /// Viewport demand invalidates the whole speculative attempt, even if it finishes
@@ -613,6 +601,7 @@ pub(crate) fn with_context<T>(context: Option<Context>, work: impl FnOnce() -> T
     work()
 }
 pub(crate) fn checkpoint() {
+    crate::platform::thread::yield_if_due();
     if let Some(context) = context() {
         context.gate.wait(&context);
     }
@@ -621,6 +610,7 @@ pub(crate) fn checkpoint() {
 /// Pausable jobs retain progress. Viewport or auxiliary demand still cancels speculative
 /// work immediately, including workers waiting behind thumbnail demand.
 pub(crate) fn checkpoint_or_cancel() -> crate::source::Result<()> {
+    crate::platform::thread::yield_if_due();
     if let Some(context) = context() {
         context.gate.wait(&context);
         if context.interrupted() {
