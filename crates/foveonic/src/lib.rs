@@ -7,7 +7,6 @@ mod capture_metadata;
 pub mod color_space;
 pub mod crop;
 mod decode_pool;
-#[cfg_attr(target_arch = "wasm32", path = "diagnostics_disabled.rs")]
 pub mod diagnostics;
 pub mod disk_cache;
 pub mod dng;
