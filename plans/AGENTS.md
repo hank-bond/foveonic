@@ -72,6 +72,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[render-scheduler](./render-scheduler.md)** Replace the separate serial and Merrill-only wide paths with one core Scheduler, working set and priority order before releasing 0.9.0.
 - **[sectional-rendering](./sectional-rendering.md)** Reduce native sectional rendering work through explicit input support and measured Whole comparisons.
 - **[sequoia-compatibility](./sequoia-compatibility.md)** Ship a macOS 15-targeted Apple Silicon build for Sequoia user testing while retaining explicit runtime coverage limits.
+- **[shader-caches](./shader-caches.md)** Keep compiled GPU shaders between launches: the Linux test harness keeps the driver's cache, and the Windows app keeps DXC's output on disk.
 - **[shared-photographic-finishing](./shared-photographic-finishing.md)** Integrate shared photographic tone, monochrome sensitivity, local contrast and sharpening with camera recipes and bounded interactive reuse.
 - **[slider-session-reuse](./slider-session-reuse.md)** Native correctness tests reuse app sessions unless a job needs a clean start, retaining declared case isolation and independent photographic comparisons.
 - **[smooth-editing-performance](./smooth-editing-performance.md)** Measured interactive smoothness, buffer reuse, LUT caching, and neighborhood tiling experiments across Apple M1 Pro and NVIDIA RTX 3050.

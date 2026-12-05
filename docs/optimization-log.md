@@ -109,6 +109,10 @@ Inspect the final mix at neutral control values. With Merrill Coarse Amount at o
 
 The app builds all of its compute pipelines before it is ready. One at a time, that took 6.7–6.9 s on Windows, where DXC compiles inside the process and no driver cache keeps the result. Built in parallel under one error scope, it took 1.0–1.1 s; Metal and warm Vulkan went from about 0.3 s to 0.05 s. wgpu 25 shares a device's error scopes between threads, which makes one scope enough; a test pins that, because later wgpu versions make scopes per thread. [Measurements](../plans/coherence-cleanup.md)
 
+### Keep compiled shaders between launches
+
+Pipelines that compile on every launch are cache misses. Check where each platform caches compiled shaders and whether a launch can reach that cache. With a new home per test launch, the NVIDIA Linux driver compiled every pipeline again: 1.1 s per launch on an RTX 3050, against 0.05 s with its cache kept. wgpu's DX12 backend runs DXC in the process and keeps the results only in memory. A disk cache keyed by the compile's whole input cut a Windows launch from 3.3–3.55 s to 0.26 s on a UHD 630 host. [Measurements](../plans/shader-caches.md#measurements)
+
 ## Width
 
 A GPU needs several times its lane count in flight: about 2,048 lanes on an M1 Pro and 10,496 on an RTX 3090. Count the threads a dispatch launches at a typical size and the serial loop each one runs. A few thousand threads, each looping thousands of times, leaves most of the GPU idle.
