@@ -1,4 +1,4 @@
-//! Checks import copies, compact history, metadata matching, and protected destinations.
+//! Checks import copies, compact history, metadata matching, permissions and protected destinations.
 
 use super::*;
 use std::time::UNIX_EPOCH;
@@ -184,6 +184,35 @@ fn overwrite_publishes_only_complete_outputs_and_preserves_the_previous_file_on_
     .unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"finished render");
     assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn copies_and_outputs_get_ordinary_permissions_and_replacements_keep_the_old_ones() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let source = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let input = source.path().join("IMG0001.x3f");
+    fs::write(&input, b"original camera bytes").unwrap();
+    let ordinary = mode(&input);
+    let identity = Identity::read(&input).unwrap();
+    let original = destination.path().join("IMG0001.x3f");
+    copy_original(&input, &original, &identity, ConflictPolicy::Rename).unwrap();
+    assert_eq!(mode(&original), ordinary);
+    let output = destination.path().join("IMG0001.tiff");
+    fs::write(&output, b"previous render").unwrap();
+    for path in [&original, &output] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    copy_original(&input, &original, &identity, ConflictPolicy::Overwrite).unwrap();
+    write_output(&output, ConflictPolicy::Overwrite, |temporary| {
+        fs::write(temporary, b"finished render")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(mode(&original), 0o640);
+    assert_eq!(mode(&output), 0o640);
 }
 
 #[test]

@@ -684,4 +684,48 @@ mod tests {
             }
         }
     }
+
+    /// Opening a folder invalidates preview work. A photo rotated before then
+    /// shows its previews again, and readbacks taken before then are ignored.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn invalidated_previews_accept_rotated_photos_and_reject_older_readbacks() {
+        use foveonic::image::{ColorSpace, Space};
+        let rs = crate::navigator::gpu_tests::state();
+        let source = crate::navigator::gpu_tests::texture(
+            &rs,
+            [1, 1],
+            wgpu::TextureFormat::Rgba32Float,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let mut previews = Previews::new(
+            rs.clone(),
+            egui::Context::default(),
+            Arc::new(foveonic::disk_cache::Cache::new()),
+        );
+        let path = PathBuf::from("rotated.x3f");
+        let reply = |epoch| {
+            let preview = downsample_texture(
+                &rs,
+                &foveonic::priority::Gate::default(),
+                &source,
+                Space::ToneMappedRgb(ColorSpace::Srgb),
+            )
+            .unwrap();
+            Ready {
+                epoch,
+                calibration_signature: None,
+                path: path.clone(),
+                revision: 1,
+                image: crate::preview_image::PreparedPreview::new(preview, true).unwrap(),
+                _memory: None,
+            }
+        };
+        let older = reply(previews.epoch);
+        previews.invalidate_path(&path);
+        assert!(!previews.accepts(&older));
+        previews.invalidate();
+        assert!(!previews.accepts(&older));
+        assert!(previews.accepts(&reply(previews.epoch)));
+    }
 }

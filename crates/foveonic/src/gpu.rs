@@ -99,6 +99,8 @@ mod field;
 pub(crate) use field::modules as color_field_modules;
 mod kernels;
 mod ledger;
+#[cfg(feature = "test-support")]
+pub use ledger::live_devices;
 pub use ledger::SubmissionId;
 use ledger::{Operation, Work};
 mod scheduling;

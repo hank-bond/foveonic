@@ -10,6 +10,7 @@ mod decode_pool;
 pub mod diagnostics;
 pub mod disk_cache;
 pub mod dng;
+mod file_permissions;
 mod gpu;
 pub mod priority;
 pub use gpu::device_features as gpu_device_features;

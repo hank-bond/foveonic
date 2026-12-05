@@ -39,6 +39,11 @@ wgpu = { version = "30", features = ["naga-ir", "fragile-send-sync-non-atomic-wa
 # Color Field kernels reflect their resource use from WGSL at run time.
 naga = { version = "30", features = ["wgsl-in"] }
 
+[features]
+# Counts live engine devices so dependent crates' tests can check that a
+# device is released. Enable it only from dev-dependencies.
+test-support = []
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Registry"] }
 

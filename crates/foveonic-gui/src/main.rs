@@ -480,6 +480,15 @@ impl App {
         let path = reply.path.clone();
         match self.browser.finish_open(reply) {
             Ok((selected, mode, canonical)) => {
+                // Opening a folder ends in-memory per-photo state for photos
+                // outside it. Preview work from before the open is discarded,
+                // so a reopened folder retries its photos' previews.
+                let browser = &self.browser;
+                self.viewports.folder_opened(|path| browser.contains(path));
+                self.worker
+                    .cache
+                    .folder_opened(|path| browser.contains(path));
+                self.previews.invalidate();
                 // The old source-write policy stays in force until discovery succeeds.
                 self.browser.import_mode = mode == FolderMode::Import;
                 self.sidecars.set_memory_only(self.browser.import_mode);

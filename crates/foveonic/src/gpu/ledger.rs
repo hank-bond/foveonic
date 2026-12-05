@@ -560,12 +560,45 @@ fn lock(books: &Mutex<Books>) -> MutexGuard<'_, Books> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Devices with a ledger that wgpu has not yet dropped.
+#[cfg(feature = "test-support")]
+static LIVE_DEVICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts its device as live. wgpu drops the device-lost callback, which owns
+/// this, only with the device.
+#[cfg(feature = "test-support")]
+struct LiveDevice;
+#[cfg(feature = "test-support")]
+impl LiveDevice {
+    fn new() -> Self {
+        LIVE_DEVICES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self
+    }
+}
+#[cfg(feature = "test-support")]
+impl Drop for LiveDevice {
+    fn drop(&mut self) {
+        LIVE_DEVICES.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// How many engine devices are alive in this process, for tests that check
+/// a device is released with its last owner.
+#[cfg(feature = "test-support")]
+pub fn live_devices() -> usize {
+    LIVE_DEVICES.load(std::sync::atomic::Ordering::Acquire)
+}
+
 impl Ledger {
     /// The device's one ledger. It owns the device-lost callback, and wgpu
     /// keeps one per device, so a second ledger would silence the first.
     pub(super) fn new(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Self {
         let lost = gate.clone();
+        #[cfg(feature = "test-support")]
+        let live = LiveDevice::new();
         device.set_device_lost_callback(move |reason, message| {
+            #[cfg(feature = "test-support")]
+            let _ = &live;
             if reason != wgpu::DeviceLostReason::Destroyed {
                 lost.lose_device();
                 let _ = super::failure(

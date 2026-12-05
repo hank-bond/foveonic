@@ -136,15 +136,13 @@ pub mod storage {
     }
 
     /// Replace the file through a synced temporary file beside it, so a failure
-    /// keeps the old contents. The parent directory must exist. On Unix only the
-    /// user can read the file, which is how the temporary file is created.
+    /// keeps the old contents. The parent directory must exist. A new file gets
+    /// the permissions of an ordinary write and a replaced file keeps its own.
     pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("a JSON file needs a parent directory"))?;
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        let mut temporary = crate::file_permissions::temporary_beside(path)?;
         temporary.write_all(bytes)?;
         temporary.as_file().sync_all()?;
+        crate::file_permissions::keep_permissions(temporary.path(), path)?;
         temporary.persist(path)?;
         Ok(())
     }

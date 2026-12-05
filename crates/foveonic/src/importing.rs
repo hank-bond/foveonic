@@ -178,6 +178,7 @@ pub fn available_name(
 
 /// Copy with the selected conflict policy, publishing only a completed file.
 /// The original's modification time is preserved. Creation time is platform-specific.
+/// A replaced copy keeps its permissions.
 pub fn copy_original(
     source: &Path,
     destination: &Path,
@@ -194,9 +195,7 @@ pub fn copy_original(
         let mut input = File::open(source)?;
         let metadata = input.metadata()?;
         phase = "create-temporary-file";
-        let mut temporary = tempfile::NamedTempFile::new_in(
-            destination.parent().ok_or("destination has no parent")?,
-        )?;
+        let mut temporary = crate::file_permissions::temporary_beside(destination)?;
         temporary_path = Some(temporary.path().to_owned());
         phase = "copy-original";
         let mut chunk = vec![0; COPY_CHUNK_BYTES];
@@ -223,6 +222,8 @@ pub fn copy_original(
             .set_times(FileTimes::new().set_modified(metadata.modified()?))?;
         phase = "sync-original";
         temporary.as_file().sync_all()?;
+        phase = "keep-permissions";
+        crate::file_permissions::keep_permissions(temporary.path(), destination)?;
         phase = "publish-original";
         match conflict {
             ConflictPolicy::Overwrite => temporary.persist(destination)?,
@@ -255,7 +256,8 @@ pub enum ConflictPolicy {
 }
 
 /// Render beside the destination and publish only a complete, synced output.
-/// Overwrite replaces atomically. Rename refuses a collision at publication.
+/// Overwrite replaces atomically and keeps the replaced file's permissions.
+/// Rename refuses a collision at publication.
 pub fn write_output(
     destination: &Path,
     conflict: ConflictPolicy,
@@ -281,6 +283,8 @@ pub fn write_output(
         phase = "sync-output";
         // Windows requires write access when flushing the completed output.
         File::options().write(true).open(&temporary)?.sync_all()?;
+        phase = "keep-permissions";
+        crate::file_permissions::keep_permissions(&temporary, destination)?;
         phase = "publish-output";
         let temporary = tempfile::TempPath::try_from_path(temporary)?;
         match conflict {

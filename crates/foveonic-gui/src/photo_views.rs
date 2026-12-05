@@ -74,6 +74,11 @@ impl PhotoViews {
         }
     }
 
+    /// Keep only the views of the opened folder's photos, hidden ones included.
+    pub fn folder_opened(&mut self, in_folder: impl Fn(&Path) -> bool) {
+        self.photos.retain(|path, _| in_folder(path));
+    }
+
     pub fn take_interacted(&mut self) -> bool {
         let mut moved = self.empty.take_interacted();
         for view in self.photos.values_mut() {
@@ -679,6 +684,24 @@ mod tests {
         }
         assert!(!views.view(Some(b)).explicit_zoom());
         assert_eq!(views.view(Some(b)).pan, egui::Vec2::ZERO);
+    }
+
+    /// Views last only while their photo's folder is open. Hidden photos are
+    /// still in the folder.
+    #[test]
+    fn opening_a_folder_keeps_only_its_photos_views() {
+        let mut views = PhotoViews::default();
+        let shown = PathBuf::from("b/shown.x3f");
+        let hidden = PathBuf::from("b/hidden.x3f");
+        let elsewhere = [PathBuf::from("a/first.x3f"), PathBuf::from("a/second.x3f")];
+        for path in [&hidden].into_iter().chain(&elsewhere) {
+            views.select(path, None);
+        }
+        views.folder_opened(|path| path == shown || path == hidden);
+        assert!(views.photo(&hidden).is_some());
+        assert!(elsewhere.iter().all(|path| views.photo(path).is_none()));
+        views.select(&shown, None);
+        assert!(views.photo(&shown).is_some());
     }
 }
 

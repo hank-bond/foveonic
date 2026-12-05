@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::hash::Hash;
@@ -249,6 +248,16 @@ impl Cache {
         control.preview = None;
     }
 
+    /// Keep the capture summaries of the opened folder's photos, hidden ones
+    /// included, and drop the rest.
+    pub fn folder_opened(&self, in_folder: impl Fn(&Path) -> bool) {
+        self.control
+            .lock()
+            .unwrap()
+            .summaries
+            .retain(|path, _| in_folder(path));
+    }
+
     /// Replace speculative work with a bounded neighborhood of the selected photo.
     /// Paths follow visible browser order and may include an active concealed photo.
     /// Repeating the same request must not restart a completed or cleared pass.
@@ -258,15 +267,6 @@ impl Cache {
             return;
         }
         state.watched = paths;
-        // A filter hides rows without closing their folder, and a hidden
-        // photo's summary is not read again. Summaries go with their folder.
-        let Control {
-            watched, summaries, ..
-        } = &mut *state;
-        let folders: HashSet<_> = watched.iter().filter_map(|path| path.parent()).collect();
-        if !folders.is_empty() {
-            summaries.retain(|path, _| path.parent().is_some_and(|f| folders.contains(f)));
-        }
         state.selected = selected;
         state.restart_prefetch();
         // Only the neighbourhood is re-checked, so only it keeps trusted identities.
