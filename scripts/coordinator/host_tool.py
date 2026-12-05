@@ -197,7 +197,7 @@ def acceptance(args):
             '--cases', str(cases), '--choice-cases', str(prepared / 'choice-cases.json'),
             '--fixtures', str(prepared / 'fixtures.json'), '--slider-cases', 'scripts/profiling/slider_cases.json',
             '--renderer', str(release / f'examples/profile_pipeline{EXECUTABLE_SUFFIX}'),
-            '--reuse-slider-sessions', '--batch-image-verification', '--prune-verified-images',
+            '--batch-image-verification', '--prune-verified-images',
             '--directory', str(RUN / 'acceptance' / args.name)]
     if args.trace_processor:
         argv += ['--trace-processor', str(Path.home() / args.trace_processor)]
