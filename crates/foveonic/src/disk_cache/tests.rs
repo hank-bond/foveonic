@@ -702,14 +702,17 @@ fn a_summary_takes_its_extent_from_the_selection_record_while_offline() {
     assert_eq!(extent.shown(), [6, 8]);
 }
 
+/// Summaries last while their folder is open, whatever rows a filter shows,
+/// and go when another folder opens, even one without photos.
 #[test]
-fn a_summary_outlives_its_photo_leaving_the_watched_rows() {
+fn a_summary_lasts_while_its_folder_is_open() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("cache"));
     let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
     let hidden = fixture.source.clone();
     let shown = fixture.root.join("other.x3f");
     let record = fixture.record();
+    cache.folder_opened(&[hidden.clone(), shown.clone()]);
     cache.remember_summary(&hidden, Identity::read(&hidden).unwrap(), &record);
     cache.prefetch_window(vec![hidden.clone(), shown.clone()], None);
     // A filter hides the photo, then every row.
@@ -721,8 +724,7 @@ fn a_summary_outlives_its_photo_leaving_the_watched_rows() {
         .unwrap()
         .summaries
         .contains_key(&hidden));
-    // Another folder replaces this one.
-    cache.prefetch_window(vec![PathBuf::from("elsewhere/a.x3f")], None);
+    cache.folder_opened(&[]);
     assert!(cache.control.lock().unwrap().summaries.is_empty());
 }
 

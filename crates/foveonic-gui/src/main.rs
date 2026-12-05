@@ -474,6 +474,10 @@ impl App {
         let path = reply.path.clone();
         match self.browser.finish_open(reply) {
             Ok((selected, mode, canonical)) => {
+                // Opening a folder ends in-memory per-photo state for photos outside it.
+                self.viewports.folder_opened(&self.browser.files);
+                self.previews.folder_opened();
+                self.worker.cache.folder_opened(&self.browser.files);
                 // The old source-write policy stays in force until discovery succeeds.
                 self.browser.import_mode = mode == FolderMode::Import;
                 self.sidecars.set_memory_only(self.browser.import_mode);

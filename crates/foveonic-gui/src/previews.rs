@@ -281,6 +281,11 @@ impl Previews {
         reply.epoch == self.epoch && !self.invalid_paths.contains(&reply.path)
     }
 
+    /// Rotations made in another folder no longer reject its previews.
+    pub fn folder_opened(&mut self) {
+        self.invalid_paths.clear();
+    }
+
     /// Reject delayed preview readbacks after a presentation-only browser rotation.
     pub fn invalidate_path(&mut self, path: &std::path::Path) {
         self.invalid_paths.insert(path.to_owned());
@@ -676,5 +681,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A folder change is where per-photo state ends. A photo rotated while
+    /// its folder was open shows its previews again when that folder reopens.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn opening_a_folder_accepts_previews_of_photos_rotated_before() {
+        use foveonic::image::{ColorSpace, Space};
+        let rs = crate::navigator::gpu_tests::state();
+        let source = crate::navigator::gpu_tests::texture(
+            &rs,
+            [1, 1],
+            wgpu::TextureFormat::Rgba32Float,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let preview = downsample_texture(
+            &rs,
+            &foveonic::priority::Gate::default(),
+            &source,
+            Space::ToneMappedRgb(ColorSpace::Srgb),
+        )
+        .unwrap();
+        let mut previews = Previews::new(
+            rs,
+            egui::Context::default(),
+            Arc::new(foveonic::disk_cache::Cache::new()),
+        );
+        let path = PathBuf::from("rotated.x3f");
+        let reply = Ready {
+            epoch: previews.epoch,
+            calibration_signature: None,
+            path: path.clone(),
+            revision: 1,
+            image: crate::preview_image::PreparedPreview::new(preview, true).unwrap(),
+            _memory: None,
+        };
+        previews.invalidate_path(&path);
+        assert!(!previews.accepts(&reply));
+        previews.folder_opened();
+        assert!(previews.accepts(&reply));
     }
 }
