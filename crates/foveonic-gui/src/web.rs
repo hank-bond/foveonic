@@ -1,0 +1,103 @@
+//! Spike: starts the desktop interface in a browser page and receives the folder the page chose.
+
+use eframe::{egui, egui_wgpu, wgpu};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::Arc;
+use wasm_bindgen::prelude::*;
+
+const CANVAS_ID: &str = "foveonic";
+/// The page function that opens its folder picker.
+const PAGE_PICKER: &str = "foveonicPickFolder";
+
+thread_local! {
+    static CHOSEN: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    // The interface draws only on demand, so a choice from the page asks for a frame.
+    static CONTEXT: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
+}
+
+/// The page registers each chosen file before announcing its folder.
+#[wasm_bindgen]
+pub fn register_file(path: String, handle: u32, length: f64, modified_milliseconds: f64) {
+    foveonic::platform::files::register(
+        PathBuf::from(path),
+        foveonic::platform::files::Entry {
+            handle,
+            length: length as u64,
+            modified_milliseconds: modified_milliseconds as u64,
+        },
+    );
+}
+#[wasm_bindgen]
+pub fn folder_chosen(path: String) {
+    CHOSEN.set(Some(PathBuf::from(path)));
+    CONTEXT.with_borrow(|context| {
+        if let Some(context) = context {
+            context.request_repaint();
+        }
+    });
+}
+pub fn take_chosen_folder() -> Option<PathBuf> {
+    CHOSEN.take()
+}
+
+pub fn request_folder() {
+    let picker = js_sys::Reflect::get(&js_sys::global(), &PAGE_PICKER.into())
+        .ok()
+        .and_then(|value| value.dyn_into::<js_sys::Function>().ok());
+    if let Some(picker) = picker {
+        let _ = picker.call0(&JsValue::NULL);
+    }
+}
+
+pub fn start() {
+    console_error_panic_hook::set_once();
+    let began = web_time::Instant::now();
+    let observations = crate::startup::Observations::new(began);
+    let setup = egui_wgpu::WgpuSetupCreateNew {
+        instance_descriptor: wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..Default::default()
+        },
+        device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
+            label: Some("Shared GUI/image device"),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let options = eframe::WebOptions {
+        wgpu_options: egui_wgpu::WgpuConfiguration {
+            wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let canvas = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.get_element_by_id(CANVAS_ID))
+            .and_then(|element| element.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+            .expect("the page has no interface canvas");
+        let started = eframe::WebRunner::new()
+            .start(
+                canvas,
+                options,
+                Box::new(move |creation| {
+                    CONTEXT.set(Some(creation.egui_ctx.clone()));
+                    let capture = crate::startup::Capture::new(observations.clone())?;
+                    Ok(Box::new(crate::startup::Startup::new(
+                        creation,
+                        None,
+                        capture,
+                        observations,
+                        egui::ViewportBuilder::default(),
+                    )?))
+                }),
+            )
+            .await;
+        if let Err(error) = started {
+            web_sys::console::error_1(&error);
+        }
+    });
+}

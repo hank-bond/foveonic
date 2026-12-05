@@ -21,7 +21,7 @@ impl Rig {
     fn new() -> Self {
         let slot = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let progress = crate::progress::Tracker::default();
-        let (results, input) = crossbeam_channel::bounded(2);
+        let (results, input) = crate::channels::bounded(2);
         let cache = Arc::new(Cache::new());
         let (sources, loader, _) =
             super::super::source_loader::start(cache.clone(), progress.clone(), slot.clone());

@@ -1169,13 +1169,13 @@ mod tests {
         let verified = Cache::new();
         verified.configure(foveonic::decode_cache::Settings::default());
         verified.prefetch_window(vec![a.clone()], Some(a.clone()));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(60);
         while verified.source_origin(&a).as_ref() != Some(&replacement_origin) {
             assert!(
-                std::time::Instant::now() < deadline,
+                web_time::Instant::now() < deadline,
                 "replacement identity was not verified"
             );
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            foveonic::platform::thread::sleep(std::time::Duration::from_millis(20));
         }
         let mut replacement_acquisitions = 0;
         assert!(photos

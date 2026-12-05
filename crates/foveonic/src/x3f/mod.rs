@@ -19,7 +19,7 @@ use bytes::{product, Bytes};
 use huffman::Table;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Instant;
+use web_time::Instant;
 
 // All three independent streams use the same processing CPU pool as Classic
 // rows and speculative photos. The input format, rather than a CPU cap, supplies
@@ -103,11 +103,11 @@ fn read_original(path: &Path, read_complete: impl FnOnce()) -> Result<(Vec<u8>, 
     let start = Instant::now();
     let file = {
         let _scope = diagnostics::scope(Category::Io, "source.original.open");
-        std::fs::File::open(path)?
+        crate::platform::files::open(path)?
     };
     let length = {
         let _scope = diagnostics::scope(Category::Io, "source.original.metadata");
-        file.metadata()?.len()
+        crate::platform::files::length(&file)?
     };
     let mut file = crate::diagnostics::io::ObservedReader::new(file, "original", path);
     let data = read_original_bytes(&mut file, length)?;
@@ -158,6 +158,11 @@ fn read_original_bytes(file: &mut impl std::io::Read, length: u64) -> Result<Vec
         }
     }
     Ok(data)
+}
+
+pub(crate) fn decode_bytes(data: Vec<u8>) -> Result<Source> {
+    let read = Timing::elapsed("file read", Instant::now());
+    crate::decode_pool::cpu(|| decode_owned(data, read)).map(|(source, _)| source)
 }
 
 fn decode_owned(data: Vec<u8>, read: Timing) -> Result<(Source, Vec<u8>)> {

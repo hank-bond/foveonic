@@ -114,7 +114,7 @@ fn classic_original_inspection_session_and_tiff() {
         "foveonic-classic-{}-{}.tiff",
         std::process::id(),
         SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+            .duration_since(web_time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     ));
@@ -155,7 +155,7 @@ fn classic_original_inspection_session_and_tiff() {
     std::fs::remove_file(path).unwrap();
 }
 
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 #[test]
 #[ignore = "requires CLASSIC_X3F original-file inspection evidence and a GPU adapter"]

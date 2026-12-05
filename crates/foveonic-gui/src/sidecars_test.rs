@@ -1,11 +1,11 @@
 //! Checks that restored and unsaved edits survive reloading, failures, and shutdown.
 
 use super::*;
-use std::{
-    fs,
-    sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
-};
+use std::fs;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use web_time::Instant;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[test]

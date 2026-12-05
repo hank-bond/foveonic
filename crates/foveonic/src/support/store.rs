@@ -1,21 +1,54 @@
 //! Owns bounded support-log queues, segment retention, visibility and emergency panic evidence.
 
 use super::{Config, Level, Record, RunSnapshot, Snapshot};
+#[cfg(not(target_arch = "wasm32"))]
 use fs2::FileExt;
+#[cfg(target_arch = "wasm32")]
+use unlocked as fs2;
+#[cfg(target_arch = "wasm32")]
+use unlocked::FileExt;
+/// Spike shim: browser builds have no shared log directory to lock.
+#[cfg(target_arch = "wasm32")]
+mod unlocked {
+    pub trait FileExt {
+        fn try_lock_exclusive(&self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+    impl FileExt for std::fs::File {}
+    pub fn lock_contended_error() -> std::io::Error {
+        std::io::ErrorKind::WouldBlock.into()
+    }
+}
+use crate::platform::sync::mpsc;
+use crate::platform::sync::mpsc::Receiver;
+use crate::platform::sync::mpsc::Sender;
+use crate::platform::sync::mpsc::TryRecvError;
+use crate::platform::sync::Mutex;
+use crate::platform::thread;
+use crate::platform::thread::JoinHandle;
 use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{self, Receiver, Sender, TryRecvError},
-        Arc, Mutex,
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+use std::time::UNIX_EPOCH;
+use web_time::Instant;
+use web_time::SystemTime;
 
 const RECORD_LIMIT: usize = 64 * 1024;
 const SEGMENT_LIMIT: u64 = 4 * 1024 * 1024;
@@ -28,7 +61,7 @@ const MEMORY_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 fn now_ms() -> u64 {
     SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+        .duration_since(web_time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .min(u128::from(u64::MAX)) as u64
@@ -147,7 +180,7 @@ impl Handle {
                 .elapsed()
                 .as_millis()
                 .min(u128::from(u64::MAX)) as u64,
-            thread: format!("{:?}", std::thread::current()),
+            thread: format!("{:?}", crate::platform::thread::current()),
             level,
             event: name.into(),
             message: message.into(),
@@ -1369,11 +1402,11 @@ pub(super) fn install_panic_hook(handle: &Handle) {
                 sequence: shared.sequence.fetch_add(1, Ordering::Relaxed),
                 timestamp_ms: now_ms(),
                 elapsed_ms: shared.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-                thread: format!("{:?}", std::thread::current()),
+                thread: format!("{:?}", crate::platform::thread::current()),
                 level: Level::Error,
                 event: "panic".into(),
                 message: info.to_string(),
-                fields: json!({"thread":format!("{:?}",std::thread::current()), "capture":"panic hook", "backtrace":format!("{trace:#}")}),
+                fields: json!({"thread":format!("{:?}",crate::platform::thread::current()), "capture":"panic hook", "backtrace":format!("{trace:#}")}),
             });
             if let Ok(mut bytes) = serde_json::to_vec(&record) {
                 bytes.push(b'\n');

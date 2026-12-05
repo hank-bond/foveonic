@@ -1,7 +1,7 @@
 //! Collects render timings, activity counts and replayable diagnostic settings.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use web_time::Instant;
 
 static NEXT_GRAPH: AtomicU64 = AtomicU64::new(1);
 
@@ -363,7 +363,7 @@ impl Profile {
         }
     }
 
-    pub(crate) fn record_duration(&mut self, stage: &'static str, duration: std::time::Duration) {
+    pub(crate) fn record_duration(&mut self, stage: &'static str, duration: web_time::Duration) {
         if self.mode.enabled() {
             self.host.push(Timing {
                 stage,

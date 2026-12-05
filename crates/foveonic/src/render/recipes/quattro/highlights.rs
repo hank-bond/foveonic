@@ -145,7 +145,7 @@ mod tests {
                 &read(c["restoration"]["input"]["file"].as_str().unwrap()),
             )
             .unwrap();
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let output =
             highlight_restoration::apply(&gpu, &input, None, &prepared, &mut Default::default())
                 .unwrap();

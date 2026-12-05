@@ -1,12 +1,13 @@
 //! Captures immutable app images and controls delivery timing for opt-in native checks.
 
 use super::Pending;
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crate::channels::{bounded, Receiver, Sender};
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
 use foveonic::{image::RenderedImage, render::Engine};
-use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
-};
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 struct Capture {
     image: RenderedImage,
@@ -149,7 +150,9 @@ mod tests {
         service.before_delivery(Path::new("other"), 2);
         service.before_delivery(Path::new("photo"), 1);
         assert!(hold.reached.is_empty());
-        let worker = std::thread::spawn(move || service.before_delivery(Path::new("photo"), 2));
+        let worker = foveonic::platform::thread::spawn(move || {
+            service.before_delivery(Path::new("photo"), 2)
+        });
         hold.reached
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();

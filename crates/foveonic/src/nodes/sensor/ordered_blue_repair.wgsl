@@ -202,21 +202,26 @@ fn general(p: vec2<i32>, lane: u32) {
 fn ordered_blue_repair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let phase = params.controls.x;
     let slot = id.y*params.counts.z+id.x;
+    // Per-invocation bounds stay inside these branches. An early return that
+    // depends on the invocation would make the later barriers non-uniform,
+    // which browser shader compilers reject.
     if phase == 0u {
-        if slot >= params.controls.z { return; }
-        blue[slot] = source[slot];
-        if params.controls.w != 0u {
-            mask[slot] = prior_mask[slot];
-        }
-        else {
-            mask[slot] = 0u;
+        if slot < params.controls.z {
+            blue[slot] = source[slot];
+            if params.controls.w != 0u {
+                mask[slot] = prior_mask[slot];
+            }
+            else {
+                mask[slot] = 0u;
+            }
         }
         return;
     }
     if phase == 1u {
-        if slot >= params.controls.z { return; }
-        let mark = marks[slot];
-        mask[mark.x] = mark.y;
+        if slot < params.controls.z {
+            let mark = marks[slot];
+            mask[mark.x] = mark.y;
+        }
         return;
     }
     let job_index = group.y*(params.counts.z/64u)+group.x;

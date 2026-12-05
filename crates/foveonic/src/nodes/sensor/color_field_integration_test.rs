@@ -334,8 +334,8 @@ fn gpu_color_field_session_and_dng_preserve_saved_choices_and_owned_images() {
     let destination = std::env::temp_dir().join(format!(
         "foveonic-color-field-{}-{}.dng",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     ));

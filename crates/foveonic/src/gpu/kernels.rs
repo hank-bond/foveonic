@@ -730,7 +730,7 @@ impl Gpu {
     ) -> Result<Self> {
         #[cfg(test)]
         super::test_trace("kernels-start", format_args!("adapter={adapter_name:?}"));
-        let began = profile.mode.enabled().then(std::time::Instant::now);
+        let began = profile.mode.enabled().then(web_time::Instant::now);
         let _scope =
             crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.pipelines.create");
         device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -1770,7 +1770,7 @@ impl Gpu {
                 pipeline
             })
             .collect();
-        let validation = pollster::block_on(device.pop_error_scope());
+        let validation = super::completion::block_on(device.pop_error_scope());
         if let Some(began) = began {
             profile.record("gpu pipelines and validation", began);
         }

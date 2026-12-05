@@ -174,8 +174,8 @@ fn original_result_outlives_source_and_another_render() {
     let root = std::env::temp_dir().join(format!(
         "foveonic-retained-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     ));
@@ -748,8 +748,8 @@ fn gpu_retained_results_survive_scratch_reuse_and_feed_texture_and_export() {
     let path = std::env::temp_dir().join(format!(
         "foveonic-resource-{}-{}.tiff",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     ));

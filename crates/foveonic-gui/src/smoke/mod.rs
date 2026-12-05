@@ -456,12 +456,12 @@ pub struct Smoke {
     directory: PathBuf,
     targets: &'static [&'static str],
     index: usize,
-    step_started: Option<(usize, std::time::Instant)>,
+    step_started: Option<(usize, web_time::Instant)>,
     awaiting: bool,
     scope_capture: Option<(crate::rendering::worker::ScopeKey, [usize; 2])>,
     direct_events: std::collections::VecDeque<Vec<egui::Event>>,
     pointer_motion: Option<motion::Motion>,
-    close_at: Option<std::time::Instant>,
+    close_at: Option<web_time::Instant>,
     settled_frames: u8,
     fast_region: Option<crate::viewport::PixelRegion>,
     smart_full_revision: Option<u64>,
@@ -479,7 +479,7 @@ pub struct Smoke {
     multi_cached_textures: Vec<std::sync::Weak<foveonic::image::ImageTexture>>,
     multi_cached_scales: Vec<foveonic::render::Scale>,
     multi_sweep_groups: usize,
-    multi_sweep_started: Option<std::time::Instant>,
+    multi_sweep_started: Option<web_time::Instant>,
     multi_sweep_ms: Vec<f64>,
     /// A pick step's press and release, sent once the hover frame shows the pick cursor.
     multi_pick_events: Option<Vec<Vec<egui::Event>>>,
@@ -681,9 +681,9 @@ impl App {
         }
         let started = smoke
             .step_started
-            .get_or_insert((smoke.index, std::time::Instant::now()));
+            .get_or_insert((smoke.index, web_time::Instant::now()));
         if started.0 != smoke.index {
-            *started = (smoke.index, std::time::Instant::now());
+            *started = (smoke.index, web_time::Instant::now());
         }
         if started.1.elapsed() < std::time::Duration::from_secs(60) {
             return;
@@ -965,7 +965,7 @@ impl App {
         'tick: {
             let smoke = &mut held;
             if let Some(close_at) = smoke.close_at {
-                if std::time::Instant::now() >= close_at {
+                if web_time::Instant::now() >= close_at {
                     smoke.capture.request_close(ctx);
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -1640,7 +1640,7 @@ impl App {
                         .and_then(|s| s.to_str().and_then(|s| s.parse::<u64>().ok()))
                     {
                         smoke.close_at = Some(
-                            std::time::Instant::now() + std::time::Duration::from_secs(seconds),
+                            web_time::Instant::now() + std::time::Duration::from_secs(seconds),
                         );
                         ctx.request_repaint();
                     } else {

@@ -164,7 +164,7 @@ impl Engine {
             Recipe::Photographic(names) => names,
             Recipe::DngBase => &["final"],
         };
-        let preparation = profile.mode.enabled().then(std::time::Instant::now);
+        let preparation = profile.mode.enabled().then(web_time::Instant::now);
         execution.check()?;
         profile.mode.check_gpu_features(self.device().features())?;
         settings.validate_values()?;

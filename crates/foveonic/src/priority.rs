@@ -3,13 +3,14 @@
 #[cfg(target_os = "linux")]
 use std::cell::Cell;
 
-use std::{
-    cell::RefCell,
-    sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-        Arc, Condvar, Mutex,
-    },
-};
+use crate::platform::sync::Condvar;
+use crate::platform::sync::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
+use std::cell::RefCell;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 pub(crate) const IO_CHUNK_BYTES: usize = 1024 * 1024;
 
@@ -123,7 +124,7 @@ impl Gate {
         cancel: &dyn Fn() -> bool,
         work: impl FnOnce() -> T,
     ) -> Option<T> {
-        const RECHECK: std::time::Duration = std::time::Duration::from_millis(10);
+        const RECHECK: web_time::Duration = web_time::Duration::from_millis(10);
         loop {
             if cancel() {
                 return None;
@@ -178,7 +179,7 @@ impl Gate {
             // A paused CPU task must not occupy the last worker needed by the
             // higher-tier task that will release its gate. Help without holding
             // the gate lock, and sleep briefly only when no pool work is ready.
-            const IDLE_SLEEP: std::time::Duration = std::time::Duration::from_millis(1);
+            const IDLE_SLEEP: web_time::Duration = web_time::Duration::from_millis(1);
             while !self.ready(context.priority) && !context.interrupted() {
                 if rayon::yield_now() == Some(rayon::Yield::Executed) {
                     continue;
@@ -210,6 +211,7 @@ pub(crate) struct Context {
     attempt_epoch: Option<(Priority, u64)>,
     decoder: Option<crate::decode_pool::Task>,
     /// Decoding children of export and speculative work run at utility QoS.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     decoding: bool,
     priority: Priority,
 }
@@ -234,13 +236,27 @@ impl std::fmt::Display for Interrupted {
 }
 impl std::error::Error for Interrupted {}
 
+#[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
     #[cfg(target_os = "linux")]
     static PRIORITY_APPLIED: Cell<bool> = const { Cell::new(false) };
 }
+// Browser tasks share one thread, so each task keeps its own context.
+#[cfg(target_arch = "wasm32")]
+static CONTEXT: std::sync::LazyLock<crate::cooperative::TaskLocal<Option<Context>>> =
+    std::sync::LazyLock::new(Default::default);
 pub(crate) fn context() -> Option<Context> {
-    CONTEXT.with(|c| c.borrow().clone())
+    #[cfg(not(target_arch = "wasm32"))]
+    return CONTEXT.with(|c| c.borrow().clone());
+    #[cfg(target_arch = "wasm32")]
+    CONTEXT.get()
+}
+fn replace_context(next: Option<Context>) -> Option<Context> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return CONTEXT.with(|c| c.replace(next));
+    #[cfg(target_arch = "wasm32")]
+    CONTEXT.replace(next)
 }
 
 /// Viewport demand invalidates the whole speculative attempt, even if it finishes
@@ -263,11 +279,11 @@ pub(crate) fn with_context<T>(context: Option<Context>, work: impl FnOnce() -> T
     struct Restore(Option<Context>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            CONTEXT.with(|c| *c.borrow_mut() = self.0.take());
+            replace_context(self.0.take());
             decode_priority();
         }
     }
-    let _restore = Restore(CONTEXT.with(|c| c.replace(context)));
+    let _restore = Restore(replace_context(context));
     decode_priority();
     work()
 }
@@ -373,7 +389,8 @@ pub(crate) fn lower_priority() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc, time::Duration};
+    use crate::platform::sync::mpsc;
+    use std::time::Duration;
     #[test]
     fn execution_tiers_cancel_on_transient_higher_demand_but_not_their_own() {
         let gate = Arc::new(Gate::default());
@@ -455,7 +472,7 @@ mod tests {
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let worker_gate = gate.clone();
-        let worker = std::thread::spawn(move || {
+        let worker = crate::platform::thread::spawn(move || {
             worker_gate
                 .when_ready(Priority::Auxiliary, &|| false, || {
                     started_tx.send(()).unwrap();
@@ -486,7 +503,7 @@ mod tests {
         let worker_gate = gate.clone();
         let (done_tx, done_rx) = mpsc::channel();
         let (checked_tx, checked_rx) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
+        let worker = crate::platform::thread::spawn(move || {
             let checked = std::cell::Cell::new(false);
             assert!(worker_gate
                 .when_ready(
@@ -571,7 +588,7 @@ mod tests {
             let (started_tx, started_rx) = mpsc::channel();
             let (resume_tx, resume_rx) = mpsc::channel();
             let worker_gate = gate.clone();
-            let worker = std::thread::spawn(move || {
+            let worker = crate::platform::thread::spawn(move || {
                 worker_gate
                     .attempt(priority, |_| {
                         decoding(context(), || {
@@ -620,7 +637,7 @@ mod tests {
             }
             class
         }
-        std::thread::spawn(|| {
+        crate::platform::thread::spawn(|| {
             decode_priority();
             assert_eq!(qos(), QOS_USER_INITIATED);
             crate::decode_pool::planes(|_| {
@@ -637,7 +654,7 @@ mod tests {
             Arc::new(Gate::default()).run(Priority::Speculative, || {
                 assert_eq!(qos(), QOS_BACKGROUND);
                 let inherited = context();
-                std::thread::spawn(move || {
+                crate::platform::thread::spawn(move || {
                     with_context(inherited, || assert_eq!(qos(), QOS_BACKGROUND))
                 })
                 .join()
@@ -668,7 +685,7 @@ mod tests {
                     "nested speculative work must restore export priority"
                 );
                 let inherited = context();
-                std::thread::spawn(move || {
+                crate::platform::thread::spawn(move || {
                     with_context(inherited, || assert_eq!(qos(), QOS_UTILITY))
                 })
                 .join()
@@ -713,18 +730,18 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel();
         let (background_tx, background_rx) = mpsc::channel();
         let small_gate = gate.clone();
-        let small = std::thread::spawn(move || {
+        let small = crate::platform::thread::spawn(move || {
             small_gate.run(Priority::Thumbnail, || thumb_tx.send(()).unwrap())
         });
         let batch_gate = gate.clone();
-        let batch = std::thread::spawn(move || {
+        let batch = crate::platform::thread::spawn(move || {
             let _demand = batch_gate.demand(Priority::Export);
             batch_gate.run(Priority::Export, || {
                 batch_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
             })
         });
-        let background = std::thread::spawn(move || {
+        let background = crate::platform::thread::spawn(move || {
             gate.run(Priority::Speculative, || {
                 checkpoint();
                 background_tx.send(()).unwrap();
@@ -755,7 +772,7 @@ mod tests {
         let (advance_tx, advance_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let thumbnail_gate = gate.clone();
-        let worker = std::thread::spawn(move || {
+        let worker = crate::platform::thread::spawn(move || {
             thumbnail_gate.run(Priority::Thumbnail, || {
                 ready_tx.send(()).unwrap();
                 advance_rx.recv().unwrap();
@@ -779,10 +796,10 @@ mod tests {
         let (advance_tx, advance_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let background = gate.clone();
-        let thread = std::thread::spawn(move || {
+        let thread = crate::platform::thread::spawn(move || {
             interruptible(background, || {
                 let inherited = context();
-                std::thread::scope(|scope| {
+                crate::platform::thread::scope(|scope| {
                     scope.spawn(move || {
                         with_context(inherited, || {
                             checkpoint_or_cancel().unwrap();
@@ -818,7 +835,7 @@ mod tests {
             let queued = gate.demand(Priority::Viewport);
             let running = gate.demand(Priority::Viewport);
             let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
+            crate::platform::thread::spawn(move || {
                 let work = || {
                     checkpoint();
                     tx.send(()).unwrap();

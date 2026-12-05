@@ -31,7 +31,7 @@ impl Browser {
             }
             #[cfg(target_os = "macos")]
             if ui.button("Show in Finder").clicked() {
-                std::thread::spawn(move || {
+                foveonic::platform::thread::spawn(move || {
                     match std::process::Command::new("open")
                         .arg("-R")
                         .arg(&path)

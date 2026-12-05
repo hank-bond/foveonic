@@ -217,7 +217,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
         settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
         settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
         settings.dehaze.amount = 35.;
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let mut session = NativePhoto::new(source.clone());
         let mut artifacts = engine
             .render_native_photo(
@@ -322,7 +322,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
         let mut warm_ms = 0.;
         for amount in [45., 35.] {
             settings.dehaze.amount = amount;
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             let mut profile = Profile::new(Mode::Wall);
             let mut artifacts = engine
                 .render_native_photo(

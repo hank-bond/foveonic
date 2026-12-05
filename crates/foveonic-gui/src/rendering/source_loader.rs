@@ -1,23 +1,23 @@
 //! Acquires decoded sources off the renderer and hands bounded results through coordination.
 
 use super::worker::Pending;
+use crate::channels::{bounded, unbounded, Receiver, Sender};
 use crate::progress::{Reporter, Tracker};
 #[cfg(test)]
 use crate::rendering::request::RequestId;
-use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
 use foveonic::priority::Priority;
 #[cfg(test)]
 use foveonic::render::ProcessingQuality;
 use foveonic::{decode_cache::Cache, diagnostics as trace, source::Source};
-use std::{
-    collections::VecDeque,
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
-    },
-    time::Duration,
-};
+use std::collections::VecDeque;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
 
 type Slot = Arc<(Mutex<Pending>, Condvar)>;
 
@@ -103,7 +103,7 @@ pub(super) fn start(
     let (jobs, work) = bounded::<Request>(1);
     let (completed, results) = bounded(1);
     let (hold, holds) = bounded::<Hold>(1);
-    std::thread::Builder::new()
+    foveonic::platform::thread::Builder::new()
         .name("source-loader".into())
         .spawn(move || {
             let mut hold = None;
@@ -181,7 +181,7 @@ pub(super) fn start(
                             })
                         }
                         Some(None) => break Completion::Retry(request),
-                        None => std::thread::sleep(Duration::from_millis(10)),
+                        None => foveonic::platform::thread::sleep(Duration::from_millis(10)),
                     }
                 };
                 if completed.send(completion).is_err() {
@@ -587,7 +587,8 @@ mod tests {
                 request::RenderRequest,
             },
         };
-        use std::{collections::HashSet, time::Instant};
+        use std::collections::HashSet;
+        use web_time::Instant;
 
         /// Jobs waiting for their source retry only once the loader allows it.
         #[derive(Default)]

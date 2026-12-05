@@ -3,15 +3,19 @@
 use super::query::Entry;
 use eframe::egui;
 use foveonic::diagnostics as trace;
+use foveonic::platform::sync::mpsc;
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
 use foveonic::{
     decode_cache::Cache,
     review::{self, Rating},
 };
-use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
-    path::{Path, PathBuf},
-    sync::{mpsc, Arc, Condvar, Mutex},
-};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 struct Request {
     generation: u64,
@@ -43,8 +47,8 @@ pub(super) struct Loader {
     replies: mpsc::Receiver<Reply>,
     /// The needed lane's replies, received before the background lane's.
     needed_replies: mpsc::Receiver<Reply>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    needed: Option<std::thread::JoinHandle<()>>,
+    thread: Option<foveonic::platform::thread::JoinHandle<()>>,
+    needed: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Loader {
     pub fn new(ctx: egui::Context, cache: Option<Arc<Cache>>) -> Self {
@@ -53,7 +57,7 @@ impl Loader {
         let (sender, replies) = mpsc::channel();
         let (needed_sender, needed_replies) = mpsc::channel();
         let (needed_ctx, cache_needed) = (ctx.clone(), cache.clone());
-        let builder = std::thread::Builder::new().name("browser-metadata".into());
+        let builder = foveonic::platform::thread::Builder::new().name("browser-metadata".into());
         let thread = builder.spawn(move || {
             let mut folders = HashMap::new();
             let mut generation = 0;
@@ -178,7 +182,8 @@ impl Loader {
         });
         let thread = thread.expect("start browser-metadata thread");
         let slot = state.clone();
-        let builder = std::thread::Builder::new().name("browser-metadata-needed".into());
+        let builder =
+            foveonic::platform::thread::Builder::new().name("browser-metadata-needed".into());
         let needed = builder.spawn(move || {
             let mut folders = HashMap::new();
             let mut generation = 0;

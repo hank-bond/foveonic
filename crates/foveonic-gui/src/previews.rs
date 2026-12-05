@@ -3,15 +3,17 @@
 use crate::{preview_image::PreparedPreview, rendering::worker::RenderResult, viewport};
 use eframe::{egui, egui_wgpu, wgpu};
 use foveonic::diagnostics as trace;
+use foveonic::platform::sync::mpsc;
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
 use foveonic::{
     decode_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
 };
-use std::{
-    collections::HashSet,
-    path::PathBuf,
-    sync::{mpsc, Arc, Condvar, Mutex},
-    time::{Duration, Instant},
-};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 
 // Enough detail for a fitted viewport without retaining native-size JPEGs.
 const PREVIEW_SIDE: u32 = foveonic::decode_cache::PREVIEW_MAX_SIDE;
@@ -111,7 +113,7 @@ impl Previews {
         let (tx, replies) = mpsc::sync_channel(READY_CAPACITY);
         let staging = crate::display_image::Staging::default();
         let worker_staging = staging.clone();
-        let builder = std::thread::Builder::new().name("rendered-previews".into());
+        let builder = foveonic::platform::thread::Builder::new().name("rendered-previews".into());
         let spawned = builder.spawn(move || {
             loop {
                 let job = {
@@ -127,6 +129,12 @@ impl Previews {
                     state.revision = state.revision.wrapping_add(1);
                     job
                 };
+                // Spike: a browser has no disk cache to keep this preview in, and
+                // preparing it would hold the page's only thread.
+                if cfg!(target_arch = "wasm32") {
+                    worker.0.lock().unwrap().active = None;
+                    continue;
+                }
                 let _context = trace::enabled().then(|| {
                     trace::enter(crate::timing::context_for(
                         job.diagnostic_task.id,

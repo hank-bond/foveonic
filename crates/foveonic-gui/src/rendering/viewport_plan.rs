@@ -10,11 +10,12 @@ use super::{
 };
 use crate::viewport::PixelRegion;
 use foveonic::render::Scale;
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
+use web_time::Instant;
 
 /// A viewport photo's view as last planned: the request its images are planned
 /// from and how it is shown. Planning runs after drawing, so a frame draws the

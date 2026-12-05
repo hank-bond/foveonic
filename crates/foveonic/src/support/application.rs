@@ -1,8 +1,10 @@
 //! Initializes executable-owned support reporting and collects static context without delaying startup.
 
 use super::{self as support, Config, Guard, Level, OperationContext};
+use crate::platform::sync::mpsc;
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::path::PathBuf;
+use std::time::Duration;
 
 pub struct Application {
     guard: Guard,
@@ -29,7 +31,7 @@ pub fn start_application(mut config: Config) -> Application {
         json!({"arguments":std::env::args_os().skip(1).map(|argument|argument.to_string_lossy().into_owned()).collect::<Vec<_>>()}),
     );
     let (ready, system) = mpsc::sync_channel(1);
-    let system = match std::thread::Builder::new()
+    let system = match crate::platform::thread::Builder::new()
         .name("support-system".into())
         .spawn(move || {
             support::update_context("system", super::system::collect());

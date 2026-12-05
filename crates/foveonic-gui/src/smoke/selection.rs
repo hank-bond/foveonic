@@ -1,6 +1,6 @@
 //! Drives and observes a bounded viewport selection journey during held delivery.
 
-use crossbeam_channel::TryRecvError;
+use crate::channels::TryRecvError;
 use eframe::egui;
 use std::path::PathBuf;
 

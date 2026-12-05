@@ -7,6 +7,8 @@ use super::{
 };
 use crate::rendering::coordinator::{PickTask, ScopeTask, Stamp, Target, Task};
 use eframe::egui;
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
 use foveonic::{
     inspection::{Artifact, Content},
     priority::Priority,
@@ -17,11 +19,10 @@ use foveonic::{
     },
     source::Metadata,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Condvar, Mutex},
-    time::Instant,
-};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::sync::Arc;
+use web_time::Instant;
 
 type Slot = Arc<(Mutex<Pending>, Condvar)>;
 
@@ -108,7 +109,7 @@ pub(super) struct WorkerHost {
     preparation_exhausted: Option<super::preparation::Exhausted>,
     pub(super) sources: crate::rendering::source_loader::Handle,
     slot: Slot,
-    tx: crossbeam_channel::Sender<Update>,
+    tx: crate::channels::Sender<Update>,
     cache: Arc<foveonic::decode_cache::Cache>,
     progress: crate::progress::Tracker,
     memory_updates: Arc<Mutex<MemoryStatus>>,
@@ -139,7 +140,7 @@ impl WorkerHost {
     pub(super) fn new(
         sources: crate::rendering::source_loader::Handle,
         slot: Slot,
-        tx: crossbeam_channel::Sender<Update>,
+        tx: crate::channels::Sender<Update>,
         cache: Arc<foveonic::decode_cache::Cache>,
         progress: crate::progress::Tracker,
         memory_updates: Arc<Mutex<MemoryStatus>>,

@@ -182,15 +182,30 @@ fn load_at(destination: &Path) -> Result<Saved> {
             source: Box::new(error),
         })
     };
-    let file = match File::open(destination) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Saved::Missing),
-        Err(error) => return Err(unreadable(error)),
+    // Spike: a browser keeps recipes in page storage under the same path.
+    #[cfg(target_arch = "wasm32")]
+    let bytes = {
+        let _ = unreadable;
+        match crate::platform::storage::get(&destination.to_string_lossy()) {
+            Some(bytes) => bytes,
+            None => return Ok(Saved::Missing),
+        }
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let bytes = {
+        let file = match File::open(destination) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Saved::Missing)
+            }
+            Err(error) => return Err(unreadable(error)),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unreadable)?;
+        bytes
+    };
     Ok(match decode(&bytes) {
         Ok(settings) => Saved::Recipe(Box::new(settings)),
         Err(error) => Saved::Malformed(Box::new(SidecarError {
@@ -208,7 +223,18 @@ pub fn save(input: &Path, settings: &Settings) -> Result<()> {
     let bytes = encode(settings)?;
     let destination = path(input);
     load_at(&destination)?;
+    #[cfg(target_arch = "wasm32")]
+    return Ok(crate::platform::storage::put(
+        &destination.to_string_lossy(),
+        &bytes,
+    )?);
     // Create only our direct child. A missing source folder remains an error.
+    #[cfg(not(target_arch = "wasm32"))]
+    save_file(&destination, &bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_file(destination: &Path, bytes: &[u8]) -> Result<()> {
     match fs::create_dir(destination.parent().unwrap()) {
         Ok(()) => (),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -230,10 +256,10 @@ pub fn save(input: &Path, settings: &Settings) -> Result<()> {
     }
     let mut file = options.open(&temporary)?;
     let result = (|| -> Result<()> {
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, &destination)?;
+        fs::rename(&temporary, destination)?;
         Ok(())
     })();
     if result.is_err() {

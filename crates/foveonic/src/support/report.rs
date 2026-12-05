@@ -87,14 +87,14 @@ pub(super) fn capture(
     FailureReport {
         id: format!(
             "{}-{}",
-            std::process::id(),
+            super::process_id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ),
         message: error.to_string(),
         causes,
         boundary: boundary.into(),
         caller: format!("{}:{}:{}", caller.file(), caller.line(), caller.column()),
-        thread: format!("{:?}", std::thread::current()),
+        thread: format!("{:?}", crate::platform::thread::current()),
         backtrace_status: format!("{:?}", backtrace.status()),
         backtrace: format!("{backtrace:#}"),
         operation,

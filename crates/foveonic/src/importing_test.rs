@@ -9,7 +9,7 @@ fn copy_preserves_samples_and_mtime_without_touching_source_or_existing_destinat
     let input = source.path().join("IMG0001.x3f");
     let output = destination.path().join("IMG0001.x3f");
     fs::write(&input, b"original camera bytes").unwrap();
-    let time = UNIX_EPOCH + std::time::Duration::from_secs(123456);
+    let time = UNIX_EPOCH + web_time::Duration::from_secs(123456);
     File::options()
         .write(true)
         .open(&input)

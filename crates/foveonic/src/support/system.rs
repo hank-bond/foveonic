@@ -200,7 +200,7 @@ fn macos_command_output(program: &str, arguments: &[&str], limit: u64) -> std::i
                 format!("{program} timed out"),
             ));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        crate::platform::thread::sleep(Duration::from_millis(25));
     };
     if !status.success() {
         return Err(std::io::Error::other(format!(

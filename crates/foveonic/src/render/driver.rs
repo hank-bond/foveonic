@@ -161,7 +161,7 @@ impl<'a> PhotoInput<'a> {
     ) -> Result<Option<Self>> {
         match session {
             WorkingPhoto::Native(session) => {
-                let preparation = profile.mode.enabled().then(std::time::Instant::now);
+                let preparation = profile.mode.enabled().then(web_time::Instant::now);
                 session.cache.bind(&engine.owner);
                 session.cache.bind_source(session.source.origin());
                 // Native change tracking records attempted settings, including

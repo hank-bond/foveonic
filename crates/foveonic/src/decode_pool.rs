@@ -1,11 +1,12 @@
 //! Runs independent processing CPU work on one host-sized pool with decode-specific FIFO admission.
 
+use crate::platform::sync::Condvar;
+use crate::platform::sync::Mutex;
 use crate::{priority, source::Result};
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, Condvar, LazyLock, Mutex},
-    time::Duration,
-};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::time::Duration;
 
 pub(crate) struct Pool(rayon::ThreadPool);
 
@@ -40,7 +41,7 @@ static HOST: LazyLock<std::result::Result<Arc<Pool>, PoolFailure>> = LazyLock::n
 });
 
 pub(crate) fn available_workers() -> usize {
-    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    crate::platform::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
 }
 
 /// Foreground and speculative CPU tasks share this persistent pool. It is
@@ -136,10 +137,19 @@ impl Drop for Turn {
         self.release();
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
+fn builder() -> rayon::ThreadPoolBuilder {
+    rayon::ThreadPoolBuilder::new()
+}
+/// Browser builds without worker threads run pool work on the calling thread.
+#[cfg(target_arch = "wasm32")]
+fn builder() -> rayon::ThreadPoolBuilder {
+    rayon::ThreadPoolBuilder::new().use_current_thread()
+}
 impl Pool {
     pub fn new(threads: usize) -> Result<Self> {
         Ok(Self(
-            rayon::ThreadPoolBuilder::new()
+            builder()
                 .num_threads(threads)
                 .thread_name(|i| format!("processing-cpu-{i}"))
                 .build()?,

@@ -1,7 +1,8 @@
 //! Checks asynchronous metadata failures, rating persistence, folder replacement and Import source protection.
 
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[test]
 fn reopening_uses_saved_ratings_and_rejects_previous_folder_metadata() {

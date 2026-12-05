@@ -1,10 +1,10 @@
 //! Holds images the application may show again, so the scheduler can drop them before working photos.
 
 use super::MemoryReservation;
-use std::{
-    any::Any,
-    sync::{Arc, Mutex, Weak},
-};
+use crate::platform::sync::Mutex;
+use std::any::Any;
+use std::sync::Arc;
+use std::sync::Weak;
 
 struct Cached {
     value: Arc<dyn Any + Send + Sync>,

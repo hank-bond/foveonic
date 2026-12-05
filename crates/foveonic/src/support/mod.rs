@@ -4,18 +4,25 @@ mod application;
 mod report;
 mod store;
 mod subscriber;
+#[cfg(not(target_arch = "wasm32"))]
 mod system;
+#[cfg(target_arch = "wasm32")]
+mod system {
+    pub fn collect() -> serde_json::Value {
+        serde_json::Value::Null
+    }
+}
 
 pub use application::{build_identity, default_directory, start_application, Application};
 pub use report::{FailureCause, FailureReport, OperationContext, ReportedError};
 pub use store::{ClearRequest, Guard, Handle, ShutdownStatus, Status};
 
+use crate::platform::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
-};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 /// Freeze the complete processing request without changing photo-sidecar serialization.
 pub fn settings_snapshot(settings: &crate::render::Settings) -> Value {
@@ -294,3 +301,11 @@ pub fn reported_error(
 
 #[cfg(test)]
 mod tests;
+
+/// A browser tab has no process identifier.
+pub(crate) fn process_id() -> u32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::process::id();
+    #[cfg(target_arch = "wasm32")]
+    0
+}

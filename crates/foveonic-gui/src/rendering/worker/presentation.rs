@@ -451,7 +451,7 @@ mod tests {
             texture.size(),
         );
         engine.queue().submit([encoder.finish()]);
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let (sender, receiver) = foveonic::platform::sync::mpsc::channel();
         buffer
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
@@ -858,7 +858,7 @@ mod completed_sampling_tests {
         coordinator::{RenderCoordinator, Target},
         worker::{tests::TestWorker, RenderResult},
     };
-    use std::time::Instant;
+    use web_time::Instant;
 
     #[test]
     #[ignore = "requires GPU and MERRILL_X3F"]

@@ -10,6 +10,16 @@ use std::{
 /// Keep files in their own folder before visiting its sorted subdirectories.
 /// Hidden metadata entries and symbolic links do not belong to the photo tree.
 pub(crate) fn discover(root: &Path) -> io::Result<Vec<PathBuf>> {
+    // In a browser the chosen files stand in for the folder tree.
+    #[cfg(target_arch = "wasm32")]
+    return Ok(foveonic::platform::files::list(root)
+        .into_iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("x3f"))
+        })
+        .collect());
+    #[allow(unreachable_code)]
     let mut pending = vec![root.to_owned()];
     let mut files = Vec::new();
     while let Some(directory) = pending.pop() {

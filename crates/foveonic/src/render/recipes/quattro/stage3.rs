@@ -454,7 +454,7 @@ mod tests {
         let original = read("main-input-rgb.u16");
         let input = gpu.upload("Original pre-LCE RGB", &original).unwrap();
         let size = extent(&source.metadata, WorkingGrid::NATIVE).unwrap();
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let lab = crate::nodes::color::packed_lab::apply(
             &gpu,
             &input,

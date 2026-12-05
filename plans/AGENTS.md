@@ -72,6 +72,7 @@ Keep plans self-contained. Referenced filesystem paths must be checked in; do no
 - **[view-planning](./view-planning.md)** Move each viewport photo's request staging and layer choice into one view planner, then add settling and cancellation for moving views.
 - **[viewport-overnight](./viewport-overnight.md)** Complete the approved viewport workflow slices in reviewed commits, then investigate wide execution with isolated measurements.
 - **[viewport-workflows](./viewport-workflows.md)** Review small ownership and quality-policy changes supporting Smart comparisons, persistent zoom and a Full-detail loupe.
+- **[web-build-spike](./web-build-spike.md)** Spike a static browser build of the shared engine to learn what a web target needs before deciding on a refactor.
 - **[windows-release](./windows-release.md)** Build and validate a Windows x64 test archive for the current release branch.
 
 <!-- INDEX:END -->

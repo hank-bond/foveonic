@@ -1,8 +1,9 @@
 //! Routes application instrumentation and bounded dependency warnings into the support store.
 
 use super::{self as support, Level};
+use crate::platform::sync::Mutex;
 use serde_json::{json, Map, Value};
-use std::{collections::HashMap, sync::Mutex};
+use std::collections::HashMap;
 use tracing::{
     field::{Field, Visit},
     Event, Subscriber,
@@ -259,7 +260,7 @@ mod tests {
                     .build(),
             );
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = web_time::Instant::now() + web_time::Duration::from_secs(5);
         let snapshot = loop {
             let snapshot = sink.snapshot();
             if snapshot
@@ -271,10 +272,10 @@ mod tests {
                 break snapshot;
             }
             assert!(
-                std::time::Instant::now() < deadline,
+                web_time::Instant::now() < deadline,
                 "bridged records were not delivered"
             );
-            std::thread::yield_now();
+            crate::platform::thread::yield_now();
         };
         let records: Vec<_> = snapshot.runs.iter().flat_map(|run| &run.events).collect();
         assert_eq!(
@@ -298,7 +299,7 @@ mod tests {
         assert_eq!(error.level, Level::Error);
         assert!(!error.fields["backtrace"].as_str().unwrap().is_empty());
         assert_eq!(
-            guard.shutdown(std::time::Duration::from_secs(3)),
+            guard.shutdown(web_time::Duration::from_secs(3)),
             super::super::ShutdownStatus::Drained
         );
     }

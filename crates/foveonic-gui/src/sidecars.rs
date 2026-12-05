@@ -2,14 +2,16 @@
 
 use eframe::egui;
 use foveonic::diagnostics as trace;
+use foveonic::platform::sync::mpsc;
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
+use foveonic::platform::thread::JoinHandle;
 use foveonic::source::MetadataSummary;
 use foveonic::{render::Settings, sidecar};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    path::PathBuf,
-    sync::{mpsc, Arc, Condvar, Mutex},
-    thread::JoinHandle,
-};
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "sidecars_test.rs"]
@@ -149,7 +151,7 @@ impl Store {
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let slot = pending.clone();
         let (sender, replies) = mpsc::channel();
-        let builder = std::thread::Builder::new().name("sidecars".into());
+        let builder = foveonic::platform::thread::Builder::new().name("sidecars".into());
         let thread = builder.spawn(move || loop {
             enum Job {
                 // Boxed so the queue's job stays small beside resolutions.

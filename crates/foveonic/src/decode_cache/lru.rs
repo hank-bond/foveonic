@@ -56,6 +56,10 @@ pub(super) fn reserve(
     budget: u64,
     nearby: &[PathBuf],
 ) -> Result<bool> {
+    // Spike: a browser has no disk for the cache, so nothing is admitted.
+    if cfg!(target_arch = "wasm32") {
+        return Ok(false);
+    }
     if bytes > budget {
         crate::diagnostics::event(
             crate::diagnostics::Category::Cache,

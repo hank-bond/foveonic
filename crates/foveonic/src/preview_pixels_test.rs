@@ -60,7 +60,7 @@ fn profile_preview_reduction_allocations() {
     let input = preview([4096, 3072], TiffColorSpace::Srgb);
     let mode =
         std::env::var("FOVEONIC_PREVIEW_ALLOCATION_PATH").unwrap_or_else(|_| "streamed".into());
-    let began = std::time::Instant::now();
+    let began = web_time::Instant::now();
     let image = match mode.as_str() {
         "streamed" => input.linear_resized(2048).unwrap(),
         "materialized" => resize_linear(&input.linear_image().unwrap(), [2048, 1536]),

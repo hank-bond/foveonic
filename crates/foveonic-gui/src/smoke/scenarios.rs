@@ -10,12 +10,15 @@ use eframe::egui;
 use foveonic::render::ProcessingQuality;
 use foveonic::{profile::Mode, render::Settings};
 use serde::Deserialize;
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    path::{Path, PathBuf},
-    sync::{Arc, Weak},
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Weak;
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -241,7 +244,7 @@ enum Phase {
 
 struct ImageCapture {
     evidence: serde_json::Value,
-    result: crossbeam_channel::Receiver<Result<(), String>>,
+    result: crate::channels::Receiver<Result<(), String>>,
     finished: bool,
 }
 
@@ -1563,10 +1566,10 @@ impl Scenario {
             match capture.result.try_recv() {
                 Ok(Ok(())) => capture.finished = true,
                 Ok(Err(error)) => return Err(format!("image capture failed: {error}")),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                Err(crate::channels::TryRecvError::Disconnected) => {
                     return Err("image capture worker stopped".into());
                 }
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
+                Err(crate::channels::TryRecvError::Empty) => {}
             }
         }
         Ok(captures.iter().all(|capture| capture.finished))

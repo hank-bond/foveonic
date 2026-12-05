@@ -10,24 +10,33 @@ mod samples;
 mod selection;
 pub use selection::Selection;
 mod worker;
+use crate::platform::sync::mpsc;
+use crate::platform::sync::Mutex;
 use crate::source::{
     FileIdentity as Identity, LoadStage, Metadata, ProcessingFamily, Result, SensorSamples, Source,
     SourceOrigin, SourceStorage,
 };
 pub use previews::MAX_SIDE as PREVIEW_MAX_SIDE;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{hash_map::DefaultHasher, BTreeMap, HashMap, HashSet, VecDeque},
-    fs::{self, File, OpenOptions},
-    hash::{Hash, Hasher},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Mutex,
-    },
-    time::{Instant, SystemTime},
-};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::hash::Hash;
+use std::hash::Hasher;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use web_time::Instant;
+use web_time::SystemTime;
 
 // Bump when decoder semantics or the stored source representation change.
 const FORMAT_VERSION: u32 = 3;
@@ -48,7 +57,7 @@ fn mark_used(path: &Path) {
     let _ = File::options()
         .write(true)
         .open(path)
-        .and_then(|file| file.set_modified(SystemTime::now()));
+        .and_then(|file| file.set_modified(std::time::SystemTime::now()));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +205,10 @@ impl Default for Cache {
 impl Cache {
     /// Start inactive. The application supplies its persistent policy with `configure`.
     pub fn new() -> Self {
+        // A browser has no temporary directory. The cache stays inactive there.
+        #[cfg(target_arch = "wasm32")]
+        let root = PathBuf::from("/").join(NAMESPACE);
+        #[cfg(not(target_arch = "wasm32"))]
         let root = std::env::temp_dir().join(NAMESPACE).join(boot_key());
         let namespace = std::env::var_os("FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE");
         Self::at(

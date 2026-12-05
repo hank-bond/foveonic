@@ -24,7 +24,8 @@ impl std::error::Error for DiagnosticError {
 const RECENT_STAGES: usize = 4;
 /// The stages most recently submitted, newest last. A lost device reports no
 /// operation, so its report names these instead.
-static RECENT: std::sync::Mutex<[&str; RECENT_STAGES]> = std::sync::Mutex::new([""; RECENT_STAGES]);
+static RECENT: crate::platform::sync::Mutex<[&str; RECENT_STAGES]> =
+    crate::platform::sync::Mutex::new([""; RECENT_STAGES]);
 
 pub(crate) fn submitted_stage(stage: &'static str) {
     let mut recent = RECENT
@@ -64,6 +65,7 @@ fn failure(
 }
 
 mod completion;
+pub use completion::block_on;
 mod diagnostics;
 mod field;
 mod kernels;
@@ -172,7 +174,7 @@ fn test_trace(phase: &str, details: std::fmt::Arguments<'_>) {
     if *ENABLED.get_or_init(|| {
         std::env::var_os("FOVEONIC_GPU_TEST_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
     }) {
-        let thread = std::thread::current();
+        let thread = crate::platform::thread::current();
         eprintln!(
             "FOVEONIC_GPU_TEST_TRACE thread={:?} phase={phase} {details}",
             thread.name().unwrap_or("unnamed")
@@ -190,9 +192,9 @@ pub struct Gpu {
     #[cfg(test)]
     shader_writes: Vec<u32>,
     pub adapter_name: String,
-    activity: std::sync::Mutex<crate::profile::GpuActivity>,
+    activity: crate::platform::sync::Mutex<crate::profile::GpuActivity>,
     /// Signals when the previous tick's work has finished. See [`scheduling::Tick`].
-    in_flight: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    in_flight: crate::platform::sync::Mutex<Option<crate::platform::sync::mpsc::Receiver<()>>>,
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
 }
 
@@ -236,27 +238,28 @@ impl Gpu {
         let instance = wgpu::Instance::new(&instance_descriptor());
         #[cfg(test)]
         test_trace("adapter-start", format_args!(""));
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        }))
-        .map_err(|error| {
-            failure(
-                "request-adapter",
-                Box::new(DiagnosticError {
-                    message: format!("no compatible GPU adapter: {error}"),
-                    cause: error.into(),
-                }),
-                serde_json::json!({"backends":format!("{:?}",instance_descriptor().backends)}),
-            )
-        })?;
+        let adapter =
+            completion::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            }))
+            .map_err(|error| {
+                failure(
+                    "request-adapter",
+                    Box::new(DiagnosticError {
+                        message: format!("no compatible GPU adapter: {error}"),
+                        cause: error.into(),
+                    }),
+                    serde_json::json!({"backends":format!("{:?}",instance_descriptor().backends)}),
+                )
+            })?;
         let info = adapter.get_info();
         #[cfg(test)]
         test_trace("adapter-ready", format_args!("adapter={info:?}"));
         let adapter_name = info.name.clone();
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            completion::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("Foveonic image engine"),
                 required_limits: adapter.limits(),
                 required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
@@ -977,7 +980,7 @@ pub fn map_readback(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> 
                 .str("reason", "readback")
                 .bool("blocking_poll", false);
         });
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = crate::platform::sync::mpsc::channel();
     let buffer_bytes = buffer.size();
     buffer
         .slice(..)
@@ -1003,10 +1006,9 @@ pub fn map_readback(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> 
 #[cfg(test)]
 mod scheduling_tests {
     use super::*;
-    use std::{
-        sync::{mpsc, Arc},
-        time::Duration,
-    };
+    use crate::platform::sync::mpsc;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     #[ignore = "requires a working GPU adapter"]
@@ -1084,7 +1086,7 @@ mod scheduling_tests {
         let (entered_tx, entered_rx) = mpsc::channel();
         let (proceed_tx, proceed_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
-        let thread = std::thread::spawn(move || {
+        let thread = crate::platform::thread::spawn(move || {
             background_gate.run(crate::priority::Priority::Speculative, || {
                 entered_tx.send(()).unwrap();
                 // Viewport demand arrives while the readback is under way.
@@ -1122,7 +1124,7 @@ mod scheduling_tests {
         let (advance_tx, advance_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let background_gate = gate.clone();
-        let thread = std::thread::spawn(move || {
+        let thread = crate::platform::thread::spawn(move || {
             background_gate.run(crate::priority::Priority::Speculative, || {
                 background.submit(
                     background

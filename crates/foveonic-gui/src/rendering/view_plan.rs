@@ -248,11 +248,11 @@ pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_millis(
 pub(crate) struct Motion {
     latest: Regions,
     settled: Regions,
-    changed: std::time::Instant,
+    changed: web_time::Instant,
 }
 impl Motion {
     /// A view that has not moved before settles at once.
-    pub(crate) fn new(view: Regions, now: std::time::Instant) -> Self {
+    pub(crate) fn new(view: Regions, now: web_time::Instant) -> Self {
         Self {
             latest: view,
             settled: view,
@@ -269,7 +269,7 @@ impl Motion {
     pub(crate) fn settle(
         &mut self,
         view: Regions,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> (Regions, Option<std::time::Duration>) {
         if view != self.latest {
             self.latest = view;

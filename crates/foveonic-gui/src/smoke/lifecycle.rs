@@ -6,11 +6,10 @@ use crate::multi_edit_controls::NumberChange;
 use eframe::egui;
 use foveonic::render::Settings;
 use serde_json::{json, Value};
-use std::{
-    path::PathBuf,
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Clone, Copy)]
 enum Phase {

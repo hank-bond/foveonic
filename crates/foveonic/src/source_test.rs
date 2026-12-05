@@ -219,7 +219,7 @@ fn decode_original_merrill_files() {
     files.sort();
     assert!(!files.is_empty(), "fixture directory contains no X3Fs");
     for path in files {
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let source = Source::open(&path).unwrap();
         let opened_ms = started.elapsed().as_secs_f64() * 1000.;
         assert_eq!(

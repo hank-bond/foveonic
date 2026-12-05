@@ -5,15 +5,21 @@ use super::{
     Control, EntryState, Identity, Settings, Status, NAMESPACE,
 };
 use crate::diagnostics::{self as diag, Category};
+use crate::platform::sync::mpsc;
+use crate::platform::sync::Mutex;
+use crate::platform::sync::MutexGuard;
 use crate::priority::{self, Gate};
 use crate::source::{ProcessingFamily, Result};
-use std::{
-    collections::{HashMap, HashSet},
-    fs::{self, File},
-    path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex, MutexGuard, TryLockError},
-    time::{Duration, Instant},
-};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs;
+use std::fs::File;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::TryLockError;
+use std::time::Duration;
+use web_time::Instant;
 
 // Wake often enough to notice folder/policy changes without spinning while idle.
 const WORK_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -263,7 +269,7 @@ pub(super) fn start(
             }
         });
     };
-    std::thread::Builder::new()
+    crate::platform::thread::Builder::new()
         .name("decode-cache".into())
         .spawn(worker)
         .expect("create decode cache worker");
@@ -282,10 +288,14 @@ fn prefetch_pass(
     nearby: &[PathBuf],
     generation: u64,
 ) {
+    // Spike: prefetch uses scoped threads and writes cache files. A browser has neither.
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
     let publication = Mutex::new(());
     let order = Arc::new(crate::decode_pool::Order::default());
     let scheduling = priority::context();
-    std::thread::scope(|scope| {
+    crate::platform::thread::scope(|scope| {
         let workers: Vec<_> = (0..photo_workers(pool.threads()))
             .map(|_| {
                 let publication = &publication;
@@ -451,7 +461,7 @@ fn publication_lock(publication: &Mutex<()>) -> Result<MutexGuard<'_, ()>> {
         match publication.try_lock() {
             Ok(guard) => return Ok(guard),
             Err(TryLockError::Poisoned(_)) => return Err("cache publication lock poisoned".into()),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_RETRY_INTERVAL),
+            Err(TryLockError::WouldBlock) => crate::platform::thread::sleep(LOCK_RETRY_INTERVAL),
         }
     }
 }

@@ -531,7 +531,7 @@ pub(crate) fn read_capture_properties(path: impl AsRef<Path>) -> Result<BTreeMap
         },
     );
     crate::input_error::read(path, || {
-        let file = std::fs::File::open(path)?;
+        let file = crate::platform::files::open(path)?;
         let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-metadata", path);
         let properties = crate::x3f::capture::read_for_export(&mut file)?;
         file.complete();
@@ -568,15 +568,29 @@ impl FileIdentity {
                 fields.str("source", &path.to_string_lossy());
             },
         );
-        let canonical = path.canonicalize()?;
-        let metadata = std::fs::metadata(&canonical)?;
-        let modified = metadata.modified()?.duration_since(std::time::UNIX_EPOCH)?;
-        Ok(Self {
-            location: canonical.as_os_str().as_encoded_bytes().to_vec(),
-            length: metadata.len(),
-            modified_seconds: modified.as_secs(),
-            modified_nanos: modified.subsec_nanos(),
-        })
+        // A chosen browser file has no location beyond the path it was registered under.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let entry = crate::platform::files::entry(path)?;
+            return Ok(Self {
+                location: path.as_os_str().as_encoded_bytes().to_vec(),
+                length: entry.length,
+                modified_seconds: entry.modified_milliseconds / 1000,
+                modified_nanos: (entry.modified_milliseconds % 1000) as u32 * 1_000_000,
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let canonical = path.canonicalize()?;
+            let metadata = std::fs::metadata(&canonical)?;
+            let modified = metadata.modified()?.duration_since(std::time::UNIX_EPOCH)?;
+            Ok(Self {
+                location: canonical.as_os_str().as_encoded_bytes().to_vec(),
+                length: metadata.len(),
+                modified_seconds: modified.as_secs(),
+                modified_nanos: modified.subsec_nanos(),
+            })
+        }
     }
 }
 
@@ -709,6 +723,13 @@ impl Source {
     /// still hit the filesystem cache and does not establish SD-card speed.
     pub fn load_timings(&self) -> &[crate::profile::Timing] {
         &self.timings
+    }
+
+    /// Decode an original already held in memory, for hosts without file paths.
+    pub fn from_bytes(data: Vec<u8>) -> Result<Self> {
+        let source = crate::x3f::decode_bytes(data)?;
+        source.validate()?;
+        Ok(source)
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {

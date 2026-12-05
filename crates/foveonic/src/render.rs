@@ -10,7 +10,7 @@ use crate::profile::Profile;
 use crate::source::{Metadata, Result, Source};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 pub(crate) mod allocation;
 mod artifacts;
@@ -105,8 +105,9 @@ pub struct Engine {
     pub(crate) noise_calibration: Option<Arc<crate::noise_calibration::Calibration>>,
     owner: Arc<()>,
     // A bounded lookup shares small records; source-free sessions pin their actual inputs.
-    calibration_statistics: std::sync::Mutex<Vec<Arc<source_preparation::CalibrationEstimate>>>,
-    preparation: std::sync::Mutex<preparation::Cache>,
+    calibration_statistics:
+        crate::platform::sync::Mutex<Vec<Arc<source_preparation::CalibrationEstimate>>>,
+    preparation: crate::platform::sync::Mutex<preparation::Cache>,
     calibration_resources: Option<Arc<recipes::quattro::resources::ResourceDirectory>>,
 }
 
@@ -180,7 +181,7 @@ impl Engine {
         profile: &mut crate::profile::Profile,
         mut progress: impl FnMut(usize, usize),
     ) -> Result<Self> {
-        let began = profile.mode.enabled().then(std::time::Instant::now);
+        let began = profile.mode.enabled().then(web_time::Instant::now);
         let gpu = Gpu::from_device_progress(device, queue, adapter_name, profile, &mut progress)?;
         let calibration_resources = profile.measure("bundled calibration maps", || {
             recipes::quattro::resources::ResourceDirectory::bundled()
@@ -506,7 +507,7 @@ impl Engine {
         profile: &mut Profile,
         progress: Option<&dyn Fn(RenderProgress)>,
     ) -> Result<Option<Vec<crate::inspection::Artifact>>> {
-        let preparation = profile.mode.enabled().then(std::time::Instant::now);
+        let preparation = profile.mode.enabled().then(web_time::Instant::now);
         session.cache.bind(&self.owner);
         session.cache.bind_source(session.source.origin());
         session.last_settings = Some(settings.clone());

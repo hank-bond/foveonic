@@ -243,7 +243,7 @@ fn sdk_ring_buffer_bounds_capture_and_unsupported_configs_are_rejected() {
             fields.u64("index", index).str("payload", &text);
         });
     }
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    std::thread::sleep(web_time::Duration::from_millis(1200));
     event(Category::Scenario, "overflow-tail-after-reset", |_| {});
     let directory = std::env::var_os("FOVEONIC_DIAGNOSTIC_SPIKE_DIR")
         .map(PathBuf::from)
@@ -357,7 +357,7 @@ fn capture_transition_never_blocks_emission_or_accepts_an_old_generation() {
     {
         // Other parallel tests can emit into the global capture. Allow those
         // brief writes, but a scope retaining its lock must still fail promptly.
-        let deadline = Instant::now() + std::time::Duration::from_secs(1);
+        let deadline = Instant::now() + web_time::Duration::from_secs(1);
         let _transition = loop {
             match EMISSION.try_write() {
                 Ok(transition) => break transition,

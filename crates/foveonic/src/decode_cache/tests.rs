@@ -2,7 +2,7 @@
 
 use super::worker::{entry_state, FamilyCatalog};
 use super::*;
-use std::time::{Duration, UNIX_EPOCH};
+use web_time::{Duration, UNIX_EPOCH};
 
 #[test]
 fn speculative_executor_never_waits_for_foreground_on_its_own_thread() {
@@ -620,7 +620,7 @@ fn persistence_preserves_sample_bits_geometry_and_source_location() {
         .write(true)
         .open(&fixture.source)
         .unwrap()
-        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(123))
+        .set_modified(UNIX_EPOCH + web_time::Duration::from_secs(123))
         .unwrap();
     assert!(load(
         &file,
@@ -881,13 +881,13 @@ fn successful_reuse_updates_lru_before_eviction() {
         .write(true)
         .open(&oldest)
         .unwrap()
-        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1))
+        .set_modified(UNIX_EPOCH + web_time::Duration::from_secs(1))
         .unwrap();
     File::options()
         .write(true)
         .open(&other)
         .unwrap()
-        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(2))
+        .set_modified(UNIX_EPOCH + web_time::Duration::from_secs(2))
         .unwrap();
     load(&oldest, &identity, &Settings::default(), &|_| {}).unwrap();
     let retained = prune(&root, size, &[]).unwrap();
@@ -914,13 +914,13 @@ fn background_writes_obey_budget_changes_disable_and_clear() {
         })
         .unwrap();
     let wait_for = |done: &dyn Fn() -> bool| {
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = Instant::now() + web_time::Duration::from_secs(10);
         while !done() {
             assert!(
                 Instant::now() < deadline,
                 "background cache work did not settle"
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(web_time::Duration::from_millis(5));
         }
     };
     wait_for(&|| path.exists());

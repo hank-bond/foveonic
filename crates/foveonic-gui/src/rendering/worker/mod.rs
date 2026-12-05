@@ -16,6 +16,9 @@ use super::{
 use crate::export::resolve_camera_settings;
 use crate::rendering::request::RequestId;
 use eframe::egui;
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
+use foveonic::platform::thread;
 use foveonic::{
     image::{ImageTexture, RenderedImage},
     inspection::{Artifact, Content},
@@ -26,12 +29,9 @@ use foveonic::{
     },
     source::Metadata,
 };
-use std::{
-    cell::RefCell,
-    path::PathBuf,
-    sync::{Arc, Condvar, Mutex},
-    thread,
-};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// How long an idle worker waits before rechecking for work without a notification.
 const IDLE_RECHECK: std::time::Duration = std::time::Duration::from_millis(100);
@@ -42,12 +42,7 @@ struct Checks {
     source_loads: std::sync::atomic::AtomicU64,
     deferred: (Mutex<Vec<super::coordinator::Stamp>>, Condvar),
     recipes: Mutex<Vec<(u64, u64)>>,
-    speculative_hold: Mutex<
-        Option<(
-            crossbeam_channel::Sender<()>,
-            crossbeam_channel::Receiver<()>,
-        )>,
-    >,
+    speculative_hold: Mutex<Option<(crate::channels::Sender<()>, crate::channels::Receiver<()>)>>,
     yielded: (Mutex<Vec<super::coordinator::Stamp>>, Condvar),
     /// The most jobs admitted together.
     widest: std::sync::atomic::AtomicU64,
@@ -102,7 +97,7 @@ pub struct RenderResult {
     pub texture: Arc<ImageTexture>,
     pub comparison: Option<Comparison>,
     pub milliseconds: f64,
-    pub queued_at: std::time::Instant,
+    pub queued_at: web_time::Instant,
 }
 impl RenderResult {
     /// The processing quality the render actually used.
@@ -332,7 +327,7 @@ pub struct Worker {
     checks: Arc<Checks>,
     #[cfg(test)]
     test_pending: Arc<(Mutex<Pending>, Condvar)>,
-    pub replies: crossbeam_channel::Receiver<Update>,
+    pub replies: crate::channels::Receiver<Update>,
     pub progress: crate::progress::Tracker,
     pub cache: Arc<foveonic::decode_cache::Cache>,
     memory: Arc<Mutex<MemoryStatus>>,
@@ -437,7 +432,7 @@ impl Worker {
         let (sources, loader, source_control) =
             super::source_loader::start(cache.clone(), progress.clone(), pending.clone());
         let repaint = context.clone();
-        let (tx, results) = crossbeam_channel::bounded(2);
+        let (tx, results) = crate::channels::bounded(2);
         let (diagnostics, diagnostic_work) = diagnostics::channel(pending.clone());
         let slot = pending.clone();
         let memory = Arc::new(Mutex::new(MemoryStatus::default()));
@@ -563,7 +558,7 @@ impl Worker {
         &self,
         image: RenderedImage,
         destination: PathBuf,
-    ) -> crossbeam_channel::Receiver<Result<(), String>> {
+    ) -> crate::channels::Receiver<Result<(), String>> {
         self.diagnostics.capture(image, destination)
     }
     pub fn hold_delivery(&self, path: PathBuf, revision: u64) -> DeliveryHold {
@@ -602,7 +597,7 @@ impl Worker {
         &self,
         photos: super::coordinator::Photos,
         planned: Vec<super::view_plan::Planned>,
-        queued_at: std::time::Instant,
+        queued_at: web_time::Instant,
     ) -> bool {
         self.runtime.plan(photos, planned, queued_at)
     }
@@ -764,7 +759,7 @@ fn pick_color(
 fn analyze_scopes(
     engine: &Engine,
     slot: &Arc<(Mutex<Pending>, Condvar)>,
-    tx: &crossbeam_channel::Sender<Update>,
+    tx: &crate::channels::Sender<Update>,
     task: Arc<crate::rendering::coordinator::ScopeTask>,
 ) -> bool {
     let request = &task.request;
@@ -925,7 +920,7 @@ pub(crate) mod tests {
                 history: self.history.borrow().clone(),
                 ..Default::default()
             };
-            self.worker.plan(photos, planned, std::time::Instant::now());
+            self.worker.plan(photos, planned, web_time::Instant::now());
         }
     }
     /// What the coordinator decided about a reply before sending it on.
@@ -1256,7 +1251,7 @@ pub(crate) mod tests {
                 settings.sharpen_amount = Some(0.8 + (revision - 8) as f32 * 0.1);
                 "sharpen"
             };
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             worker.submit(super::RenderRequest {
                 detail: false,
                 framing_preview: false,
@@ -1371,7 +1366,7 @@ pub(crate) mod tests {
             assert!(receive(&worker).result.rendered().is_some());
             // Prime this control's input boundary. The shared memory target may
             // have evicted its optional initial frontier while retaining Exposure.
-            let warmup = std::time::Instant::now();
+            let warmup = web_time::Instant::now();
             let initial = settings.clone();
             edit(&mut settings, control, 2);
             if settings == initial {
@@ -1383,14 +1378,14 @@ pub(crate) mod tests {
                 "DRAG control={control} boundary_warmup_ms={:.3}",
                 warmup.elapsed().as_secs_f64() * 1000.
             );
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             let mut progress = Vec::new();
             let mut settled = false;
             let mut scopes = false;
             for revision in 3..=last {
                 edit(&mut settings, control, revision);
                 submit(revision, settings.clone());
-                std::thread::sleep(std::time::Duration::from_millis(8));
+                foveonic::platform::thread::sleep(std::time::Duration::from_millis(8));
                 while let Ok(update) = worker.replies.try_recv() {
                     if let super::Update::Image(reply) = update {
                         handling(&reply);
@@ -1422,7 +1417,7 @@ pub(crate) mod tests {
             assert!(progress
                 .windows(2)
                 .all(|revisions| revisions[0] < revisions[1]));
-            let stopped = std::time::Instant::now();
+            let stopped = web_time::Instant::now();
             while !settled || !scopes {
                 match worker
                     .replies
@@ -1505,13 +1500,13 @@ pub(crate) mod tests {
             .priority()
             .demand(foveonic::priority::Priority::Viewport);
         request_scopes(&worker, &frame, Some([0, 0, 64, 32]));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(20);
         while worker.test_pending.0.lock().unwrap().plan.scopes.is_none() {
             assert!(
-                std::time::Instant::now() < deadline,
+                web_time::Instant::now() < deadline,
                 "scope demand was not published"
             );
-            std::thread::yield_now();
+            foveonic::platform::thread::yield_now();
         }
         assert!(
             worker
@@ -1826,15 +1821,16 @@ pub(crate) mod tests {
     #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
     fn speculative_whole_yields_to_new_foreground_then_completes() {
         use crate::editor::Rendition;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use web_time::Instant;
         let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let paths = [
             root.join("blue-parking-sign.x3f"),
             root.join("merrill-hazy-coast.x3f"),
         ];
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
-        let (reached, waiting) = crossbeam_channel::bounded(1);
-        let (release, resume) = crossbeam_channel::bounded(1);
+        let (reached, waiting) = crate::channels::bounded(1);
+        let (release, resume) = crate::channels::bounded(1);
         *worker.checks.speculative_hold.lock().unwrap() = Some((reached, resume));
         let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
         settings.preview_region = Some([100, 100, 512, 512]);
@@ -1883,7 +1879,7 @@ pub(crate) mod tests {
             .any(|task| task.stamp.request_id == RequestId(3))
         {
             assert!(Instant::now() < deadline, "foreground was not published");
-            std::thread::yield_now();
+            foveonic::platform::thread::yield_now();
         }
         release.send(()).unwrap();
         let ready = receive(&worker);
@@ -1950,7 +1946,7 @@ pub(crate) mod tests {
                     }
                 })
                 .collect();
-            let began = std::time::Instant::now();
+            let began = web_time::Instant::now();
             worker.show(requests, &[]);
             for _ in &paths {
                 let reply = receive(&worker);
@@ -2193,7 +2189,7 @@ pub(crate) mod tests {
             if fresh {
                 worker.clear();
             }
-            let started = std::time::Instant::now();
+            let started = web_time::Instant::now();
             worker.show(requests(revision), &[]);
             let mut delivered = 0;
             while delivered < FAMILY_FIXTURES.len() {
@@ -2437,7 +2433,7 @@ mod color_pick_tests {
             if token == 5 {
                 settings.rendering = foveonic::render::Rendering::Monochrome;
             }
-            let began = std::time::Instant::now();
+            let began = web_time::Instant::now();
             worker.pick_color(
                 ColorPickRequest {
                     tool: ColorPickTool::Basic,

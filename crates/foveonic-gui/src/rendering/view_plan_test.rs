@@ -309,7 +309,7 @@ fn the_latest_patch_stays_on_top_until_the_image_behind_has_newer_edits() {
 fn a_moving_view_plans_its_previous_region_until_it_rests() {
     let regions = |visible, patch| Regions { visible, patch };
     let initial = regions(VISIBLE, REGION);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let after = |ms| start + std::time::Duration::from_millis(ms);
     let mut motion = Motion::new(initial, start);
     let moved = regions([140, 100, 540, 400], [120, 80, 560, 420]);

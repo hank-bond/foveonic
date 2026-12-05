@@ -2,7 +2,7 @@
 
 use super::super::prune;
 use super::*;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use web_time::{Duration, Instant, UNIX_EPOCH};
 
 struct Fixture {
     root: PathBuf,

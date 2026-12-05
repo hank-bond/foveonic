@@ -7,16 +7,17 @@ use super::{
     view_plan::{ImageState, Planned},
     worker::{ColorPickRequest, MemoryTarget, Pending, PreparationConfig, ScopeRequest, Update},
 };
+use crate::channels::{Receiver, Select, Sender};
 use crate::rendering::request::RequestId;
-use crossbeam_channel::{Receiver, Select, Sender};
 use eframe::egui;
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
 use foveonic::priority::Priority;
 use foveonic::{decode_cache::Cache, source::SourceOrigin};
-use std::{
-    cell::{Cell, RefCell},
-    sync::{Arc, Condvar, Mutex},
-    time::Instant,
-};
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::sync::Arc;
+use web_time::Instant;
 
 type Slot = Arc<(Mutex<Pending>, Condvar)>;
 
@@ -62,11 +63,11 @@ impl Handle {
         context: egui::Context,
         loader: super::source_loader::Service,
     ) -> (Self, Receiver<Update>) {
-        let (commands, input) = crossbeam_channel::unbounded();
-        let (output, updates) = crossbeam_channel::bounded(2);
+        let (commands, input) = crate::channels::unbounded();
+        let (output, updates) = crate::channels::bounded(2);
         let status = Arc::new(Mutex::new(Arc::new(Status::default())));
         let published = status.clone();
-        std::thread::Builder::new()
+        foveonic::platform::thread::Builder::new()
             .name("render-coordinator".into())
             .spawn(move || {
                 let mut runtime = Runtime {
@@ -284,7 +285,7 @@ impl Runtime {
             let source_result = select.recv(&loaded_sources);
             let receive = self.held.is_none().then(|| select.recv(&results));
             let send = self.held.is_some().then(|| select.send(&output));
-            let operation = select.select();
+            let operation = crate::channels::select(&mut select);
             let index = operation.index();
             if index == command {
                 match operation.recv(&commands) {

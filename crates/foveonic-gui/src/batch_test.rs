@@ -2,7 +2,8 @@
 
 use super::*;
 use foveonic::priority::Priority;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]

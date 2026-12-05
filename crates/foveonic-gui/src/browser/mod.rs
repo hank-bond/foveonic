@@ -3,11 +3,13 @@
 use crate::{preview_image::PreparedPreview, shortcuts::BrowserAction};
 use eframe::egui;
 use foveonic::decode_cache::EntryState;
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    path::{Path, PathBuf},
-    sync::{mpsc, Arc},
-};
+use foveonic::platform::sync::mpsc;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 mod chrome;
 pub(crate) mod folders;
@@ -153,7 +155,7 @@ pub struct Browser {
     preview_order: VecDeque<PathBuf>,
     versions: HashMap<PathBuf, u64>,
     sequence: u64,
-    preview_attempts: HashMap<PathBuf, std::time::Instant>,
+    preview_attempts: HashMap<PathBuf, web_time::Instant>,
     rendered_revisions: HashMap<PathBuf, u64>,
     order: VecDeque<PathBuf>,
     thumbnail_budget_bytes: u64,
@@ -576,7 +578,7 @@ impl Browser {
                 .is_none_or(|t| t.elapsed() >= PREVIEW_RETRY_INTERVAL)
         {
             self.preview_attempts
-                .insert(path.to_owned(), std::time::Instant::now());
+                .insert(path.to_owned(), web_time::Instant::now());
             self.request(path, Kind::Preview);
         }
         self.thumbnail(path)
@@ -1290,7 +1292,7 @@ mod tests {
         let rendered = browser.thumbnail(&path).unwrap().texture.id();
         assert_ne!(original, rendered);
         assert_eq!(browser.preview(&path).unwrap().texture.size(), [1024, 512]);
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = foveonic::platform::sync::mpsc::channel();
         browser.receiver = rx;
         tx.send(super::Reply {
             memory: None,
@@ -1366,7 +1368,7 @@ mod tests {
         small.preview = None;
         browser.insert(&context, path.clone(), small);
         browser.pending_previews.insert(path.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = foveonic::platform::sync::mpsc::channel();
         browser.receiver = rx;
         tx.send(super::Reply {
             memory: None,
@@ -1390,7 +1392,7 @@ mod tests {
         browser.files.push(path.clone());
         browser.versions.insert(path.clone(), 1);
         browser.pending_previews.insert(path.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = foveonic::platform::sync::mpsc::channel();
         browser.receiver = rx;
         tx.send(super::Reply {
             memory: None,
@@ -1407,7 +1409,8 @@ mod tests {
     }
     #[test]
     fn folder_pass_prepares_offscreen_thumbnails_once_and_keeps_visible_textures() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use web_time::Instant;
         let folder = tempfile::tempdir().unwrap();
         let mut data = vec![0; 40];
         data[..4].copy_from_slice(b"FOVb");
@@ -1454,7 +1457,7 @@ mod tests {
         while !browser.pending.is_empty() && Instant::now() < deadline {
             browser.receive(&context);
             let _ = draw(&mut browser);
-            std::thread::yield_now();
+            foveonic::platform::thread::yield_now();
         }
         assert!(browser.pending.is_empty(), "folder warmup did not finish");
         assert_eq!(browser.versions.len(), count);

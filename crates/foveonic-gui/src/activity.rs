@@ -2,12 +2,14 @@
 
 use crate::widgets;
 use eframe::egui;
+use foveonic::platform::sync::mpsc;
 use foveonic::support::{self, ClearRequest, Handle, Level, Snapshot, VisibleSelection};
-use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
-    sync::{mpsc, Arc},
-    time::{Duration, Instant},
-};
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 
 const MAX_ENTRIES: usize = 1000;
 
@@ -392,7 +394,7 @@ impl Log {
         let snapshot = self.snapshot.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
         let context = ctx.clone();
-        match std::thread::Builder::new()
+        match foveonic::platform::thread::Builder::new()
             .name("support-copy".into())
             .spawn(move || {
                 let _ = sender.send(snapshot.copy_report(selection));
@@ -481,7 +483,7 @@ mod tests {
             })
         {
             assert!(Instant::now() < deadline);
-            std::thread::yield_now();
+            foveonic::platform::thread::yield_now();
         }
         log.snapshot = second.handle().snapshot_shared();
         log.begin_copy(&context, VisibleSelection::All);
@@ -530,7 +532,7 @@ mod tests {
                 "Clear must cancel a pending old-history copy"
             );
             assert!(Instant::now() < deadline);
-            std::thread::yield_now();
+            foveonic::platform::thread::yield_now();
         }
         log.operation("after clear operation");
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -539,7 +541,7 @@ mod tests {
             .contains("after clear operation")
         {
             assert!(Instant::now() < deadline);
-            std::thread::yield_now();
+            foveonic::platform::thread::yield_now();
         }
         log.snapshot = second.handle().snapshot_shared();
         log.begin_copy(&context, VisibleSelection::All);
@@ -575,7 +577,7 @@ mod tests {
                 Instant::now() < deadline,
                 "copy action did not emit clipboard output"
             );
-            std::thread::yield_now();
+            foveonic::platform::thread::yield_now();
         }
     }
     #[test]

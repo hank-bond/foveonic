@@ -1,20 +1,19 @@
 //! Coordinates cap review and one user calibration through explicit background jobs and immutable profile selection.
 
 use eframe::egui;
+use foveonic::platform::sync::mpsc;
 use foveonic::priority::Priority;
 use foveonic::{
     noise_calibration::{self as calibration, Calibration, Capture, Condition, TrainingProgress},
     render::Engine,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
-};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 mod captures;
 mod view;
@@ -102,7 +101,11 @@ impl State {
         context: egui::Context,
         slot: &mut Slot,
     ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let directory = eframe::storage_dir(crate::preferences::APP_ID);
+        // A browser has no application directory for a calibration profile.
+        #[cfg(target_arch = "wasm32")]
+        let directory: Option<std::path::PathBuf> = None;
         let mut error = None;
         let user = directory.as_ref().and_then(|d| {
             let path = d.join(PROFILE_FILE);
@@ -208,7 +211,7 @@ impl State {
         let ctx = self.context.clone();
         let (tx, rx) = mpsc::channel();
         self.job = Some(Job::Save(rx));
-        std::thread::spawn(move || {
+        foveonic::platform::thread::spawn(move || {
             let result = cache.background(|| dataset.save(&directory)).map_err(|e| {
                 foveonic::support::report_error(
                     "noise_calibration.save_dataset",
@@ -239,7 +242,7 @@ impl State {
         let ctx = self.context.clone();
         let (tx, rx) = mpsc::channel();
         self.job = Some(Job::Import(rx));
-        std::thread::spawn(move || {
+        foveonic::platform::thread::spawn(move || {
             foveonic::support::event(
                 foveonic::support::Level::Info,
                 "calibration.import_started",
@@ -284,7 +287,7 @@ impl State {
             receiver: rx,
             cancel,
         });
-        std::thread::spawn(move || {
+        foveonic::platform::thread::spawn(move || {
             let destination = directory.join(PROFILE_FILE);
             let mut training_fields = captures::destination_fields(&destination);
             training_fields["captures"] = serde_json::json!(captures.len());

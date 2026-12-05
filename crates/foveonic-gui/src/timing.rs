@@ -3,13 +3,11 @@
 use eframe::egui_wgpu;
 use foveonic::{diagnostics as trace, profile::Mode};
 use serde_json::Value;
-use std::{
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        OnceLock,
-    },
-    time::Instant,
-};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
+use web_time::Instant;
 
 #[cfg(test)]
 #[path = "timing_test.rs"]

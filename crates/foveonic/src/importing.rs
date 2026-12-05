@@ -42,6 +42,22 @@ impl Identity {
         }
     }
     pub fn read(path: &Path) -> Result<Self> {
+        // A chosen browser file reports its size and time through the page's registry.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let entry = crate::platform::files::entry(path)?;
+            return Ok(Self {
+                filename: path
+                    .file_name()
+                    .ok_or("source has no filename")?
+                    .as_encoded_bytes()
+                    .to_vec(),
+                modified_seconds: entry.modified_milliseconds / 1000,
+                modified_nanos: (entry.modified_milliseconds % 1000) as u32 * 1_000_000,
+                length: entry.length,
+            });
+        }
+        #[allow(unreachable_code)]
         let metadata = fs::metadata(path)?;
         if !metadata.is_file() {
             return Err("import source is not a regular file".into());

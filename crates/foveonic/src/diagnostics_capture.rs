@@ -4,6 +4,10 @@
 //! (Apache-2.0, Copyright 2025 Rivos Inc.).
 
 use super::*;
+use crate::platform::sync::mpsc;
+use crate::platform::sync::mpsc::Receiver;
+use crate::platform::sync::mpsc::SyncSender;
+use crate::platform::sync::Mutex;
 use crate::source::Result;
 use perfetto_sdk::{
     heap_buffer::HeapBuffer,
@@ -20,16 +24,15 @@ use perfetto_sdk::{
     tracing_session::TracingSession,
     track_event::TrackEvent,
 };
-use std::{
-    fs::{self, File},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    sync::{
-        atomic::AtomicBool,
-        mpsc::{self, Receiver, SyncSender},
-        Arc, Mutex, OnceLock,
-    },
-};
+use std::fs;
+use std::fs::File;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CaptureConfig {
@@ -76,7 +79,7 @@ impl Default for Recorder {
 impl Recorder {
     pub fn new() -> Self {
         let (send, receive) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        crate::platform::thread::Builder::new()
             .name("diagnostics-control".into())
             .spawn(move || {
                 let mut active: Option<(TracingSession, CaptureConfig)> = None;
@@ -384,7 +387,7 @@ fn executable_fingerprint() -> serde_json::Value {
         Ok(
             serde_json::json!({"available":true,"path":path,"bytes":bytes,
             "sha256":format!("{:x}",hash.finalize()),
-            "modified_unix_ns":before.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos(),
+            "modified_unix_ns":before.modified()?.duration_since(web_time::UNIX_EPOCH)?.as_nanos(),
             "fingerprint_scope":"on-disk-executable-at-save","loaded_image_attested":false}),
         )
     })();
@@ -418,7 +421,7 @@ mod retention_tests {
         .unwrap();
         let trace = File::create(path.join("trace.pftrace")).unwrap();
         trace
-            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(order))
+            .set_modified(web_time::UNIX_EPOCH + web_time::Duration::from_secs(order))
             .unwrap();
         fs::create_dir(path.join("analysis")).unwrap();
         fs::write(path.join("analysis/report.json"), "derived").unwrap();

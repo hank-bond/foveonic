@@ -3,14 +3,14 @@
 use crate::{diagnostics, display, preferences, timing, widgets, App};
 use eframe::{egui, egui_wgpu};
 use foveonic::diagnostics as trace;
-use std::{
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
-    },
-    time::{Duration, Instant},
-};
+use foveonic::platform::sync::mpsc;
+use foveonic::platform::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 
 #[cfg(test)]
 #[path = "startup_test.rs"]
@@ -127,14 +127,21 @@ struct Progress {
     total: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 type Prepare<T> = Box<dyn FnOnce(Arc<Mutex<Progress>>) -> Result<T, String> + Send>;
+#[cfg(target_arch = "wasm32")]
+type Prepare<T> = Box<dyn FnOnce(Arc<Mutex<Progress>>) -> Result<T, String>>;
 struct Preparation<T> {
     work: Option<Prepare<T>>,
     receiver: Option<mpsc::Receiver<Result<T, String>>>,
     progress: Arc<Mutex<Progress>>,
 }
-impl<T: Send + 'static> Preparation<T> {
-    fn new(work: impl FnOnce(Arc<Mutex<Progress>>) -> Result<T, String> + Send + 'static) -> Self {
+impl<T: foveonic::platform::MaybeSend + 'static> Preparation<T> {
+    fn new(
+        work: impl FnOnce(Arc<Mutex<Progress>>) -> Result<T, String>
+            + foveonic::platform::MaybeSend
+            + 'static,
+    ) -> Self {
         Self {
             work: Some(Box::new(work)),
             receiver: None,
@@ -156,7 +163,7 @@ impl<T: Send + 'static> Preparation<T> {
         let (sender, receiver) = mpsc::sync_channel(1);
         let progress = self.progress.clone();
         let context = context.clone();
-        std::thread::Builder::new()
+        foveonic::platform::thread::Builder::new()
             .name("graphics-startup".into())
             .spawn(move || {
                 let result = work(progress);
@@ -465,7 +472,8 @@ impl eframe::App for Startup {
         self.observations.flush();
         if self.error.is_none() {
             if let Err(error) = self.preparation.start_if_ready(
-                self.observations.presented.load(Ordering::Acquire),
+                // The browser painter does not report its first presented frame.
+                cfg!(target_arch = "wasm32") || self.observations.presented.load(Ordering::Acquire),
                 !self.capture.controller().starting(),
                 context,
             ) {

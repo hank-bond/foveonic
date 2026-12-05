@@ -36,7 +36,7 @@ pub(super) fn encode(
         NonNull::new(unsafe {
             JxlThreadParallelRunnerCreate(
                 std::ptr::null(),
-                std::thread::available_parallelism().map_or(1, usize::from),
+                crate::platform::thread::available_parallelism().map_or(1, usize::from),
             )
         })
         .ok_or("could not create JPEG XL thread pool")?,

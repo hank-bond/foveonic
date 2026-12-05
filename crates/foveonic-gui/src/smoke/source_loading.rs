@@ -84,7 +84,7 @@ impl SourceLoading {
             2 => {
                 match self.hold.as_ref().unwrap().reached.try_recv() {
                     Ok(()) => {}
-                    Err(crossbeam_channel::TryRecvError::Empty) => return Ok(false),
+                    Err(crate::channels::TryRecvError::Empty) => return Ok(false),
                     Err(_) => return Err("source hold disconnected".into()),
                 }
                 let control = crate::automation::snapshot()

@@ -361,8 +361,8 @@ impl Driver {
             .try_recv()
         {
             Ok(()) => Ok(true),
-            Err(crossbeam_channel::TryRecvError::Empty) => Ok(false),
-            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+            Err(crate::channels::TryRecvError::Empty) => Ok(false),
+            Err(crate::channels::TryRecvError::Disconnected) => {
                 Err("loupe detail hold disconnected".into())
             }
         }

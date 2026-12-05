@@ -1,14 +1,13 @@
 //! Persists independent star ratings in a bounded per-folder review file without touching editing recipes.
 
+use crate::platform::sync::Mutex;
 use crate::source::Result;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::path::PathBuf;
 
 const FORMAT: &str = "foveonic-ratings";
 const VERSION: u32 = 1;
@@ -55,7 +54,12 @@ pub fn path(folder: &Path) -> PathBuf {
 pub fn load(folder: &Path) -> Result<BTreeMap<PathBuf, Rating>> {
     let file = match fs::File::open(path(folder)) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        // Spike: a browser page has no ratings file to read yet.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound || cfg!(target_arch = "wasm32") =>
+        {
+            return Ok(BTreeMap::new())
+        }
         Err(error) => return Err(error.into()),
     };
     let mut bytes = Vec::new();

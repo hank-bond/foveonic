@@ -20,7 +20,7 @@ use crate::{
     profile::Profile,
     source::{Result, Source},
 };
-use std::time::Instant;
+use web_time::Instant;
 
 fn resource_observation(value: &Value) -> crate::profile::ResourceObservation {
     let (allocation_id, generation) = value.buffer.identity();
@@ -2452,12 +2452,24 @@ impl Traversal {
                 } => {
                     let bytes = profile
                         .measure("readback wait and copy", || gpu.readback(&input(0).buffer))?;
-                    let file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(path)?;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let file = std::io::BufWriter::new(
+                        std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(path)?,
+                    );
+                    // Spike: a browser has no destination path, so the encoded
+                    // file is handed to the page instead.
+                    #[cfg(target_arch = "wasm32")]
+                    let mut encoded = std::io::Cursor::new(Vec::new());
+                    #[cfg(target_arch = "wasm32")]
+                    let file = {
+                        let _ = path;
+                        &mut encoded
+                    };
                     crate::output::write(
-                        std::io::BufWriter::new(file),
+                        file,
                         &bytes,
                         params,
                         *space,
@@ -2466,6 +2478,8 @@ impl Traversal {
                         context.metadata(),
                         profile,
                     )?;
+                    #[cfg(target_arch = "wasm32")]
+                    crate::output::BROWSER_EXPORT.set(Some(encoded.into_inner()));
                     None
                 }
             };
@@ -2564,7 +2578,7 @@ impl Traversal {
     /// releases spare scratch that the step's retired inputs left behind.
     pub(super) fn complete_tick(
         &mut self,
-        waited: std::time::Duration,
+        waited: web_time::Duration,
         profile: &mut Profile,
         progress: Option<&dyn Fn(super::RenderProgress)>,
     ) {
@@ -2862,7 +2876,7 @@ mod observation_tests {
             .step(&engine, context, &graph, &mut profile, &mut execution,)
             .unwrap());
         assert!(progress.borrow().is_empty(), "progress waits for the tick");
-        state.complete_tick(std::time::Duration::ZERO, &mut profile, execution.progress);
+        state.complete_tick(web_time::Duration::ZERO, &mut profile, execution.progress);
         assert_eq!(*progress.borrow(), [(1, 2)]);
         // The caller regains control with a live input and can resume later.
         assert!(state.values[0].is_some());
@@ -2872,7 +2886,7 @@ mod observation_tests {
                 .unwrap(),
             "the last required node also consumes trailing skipped nodes"
         );
-        state.complete_tick(std::time::Duration::ZERO, &mut profile, execution.progress);
+        state.complete_tick(web_time::Duration::ZERO, &mut profile, execution.progress);
         assert_eq!(*progress.borrow(), [(1, 2), (2, 2)]);
         assert!(!state
             .step(&engine, context, &graph, &mut profile, &mut execution,)

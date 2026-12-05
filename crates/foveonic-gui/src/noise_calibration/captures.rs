@@ -2,13 +2,16 @@
 
 use super::{calibration, Capture, Condition, Properties};
 use eframe::egui;
+use foveonic::platform::sync::mpsc;
 use serde::{de::DeserializeOwned, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    path::{Path, PathBuf},
-    sync::{mpsc, Arc},
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashSet;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 
 const CAPTURES_FILE: &str = "noise-captures.json";
 const PROPERTIES_FILE: &str = "noise-capture-properties.json";
@@ -237,7 +240,7 @@ impl Availability {
             let (tx, rx) = mpsc::channel();
             self.receiver = Some(rx);
             self.checked_at = Some(Instant::now());
-            std::thread::spawn(move || {
+            foveonic::platform::thread::spawn(move || {
                 let missing =
                     cache.background(|| paths.into_iter().filter(|p| !p.is_file()).collect());
                 let _ = tx.send((generation, missing));

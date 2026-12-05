@@ -3,6 +3,8 @@
 use crate::export::{self, Export, ExportFormat};
 use eframe::egui;
 use foveonic::diagnostics as trace;
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
 use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
 use foveonic::{
@@ -12,16 +14,14 @@ use foveonic::{
     render::{Engine, NativePhoto, Settings},
     source::Result,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Condvar, Mutex,
-    },
-    time::Instant,
-};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use web_time::Instant;
 
 #[derive(Clone)]
 pub struct Photo {
@@ -150,7 +150,7 @@ impl Worker {
         let directory = Arc::new(Mutex::new(None));
         let checked_directory = directory.clone();
         let mut engine = engine;
-        let builder = std::thread::Builder::new().name("batch".into());
+        let builder = foveonic::platform::thread::Builder::new().name("batch".into());
         let spawned = builder.spawn(move || {
             let mut unavailable_directory = None;
             loop {
@@ -375,7 +375,7 @@ fn start_history_lookups(
     cache: Arc<Cache>,
     context: egui::Context,
 ) {
-    std::thread::Builder::new()
+    foveonic::platform::thread::Builder::new()
         .name("import-history".into())
         .spawn(move || loop {
             let lookup = {

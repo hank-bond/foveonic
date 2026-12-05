@@ -191,14 +191,14 @@ struct GroupBefore {
     photos: Vec<GroupPhoto>,
     idle_completion: bool,
     editing_limit: usize,
-    cold_began: Option<std::time::Instant>,
+    cold_began: Option<web_time::Instant>,
     zoom_pan: egui::Vec2,
 }
 
 struct GroupViewing {
     views: Vec<(f32, egui::Vec2)>,
     focus: Option<PathBuf>,
-    began: std::time::Instant,
+    began: web_time::Instant,
     pan_delta: egui::Vec2,
 }
 
@@ -218,11 +218,11 @@ pub(super) struct TransitionJourney {
     tile_view: Option<TileView>,
     group_before: Option<GroupBefore>,
     group_viewing: Option<GroupViewing>,
-    next_double_click: Option<std::time::Instant>,
+    next_double_click: Option<web_time::Instant>,
     smart_active: Option<usize>,
     smart_zoomed: bool,
     smart_zoomed_paths: Vec<PathBuf>,
-    smart_began: Option<std::time::Instant>,
+    smart_began: Option<web_time::Instant>,
     smart_observed: Vec<PathBuf>,
     smart_fit_scales: Vec<(PathBuf, foveonic::render::Scale)>,
     events: Vec<serde_json::Value>,
@@ -1129,8 +1129,8 @@ impl TransitionJourney {
         {
             match self.hold.as_ref().unwrap().reached.try_recv() {
                 Ok(()) => {}
-                Err(crossbeam_channel::TryRecvError::Empty) => return Ok(false),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                Err(crate::channels::TryRecvError::Empty) => return Ok(false),
+                Err(crate::channels::TryRecvError::Disconnected) => {
                     return Err("delivery hold disconnected before reaching an image".into())
                 }
             }
@@ -1682,9 +1682,9 @@ impl TransitionJourney {
             // interval twice as long as its double-click interval.
             let ready = self.next_double_click.get_or_insert_with(|| {
                 let delay = ctx.options(|options| options.input_options.max_double_click_delay);
-                std::time::Instant::now() + std::time::Duration::from_secs_f64(delay * 2. + 0.05)
+                web_time::Instant::now() + std::time::Duration::from_secs_f64(delay * 2. + 0.05)
             });
-            if std::time::Instant::now() < *ready {
+            if web_time::Instant::now() < *ready {
                 return Ok(false);
             }
         }
@@ -1854,7 +1854,7 @@ impl TransitionJourney {
                 if app.opening.is_none() {
                     return Err("cold technical focus did not create an opening".into());
                 }
-                self.group_before.as_mut().unwrap().cold_began = Some(std::time::Instant::now());
+                self.group_before.as_mut().unwrap().cold_began = Some(web_time::Instant::now());
                 let event = self.cold_group_state(app, paths);
                 crate::timing::emit("scenario.group_before_cold", || event.clone());
                 self.events.push(event);
@@ -1943,7 +1943,7 @@ impl TransitionJourney {
                 self.group_viewing = Some(GroupViewing {
                     views,
                     focus: app.selected.clone(),
-                    began: std::time::Instant::now(),
+                    began: web_time::Instant::now(),
                     pan_delta,
                 });
                 let source = if matches!(step, Step::GroupViewWheel | Step::GroupViewFit) {
@@ -2049,7 +2049,7 @@ impl TransitionJourney {
             }
             Step::SmartGroupEdit => {
                 self.smart_observed.clear();
-                self.smart_began = Some(std::time::Instant::now());
+                self.smart_began = Some(web_time::Instant::now());
                 let event = serde_json::json!({"phase":"begin","zoomed":self.smart_zoomed,"editing_count":app.edit_selection.paths().len(),"minimum_revision":app.view_images.last_request_id().next().0});
                 crate::timing::emit("scenario.smart_edit", || event.clone());
                 self.events.push(event);

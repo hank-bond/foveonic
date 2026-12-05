@@ -1,6 +1,7 @@
 //! Stores bounded display previews under the decoded cache's identity, recipe, and shared LRU budget.
 
 use super::{lru, Cache, Command, Control, Identity, Settings, MAX_HEADER, TEMP_SEQUENCE};
+use crate::platform::sync::Mutex;
 use crate::{
     preview::Preview,
     render::ControlCapabilities,
@@ -8,12 +9,14 @@ use crate::{
     source::{Metadata, ProcessingFamily, Result},
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    sync::{atomic::Ordering, Mutex},
-};
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 pub const MAX_SIDE: u32 = 2048;
 // Bump when photographic processing or preview encoding changes its appearance.

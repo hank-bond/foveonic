@@ -338,7 +338,7 @@ mod tests {
             .map(u32::from)
             .collect::<Vec<_>>();
         let mask = gpu.upload("Native cluster mask", &mask).unwrap();
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let output = crate::nodes::sensor::chroma_clusters::apply(
             &gpu,
             &input,

@@ -10,11 +10,22 @@ use image::ImageEncoder;
 use serde::{Deserialize, Serialize};
 use std::io::{Seek, Write};
 
+#[cfg(not(target_arch = "wasm32"))]
 mod jxl;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::decode_jxl;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    pub(crate) static BROWSER_EXPORT: std::cell::Cell<Option<Vec<u8>>> = const { std::cell::Cell::new(None) };
+}
+/// Take the file encoded by the last browser export.
+#[cfg(target_arch = "wasm32")]
+pub fn take_browser_export() -> Option<Vec<u8>> {
+    BROWSER_EXPORT.take()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Format {
@@ -156,7 +167,7 @@ fn rgb_samples(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
 }
 
 fn repack_rgb8(bytes: &[u8], profile: &mut crate::profile::Profile) -> Vec<u8> {
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let pixels = rgb_samples(bytes)
         .map(|v| ((u32::from(v) + 128) / 257) as u8)
         .collect();
@@ -165,7 +176,7 @@ fn repack_rgb8(bytes: &[u8], profile: &mut crate::profile::Profile) -> Vec<u8> {
 }
 
 fn repack_rgb16(bytes: &[u8], profile: &mut crate::profile::Profile) -> Vec<u16> {
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let pixels = rgb_samples(bytes).collect();
     profile.record("export RGB16 repack", start);
     pixels
@@ -200,7 +211,7 @@ pub fn write<W: Write + Seek>(
             use tiff::encoder::{compression::DeflateLevel, Compression, Predictor};
             let pixels = (options.tiff_compression != TiffCompression::None)
                 .then(|| repack_rgb16(bytes, profile));
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             let compression = match options.tiff_compression {
                 TiffCompression::None => Compression::Uncompressed,
                 TiffCompression::Lzw => Compression::Lzw,
@@ -250,7 +261,7 @@ pub fn write<W: Write + Seek>(
                 return Err("EXIF metadata exceeds JPEG APP1 capacity".into());
             }
             let rgb8 = repack_rgb8(bytes, profile);
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
                 &mut writer,
                 options.jpeg_quality,
@@ -262,7 +273,7 @@ pub fn write<W: Write + Seek>(
         }
         Format::Png => {
             if options.png_depth == BitDepth::Sixteen {
-                let start = std::time::Instant::now();
+                let start = web_time::Instant::now();
                 let mut info = png::Info::with_size(width, height);
                 info.icc_profile = Some(std::borrow::Cow::Borrowed(space.profile()));
                 info.exif_metadata = Some(std::borrow::Cow::Owned(
@@ -291,7 +302,7 @@ pub fn write<W: Write + Seek>(
             } else {
                 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
                 let rgb8 = repack_rgb8(bytes, profile);
-                let start = std::time::Instant::now();
+                let start = web_time::Instant::now();
                 let mut encoder = PngEncoder::new_with_quality(
                     &mut writer,
                     CompressionType::Best,
@@ -305,9 +316,12 @@ pub fn write<W: Write + Seek>(
                 start
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        Format::Jxl => return Err("JPEG XL export is unavailable in the browser".into()),
+        #[cfg(not(target_arch = "wasm32"))]
         Format::Jxl => {
             let pixels = repack_rgb16(bytes, profile);
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             jxl::encode(
                 &mut writer,
                 &pixels,

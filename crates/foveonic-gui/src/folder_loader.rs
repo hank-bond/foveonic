@@ -3,11 +3,12 @@
 use crate::preferences::FolderMode;
 use eframe::egui;
 use foveonic::diagnostics as trace;
-use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
-    thread,
-};
+use foveonic::platform::sync::Condvar;
+use foveonic::platform::sync::Mutex;
+use foveonic::platform::thread;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 pub struct Discovery {
     pub folder: PathBuf,
@@ -20,10 +21,20 @@ pub fn discover(path: &Path) -> std::io::Result<Discovery> {
     let _scope = trace::scope_with(trace::Category::Io, "folder.discover", |fields| {
         fields.str("path", &path.to_string_lossy());
     });
-    let info = std::fs::metadata(path)?;
-    let (folder, selected) = if info.is_dir() {
+    #[cfg(not(target_arch = "wasm32"))]
+    let (is_folder, is_file) = {
+        let info = std::fs::metadata(path)?;
+        (info.is_dir(), info.is_file())
+    };
+    // In a browser the chosen files stand in for the folder tree.
+    #[cfg(target_arch = "wasm32")]
+    let (is_folder, is_file) = (
+        foveonic::platform::files::is_folder(path),
+        foveonic::platform::files::entry(path).is_ok(),
+    );
+    let (folder, selected) = if is_folder {
         (path.to_owned(), None)
-    } else if info.is_file() {
+    } else if is_file {
         (
             path.parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -229,10 +240,9 @@ impl Drop for Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
+    use foveonic::platform::sync::mpsc;
+    use std::time::Duration;
+    use web_time::Instant;
 
     fn snapshot(path: &Path) -> Discovery {
         Discovery {
