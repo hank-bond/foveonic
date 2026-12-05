@@ -31,17 +31,35 @@ mod tests;
 #[cfg(test)]
 pub(crate) use tests::decode_jxl;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Format {
-    #[default]
     Dng,
     Tiff,
     Jpeg,
     Png,
     Jxl,
 }
+/// DNG keeps the most of the capture where the build can write it.
+impl Default for Format {
+    fn default() -> Self {
+        if Self::Dng.supported() {
+            Self::Dng
+        } else {
+            Self::Jpeg
+        }
+    }
+}
 impl Format {
     pub const ALL: [Self; 5] = [Self::Dng, Self::Tiff, Self::Jpeg, Self::Png, Self::Jxl];
+    /// Whether this build can write the format.
+    pub fn supported(self) -> bool {
+        use crate::platform::{Exports, CAPABILITIES};
+        match self {
+            Self::Dng => CAPABILITIES.exports == Exports::Folders,
+            Self::Jxl => CAPABILITIES.jpeg_xl_export,
+            Self::Tiff | Self::Jpeg | Self::Png => true,
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Dng => "DNG",

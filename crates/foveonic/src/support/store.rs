@@ -1,25 +1,7 @@
 //! Owns bounded support-log queues, segment retention, visibility and emergency panic evidence.
 
 use super::{Config, Level, Record, RunSnapshot, Snapshot};
-#[cfg(not(target_arch = "wasm32"))]
-use fs2::FileExt;
-#[cfg(target_arch = "wasm32")]
-use unlocked as fs2;
-#[cfg(target_arch = "wasm32")]
-use unlocked::FileExt;
-/// Spike shim: browser builds have no shared log directory to lock.
-#[cfg(target_arch = "wasm32")]
-mod unlocked {
-    pub trait FileExt {
-        fn try_lock_exclusive(&self) -> std::io::Result<()> {
-            Err(std::io::ErrorKind::Unsupported.into())
-        }
-    }
-    impl FileExt for std::fs::File {}
-    pub fn lock_contended_error() -> std::io::Error {
-        std::io::ErrorKind::WouldBlock.into()
-    }
-}
+use crate::platform::files::{lock_contended, try_lock_exclusive};
 use crate::platform::sync::mpsc;
 use crate::platform::sync::mpsc::Receiver;
 use crate::platform::sync::mpsc::Sender;
@@ -991,7 +973,7 @@ impl Writer {
                 .write(true)
                 .create_new(true)
                 .open(&lock_path)?;
-            if let Err(error) = lock.try_lock_exclusive() {
+            if let Err(error) = try_lock_exclusive(&lock) {
                 let _ = fs::remove_file(lock_path);
                 return Err(error);
             }
@@ -1145,13 +1127,10 @@ fn maintenance(dir: &Path) -> io::Result<File> {
         .open(dir.join("maintenance.lock"))?;
     let deadline = Instant::now() + Duration::from_millis(100);
     loop {
-        match lock.try_lock_exclusive() {
+        match try_lock_exclusive(&lock) {
             Ok(()) => return Ok(lock),
             Err(error) => {
-                let raw = error.raw_os_error();
-                let contended = error.kind() == io::ErrorKind::WouldBlock
-                    || (raw.is_some() && raw == fs2::lock_contended_error().raw_os_error());
-                if !contended {
+                if !lock_contended(&error) {
                     return Err(error);
                 }
                 if Instant::now() >= deadline {
@@ -1177,7 +1156,7 @@ fn prune(dir: &Path) -> io::Result<()> {
             .create(true)
             .truncate(false)
             .open(&lock_path)?;
-        if lock.try_lock_exclusive().is_ok() {
+        if try_lock_exclusive(&lock).is_ok() {
             candidates.push((
                 entry
                     .metadata()?

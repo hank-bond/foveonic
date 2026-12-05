@@ -1,13 +1,18 @@
 #!/usr/bin/env node
-// Runs the browser build of the desktop interface in a Chromium-family browser
-// over the DevTools protocol, following a list of timed steps and saving screenshots.
-// Usage: node scripts/web_gui_check.mjs <browser-binary> <build-dir> <evidence-dir> [--headed] [--steps=FILE] <photo.x3f>...
+// Runs the browser build of the interface in a Chromium-family browser over the
+// DevTools protocol, following a list of steps and saving screenshots and downloads.
+// Usage: node scripts/web_browser.mjs <browser-binary> <build-dir> <evidence-dir> [--headed] [--steps=FILE] <photo.x3f>...
 // Steps are JSON: [{ "wait": ms }, { "shot": "name" }, { "files": true }, { "click": [x, y] },
-// { "drag": [x0, y0, x1, y1] }, { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" }, { "reload": true }]. Without a file the check
-// waits for startup, supplies the files and takes a screenshot after each.
+// { "drag": [x0, y0, x1, y1] }, { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" },
+// { "reload": true }, { "download": "name.jpg" }, { "compare": "name.jpg", "with": "native.jpg",
+// "differing": fraction, "largest": level }]. A `download` step waits for that file in
+// <evidence-dir>/downloads. A `compare` step decodes both JPEGs, compares every fifth
+// pixel byte and fails above the given fraction of differing bytes or largest difference.
+// Any page error fails the check. Without a step file the check waits for startup,
+// supplies the files and takes a screenshot after each.
 
 import { spawn } from "node:child_process";
-import { createReadStream, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
@@ -16,7 +21,7 @@ const [browser, build, evidence, ...rest] = process.argv.slice(2);
 const flags = rest.filter((value) => value.startsWith("--"));
 const photos = rest.filter((value) => !value.startsWith("--"));
 if (!evidence) {
-  console.error("usage: web_gui_check.mjs <browser> <build-dir> <evidence-dir> [--headed] [--steps=FILE] <photo.x3f>...");
+  console.error("usage: web_browser.mjs <browser> <build-dir> <evidence-dir> [--headed] [--steps=FILE] <photo.x3f>...");
   process.exit(2);
 }
 const stepFile = flags.find((flag) => flag.startsWith("--steps="))?.slice("--steps=".length);
@@ -26,6 +31,8 @@ const steps = stepFile
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
 const TIMEOUT_MS = 120_000;
 const DRAG_STEPS = 12;
+const DOWNLOAD_POLL_MS = 250;
+const COMPARED_BYTE_STRIDE = 5;
 
 const server = createServer((request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;
@@ -40,10 +47,11 @@ const server = createServer((request, response) => {
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
+const profile = mkdtempSync(join(tmpdir(), "foveonic-web-check-"));
 const child = spawn(browser, [
   ...(flags.includes("--headed") ? [] : ["--headless=new"]),
   "--remote-debugging-port=0",
-  `--user-data-dir=${mkdtempSync(join(tmpdir(), "foveonic-web-gui-"))}`,
+  `--user-data-dir=${profile}`,
   "--enable-unsafe-webgpu",
   "--no-first-run",
   "--window-size=1500,1000",
@@ -90,6 +98,51 @@ function send(method, params = {}) {
   });
 }
 const pause = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
+const downloads = resolve(evidence, "downloads");
+
+async function waitForDownload(name, timeout = TIMEOUT_MS) {
+  const deadline = Date.now() + timeout;
+  while (!existsSync(join(downloads, name))) {
+    if (Date.now() > deadline) throw new Error(`no download named ${name}`);
+    await pause(DOWNLOAD_POLL_MS);
+  }
+}
+
+// Decodes in the page without color conversion, so both files keep their encoded values.
+async function compare({ compare: name, with: native, differing, largest }) {
+  const { result, exceptionDetails } = await send("Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `(async (files, stride) => {
+      const pixels = await Promise.all(files.map(async (base64) => {
+        const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+        const image = await createImageBitmap(new Blob([bytes]), { colorSpaceConversion: "none" });
+        const canvas = new OffscreenCanvas(image.width, image.height);
+        const context = canvas.getContext("2d");
+        context.drawImage(image, 0, 0);
+        return { width: image.width, height: image.height, data: context.getImageData(0, 0, image.width, image.height).data };
+      }));
+      const [web, native] = pixels;
+      if (web.width !== native.width || web.height !== native.height) return { extent: [[web.width, web.height], [native.width, native.height]] };
+      let compared = 0, differing = 0, largest = 0;
+      for (let at = 0; at < web.data.length; at += stride) {
+        if (at % 4 === 3) continue;
+        const difference = Math.abs(web.data[at] - native.data[at]);
+        compared += 1;
+        differing += difference > 0;
+        largest = Math.max(largest, difference);
+      }
+      return { compared, differing: differing / compared, largest };
+    })(${JSON.stringify([readFileSync(join(downloads, name)), readFileSync(native)].map((bytes) => bytes.toString("base64")))}, ${COMPARED_BYTE_STRIDE})`,
+  });
+  if (exceptionDetails) throw new Error(`${name}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+  const measured = result.value;
+  console.log(`${name}: ${JSON.stringify(measured)}`);
+  if (measured.extent) throw new Error(`${name}: extents differ ${JSON.stringify(measured.extent)}`);
+  if (measured.differing > differing || measured.largest > largest) {
+    throw new Error(`${name}: ${(measured.differing * 100).toFixed(4)}% of bytes differ, largest ${measured.largest}; allowed ${(differing * 100).toFixed(4)}% and ${largest}`);
+  }
+}
 const mouse = (type, x, y, extra = {}) => send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1, ...extra });
 
 mkdirSync(evidence, { recursive: true });
@@ -100,6 +153,8 @@ try {
   await send("Log.enable");
   // Panics report their stack, and the engine's frames sit below the panic machinery.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: "Error.stackTraceLimit = 64;" });
+  // Exports arrive as downloads.
+  await send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   await send("Page.navigate", { url: `${origin}/` });
   for (const step of steps) {
     if (step.wait) await pause(step.wait);
@@ -134,6 +189,8 @@ try {
       console.log(`${step.label ?? step.evaluate}: ${JSON.stringify(result.value)}`);
     }
     if (step.reload) await send("Page.reload");
+    if (step.download) await waitForDownload(step.download, step.timeout);
+    if (step.compare) await compare(step);
     if (step.key) {
       await send("Input.dispatchKeyEvent", { type: "keyDown", key: step.key, code: step.key });
       await send("Input.dispatchKeyEvent", { type: "keyUp", key: step.key, code: step.key });
@@ -144,7 +201,10 @@ try {
 }
 writeFileSync(join(evidence, "console.json"), JSON.stringify(consoleLines.map((line) => line.slice(0, 12000)), null, 1));
 socket.close();
+const exited = new Promise((done) => child.once("exit", done));
 child.kill();
+await exited;
+rmSync(profile, { recursive: true, force: true });
 server.close();
 const problems = consoleLines.filter((line) => /^(error|EXCEPTION)/.test(line) && !line.includes("404"));
 console.log(`${consoleLines.length} console lines, ${problems.length} errors`);

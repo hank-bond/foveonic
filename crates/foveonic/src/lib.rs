@@ -1,6 +1,6 @@
 //! Shares X3F decoding and GPU photo processing between photographic and DNG exports.
-// Browser builds have placeholder file handles and diagnostic scopes without
-// destructors. Native code still drops real ones explicitly at a known point.
+// The browser's standard file handle is a placeholder without a destructor.
+// Native code drops real handles explicitly at a known point.
 #![cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
 
 mod capture_metadata;

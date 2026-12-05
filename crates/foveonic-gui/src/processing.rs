@@ -86,11 +86,14 @@ pub fn show(ctx: &egui::Context, open: &mut bool, mode: FolderMode, settings: &m
                 let combo = egui::ComboBox::from_id_salt("processing-format")
                     .width(widgets::dropdown_width(
                         ui,
-                        ExportFormat::ALL.map(ExportFormat::label),
+                        ExportFormat::ALL
+                            .into_iter()
+                            .filter(|format| format.supported())
+                            .map(ExportFormat::label),
                     ))
                     .selected_text(settings.format.label());
                 widgets::dropdown(ui, combo, |ui| {
-                    for format in ExportFormat::ALL {
+                    for format in ExportFormat::ALL.into_iter().filter(|f| f.supported()) {
                         widgets::menu_value(ui, &mut settings.format, format, format.label());
                     }
                 });

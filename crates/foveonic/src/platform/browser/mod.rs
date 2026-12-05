@@ -36,6 +36,11 @@ impl Waiters {
     }
 }
 
+/// A page has no process identifier.
+pub fn process_id() -> u32 {
+    0
+}
+
 /// Browser futures resolve on the event loop, so the wait gives way each turn.
 /// The page enters the module through a suspendable export for this to return.
 pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -487,6 +492,9 @@ pub mod files {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    /// Where exports go. The page offers each one as a download named after its file.
+    pub const DOWNLOADS: &str = "/downloads";
+
     pub struct Metadata {
         pub is_file: bool,
         pub is_folder: bool,
@@ -504,7 +512,7 @@ pub mod files {
                 modified: Duration::from_millis(file.modified_milliseconds),
             });
         }
-        if page::is_folder(path) {
+        if path == Path::new(DOWNLOADS) || page::is_folder(path) {
             return Ok(Metadata {
                 is_file: false,
                 is_folder: true,
@@ -529,8 +537,18 @@ pub mod files {
     pub fn list(folder: &Path) -> io::Result<Vec<(PathBuf, Kind)>> {
         Ok(page::listed(folder))
     }
+    /// The page has no files shared with other processes to lock.
+    pub fn try_lock_exclusive(_file: &std::fs::File) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    pub fn lock_contended(error: &io::Error) -> bool {
+        error.kind() == io::ErrorKind::WouldBlock
+    }
     /// Folders exist only as the parents of chosen files and downloads.
     pub fn create_dir(_path: &Path) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn create_dir_all(_path: &Path) -> io::Result<()> {
         Ok(())
     }
 

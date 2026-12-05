@@ -4,6 +4,8 @@ summary: "Spike a static browser build of the shared engine to learn what a web 
 
 # Web build spike
 
+The [web build plan](./web-build.md) carries this work forward. Its platform owner replaced the spike's `cfg` sites, `diagnostics_disabled.rs`, the first-pass page crate and the browser export buffer described below.
+
 Requested by the owner on 2026-12-01. The goal is a statically hosted page, such as `try.foveonic.app`, that renders an X3F without an app download. This spike gets the engine running in a browser by the shortest route and records what stood in the way. It decides nothing about the product. A limited build is assumed: no disk cache, settings in browser storage, one export at a time, different folder opening and possibly no multi-edit.
 
 ## Result

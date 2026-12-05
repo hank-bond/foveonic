@@ -9,7 +9,6 @@ use wasm_bindgen::prelude::*;
 const CANVAS_ID: &str = "foveonic";
 /// The page function that opens its folder picker.
 const PAGE_PICKER: &str = "foveonicPickFolder";
-const DOWNLOADS: &str = "/downloads";
 /// eframe's browser painter reports no paint stages. The page placed the
 /// canvas before starting the module, so startup need not wait for a present.
 pub const REPORTS_PRESENT: bool = false;
@@ -62,10 +61,9 @@ pub fn pick_folder(_title: &str, _start: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
-/// Exports go to the browser's downloads, which a page cannot choose a folder
-/// within. Any destination name serves, since only file names reach the page.
+/// Exports go to the browser's downloads, which a page cannot choose a folder within.
 pub fn pick_destination(_title: &str, _start: Option<&Path>) -> Option<PathBuf> {
-    Some(PathBuf::from(DOWNLOADS))
+    Some(PathBuf::from(foveonic::platform::files::DOWNLOADS))
 }
 
 /// Noise calibration chooses files natively only.

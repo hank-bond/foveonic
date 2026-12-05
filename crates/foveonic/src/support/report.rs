@@ -87,7 +87,7 @@ pub(super) fn capture(
     FailureReport {
         id: format!(
             "{}-{}",
-            super::process_id(),
+            crate::platform::process_id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ),
         message: error.to_string(),

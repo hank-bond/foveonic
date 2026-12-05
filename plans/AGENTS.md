@@ -86,6 +86,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[viewport-overnight](./viewport-overnight.md)** Complete the approved viewport workflow slices in reviewed commits, then investigate wide execution with isolated measurements.
 - **[viewport-workflows](./viewport-workflows.md)** Review small ownership and quality-policy changes supporting Smart comparisons, persistent zoom and a Full-detail loupe.
 - **[web-build-spike](./web-build-spike.md)** Spike a static browser build of the shared engine to learn what a web target needs before deciding on a refactor.
+- **[web-build](./web-build.md)** Make the browser build a supported build and test target with one platform owner, cooperative scheduling and a scripted check against native exports.
 - **[whole-photo-companion](./whole-photo-companion.md)** Let a node declare that it needs the whole photo at a fraction of its input size, and have the engine supply it once per render, starting with Adaptive Tone on Merrill.
 - **[width-and-host-performance](./width-and-host-performance.md)** Speed up edits and renders by widening narrow GPU passes and removing repeated host preparation, one measured slice at a time.
 - **[windows-release](./windows-release.md)** Build and validate a Windows x64 test archive from a release branch.

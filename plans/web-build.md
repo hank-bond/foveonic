@@ -1,0 +1,43 @@
+---
+summary: "Make the browser build a supported build and test target with one platform owner, cooperative scheduling and a scripted check against native exports."
+---
+
+# Web build
+
+Implements [the web build specification](../docs/specs/web-build.md). It follows [the web build spike](./web-build-spike.md), whose findings it keeps. The owner approved the design on 2026-12-05.
+
+## Steps
+
+- [x] Merge main into the spike and get the browser interface running again.
+- [x] One `platform` owner with a `Capabilities` constant per target. Shared code no longer checks the target.
+- [x] One files seam for originals, folder listings and exports, with a download sink for exports.
+- [x] Settings, recipes and ratings reach storage through `json_file`.
+- [x] Task-local values through `task_local!`, used for the priority context.
+- [x] Time-slice yields at priority checkpoints, 8 ms per slice.
+- [x] Waits that park until woken, for locks, condition variables and both channel kinds. No polling remains.
+- [x] No task suspends holding a lock. Time-slice yields skip held locks, and a blocking wait under a lock reports to the console.
+- [x] CPU pool work runs inline in the browser.
+- [x] The interface's `host` module owns the entry point, dialogs and storage location.
+- [x] Only the Perfetto backend is target-specific. `diagnostics_disabled.rs` is gone.
+- [x] Only formats the build can write are offered.
+- [x] Remove the first-pass page crate, the in-memory source entry, the browser export buffer, the spike's check script and WebGL.
+- [x] `scripts/web_build.py` builds and `scripts/web_check.py` checks, with `scripts/web_browser.mjs` as the browser driver.
+- [x] The page names missing browser features.
+- [ ] Run the full check and confirm the pinned tolerances still hold. Blocked by free disk space.
+- [ ] Prove native output unchanged with `scripts/render_fingerprints.py` against main, and run the change gate.
+- [ ] Measure frame gaps, module size and timings again.
+- [ ] Merge the memory ledger branch and set the browser's CPU limit to the 4 GiB heap less a margin.
+- [ ] Owner trial.
+
+## Follow-ups
+
+- Move code that differs between native operating systems, now about 80 `target_os` checks and the per-backend device-memory readers, into `platform` where it reads better there.
+- Add the check to the test coordinator once hosts have a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.
+- Clippy `disallowed_methods` and `disallowed_types` lists that send `std::thread`, `std::sync` locks and channels, and file opens to `platform`.
+- The interface crate allows dead code in the browser build for its native window, icon, support-log and paint-timing helpers.
+
+## Discoveries
+
+- Rayon's pool deque assumes its workers do not interleave. A cooperative task that gave way inside pool work left its jobs for the next task, which then waited on a condition variable that a single-threaded browser cannot provide.
+- eframe's browser painter reports no paint stages, so startup cannot wait for the first present there.
+- WebGL came from the default features of `egui-wgpu`. Leaving it out cut the module from 24.9 to 22.6 MiB.

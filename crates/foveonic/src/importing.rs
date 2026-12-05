@@ -261,6 +261,10 @@ pub fn write_output(
     conflict: ConflictPolicy,
     write: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
+    // A download arrives whole, so it needs no staging.
+    if crate::platform::CAPABILITIES.exports == crate::platform::Exports::Downloads {
+        return write(destination);
+    }
     let mut phase = "create-temporary-directory";
     let mut temporary_path = None;
     let result = (|| {

@@ -21,6 +21,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[nodes/](./nodes/AGENTS.md)** Processing nodes group sensor corrections, color and monochrome reconstruction, and finishing with their shaders and tests.
 - **[noise_calibration/](./noise_calibration/AGENTS.md)** Cap calibration separates capture review, GPU reductions, statistical fitting and validated user profile storage.
 - **[output/](./output/AGENTS.md)** Photographic output adapters delegate image compression to encoder dependencies.
+- **[platform/](./platform/AGENTS.md)** The platform owner states what each build target supports and supplies threads, locks, channels, files and records for it.
 - **[render/](./render/AGENTS.md)** Rendering separates shared settings, authored recipes, graph execution, and owned inspection artifacts.
 - **[support/](./support/AGENTS.md)** Support logging owns bounded persistence, snapshots and structured failure reports.
 - **[x3f/](./x3f/AGENTS.md)** The X3F reader decodes sensor samples and camera metadata from original files.
@@ -30,7 +31,6 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[capture_facts.rs](./capture_facts.rs)** Resolves a photograph's capture details once, for EXIF export, the app's readout and Spotlight.
 - **[capture_metadata.rs](./capture_metadata.rs)** Translates source capture details into shared EXIF directories for all exports.
 - **[color_space.rs](./color_space.rs)** Defines RGB primaries, camera color-space selection, output colorants, and transfer functions.
-- **[cooperative.rs](./cooperative.rs)** Spike: runs spawned threads as cooperative tasks on a browser's single thread.
 - **[crop.rs](./crop.rs)** Composes saved oriented crop coordinates with camera framing and final output sizing.
 - **[decode_pool.rs](./decode_pool.rs)** Runs X3F decoding and other independent CPU work on one host-sized pool.
 - **[diagnostics.rs](./diagnostics.rs)** Records bounded application traces through Perfetto with shared clocks and scalar correlation.
@@ -48,8 +48,6 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[main.rs](./main.rs)** Inspects supported X3Fs and exports photographs or linear DNG through shared rendering settings.
 - **[options.rs](./options.rs)** Shares photographic CLI option parsing between conversion and the completed-processing profiler.
 - **[output.rs](./output.rs)** Packages photographic RGB samples with destination colors and shared capture metadata.
-- **[platform.rs](./platform.rs)** Spike: names threads, locks, channels and source files once, as the standard library on native targets and as cooperative tasks and chosen files in a browser.
-- **[platform_browser.rs](./platform_browser.rs)** Spike: browser stand-ins for threads, blocking locks, channels and files, built on cooperative tasks.
 - **[preview.rs](./preview.rs)** Decodes embedded bitmap and JPEG previews while retaining their declared colors at RGB16 precision.
 - **[preview_color.rs](./preview_color.rs)** Preserves embedded display colors from camera metadata and JPEG profiles in declared RGB16 spaces.
 - **[preview_pixels.rs](./preview_pixels.rs)** Resizes bounded preview samples in linear light while retaining their declared RGB primaries.

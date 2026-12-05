@@ -8,12 +8,12 @@
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
-pub use browser::{block_on, files, page, storage, sync, thread};
+pub use browser::{block_on, files, page, process_id, storage, sync, thread};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{block_on, files, storage, sync, thread};
+pub use native::{block_on, files, process_id, storage, sync, thread};
 
 /// What a build target supports. One constant per target, chosen here.
 #[derive(Clone, Copy, Debug)]
@@ -21,11 +21,22 @@ pub struct Capabilities {
     pub threads: Threads,
     /// GPU backends the instance may use.
     pub gpu_backends: wgpu::Backends,
-    /// The GPU memory limit to use where the device reports no budget.
+    /// The GPU memory limit to use where the device reports no budget. The
+    /// memory ledger that splits CPU and GPU totals will read it; nothing does yet.
     pub gpu_memory_bytes: Option<u64>,
     /// Decoded originals and previews kept on disk between sessions.
     pub disk_cache: bool,
     pub jpeg_xl_export: bool,
+    pub exports: Exports,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exports {
+    /// Exports are staged beside their destination and renamed into place.
+    Folders,
+    /// Each finished export is offered as a download. There is no folder to
+    /// stage in, and DNG export, which rewrites its file in place, is unavailable.
+    Downloads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +57,7 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     gpu_memory_bytes: None,
     disk_cache: true,
     jpeg_xl_export: true,
+    exports: Exports::Folders,
 };
 
 /// WebGPU reports no memory budget. GPU memory lives in the browser's GPU
@@ -57,6 +69,7 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     gpu_memory_bytes: Some(2 << 30),
     disk_cache: false,
     jpeg_xl_export: false,
+    exports: Exports::Downloads,
 };
 
 /// `Send` on native targets. Browser tasks share one thread, so there it holds for every type.

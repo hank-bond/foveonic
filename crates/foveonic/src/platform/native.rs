@@ -23,6 +23,10 @@ pub mod sync {
     }
 }
 
+pub fn process_id() -> u32 {
+    std::process::id()
+}
+
 /// Wait for a GPU future on the calling thread.
 pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
     pollster::block_on(future)
@@ -93,12 +97,24 @@ pub mod files {
     pub fn create_dir(path: &Path) -> io::Result<()> {
         std::fs::create_dir(path)
     }
+    pub fn create_dir_all(path: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
     /// Create a file that must not exist yet. Pass it to `finish` once written.
     pub fn create_new(path: &Path) -> io::Result<NewFile> {
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
+    }
+    /// Lock a file shared with other processes, failing at once if one holds it.
+    pub fn try_lock_exclusive(file: &std::fs::File) -> io::Result<()> {
+        fs2::FileExt::try_lock_exclusive(file)
+    }
+    pub fn lock_contended(error: &io::Error) -> bool {
+        let raw = error.raw_os_error();
+        error.kind() == io::ErrorKind::WouldBlock
+            || (raw.is_some() && raw == fs2::lock_contended_error().raw_os_error())
     }
     /// The file is complete at the path once its handle closes.
     pub fn finish(file: NewFile) -> io::Result<()> {

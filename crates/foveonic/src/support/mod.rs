@@ -6,6 +6,7 @@ mod store;
 mod subscriber;
 #[cfg(not(target_arch = "wasm32"))]
 mod system;
+/// A page cannot inspect the machine it runs on.
 #[cfg(target_arch = "wasm32")]
 mod system {
     pub fn collect() -> serde_json::Value {
@@ -303,11 +304,3 @@ pub fn reported_error(
 
 #[cfg(test)]
 mod tests;
-
-/// A browser tab has no process identifier.
-pub(crate) fn process_id() -> u32 {
-    #[cfg(not(target_arch = "wasm32"))]
-    return std::process::id();
-    #[cfg(target_arch = "wasm32")]
-    0
-}

@@ -210,9 +210,9 @@ impl Worker {
                             fields.str("path", &path.to_string_lossy());
                         },
                     );
-                    let available = match fs::metadata(&path) {
+                    let available = match foveonic::platform::files::metadata(&path) {
                         Ok(metadata) => {
-                            if metadata.is_dir() {
+                            if metadata.is_folder {
                                 unavailable_directory = None;
                                 true
                             } else {
@@ -651,7 +651,7 @@ fn run_batch(
         ..Default::default()
     };
     let result = (|| -> Result<()> {
-        fs::create_dir_all(&batch.destination)?;
+        foveonic::platform::files::create_dir_all(&batch.destination)?;
         let mut history = match batch.operation {
             Operation::Browse => None,
             Operation::Import { decisions } => {
