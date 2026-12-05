@@ -1,0 +1,84 @@
+---
+summary: "Each render node is one self-contained module beside its shaders that declares its ports, outputs, reach, identity and cache key, may run over several ticks, and has its memory learned while the app runs."
+kind: reference
+status: accepted
+implementation: incomplete
+---
+
+# Render nodes
+
+Agreed with the owner on 2026-12-04. The terms pipeline, step, method, node and recipe follow [camera pipelines](./camera-pipelines.md). In this document a step is always a pipeline step. A render advances one node per scheduler tick. The graph rules this builds on are in [processing graphs](./processing-graphs.md). Survey findings, defects and remaining work are in the [self-contained nodes](../../plans/self-contained-nodes.md) plan.
+
+## Why
+
+Facts about each node are spread across many matches over several files, one central execution match and one ordered central kernel list. Its scratch memory is estimated by hand in a separate file that nothing checks. Adding a node means touching all of them. The aim is that adding a node, eventually including one a user contributes, means writing one module.
+
+## Requirements
+
+### One node, one place
+
+- Nodes **must** be organised by domain. Each node **must** live in one module beside its shaders, holding its parameters, its declarations and its execution.
+- Each node **must** implement one node contract. Nodes are registered in one enum that forwards to each node. A trait object **may** replace it if nodes are ever added outside the crate.
+- A node **must** declare its own shaders. Shared shader code **must** be included by name.
+- Adding a node **should** need only its module and one line registering it.
+- Engine code outside a node **must not** single out particular nodes to decide behaviour that belongs to the node. Working scale, view facts, the interactive cache pivot, edit checkpoint priority and graph validation **must** come from node declarations or from one named rule outside the nodes that reads only declarations.
+
+### Ports and outputs
+
+- A node **must** declare its inputs as a list, each with a data type. An input **may** be optional. Which inputs are present and their types **may** depend on the node's parameters.
+- A node **must** declare its outputs as a list, each with a name, a data type and a size. An image output's size is its extent. A table or other non-image output's size is its byte length. Every output is equal: any output **may** be skipped when nothing requires it.
+- An output's declared size **must** be the one source that regional demand, memory planning and execution use. The inherited extent **must** be computed in one place.
+- Every inspectable buffer **must** be a declared output. Scratch buffers stay undeclared and are never inspectable.
+- The cache decides which outputs to keep. Inspection renders a named output on demand.
+
+### Reading, passing through and rewriting
+
+- An input is read-only by default. A node **may** return a read-only input as an output, and the output then shares the input's buffer.
+- A node that rewrites an input in place **must** declare which input becomes which output. The graph **must** hand over the buffer only when this node is its last reader and the buffer is not a requested target, a retained checkpoint or a cache entry. Otherwise the graph **must** copy it first. Nodes **must not** count consumers themselves.
+
+### Identity
+
+- A node **must** declare, from its parameters alone, when an output passes an input through unchanged, including its storage window. A node whose neutral result still crops, such as a rectangle-storage node, is not an identity. ImageAlias always passes its input through.
+- After a pipeline builds a graph, one graph pass **must** remove nodes whose declared identity holds, connect their readers to the passed-through input, and remove nodes that nothing reads any more. It **must** run before regional demand, patch storage, cache planning and edit checkpoint priority, the interactive pivot, the required set, progress counts and cost estimates.
+- A passed-through output **must** keep its input's cache identity where cache versions are resolved, so caches downstream of a control returned to neutral still hit.
+- Pipelines **must** decide structure from enable flags, methods, camera family and monochrome, not from neutral values. They **must not** repeat a node's neutral check.
+- Decisions that choose a different route rather than drop nodes stay in the pipeline but **must** ask the nodes' identity declarations. These are the fused or split response on Classic and Quattro, the DNG bake with its statistics, and Merrill's tile reconstruction bypass. A costly branch that only an identity node would read, such as the Color Editor's colour-guide camera branch or the tonal-ranges whole-photo branch on a patch, **should** be decided the same way instead of being built and pruned.
+- Skips that depend on image data, such as nothing to repair or nothing clipped, stay inside the node.
+
+### Execution
+
+- A node executes against one context that provides its inputs and their descriptions, its parameters and prepared data, which outputs are required, the root input (source samples or a rendered image), the photo's metadata, GPU resource creation, uploads and dispatch, profiling, and cancellation. A node **must not** reach into the executor's values, consumer counts, cache or other nodes' outputs.
+- A node reaches CPU preparation, such as clipping flags, through the preparation store in its context. Preparation **may** stay deferred to execution where retaining it in the graph would cost memory.
+- A node **must not** block the CPU on the GPU. A node that needs GPU results to continue **must** run over several ticks: a tick **may** end by naming small buffers to read back, and the scheduler resumes the node with their values on a later tick. The node owns its state between its ticks. Each tick's work is admitted through the GPU time budget, and supersession, cancellation, progress and display-motion yields apply between its ticks as between nodes. A node finishes in one tick by default.
+- A node's shaders **must** be prepared outside its execution, compiled once per device, with a failure remembered.
+- Waits for memory to be released belong to the memory ledger, not to nodes.
+- Reading results back to the CPU for export or display is a consumer of an output, not part of a node.
+
+### Regions
+
+- A node **must** declare its reach for each input and its boundary condition, as [camera pipelines](./camera-pipelines.md) and [processing graphs](./processing-graphs.md#regional-demand) require.
+- A node that changes its parameters to run on a rectangle **must** declare that change itself, replacing per-variant rewrites in region resolution.
+
+### Cache identity
+
+- A node **must** declare its cache key. The key **must** include every parameter that can change its output, including its colour space, and **must not** include values that execution overwrites.
+
+### Memory
+
+- All GPU resource creation **must** go through one allocator that accepts only allocations carrying an owner. Inside a node the owner comes from its execution context, so node code never passes a tag. Code outside nodes, such as display textures, upload staging, readback and thumbnails, uses its own fixed owners.
+- The executor **must** create each output's buffer from the node's declaration, and the node asks its context for it by name. Everything else a node allocates is its scratch.
+- Nodes **must not** reach the GPU device or the low-level creation functions directly, so an unattributed allocation does not compile.
+- Released bytes **must** stay counted against their owner until the GPU work that used them retires.
+- The engine **must** learn each node's memory while the app runs and keep the largest seen. Learning is keyed by node. The [memory ledger](../../plans/one-memory-ledger.md) admits work against what is learned.
+- A node **may** give a starting estimate used until it has run once. Today's audited allocation contracts become starting estimates. Without one, the engine uses a generic estimate. A starting estimate need not be exact.
+
+### Splitting and merging
+
+- A node **should** do one algorithm, in line with "a node does one step's job" in [camera pipelines](./camera-pipelines.md). A parameter that switches to a different algorithm or to a different stage of a pipeline **must** become a separate node.
+- A parameter that changes only a port's type label, a layout's size or which optional inputs are present **should** stay a parameter. The estimators key on what actually runs, so such a parameter does not disturb them.
+- Two nodes **should** merge only when their kernels, ports and keys are identical and only their names differ. Otherwise nodes that share work share a helper function.
+- Restructuring that is meant to leave output unchanged **must** be proved byte-identical, as [camera pipelines](./camera-pipelines.md) requires.
+
+## Conformance
+
+Every node is one module that implements the node contract, and no execution match or central kernel list remains. A test checks every node's declared output sizes against the buffers it creates. A control dragged away from neutral and back executes no identity node and hits the same downstream cache entries as before the drag. A Merrill render in Color Field highlight mode with clipped highlights never blocks the render thread on a readback.

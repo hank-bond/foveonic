@@ -71,6 +71,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[render-runtime](./render-runtime.md)** Clarify render ownership and responsibilities through one owner-reviewed concept at a time. Execution now belongs to the render scheduler plan.
 - **[render-scheduler](./render-scheduler.md)** Replace the separate serial and Merrill-only wide paths with one core Scheduler, working set and priority order before releasing 0.9.0.
 - **[sectional-rendering](./sectional-rendering.md)** Reduce native sectional rendering work through explicit input support and measured Whole comparisons.
+- **[self-contained-nodes](./self-contained-nodes.md)** Move each render node into one self-contained module that implements the render node contract, after surveying how today's 115 operations differ from it.
 - **[sequoia-compatibility](./sequoia-compatibility.md)** Ship a macOS 15-targeted Apple Silicon build for Sequoia user testing while retaining explicit runtime coverage limits.
 - **[shared-photographic-finishing](./shared-photographic-finishing.md)** Integrate shared photographic tone, monochrome sensitivity, local contrast and sharpening with camera recipes and bounded interactive reuse.
 - **[slider-session-reuse](./slider-session-reuse.md)** Native correctness tests reuse app sessions unless a job needs a clean start, retaining declared case isolation and independent photographic comparisons.
