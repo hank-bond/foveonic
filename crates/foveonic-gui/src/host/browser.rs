@@ -33,7 +33,9 @@ pub fn register_file(path: String, handle: u32, length: f64, modified_millisecon
 }
 #[wasm_bindgen]
 pub fn folder_chosen(path: String) {
-    CHOSEN.set(Some(PathBuf::from(path)));
+    let path = PathBuf::from(path);
+    foveonic::platform::page::register_folder(path.clone());
+    CHOSEN.set(Some(path));
     CONTEXT.with_borrow(|context| {
         if let Some(context) = context {
             context.request_repaint();

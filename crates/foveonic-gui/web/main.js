@@ -15,32 +15,51 @@ if (missing.length) {
 
 // Chosen files appear to the interface under this made-up folder path.
 const ROOT = "/chosen";
-function choose(name, files) {
+const PHOTO = /\.x3f$/i;
+// Each entry is a file and its path inside the chosen folder.
+function choose(name, entries) {
   const folder = `${ROOT}/${name}`;
-  for (const file of files) {
-    if (/\.x3f$/i.test(file.name)) register_file(`${folder}/${file.name}`, addFile(file), file.size, file.lastModified);
+  for (const [path, file] of entries) {
+    if (PHOTO.test(file.name)) register_file(`${folder}/${path}`, addFile(file), file.size, file.lastModified);
   }
   folder_chosen(folder);
 }
+
+// Cameras keep photos in subfolders such as DCIM/100SIGMA, so the whole tree
+// is registered. An entry the browser will not read is left out.
+async function photosWithin(directory, prefix = "") {
+  const found = [];
+  try {
+    for await (const entry of directory.values()) {
+      const path = `${prefix}${entry.name}`;
+      try {
+        if (entry.kind === "directory") found.push(...(await photosWithin(entry, `${path}/`)));
+        else if (PHOTO.test(entry.name)) found.push([path, await entry.getFile()]);
+      } catch (error) {
+        console.warn(`skipped ${path}`, error);
+      }
+    }
+  } catch (error) {
+    console.warn(`stopped listing ${prefix || directory.name}`, error);
+  }
+  return found;
+}
+// Checks open a folder made in the page's private storage, since nothing can answer the picker for them.
+window.foveonicOpenDirectory = async (directory) => choose(directory.name, await photosWithin(directory));
 
 // The interface calls this when its folder button is pressed.
 window.foveonicPickFolder = async () => {
   if (!window.showDirectoryPicker) return document.getElementById("files").click();
   const directory = await window.showDirectoryPicker().catch(() => null);
-  if (!directory) return;
-  const files = [];
-  for await (const entry of directory.values()) {
-    if (entry.kind === "file") files.push(await entry.getFile());
-  }
-  choose(directory.name, files);
+  if (directory) await window.foveonicOpenDirectory(directory);
 };
 // Browsers without a folder picker, and test drivers, supply files through this input.
-document.getElementById("files").addEventListener("change", (event) => choose("files", [...event.target.files]));
+document.getElementById("files").addEventListener("change", (event) => choose("files", [...event.target.files].map((file) => [file.name, file])));
 
 // The interface, the engine and every task share this thread. Gaps between
 // animation frames show how long they kept the page from responding.
 const LONG_GAPS_MS = [50, 100, 250];
-window.foveonicFrameGaps = { reset() { this.longest = 0; this.over = LONG_GAPS_MS.map(() => 0); this.frames = 0; } };
+window.foveonicFrameGaps = { reset() { this.began = performance.now(); this.longest = 0; this.over = LONG_GAPS_MS.map(() => 0); this.frames = 0; } };
 window.foveonicFrameGaps.reset();
 let lastFrame = performance.now();
 requestAnimationFrame(function tick(now) {

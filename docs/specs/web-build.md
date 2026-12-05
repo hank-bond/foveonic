@@ -49,10 +49,12 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 - The time slice counts from the task's last turn back to the page. Wakes resume tasks without giving the page a turn, so they do not restart it.
 - A task never suspends while it holds a lock. Time-slice yields are skipped while a lock is held. A blocking wait under a lock writes an error with its location to the page's console, and the headless check fails on console errors. The page's own calls, such as drawing a frame, therefore never find a lock held by a suspended task.
 - CPU pool work runs inline on the calling task. A pool adds no capacity on one thread, and pool jobs from different tasks must not interleave on one deque.
+- Every task shares the thread that draws the interface, so the web build runs less in the background rather than packing more into each frame. Work that only fills the disk cache, such as reading neighbours ahead and storing selections and previews, does not run there.
+- Graphics programs build one at a time on the startup task, which reports each one, so the startup progress advances.
 
 ## Files and records
 
-- The person chooses a folder or files. The page registers each chosen file under a path, and the engine reads byte ranges of it through `platform::files`.
+- The person chooses a folder or files. The page registers each chosen X3F file under a path, and the engine reads byte ranges of it through `platform::files`. A chosen folder includes its subfolders, so a memory card's root opens with the photos in `DCIM`. A chosen folder opens even when it holds no photos.
 - Editing recipes, ratings, settings and import history are kept in the page's local storage under their native paths, through `json_file`.
 - Process offers each export as a download. The destination reads "downloads".
 - The disk cache is off. Previews and decoded originals are not kept between sessions.
@@ -65,7 +67,7 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 ## Checks
 
-`scripts/web_check.py` builds the browser interface, runs it in headless Chrome for Testing, opens one Merrill, one Quattro and one Classic file, processes them to JPEG downloads and compares each with a native CLI export of the same file.
+`scripts/web_check.py` builds the browser interface, runs it in headless Chrome for Testing, opens one Merrill, one Quattro and one Classic file, processes them to JPEG downloads and compares each with a native CLI export of the same file. It also opens a memory card's folder tree and measures frame pacing and the heap, described below.
 
 The comparison decodes both JPEGs without color conversion and compares every fifth pixel byte, skipping alpha. Browser and native shader compilers round differently, so the check allows these levels. They are measured baselines for the owner to confirm.
 
@@ -87,7 +89,21 @@ After the catch-up with main, the same check measured these on 2026-12-05, so it
 | `dp3-quattro.x3f` | 0.20% | 7 of 255 |
 | `dp1.x3f` | 0.010% | 3 of 255 |
 
-Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not crash. On 2026-12-05 the heap reached 611 MiB on the first photo and peaked at 740 MiB.
+The check builds a card as a camera writes it, `Untitled/DCIM/100SIGMA/SDIM0001.X3F`, in the page's private storage, because nothing can answer the folder picker in a headless browser. It opens the card's root and fails unless the photo's export arrives.
+
+The check records frame pacing while the example folder opens and during later interactions, with the pointer moving throughout, since headless Chrome slows the frames of a page left without input. These are latency evidence, not a pass or fail. On 2026-12-05 on an Apple M1 Pro:
+
+| Interaction | Before: frames per second, longest gap | After |
+|---|---|---|
+| Opening a folder, first ten seconds | 39 to 40, 383 ms | 59, 50 to 67 ms |
+| Opening the next photo | 31 to 32, 367 to 383 ms | 59, 83 ms |
+| Scrolling the browser | 60, 17 ms | 60, 17 ms |
+| Hovering the panels | 60, 17 ms | 60, 17 ms |
+| Folding a panel | 60, 17 ms | 60, 17 ms |
+
+Before, cache preparation for neighbouring photos held the thread for up to 393 ms at a time. The remaining gaps come from the shown photo's first render, about 70 to 90 ms in one piece, and from reading each photo's camera metadata for its capture summary, 20 to 26 ms in one piece. Chrome for Testing may pace frames differently from Chrome; the owner saw less stutter in Chrome.
+
+Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not crash. On 2026-12-05 the heap reached 266 MiB on the first photo and peaked at 610 MiB. Before cache preparation was left out it peaked at 740 MiB.
 
 ## Open questions
 

@@ -791,33 +791,45 @@ impl Gpu {
     }
 
     /// Builds every pipeline across the CPU's threads, reporting each one built.
+    /// The caller builds too and reports between its own builds, so progress
+    /// advances where spawned work runs inline, as in a browser.
     fn build_all_kernels(&self, progress: &mut dyn FnMut(usize)) -> Result<()> {
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let threads = crate::platform::thread::available_parallelism()
+        let build_next = || {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let pipeline = self.pipelines.get(index)?;
+            Some(self.build_kernel(index).map(|built| {
+                let _ = pipeline.set(built);
+            }))
+        };
+        let helpers = crate::platform::thread::available_parallelism()
             .map_or(1, usize::from)
-            .min(self.pipelines.len());
+            .min(self.pipelines.len())
+            .saturating_sub(1);
         let (built, finished) = crate::platform::sync::mpsc::channel();
         crate::platform::thread::scope(|scope| {
-            for _ in 0..threads {
+            for _ in 0..helpers {
                 let built = built.clone();
-                let next = &next;
-                scope.spawn(move || loop {
-                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(pipeline) = self.pipelines.get(index) else {
-                        break;
-                    };
-                    let result = self.build_kernel(index).map(|built| {
-                        let _ = pipeline.set(built);
-                    });
-                    let _ = built.send(result);
+                let build_next = &build_next;
+                scope.spawn(move || {
+                    while let Some(result) = build_next() {
+                        let _ = built.send(result);
+                    }
                 });
             }
-            drop(built);
-            for (index, result) in finished.iter().enumerate() {
+            let mut count = 0;
+            let mut report = |result: Result<()>| -> Result<()> {
                 result?;
-                progress(index + 1);
+                count += 1;
+                progress(count);
+                Ok(())
+            };
+            while let Some(result) = build_next() {
+                let _ = built.send(result);
+                finished.try_iter().try_for_each(&mut report)?;
             }
-            Ok(())
+            drop(built);
+            finished.iter().try_for_each(report)
         })
     }
 

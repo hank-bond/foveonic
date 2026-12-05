@@ -64,9 +64,6 @@ pub(super) fn reserve(
     budget: u64,
     nearby: &[PathBuf],
 ) -> Result<bool> {
-    if !crate::platform::CAPABILITIES.disk_cache {
-        return Ok(false);
-    }
     if bytes > budget {
         crate::diagnostics::event(
             crate::diagnostics::Category::Cache,

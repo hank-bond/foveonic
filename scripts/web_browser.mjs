@@ -3,19 +3,24 @@
 // DevTools protocol, following a list of steps and saving screenshots and downloads.
 // Usage: node scripts/web_browser.mjs <browser-binary> <build-dir> <evidence-dir> [--headed] [--steps=FILE] <photo.x3f>...
 // Steps are JSON: [{ "wait": ms }, { "shot": "name" }, { "files": true }, { "click": [x, y] },
-// { "drag": [x0, y0, x1, y1] }, { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" },
+// { "drag": [x0, y0, x1, y1] }, { "move": [x0, y0, x1, y1] }, { "wheel": [x, y, deltaY] },
+// { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" },
 // { "reload": true }, { "download": "name.jpg" }, { "compare": "name.jpg", "with": "native.jpg",
 // "differing": fraction, "largest": level }]. A `download` step waits for that file in
 // <evidence-dir>/downloads. A `compare` step decodes both JPEGs, compares every fifth
 // pixel byte and fails above the given fraction of differing bytes or largest difference.
-// Any page error fails the check. Without a step file the check waits for startup,
-// supplies the files and takes a screenshot after each.
+// `drag`, `move` and `wheel` take an optional `pace` in milliseconds between
+// pointer events; `move` and `wheel` also take a `count` of events. An
+// `evaluate` step awaits a returned promise and fails on an exception. Each
+// photo is also served at /photos/<name>. Any page error fails the check.
+// Without a step file the check waits for startup, supplies the files and
+// takes a screenshot after each.
 
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { extname, join, normalize, resolve } from "node:path";
+import { basename, extname, join, normalize, resolve } from "node:path";
 
 const [browser, build, evidence, ...rest] = process.argv.slice(2);
 const flags = rest.filter((value) => value.startsWith("--"));
@@ -31,13 +36,18 @@ const steps = stepFile
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
 const TIMEOUT_MS = 120_000;
 const DRAG_STEPS = 12;
+// Pause between pointer events unless a step sets its own `pace`.
+const POINTER_PACE_MS = 30;
 const DOWNLOAD_POLL_MS = 250;
 const COMPARED_BYTE_STRIDE = 5;
 
+// The photos are also served by name under /photos/, so a step can place them in the page's own storage.
+const PHOTOS_PATH = "/photos/";
 const server = createServer((request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;
-  const file = join(build, normalize(path === "/" ? "/index.html" : path));
   try {
+    const photo = path.startsWith(PHOTOS_PATH) && photos.find((photo) => basename(photo) === decodeURIComponent(path.slice(PHOTOS_PATH.length)));
+    const file = photo ? resolve(photo) : join(build, normalize(path === "/" ? "/index.html" : path));
     response.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "content-length": statSync(file).size });
     createReadStream(file).pipe(response);
   } catch {
@@ -180,12 +190,28 @@ try {
       await mouse("mousePressed", x0, y0);
       for (let at = 1; at <= DRAG_STEPS; at++) {
         await mouse("mouseMoved", x0 + ((x1 - x0) * at) / DRAG_STEPS, y0 + ((y1 - y0) * at) / DRAG_STEPS);
-        await pause(step.pace ?? 30);
+        await pause(step.pace ?? POINTER_PACE_MS);
       }
       await mouse("mouseReleased", x1, y1);
     }
+    if (step.move) {
+      const [x0, y0, x1, y1] = step.move;
+      const count = step.count ?? DRAG_STEPS;
+      for (let at = 0; at <= count; at++) {
+        await mouse("mouseMoved", x0 + ((x1 - x0) * at) / count, y0 + ((y1 - y0) * at) / count, { button: "none" });
+        await pause(step.pace ?? POINTER_PACE_MS);
+      }
+    }
+    if (step.wheel) {
+      const [x, y, deltaY] = step.wheel;
+      for (let at = 0; at < (step.count ?? DRAG_STEPS); at++) {
+        await mouse("mouseWheel", x, y, { button: "none", deltaX: 0, deltaY });
+        await pause(step.pace ?? POINTER_PACE_MS);
+      }
+    }
     if (step.evaluate) {
-      const { result } = await send("Runtime.evaluate", { expression: step.evaluate, returnByValue: true });
+      const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: step.evaluate, returnByValue: true, awaitPromise: true });
+      if (exceptionDetails) throw new Error(`${step.label ?? "evaluate"}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
       console.log(`${step.label ?? step.evaluate}: ${JSON.stringify(result.value)}`);
     }
     if (step.reload) await send("Page.reload");

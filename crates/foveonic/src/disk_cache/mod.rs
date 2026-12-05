@@ -65,7 +65,11 @@ impl Default for Settings {
 impl Settings {
     /// Whether the cache keeps and serves entries, for every camera family.
     pub fn active(&self) -> bool {
-        self.enabled && self.max_bytes > 0
+        self.active_for(&crate::platform::CAPABILITIES)
+    }
+    /// A build without a disk cache keeps no entries, so it prepares none either.
+    fn active_for(&self, capabilities: &crate::platform::Capabilities) -> bool {
+        capabilities.disk_cache && self.enabled && self.max_bytes > 0
     }
 }
 
@@ -163,8 +167,8 @@ impl Cache {
     /// A cache whose work follows `gate`. The app gives it the gate of the
     /// GPU device, so decoding, rendering and display motion share one order.
     pub fn sharing(gate: Arc<Gate>) -> Self {
-        // A target without a disk cache has no temporary directory to ask for,
-        // and `reserve` admits nothing there.
+        // A target without a disk cache has no temporary directory to ask for.
+        // The root is only a name there, since `Settings::active` is false.
         let root = if crate::platform::CAPABILITIES.disk_cache {
             std::env::temp_dir().join(NAMESPACE).join(boot_key())
         } else {

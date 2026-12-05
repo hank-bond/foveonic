@@ -2,7 +2,7 @@
 
 use super::cooperative;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -26,21 +26,25 @@ pub struct Chosen {
 }
 thread_local! {
     static CHOSEN: RefCell<BTreeMap<PathBuf, Chosen>> = RefCell::default();
+    static CHOSEN_FOLDERS: RefCell<BTreeSet<PathBuf>> = RefCell::default();
 }
 
-/// The page registers each chosen file before announcing its folder.
+/// The page registers each chosen file before announcing its folder. The
+/// folders that hold it exist from then on.
 pub fn register(path: PathBuf, file: Chosen) {
+    CHOSEN_FOLDERS
+        .with_borrow_mut(|folders| folders.extend(path.ancestors().skip(1).map(Path::to_owned)));
     CHOSEN.with_borrow_mut(|files| files.insert(path, file));
+}
+/// A chosen folder exists even when it holds no photos.
+pub fn register_folder(path: PathBuf) {
+    CHOSEN_FOLDERS.with_borrow_mut(|folders| folders.insert(path));
 }
 pub(super) fn chosen(path: &Path) -> Option<Chosen> {
     CHOSEN.with_borrow(|files| files.get(path).copied())
 }
 pub(super) fn is_folder(path: &Path) -> bool {
-    CHOSEN.with_borrow(|files| {
-        files
-            .keys()
-            .any(|file| file.starts_with(path) && file != path)
-    })
+    CHOSEN_FOLDERS.with_borrow(|folders| folders.contains(path))
 }
 pub(super) fn listed(folder: &Path) -> Vec<(PathBuf, super::files::Kind)> {
     let mut entries = BTreeMap::new();

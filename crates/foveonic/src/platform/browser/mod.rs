@@ -541,8 +541,8 @@ pub mod files {
         metadata(path).map(|_| path.to_owned())
     }
     pub use crate::platform::Kind;
-    /// Entries directly inside `folder`, in no particular order. Folders are
-    /// the parents of chosen files.
+    /// Entries directly inside `folder`, in no particular order: chosen files
+    /// and the folders that hold them.
     pub fn list(folder: &Path) -> io::Result<Vec<(PathBuf, Kind)>> {
         Ok(page::listed(folder))
     }
@@ -553,7 +553,7 @@ pub mod files {
     pub fn lock_contended(error: &io::Error) -> bool {
         error.kind() == io::ErrorKind::WouldBlock
     }
-    /// Folders exist only as the parents of chosen files and downloads.
+    /// Folders exist only as chosen folders, the folders that hold chosen files, and downloads.
     pub fn create_dir(_path: &Path) -> io::Result<()> {
         Ok(())
     }
