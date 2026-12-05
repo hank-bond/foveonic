@@ -78,9 +78,17 @@ Settings: each photo's defaults with As Shot white balance and color mode, JPEG 
 
 The check fails on any page error, a missing download, a different image size or a difference above these levels.
 
+After the catch-up with main, the same check measured these on 2026-12-05, so it fails for the Classic and Merrill files until the owner decides whether the levels or the engine should change.
+
+| Photo | Bytes that differ | Largest difference |
+|---|---|---|
+| `merrill-hazy-coast.x3f` | 0.030% | 7 of 255 |
+| `dp3-quattro.x3f` | 0.20% | 7 of 255 |
+| `dp1.x3f` | 0.010% | 3 of 255 |
+
 ## Open questions
 
-- Confirm the comparison tolerances above.
+- Confirm the comparison tolerances above. Classic exports are no longer byte-identical after the catch-up with main, and Merrill differs in slightly more bytes. The cause is not investigated.
 - Revisit the 2 GiB GPU memory default with measurements.
 - Set the browser's CPU memory limit through the memory ledger once it splits CPU and GPU totals: the 4 GiB WebAssembly heap less a margin.
 - Add the check to the test coordinator. Hosts need a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.
