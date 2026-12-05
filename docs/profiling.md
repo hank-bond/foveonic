@@ -110,13 +110,14 @@ The macOS recorder starts only its own headless process, preserves raw `vmmap` s
 
 ## GPU memory by owner
 
-Every GPU resource the engine creates is charged to an owner: the node, or the declared output of a node, that asked for it, or a fixed owner outside the nodes such as spare storage, upload staging, readback or the display. Released bytes stay counted as in flight until the GPU work that used them retires. The device's own numbers come from the backend: device-local size, the driver's budget and this process's usage on Vulkan and DX12, and the recommended working set and current allocation on Metal. A number the backend does not report is `null`.
+Every GPU resource the engine creates is charged to an owner: the node, or the declared output of a node, that asked for it, or a fixed owner outside the nodes such as spare storage, upload staging, readback or the display. Bytes an owner lets go stay counted to it as in flight until the GPU work that used them retires. This includes storage handed to spare, and an upload's staging until the submission that carries its copy retires. A copy flushed by a submission the engine does not track, such as the GUI's own, stays counted until the engine's next submission or wait, so staging can read high. The device's own numbers come from the backend: device-local size, the driver's budget and this process's usage on Vulkan and DX12, and the recommended working set and current allocation on Metal. A number the backend does not report is `null`.
 
-- Traces carry `gpu_memory.held_bytes`, `gpu_memory.released_in_flight_bytes` and the three `gpu_memory.device_*` counters after each executed node.
-- A profiled graph run records `gpu_memory` in its profile JSON: per-owner current and peak bytes, what each owner held at the run's overall peak, and the device numbers at the end.
+- Traces carry `gpu_memory.held_bytes`, `gpu_memory.in_flight_bytes`, `gpu_memory.untracked_bytes` and the three `gpu_memory.device_*` counters after each executed node.
+- A profiled graph run records `gpu_memory` in its profile JSON. For each owner it gives held and in-flight bytes, its peak, and what it had when all owners together peaked. It also gives the device numbers at the end.
+- `untracked_bytes` is the device's usage less the engine's held and in-flight bytes: what the engine cannot see, such as the GUI's and egui's textures, wgpu's own resources and driver padding. On Vulkan and DX12 the usage covers device-local memory only, while the engine also counts host-visible staging and readback, so the gap can read low there.
 - `FOVEONIC_GPU_MEMORY_LOG=PATH` appends the same report as one JSON line per graph run, with its targets and a Unix time in milliseconds, without enabling profiling. It works in tests and the app.
 
-Owners are device-wide, so concurrent graph runs share a report. The GUI's own thumbnail, browser and preview textures and egui's textures are not charged yet.
+Owners are device-wide, so concurrent graph runs share a report. The GUI's own textures are counted only within the untracked figure.
 
 ## Manual native capture
 
