@@ -30,6 +30,7 @@ raw-window-handle = "0.6"
 winit = { version = "0.30.13", default-features = false }
 
 [dev-dependencies]
+foveonic = { path = "../foveonic", features = ["test-support"] }
 pollster = "0.4"
 sha2 = "0.10"
 

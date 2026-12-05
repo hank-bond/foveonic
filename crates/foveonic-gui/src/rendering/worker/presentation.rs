@@ -426,6 +426,7 @@ mod tests {
         presentation.memory_resources(&mut retained);
         retained.frame(&frame);
         assert_eq!(resources(&retained), expected);
+        drop(verifier);
     }
     fn pixels(engine: &Engine, image: &ImageTexture) -> Vec<u8> {
         let texture = image.texture();
@@ -531,6 +532,7 @@ mod tests {
             assert!(dispatches(&worker, revision) > 0);
             matches_fresh(&verifier, &frame, &path, &settings);
         }
+        drop(verifier);
     }
     #[test]
     #[ignore = "requires GPU and MERRILL_X3F"]
@@ -587,6 +589,7 @@ mod tests {
             Scale::new(8).unwrap()
         );
         matches_fresh(&verifier, &main, &path, &settings);
+        drop(verifier);
     }
 
     #[test]
@@ -691,6 +694,7 @@ mod tests {
                 full_loads
             );
             matches_fresh(&verifier, &full_composed, &path, &settings);
+            drop(verifier);
         }
     }
 
@@ -823,6 +827,7 @@ mod tests {
                 );
             }
             matches_fresh(&verifier, &changed, &path, &settings);
+            drop(verifier);
         }
     }
     #[test]
@@ -878,6 +883,7 @@ mod tests {
             pixels(&verifier, &first.texture),
             pixels(&verifier, &changed.texture)
         );
+        drop(verifier);
     }
 }
 

@@ -963,6 +963,22 @@ pub(crate) mod tests {
         /// `(request, speculative)` for each wanted image, in priority order.
         wanted: std::cell::RefCell<Vec<(super::RenderRequest, bool)>>,
         history: std::cell::RefCell<Vec<std::path::PathBuf>>,
+        /// Dropped after `worker`, so it sees whether the worker's device went too.
+        _released: DeviceReleased,
+    }
+    /// Fails a test whose engine device outlives its worker. A test that
+    /// keeps an executor of that engine drops it before the worker.
+    struct DeviceReleased;
+    impl Drop for DeviceReleased {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                assert_eq!(
+                    foveonic::render::live_devices(),
+                    0,
+                    "an engine device outlived its test worker"
+                );
+            }
+        }
     }
     impl std::ops::Deref for TestWorker {
         type Target = super::Worker;
@@ -976,6 +992,7 @@ pub(crate) mod tests {
                 worker: super::Worker::new(engine, context),
                 wanted: Default::default(),
                 history: Default::default(),
+                _released: DeviceReleased,
             }
         }
         /// Cap how many jobs run together. Set it before submitting work.
@@ -1070,26 +1087,6 @@ pub(crate) mod tests {
             .engine_released
             .load(std::sync::atomic::Ordering::Acquire));
     }
-    /// Set once wgpu drops the engine's device. wgpu drops a device's lost
-    /// callback only with the device, so this replaces the engine's own
-    /// callback with one that owns the flag's guard. The engine then no
-    /// longer reports device loss.
-    fn device_released(
-        engine: &foveonic::render::Engine,
-    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-        struct Release(std::sync::Arc<std::sync::atomic::AtomicBool>);
-        impl Drop for Release {
-            fn drop(&mut self) {
-                self.0.store(true, std::sync::atomic::Ordering::Release);
-            }
-        }
-        let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let release = Release(released.clone());
-        engine.device().set_device_lost_callback(move |_, _| {
-            let _ = &release;
-        });
-        released
-    }
     /// A device left behind by each worker exhausts GPU memory in a process
     /// that runs many of them, as the GUI tests do.
     #[test]
@@ -1097,13 +1094,14 @@ pub(crate) mod tests {
     fn dropping_a_worker_that_rendered_releases_its_device() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
-        let engine = foveonic::render::Engine::new().unwrap();
-        let released = device_released(&engine);
-        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
         worker.submit(whole_image(&path, 1));
         drop(receive(&worker));
         drop(worker);
-        assert!(released.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(foveonic::render::live_devices(), 0);
     }
     /// Wait for the render thread to bring kept storage to `expected`. A
     /// failure is a hang, never a missed time limit.
@@ -1154,6 +1152,7 @@ pub(crate) mod tests {
         assert!(export.reuse_storage_bytes() > 0, "the export left nothing");
         worker.trim_request().send();
         kept_becomes(&export, |bytes| bytes == 0);
+        drop(export);
     }
     /// Ask the render thread for a trim and wait until it has run one. A
     /// failure is a hang, never a missed time limit.
@@ -1211,6 +1210,7 @@ pub(crate) mod tests {
         });
         assert_eq!(loading, kept, "freed before the next photo's first render");
         assert_eq!(plan(Photos::default()), 0, "kept with no photo open");
+        drop(observer);
     }
     /// Nothing is freed while the display is moving. A memory target that
     /// would free the pool, and a clear, both wait for the motion to end.
@@ -1254,6 +1254,7 @@ pub(crate) mod tests {
             assert_eq!(observer.reuse_storage_bytes(), kept, "freed during motion");
             worker.motion_until(Motion::PhotoView, None);
             kept_becomes(&observer, |bytes| bytes == 0);
+            drop(observer);
         }
     }
     /// While the browser scrolls, the render thread renders the photo view
@@ -2043,6 +2044,7 @@ pub(crate) mod tests {
                 verifier.readback_image(&expected).unwrap()
             );
         }
+        drop(verifier);
     }
 
     #[test]

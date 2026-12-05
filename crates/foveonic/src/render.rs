@@ -1,5 +1,7 @@
 //! Shares GPU engine entry points for photographic rendering, inspection, display, and export.
 
+#[cfg(feature = "test-support")]
+pub use crate::gpu::live_devices;
 use crate::gpu::Gpu;
 use crate::graph::{Graph, Operation};
 use crate::image::{Description, ImageTexture, Layout, RenderedImage, Shown, Space};

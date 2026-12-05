@@ -416,4 +416,5 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
     }
     drop(original_replies);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    drop(rs);
 }
