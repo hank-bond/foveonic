@@ -108,6 +108,16 @@ python3 scripts/profiling/resources.py \
 
 The macOS recorder starts only its own headless process, preserves raw `vmmap` snapshots, and samples outside render intervals. Run it separately from acceptance timings, builds and other measured renders. Peak physical footprint includes driver resources. The allocation window limits queued allocation traffic, not resident memory. Fresh sessions retain checkpoints while stateless renders do not, so compare completed and released states separately. The switch route loads all sources before measurement and does not emulate retaining the previous displayed photo during a transition.
 
+## GPU memory by owner
+
+Every GPU resource the engine creates is charged to an owner: the node, or the declared output of a node, that asked for it, or a fixed owner outside the nodes such as spare storage, upload staging, readback or the display. Released bytes stay counted as in flight until the GPU work that used them retires. The device's own numbers come from the backend: device-local size, the driver's budget and this process's usage on Vulkan and DX12, and the recommended working set and current allocation on Metal. A number the backend does not report is `null`.
+
+- Traces carry `gpu_memory.held_bytes`, `gpu_memory.released_in_flight_bytes` and the three `gpu_memory.device_*` counters after each executed node.
+- A profiled graph run records `gpu_memory` in its profile JSON: per-owner current and peak bytes, what each owner held at the run's overall peak, and the device numbers at the end.
+- `FOVEONIC_GPU_MEMORY_LOG=PATH` appends the same report as one JSON line per graph run, with its targets and a Unix time in milliseconds, without enabling profiling. It works in tests and the app.
+
+Owners are device-wide, so concurrent graph runs share a report. The GUI's own thumbnail, browser and preview textures and egui's textures are not charged yet.
+
 ## Manual native capture
 
 Coordinate GPU work and pointer focus with the owner first. In Settings → Diagnostics, choose whether to include available GPU timestamps, press Start, reproduce the interaction and optionally add a named Mark. Press Stop and save… and choose a parent folder. The app stays open while the bounded capture is saved in a unique child folder. `FOVEONIC_DIAGNOSTICS_DIR` can select that parent folder for a controlled launch. An active or starting capture also saves on orderly application exit. Without a configured parent, exit saves under the platform temporary directory in `foveonic-captures/`. Closing during an already-requested save waits for its completion.

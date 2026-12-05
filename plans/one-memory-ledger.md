@@ -40,3 +40,18 @@ The memory setting is one number, but today several caches divide it by fixed ru
 
 - [ ] Measure first, on the 6 GB Linux card, a Mac and Windows: log the three numbers beside per-node attributed bytes while the failing render-worker tests run. Find how much the display and other processes take, whether the budget moves during a run, which nodes set the peak, and how far over the budget runs go.
 - [ ] Every GPU allocation the app makes is counted and caught through the one owner-tagged allocator, so running out of GPU memory never panics. This covers storage, outputs, uploads, uniforms, readback staging, the display path and egui-wgpu's GUI textures in the vendored copy. Upload staging moves from `queue.write_buffer` to the app's own staging buffers. Allocations inside wgpu and the driver, such as pipelines and bind groups, stay inside the margin.
+
+## Progress
+
+Measurement only, with no change to admission, scheduling or pixels.
+
+- [x] Each node the executor runs gets an execution context bound to its owner, and node modules allocate only through it (`ctx.storage`, `ctx.output`, `ctx.upload`, `ctx.uniform`). They cannot reach the device or the creation functions. Inline arms that produce a fixed-size output create it from the declared size. Every other output is retagged to its declared name when it returns. A pass-through keeps its producer's owner.
+- [x] Code outside nodes charges fixed owners: spare storage, cached uploads, upload staging, readback, profiling queries, the floating view textures and uniforms, picks, scopes, export, preparation and calibration.
+- [x] Released bytes stay counted in flight until the submission that last used them retires, read from the submission ledger.
+- [x] One device-memory reader per backend: Metal (`recommendedMaxWorkingSetSize`, `currentAllocatedSize`), Vulkan (device-local heap sizes, and `VK_EXT_memory_budget` where wgpu enabled it) and DX12 (`QueryVideoMemoryInfo` and dedicated video memory). Only the Metal reader has run. The Vulkan reader compiled on macOS through `vulkan-portability`. The DX12 reader has not been compiled.
+- [x] Output: `gpu_memory.*` trace counters after each node, per-owner current, peak and at-peak bytes in the profile's `gpu_memory`, and one JSON line per graph run to the file named by `FOVEONIC_GPU_MEMORY_LOG`.
+- [ ] Not counted yet: the GUI's thumbnail, browser and preview textures, its own uniforms and egui-wgpu's textures. They need a charge API on the engine or a hook in the vendored egui-wgpu, which is an owner decision. Uniforms are counted but still created outside the out-of-memory scope.
+- [ ] The display texture's charge ends with its `ImageTexture`, but views and bind groups the GUI made from it can keep the texture alive longer. This belongs with the GUI work above.
+- [ ] The DX12 reader creates a DXGI factory on each read, which runs after every node while tracing. Keep the adapter once it can be compiled and measured on Windows.
+- [ ] Compare latency against the base before release. Each release and report takes the ledger's lock and the books' lock. Charging takes only the books' lock.
+- [ ] Run the measurement on the three hosts.
