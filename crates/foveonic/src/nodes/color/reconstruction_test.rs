@@ -41,7 +41,7 @@ fn reduced_local_and_global_bases_match_native_filters_restore_and_transposed_se
             .map(|v| v.as_f64().unwrap() as f32)
             .collect::<Vec<_>>()
     };
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let source = array(&f["input"]);
     let input = gpu.upload("Immutable reduced fixture", &source).unwrap();
     let check = |actual: Vec<f32>, expected: Vec<f32>, tolerance: f32, label: &str| {
@@ -222,7 +222,7 @@ fn all_column_banding_presets_match_native_windows_and_coefficients() {
         .iter()
         .map(|v| v.as_f64().unwrap() as f32)
         .collect();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let input = gpu
         .upload("Five-preset identical column source", &source)
         .unwrap();
@@ -289,7 +289,7 @@ fn column_conditioning_matches_native_blocks_borders_gain_and_clamps() {
         .iter()
         .map(|v| v.as_f64().unwrap() as f32)
         .collect();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for gain in [0., 1., 1.3] {
         let mut p = parameters();
         p.source = [80, 112, 1, 1];
@@ -345,7 +345,7 @@ fn source() -> Vec<f32> {
         })
         .collect()
 }
-fn floats(gpu: &Gpu, buffer: &crate::gpu::ReadGuard) -> Vec<f32> {
+fn floats(gpu: &Context, buffer: &crate::gpu::ReadGuard) -> Vec<f32> {
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec()
 }
 fn check(data: &[f32], fixture: &Value, name: &str, channels: usize, tolerance: f32) {
@@ -374,7 +374,7 @@ fn check(data: &[f32], fixture: &Value, name: &str, channels: usize, tolerance: 
 #[test]
 #[ignore = "requires a GPU"]
 fn noise_base_and_luminance_conditioning_match_synthetic_fixtures() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let p = parameters();
     let input = gpu.upload("Synthetic sensor layers", &source()).unwrap();
     let uniform = gpu.uniform(&p);
@@ -473,7 +473,7 @@ fn noise_base_and_luminance_conditioning_match_synthetic_fixtures() {
 #[test]
 #[ignore = "requires a GPU"]
 fn processing_tile_projection_matches_reference_overlap_ramps() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut p = parameters();
     p.source = [32, 24, 2, 2];
     p.input_bounds = [0, 0, p.source[0], p.source[1]];
@@ -506,7 +506,7 @@ fn processing_tile_projection_matches_reference_overlap_ramps() {
 #[test]
 #[ignore = "requires a GPU"]
 fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut p = parameters();
     p.source = [256, 256, 4, 4];
     p.input_bounds = [0, 0, p.source[0], p.source[1]];
@@ -615,7 +615,7 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
 #[test]
 #[ignore = "requires a GPU"]
 fn edge_map_covers_recursive_mean_outer_column() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut p = parameters();
     let (width, height) = (32u32, 720u32);
     p.source = [width, height, 1, 1];
@@ -689,7 +689,7 @@ fn edge_map_covers_recursive_mean_outer_column() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn compact_sensor_storage_preserves_tile_sampling_and_column_correction() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let mut p = parameters();
     p.source = [512, 384, 4, 4];
     p.tile = [144, 112, 8, 11];

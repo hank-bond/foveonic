@@ -109,7 +109,7 @@ fn donor_budget_uses_the_working_extent_and_preserves_quality() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let [w, h] = [65u32, 47u32];
     let mut flags = vec![0; (w * h) as usize];
     let clipped = (w * 20 + 20) as usize;
@@ -162,7 +162,7 @@ fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let count = 64 * 128;
     let mut prepared = Prepared {
         grid: None,
@@ -220,7 +220,7 @@ fn gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let around = |value: f32| {
         [
             f32::from_bits(value.to_bits() - 1),
@@ -291,7 +291,7 @@ fn donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let rgb: Vec<f32> = (0..8192)
         .flat_map(|i| {
             let red = if i % 16 != 0 {
@@ -475,7 +475,7 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
         image.description.layout,
         crate::image::Layout::Scalar32Float
     );
-    let gpu = Gpu::from_device(
+    let gpu = crate::gpu::Gpu::from_device(
         engine.device().clone(),
         engine.queue().clone(),
         "test".into(),
@@ -531,7 +531,7 @@ fn gpu_highlight_restoration_matches_native_saturation_and_density() {
         },
         flags: Some(pack_clipping(&flags).into()),
     };
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     {
         let samples: Vec<_> = values(&f["input"]).into_iter().map(|v| v as f32).collect();
         let input = gpu.upload("Immutable highlight fixture", &samples).unwrap();
@@ -594,7 +594,7 @@ fn preview_original_clipping_survives_averaging() {
         nodes::sensor::pool,
         render::{Scale, WorkingGrid},
     };
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [64u32, 64u32];
     let count = 64 * 64;
     for divisor in [2, 4, 8, 16] {

@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -75,7 +75,7 @@ impl Params {
 }
 
 pub(crate) fn rgb(
-    gpu: &Gpu,
+    gpu: &Context,
     mut input: ReadGuard,
     residual: &ReadGuard,
     params: &Params,
@@ -118,7 +118,7 @@ pub(crate) fn rgb(
 }
 
 pub(crate) fn detail(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     residual: &ReadGuard,
     mask: &ReadGuard,

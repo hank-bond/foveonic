@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -111,7 +111,7 @@ fn axis(source: u32, destination: u32) -> Vec<Axis> {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,

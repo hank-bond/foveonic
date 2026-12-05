@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -60,7 +60,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -135,7 +135,7 @@ fn gpu_stream_matches_independent_stateful_fixtures() {
         "../../../tests/data/highlight-stream-reference.json"
     ))
     .unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for case in cases.as_array().unwrap() {
         let p = Prepared {
             extent: std::array::from_fn(|i| case["extent"][i].as_u64().unwrap() as u32),
@@ -206,7 +206,7 @@ fn gpu_stream_matches_full_sd15_stage() {
     );
     let source = std::fs::read(directory.join("repair.layers.f32")).unwrap();
     let expected = std::fs::read(directory.join("highlight.layers.f32")).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu
         .upload(
             "Captured SD15 repaired layers",

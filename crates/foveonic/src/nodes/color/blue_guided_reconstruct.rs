@@ -8,7 +8,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -51,7 +51,7 @@ impl BlueFilter {
             Self::Scalar(filter) => Self::Scalar(filter.with_extent(extent)?),
         })
     }
-    fn apply(&self, gpu: &Gpu, input: &ReadGuard, profile: &mut Profile) -> Result<ReadGuard> {
+    fn apply(&self, gpu: &Context, input: &ReadGuard, profile: &mut Profile) -> Result<ReadGuard> {
         match self {
             Self::Histogram(filter) => {
                 super::histogram_bilateral::apply(gpu, input, filter, profile)
@@ -195,7 +195,7 @@ pub(crate) struct Output {
     pub residual: ReadGuard,
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     guide: &ReadGuard,
     preprocessed: &ReadGuard,
     color: &ReadGuard,
@@ -295,7 +295,7 @@ pub(crate) fn apply(
     Ok(Output { rgb, residual })
 }
 fn apply_same_size(
-    gpu: &Gpu,
+    gpu: &Context,
     guide: &ReadGuard,
     color: &ReadGuard,
     blue: &ReadGuard,

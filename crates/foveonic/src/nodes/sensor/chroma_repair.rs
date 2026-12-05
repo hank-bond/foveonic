@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -223,7 +223,7 @@ fn inverse(a: [f64; 9]) -> Result<[f64; 9]> {
     Ok(inverse)
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: ReadGuard,
     mask: &ReadGuard,
     prepared: &Prepared,
@@ -249,7 +249,7 @@ pub(crate) fn apply(
     let mut trace = gpu.trace(profile.mode.gpu(), stage_batches.len() as u32);
     for &[start, count] in stage_batches.iter() {
         let groups = count.div_ceil(64);
-        let groups_x = groups.min(gpu.device.limits().max_compute_workgroups_per_dimension);
+        let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
         let mut params = prepared.params;
         params.shape[2] = groups_x * 64;
         params.controls[2] = start;

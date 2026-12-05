@@ -9,7 +9,7 @@ fn complete_native_raw_color_helper() {
         std::path::PathBuf::from(std::env::var_os("RAW_COLOR_BLEND_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in manifest["cases"].as_array().unwrap() {
         let scalar = |name: &str| case[name].as_f64().unwrap() as f32;
         let array = |name: &str| {
@@ -131,7 +131,7 @@ fn complete_native_raw_color_helper() {
 #[test]
 #[ignore = "requires a GPU"]
 fn chroma_limit_matches_a_separate_clamp_and_conversion() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for [width, height] in [[19_u32, 13_u32], [1, 1], [4, 3], [51, 27]] {
         let samples: Vec<_> = (0..width * height)
             .map(|i| {
@@ -198,7 +198,7 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
         })
         .collect();
     let input = gpu.upload("Chroma recycle input", &samples).unwrap();
-    gpu.drop_spare();
+    gpu.executor().drop_spare();
     let fresh = limit_chroma(&gpu, &input, extent, &mut Profile::default()).unwrap();
     let fresh_bytes = gpu.readback(&fresh).unwrap();
 

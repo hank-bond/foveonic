@@ -337,6 +337,7 @@ mod tests {
         };
         let gpu = crate::gpu::Gpu::new().unwrap();
         let input = gpu
+            .test_context()
             .upload("Native RGB cluster input", &read("rgb-clusters-input.f32"))
             .unwrap();
         let mask = std::fs::read(directory.join("rgb-clusters-mask.u8"))
@@ -344,10 +345,13 @@ mod tests {
             .into_iter()
             .map(u32::from)
             .collect::<Vec<_>>();
-        let mask = gpu.upload("Native cluster mask", &mask).unwrap();
+        let mask = gpu
+            .test_context()
+            .upload("Native cluster mask", &mask)
+            .unwrap();
         let start = std::time::Instant::now();
         let output = crate::nodes::sensor::chroma_clusters::apply(
-            &gpu,
+            &gpu.test_context(),
             input.clone(),
             &mask,
             &prepared,

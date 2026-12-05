@@ -4,7 +4,7 @@ use super::calibration::Calibration;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -180,7 +180,7 @@ impl Prepared {
     }
 }
 
-fn workspace(gpu: &Gpu, extent: [u32; 2], components: u32) -> Result<ReadGuard> {
+fn workspace(gpu: &Context, extent: [u32; 2], components: u32) -> Result<ReadGuard> {
     gpu.storage(
         "Multiscale workspace",
         u64::from(extent[0]) * u64::from(extent[1]) * u64::from(components) * FLOAT_BYTES,
@@ -198,7 +198,7 @@ pub(crate) enum Evidence<'a> {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     evidence: Evidence<'_>,
     prepared: &Prepared,

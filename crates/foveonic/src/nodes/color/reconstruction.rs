@@ -6,7 +6,7 @@ use crate::gpu::Binding::{Read, Write};
 mod tests;
 
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     nodes::finish::resample,
     noise::Parameters,
     profile::Profile,
@@ -41,7 +41,7 @@ fn bands(params: Parameters) -> u32 {
 /// Run a kernel over the atlas one band of rows at a time. `dispatch` gets
 /// each band's parameters and its groups for a workgroup `across` by eight.
 fn in_bands(
-    gpu: &Gpu,
+    gpu: &Context,
     params: Parameters,
     across: u32,
     mut dispatch: impl FnMut(&crate::gpu::ReadGuard, [u32; 2]),
@@ -59,7 +59,7 @@ fn in_bands(
 }
 /// Filter the atlas into `filtered`.
 fn filter_bilateral(
-    gpu: &Gpu,
+    gpu: &Context,
     params: Parameters,
     raw: &crate::gpu::ReadGuard,
     filtered: &mut crate::gpu::ReadGuard,
@@ -115,7 +115,7 @@ pub(crate) fn stitch_allocation(
 }
 
 pub(crate) fn project(
-    gpu: &Gpu,
+    gpu: &Context,
     tiles: &crate::gpu::ReadGuard,
     mut params: Parameters,
     components: u32,
@@ -157,7 +157,7 @@ pub(crate) struct GlobalContext {
     pub edges: crate::gpu::ReadGuard,
 }
 pub(crate) fn raw_tiles(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: Parameters,
     profile: &mut Profile,
@@ -180,7 +180,7 @@ pub(crate) fn raw_tiles(
     Ok(raw)
 }
 fn global_tiles(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     mut p: Parameters,
     components: u32,
@@ -221,7 +221,7 @@ fn global_tiles(
     Ok(out)
 }
 pub(crate) fn pattern_seed(
-    gpu: &Gpu,
+    gpu: &Context,
     edges: &crate::gpu::ReadGuard,
     p: Parameters,
     profile: &mut Profile,
@@ -243,7 +243,7 @@ pub(crate) fn pattern_seed(
     Ok(out)
 }
 pub(crate) fn base(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: Parameters,
     keep_edges: bool,
@@ -313,7 +313,7 @@ pub(crate) fn base(
 /// The low-scale branch filters the reduced whole sensor before tile extraction.
 /// Keep this immutable context independent of the requested tile window.
 pub(crate) fn global_context(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: Parameters,
     profile: &mut Profile,
@@ -347,7 +347,7 @@ pub(crate) fn context_extent(p: Parameters) -> [u32; 2] {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn base_from_context(
-    gpu: &Gpu,
+    gpu: &Context,
     context: &crate::gpu::ReadGuard,
     context_edges: &crate::gpu::ReadGuard,
     p: Parameters,
@@ -392,7 +392,7 @@ pub(crate) fn base_from_context(
 }
 
 fn filter(
-    gpu: &Gpu,
+    gpu: &Context,
     raw: crate::gpu::ReadGuard,
     params: Parameters,
     need_tiles: bool,
@@ -542,7 +542,7 @@ fn filter(
 }
 
 pub(crate) fn column(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     params: Parameters,
     profile: &mut Profile,
@@ -616,7 +616,7 @@ pub(crate) fn column(
 }
 
 pub(crate) fn ratio(
-    gpu: &Gpu,
+    gpu: &Context,
     raw: &crate::gpu::ReadGuard,
     base: &crate::gpu::ReadGuard,
     params: Parameters,

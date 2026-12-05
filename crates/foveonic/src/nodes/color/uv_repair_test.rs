@@ -23,7 +23,7 @@ fn complete_reference_conversion_and_classification_fixtures() {
     let directory = std::path::PathBuf::from(std::env::var_os("UV_REPAIR_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for fixture in manifest["cases"].as_array().unwrap() {
         let extent = [
             fixture["extent"][0].as_u64().unwrap() as u32,
@@ -108,7 +108,7 @@ fn compare(case: &str, plane: &str, actual: &[u8], expected: &[u8]) {
 #[test]
 #[ignore = "requires a GPU"]
 fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let model: [f64; 9] = [25.0, 30.0, 20.0, 0.01, 0.01, 0.01, 0.0, 0.0, 0.0];
     let intensity: Vec<f32> = (0..14385).map(|i| 1.0 + (i % 32) as f32 * 0.01).collect();
     let threshold = 180.0_f32;
@@ -271,7 +271,7 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
     let rgb_buf = gpu.upload("UV recycle RGB", &pixels).unwrap();
     let prepared = Prepared::new(extent, model, intensity, threshold).unwrap();
 
-    gpu.drop_spare();
+    gpu.executor().drop_spare();
     let fresh_yuv = convert(&gpu, &rgb_buf, extent, RGB_TO_YUV, &mut Profile::default()).unwrap();
     let fresh = apply(
         &gpu,

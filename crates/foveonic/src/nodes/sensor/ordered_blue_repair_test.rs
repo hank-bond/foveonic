@@ -64,7 +64,7 @@ fn record_stages_match_independent_native_fixtures() {
     let dir = std::path::PathBuf::from(std::env::var("ORDERED_BLUE_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let read = |suffix: &str| std::fs::read(dir.join(format!("{name}-{suffix}.bin"))).unwrap();
@@ -135,7 +135,7 @@ fn original_record_stages_match_native_boundaries() {
         .iter()
         .map(|r| std::array::from_fn(|k| u32::from(u16::from_le_bytes([r[k * 2], r[k * 2 + 1]]))))
         .collect();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for (label, stage) in [
         ("directional", Stage::Directional),
         ("dark-offset", Stage::DarkOffsets),

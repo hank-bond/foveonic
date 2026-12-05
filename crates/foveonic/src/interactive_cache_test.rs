@@ -40,6 +40,7 @@ fn admission_value(gpu: &crate::gpu::Gpu, bytes: usize) -> Value {
     Value {
         view_baked: false,
         buffer: gpu
+            .test_context()
             .upload("Cache admission fixture", &vec![0_u32; bytes / 4])
             .unwrap(),
         description: None,
@@ -85,8 +86,8 @@ fn checkpoint_in_a_larger_recycled_buffer_counts_and_frees_what_it_holds() {
     // A fresh device: executors of the shared test device also share its spare.
     let gpu = crate::gpu::Gpu::new().unwrap();
     let _job = gpu.reuse_scope();
-    drop(gpu.storage("released", 3 * MIB).unwrap());
-    let buffer = gpu.storage("checkpoint", 2 * MIB).unwrap();
+    drop(gpu.test_context().storage("released", 3 * MIB).unwrap());
+    let buffer = gpu.test_context().storage("checkpoint", 2 * MIB).unwrap();
     assert_eq!((buffer.size(), buffer.capacity()), (2 * MIB, 3 * MIB));
     let value = Value {
         view_baked: false,
@@ -272,6 +273,7 @@ fn pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs() {
             view: None,
             description: None,
             buffer: gpu
+                .test_context()
                 .upload(
                     "immutable sensor data",
                     &vec![1_f32; width as usize * 16 * 3],
@@ -403,6 +405,7 @@ fn sensor_data_matches_across_scopes_and_is_invalidated_by_upstream_parameters()
     let value = Value {
         view_baked: false,
         buffer: gpu
+            .test_context()
             .upload("Prepared sensor data", &[100_f32; 16 * 16 * 3])
             .unwrap(),
         description: None,
@@ -412,6 +415,7 @@ fn sensor_data_matches_across_scopes_and_is_invalidated_by_upstream_parameters()
     let native = Value {
         view_baked: false,
         buffer: gpu
+            .test_context()
             .upload("Temporary native", &[5_f32; 16 * 16 * 3])
             .unwrap(),
         description: None,
@@ -522,6 +526,7 @@ fn optional_frontier_history_recovers_an_older_geometry_without_a_quality_label(
         let value = Value {
             view_baked: false,
             buffer: gpu
+                .test_context()
                 .upload(
                     "Historical input",
                     &vec![width as f32; width as usize * 16 * 3],

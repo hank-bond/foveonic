@@ -91,7 +91,7 @@ fn filtered_restoration_retains_the_original_blue_guide() {
     )
     .unwrap();
     let prepared = Prepared::new([w / 2, h / 2], 0.3, BLUE_VARIANCE, Some(filter)).unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let output = apply(
         &gpu,
         &gpu.upload("Guide", &guide).unwrap(),
@@ -136,7 +136,7 @@ fn bounded_native_reconstruction_matches() {
     let dir = std::path::PathBuf::from(std::env::var_os("BLUE_GUIDED_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = [
@@ -222,7 +222,7 @@ fn selected_full_native_stage2b_rgb_matches() {
             .map(|v| f32::from_le_bytes(*v))
             .collect()
     };
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let upload = |name| gpu.upload(name, &read(name)).unwrap();
     let p = std::fs::read(directory.join("parameters-entry.bin")).unwrap();
     let field = |o| f32::from_le_bytes(p[o..o + 4].try_into().unwrap());
@@ -326,7 +326,7 @@ fn selected_full_native_stage2b_rgb_matches() {
 #[test]
 #[ignore = "requires GPU"]
 fn same_size_averages_each_cell_and_preserves_rgb_packing() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let [w, h] = [8_u32, 8_u32];
     let mut source = vec![0_f32; (w * h * 3) as usize];
     let mut color = source.clone();

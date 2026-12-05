@@ -4,7 +4,7 @@ use super::{chromatic_ratio, neighborhood_decorrelate, rgb_prefilter};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     nodes::sensor::blue_despeckle,
     profile::Profile,
@@ -67,7 +67,7 @@ pub(crate) struct Output {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,

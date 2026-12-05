@@ -5,7 +5,7 @@
 //! and preprocess.rs at e47af35, including the owner's existing highlight changes.
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
 };
@@ -400,7 +400,7 @@ pub(crate) fn materialize(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: Option<&crate::gpu::ReadGuard>,
     p: &Prepared,
     want_density: bool,

@@ -4,7 +4,7 @@ use super::{calibration::Calibration, noise_model};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -188,7 +188,7 @@ impl Prepared {
     }
 }
 
-fn workspace(gpu: &Gpu, label: &str, floats: u64) -> Result<ReadGuard> {
+fn workspace(gpu: &Context, label: &str, floats: u64) -> Result<ReadGuard> {
     gpu.storage(label, floats * FLOAT_BYTES)
 }
 
@@ -210,7 +210,7 @@ pub(crate) enum Inputs<'a> {
 /// Measurement always uses paired original/post-shield codes. Later calibrated
 /// repairs remain on the numerical input and cannot become row evidence.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     inputs: Inputs<'_>,
     prepared: &Prepared,
     profile: &mut Profile,

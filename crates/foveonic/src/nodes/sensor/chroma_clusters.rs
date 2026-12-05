@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -200,7 +200,7 @@ fn intersects(a: [u32; 4], b: [u32; 4]) -> bool {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: ReadGuard,
     mask: &ReadGuard,
     prepared: &Prepared,
@@ -221,7 +221,7 @@ pub(crate) fn apply(
     let weights = gpu.upload("Cluster initial weights", &prepared.weights)?;
     let mut scratch = gpu.storage("Cluster mutable weights", weights.size())?;
     gpu.copy(&weights, scratch.write(), weights.size());
-    let maximum_groups = gpu.device.limits().max_compute_workgroups_per_dimension;
+    let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
     let dispatch_count: u32 = prepared
         .batches
         .iter()

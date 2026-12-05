@@ -89,7 +89,7 @@ impl Transform {
 }
 
 pub(crate) fn apply_correction(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     prepared: &Correction,
     profile: &mut crate::profile::Profile,
@@ -217,7 +217,7 @@ pub(crate) fn apply_correction(
 }
 
 pub(crate) fn apply_transform(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     prepared: &Transform,
     profile: &mut crate::profile::Profile,

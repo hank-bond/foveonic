@@ -213,7 +213,7 @@ impl Gpu {
         let query = trace.query.as_ref().unwrap().clone();
         let passes = trace.passes.clone();
         let count = passes.len() as u32 * 2;
-        let size = u64::from(count) * 8;
+        let size = u64::from(count) * super::TIMESTAMP_BYTES;
         let resolved = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Capture timestamp resolve"),
             size,
@@ -226,6 +226,9 @@ impl Gpu {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
+        let charge = self
+            .attribution
+            .charge(super::Owner::Profiling, resolved.size() + readback.size());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -254,6 +257,7 @@ impl Gpu {
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _query = query;
+                let _charge = charge;
                 if let Err(error) = result {
                     capture.failed(&error.to_string());
                     return;

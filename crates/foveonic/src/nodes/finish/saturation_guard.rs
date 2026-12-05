@@ -140,12 +140,12 @@ mod tests {
         use crate::{
             gpu::{
                 Binding::{Read, Write},
-                Gpu, Kernel,
+                Context, Kernel,
             },
             nodes::sensor::calibration::ColorParams,
             profile::Profile,
         };
-        let gpu = Gpu::test_executor();
+        let gpu = Context::test();
         let samples = [
             [0.7_f32, 0.3, 0.2],
             [0.99, 0.15, 0.05],

@@ -42,7 +42,7 @@ fn texture_color_coordinates_validate_neutrality_and_cache_identity() {
 #[test]
 #[ignore = "requires a GPU"]
 fn weak_color_safeguard_repairs_false_color_and_preserves_supported_texture() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut p = parameters();
     p.model[0] = [16., 16., 16., 0.];
     let n = p.atlas_pixels() as usize;
@@ -264,7 +264,7 @@ fn parameters() -> Parameters {
 #[test]
 #[ignore = "requires a GPU"]
 fn signed_layer_cancellation_cannot_explode_restored_color() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let params = parameters();
     let count = params.atlas_pixels() as usize;
     let cases = [
@@ -337,7 +337,7 @@ fn signed_layer_cancellation_cannot_explode_restored_color() {
 #[test]
 #[ignore = "requires a GPU"]
 fn texture_preserves_shading_and_separates_noise_and_spatial_bands() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let p = parameters();
     let n = p.atlas_pixels() as usize;
     let base = vec![100_f32; n * 3];
@@ -520,7 +520,7 @@ fn texture_bands_keep_native_support_at_every_sensor_scale() {
 #[test]
 #[ignore = "requires a GPU"]
 fn texture_change_tracks_sizes_without_changing_layers() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let p = parameters();
     let n = p.atlas_pixels() as usize;
     let raw: Vec<f32> = (0..n)
@@ -594,7 +594,7 @@ fn texture_change_tracks_sizes_without_changing_layers() {
         );
         let layers = read(result.layers.as_ref().unwrap());
         let change = read(result.change.as_ref().unwrap());
-        let before = gpu.activity();
+        let before = gpu.executor().activity();
         let ordinary = render(
             c,
             Requested {
@@ -604,7 +604,7 @@ fn texture_change_tracks_sizes_without_changing_layers() {
         );
         // Extract and mix surround four blur passes for Fine, eight for Coarse.
         assert_eq!(
-            gpu.activity().since(before).dispatches,
+            gpu.executor().activity().since(before).dispatches,
             if coarse == 1. { 6 } else { 10 }
         );
         assert_eq!(layers, read(ordinary.layers.as_ref().unwrap()));

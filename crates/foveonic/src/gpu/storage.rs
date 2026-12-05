@@ -1,6 +1,7 @@
 //! Prevents a later GPU write from changing an image that still has readers, and
 //! recycles released storage within active renders and across consecutive renders.
 
+use super::attribution::{Charge, Owner};
 use std::{
     any::Any,
     collections::VecDeque,
@@ -117,6 +118,7 @@ impl UploadCache {
     }
 
     pub(super) fn insert(&self, key: UploadKey, buffer: ReadGuard) {
+        buffer.transfer(Owner::UploadCache);
         let mut dropped = Vec::new();
         {
             let mut entries = self.entries();
@@ -169,10 +171,16 @@ impl UploadCache {
 #[derive(Default)]
 pub(super) struct Recycler(Mutex<State>);
 
+/// A spare buffer, charged to [`Owner::Spare`] while it waits.
+struct Spare {
+    buffer: wgpu::Buffer,
+    charge: Charge,
+}
+
 #[derive(Default)]
 struct State {
     /// Oldest first, so sizes no request has wanted leave before fresh ones.
-    buffers: VecDeque<wgpu::Buffer>,
+    buffers: VecDeque<Spare>,
     bytes: u64,
     /// Recyclable storage held by guards.
     live: u64,
@@ -203,11 +211,11 @@ impl State {
         // Drop buffers that individually exceed the current limit before FIFO
         // eviction so an oversized native buffer at the tail does not wipe out
         // smaller warm buffers ahead of it when transitioning to idle.
-        self.buffers.retain(|buffer| {
-            if buffer.size() <= limit {
+        self.buffers.retain(|spare| {
+            if spare.buffer.size() <= limit {
                 true
             } else {
-                self.bytes -= buffer.size();
+                self.bytes -= spare.buffer.size();
                 false
             }
         });
@@ -215,7 +223,7 @@ impl State {
             let Some(oldest) = self.buffers.pop_front() else {
                 break;
             };
-            self.bytes -= oldest.size();
+            self.bytes -= oldest.buffer.size();
         }
     }
 }
@@ -232,10 +240,11 @@ impl Recycler {
         size >= MIN_RECYCLED_BYTES
     }
 
-    /// The smallest spare buffer that holds `size` within the fit limit. Its
-    /// previous contents remain; `Gpu::storage` clears `0..size`, while
-    /// `Gpu::output_storage` requires callers to overwrite `0..size` before reading.
-    pub(super) fn take(&self, size: u64) -> Option<wgpu::Buffer> {
+    /// The smallest spare buffer that holds `size` within the fit limit, and
+    /// its charge, which the caller moves to the new owner. Its previous
+    /// contents remain; `Context::storage` clears `0..size`, while
+    /// `Context::output_storage` requires callers to overwrite `0..size` before reading.
+    pub(super) fn take(&self, size: u64) -> Option<(wgpu::Buffer, Charge)> {
         // Clearing a range needs the copy alignment.
         if !Self::recycles(size) || !size.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) {
             return None;
@@ -245,12 +254,12 @@ impl Recycler {
             .buffers
             .iter()
             .enumerate()
-            .filter(|(_, buffer)| fits(buffer.size(), size))
-            .min_by_key(|(_, buffer)| buffer.size())
+            .filter(|(_, spare)| fits(spare.buffer.size(), size))
+            .min_by_key(|(_, spare)| spare.buffer.size())
             .map(|(index, _)| index)?;
-        let buffer = spare.buffers.remove(index)?;
-        spare.bytes -= buffer.size();
-        Some(buffer)
+        let taken = spare.buffers.remove(index)?;
+        spare.bytes -= taken.buffer.size();
+        Some((taken.buffer, taken.charge))
     }
 
     fn hold(&self, capacity: u64) {
@@ -260,13 +269,14 @@ impl Recycler {
         spare.trim();
     }
 
-    fn release(&self, buffer: wgpu::Buffer) {
+    fn release(&self, buffer: wgpu::Buffer, charge: Charge) {
         let mut spare = self.state();
         spare.live -= buffer.size();
         let limit = spare.spare_limit();
         if buffer.size() <= limit {
+            charge.transfer(Owner::Spare);
             spare.bytes += buffer.size();
-            spare.buffers.push_back(buffer);
+            spare.buffers.push_back(Spare { buffer, charge });
             spare.trim();
         }
     }
@@ -295,7 +305,7 @@ impl Recycler {
             let Some(oldest) = spare.buffers.pop_front() else {
                 break;
             };
-            spare.bytes -= oldest.size();
+            spare.bytes -= oldest.buffer.size();
         }
     }
 
@@ -319,6 +329,8 @@ struct Allocation {
     /// The bytes requested. A recycled buffer can be larger.
     size: u64,
     recycler: Option<Arc<Recycler>>,
+    /// Taken when the buffer returns as spare.
+    charge: Option<Charge>,
     id: u64,
     generation: u64,
     label: String,
@@ -340,8 +352,8 @@ impl Drop for Allocation {
     fn drop(&mut self) {
         // Every GPU method submits its commands before its guards drop, so a
         // later user's commands follow this buffer's last use in queue order.
-        if let Some(recycler) = &self.recycler {
-            recycler.release(self.buffer.clone());
+        if let (Some(recycler), Some(charge)) = (&self.recycler, self.charge.take()) {
+            recycler.release(self.buffer.clone(), charge);
         }
     }
 }
@@ -362,33 +374,36 @@ pub(crate) enum Binding<'a> {
 }
 
 impl ReadGuard {
-    pub(super) fn new(buffer: wgpu::Buffer, label: &str) -> Self {
+    pub(super) fn new(buffer: wgpu::Buffer, charge: Charge, label: &str) -> Self {
         let size = buffer.size();
-        Self::with_size(buffer, size, None, label)
+        Self::with_size(buffer, size, None, charge, label)
     }
     /// Storage that returns to `recycler` when its last owner drops it.
     pub(super) fn recyclable(
         buffer: wgpu::Buffer,
         size: u64,
         recycler: &Arc<Recycler>,
+        charge: Charge,
         label: &str,
     ) -> Self {
         let recycler = Recycler::recycles(buffer.size()).then(|| {
             recycler.hold(buffer.size());
             recycler.clone()
         });
-        Self::with_size(buffer, size, recycler, label)
+        Self::with_size(buffer, size, recycler, charge, label)
     }
     fn with_size(
         buffer: wgpu::Buffer,
         size: u64,
         recycler: Option<Arc<Recycler>>,
+        charge: Charge,
         label: &str,
     ) -> Self {
         Self(Arc::new(Allocation {
             buffer,
             size,
             recycler,
+            charge: Some(charge),
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             generation: 0,
             label: label.into(),
@@ -411,6 +426,20 @@ impl ReadGuard {
     }
     pub(crate) fn identity(&self) -> (u64, u64) {
         (self.0.id, self.0.generation)
+    }
+    /// Who holds the buffer.
+    pub(crate) fn owner(&self) -> Owner {
+        self.charge().owner()
+    }
+    /// Move the buffer to another owner.
+    pub(crate) fn transfer(&self, to: Owner) {
+        self.charge().transfer(to);
+    }
+    fn charge(&self) -> &Charge {
+        self.0
+            .charge
+            .as_ref()
+            .expect("a live allocation is charged")
     }
     /// Aliases retain one allocation and consume the cache budget only once.
     pub(crate) fn shares_storage(&self, other: &Self) -> bool {

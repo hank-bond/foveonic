@@ -264,13 +264,16 @@ mod tests {
         let gpu = crate::gpu::Gpu::new().unwrap();
         let bytes = read("input");
         let input = gpu
+            .test_context()
             .upload(
                 "Original luma cluster boundary",
                 bytemuck::cast_slice::<u8, f32>(&bytes),
             )
             .unwrap();
         let mut profile = crate::profile::Profile::new(crate::profile::Mode::Gpu);
-        let output = luma_cluster::apply(&gpu, input.clone(), &prepared, &mut profile).unwrap();
+        let output =
+            luma_cluster::apply(&gpu.test_context(), input.clone(), &prepared, &mut profile)
+                .unwrap();
         let actual = gpu.readback(&output).unwrap();
         let expected = read("output");
         let differences: Vec<_> = actual

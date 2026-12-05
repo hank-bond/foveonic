@@ -3,7 +3,7 @@
 use crate::gpu::Binding::{Read, Write};
 // Adapted with owner permission from Foveonic filtering/resample{,-params}.rs at e47af35.
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     profile::Profile,
     source::Result,
 };
@@ -106,7 +106,7 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -114,7 +114,7 @@ pub(crate) fn apply(
     apply_components(gpu, input, p, 3, profile)
 }
 pub(crate) fn apply_scalar(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -122,7 +122,7 @@ pub(crate) fn apply_scalar(
     apply_components(gpu, input, p, 1, profile)
 }
 fn apply_components(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: &Prepared,
     components: u32,

@@ -7,7 +7,7 @@ use crate::{
     color_space::ColorSpace,
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -275,7 +275,7 @@ impl GuideStorage {
 }
 
 pub(crate) fn build_guide(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: Guide,
     profile: &mut Profile,
@@ -419,7 +419,7 @@ pub(crate) fn build_guide(
 
 /// Materialize the existing full-image scalar inspection without retaining it in edits.
 pub(crate) fn expand_mask(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: Guide,
     profile: &mut Profile,
@@ -512,7 +512,7 @@ pub(crate) struct Response {
 }
 
 pub(crate) fn apply_with_white(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mask: &ReadGuard,
     extent: [u32; 2],

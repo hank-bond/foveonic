@@ -7,7 +7,7 @@ use super::{
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -142,7 +142,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -203,7 +203,7 @@ pub(crate) fn apply(
 }
 
 fn guided_mean(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     original: &ReadGuard,
     extent: [u32; 2],
@@ -243,7 +243,7 @@ fn guided_mean(
 }
 
 fn recursive_mean(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: &ReadGuard,
     extent: [u32; 2],
@@ -276,7 +276,7 @@ fn recursive_mean(
 }
 
 fn residual_blend(
-    gpu: &Gpu,
+    gpu: &Context,
     current: &ReadGuard,
     candidate: &ReadGuard,
     extent: [u32; 2],
@@ -308,7 +308,7 @@ fn residual_blend(
 }
 
 fn protect(
-    gpu: &Gpu,
+    gpu: &Context,
     current: &ReadGuard,
     candidate: &ReadGuard,
     original: &ReadGuard,

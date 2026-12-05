@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -126,7 +126,7 @@ impl Params {
 
 /// Returns RGB cell codes with mean blue, then the four spatial blue phases.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &Params,
     profile: &mut Profile,

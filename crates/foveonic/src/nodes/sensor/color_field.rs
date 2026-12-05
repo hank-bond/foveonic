@@ -5,7 +5,7 @@
 
 use super::calibration::CalibrationParams;
 use crate::{
-    gpu::{Gpu, GpuTrace, Kernel, ReadGuard},
+    gpu::{Context, GpuTrace, Kernel, ReadGuard},
     interactive::Execution,
     profile::Profile,
     source::{Metadata, Result},
@@ -291,7 +291,7 @@ pub(crate) fn prepare(
 }
 
 fn dispatch(
-    gpu: &Gpu,
+    gpu: &Context,
     k: Kernel,
     buffers: &mut [(u32, ReadGuard)],
     count: u32,
@@ -320,7 +320,7 @@ fn replace(buffers: &mut [(u32, ReadGuard)], slot: u32, value: ReadGuard) {
         .expect("color-field resource")
         .1 = value;
 }
-fn words(gpu: &Gpu, b: &ReadGuard) -> Result<Vec<u32>> {
+fn words(gpu: &Context, b: &ReadGuard) -> Result<Vec<u32>> {
     let v = gpu.readback(b)?;
     Ok(bytemuck::cast_slice::<u8, u32>(&v).to_vec())
 }
@@ -336,7 +336,7 @@ pub(crate) struct Inputs<'a> {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     inputs: Inputs<'_>,
     p: &Prepared,
     profile: &mut Profile,
@@ -643,7 +643,7 @@ pub(crate) fn apply(
 }
 
 fn relax(
-    gpu: &Gpu,
+    gpu: &Context,
     equations: &ReadGuard,
     x: &mut ReadGuard,
     count: u32,
@@ -710,7 +710,7 @@ struct Solve {
     fixed_rhs_max: f32,
 }
 fn finish_solver_trace(
-    gpu: &Gpu,
+    gpu: &Context,
     trace: &GpuTrace,
     profile: &mut Profile,
     domain: Domain,
@@ -747,7 +747,7 @@ fn finish_solver_trace(
     Ok(())
 }
 fn solve(
-    gpu: &Gpu,
+    gpu: &Context,
     equations: &ReadGuard,
     x: &mut ReadGuard,
     spec: Solve,

@@ -65,9 +65,12 @@ fn device_loss_reports_name_the_last_submitted_stages_oldest_first() {
 fn activity_counts_engine_owned_transfers_and_not_device_copies_as_readbacks() {
     let gpu = Gpu::test_executor();
     let before = gpu.activity();
-    let source = gpu.upload("Activity source", &[1_f32, 2., 3., 4.]).unwrap();
-    let mut target = gpu.storage("Activity target", 16).unwrap();
-    let _uniform = gpu.uniform(&[1_u32; 4]);
+    let source = gpu
+        .test_context()
+        .upload("Activity source", &[1_f32, 2., 3., 4.])
+        .unwrap();
+    let mut target = gpu.test_context().storage("Activity target", 16).unwrap();
+    let _uniform = gpu.test_context().uniform(&[1_u32; 4]);
     gpu.copy(&source, target.write(), 16);
     let pending = gpu.activity().since(before);
     assert_eq!(pending.upload_bytes, 16);
@@ -104,10 +107,13 @@ fn shader_black_calibration_and_orientation() {
     let mut raw: Vec<f32> = (0..100).flat_map(|_| [100., 200., 300.]).collect();
     raw[..3].fill(0.);
     raw[297..].fill(2000.);
-    let input = gpu.upload("Test raw", &raw).unwrap();
-    let mut histogram = gpu.storage("Test histogram", 3 * 4096 * 4).unwrap();
-    let mut black = gpu.storage("Test black", 12).unwrap();
-    let uniform = gpu.uniform(&params);
+    let input = gpu.test_context().upload("Test raw", &raw).unwrap();
+    let mut histogram = gpu
+        .test_context()
+        .storage("Test histogram", 3 * 4096 * 4)
+        .unwrap();
+    let mut black = gpu.test_context().storage("Test black", 12).unwrap();
+    let uniform = gpu.test_context().uniform(&params);
     gpu.dispatch(
         Kernel::Histogram,
         &mut [
@@ -133,6 +139,7 @@ fn shader_black_calibration_and_orientation() {
 
     params.source = [2, 2, 4, 0];
     let raw = gpu
+        .test_context()
         .upload(
             "Test calibration input",
             &[
@@ -140,9 +147,12 @@ fn shader_black_calibration_and_orientation() {
             ],
         )
         .unwrap();
-    let grid = gpu.upload("Test gains", &[2_f32, 3., 4.]).unwrap();
-    let uniform = gpu.uniform(&params);
-    let mut calibrated = gpu.storage("Test calibrated", 48).unwrap();
+    let grid = gpu
+        .test_context()
+        .upload("Test gains", &[2_f32, 3., 4.])
+        .unwrap();
+    let uniform = gpu.test_context().uniform(&params);
+    let mut calibrated = gpu.test_context().storage("Test calibrated", 48).unwrap();
     gpu.dispatch(
         Kernel::Calibration,
         &mut [
@@ -167,9 +177,13 @@ fn shader_black_calibration_and_orientation() {
         [0.25, 1., 0.],
         [0.5, 0.5, 0.5],
     ];
-    let input = gpu.upload("Test RGB", &linear.concat()).unwrap();
-    let transform =
-        gpu.uniform(&crate::render::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::Srgb));
+    let input = gpu
+        .test_context()
+        .upload("Test RGB", &linear.concat())
+        .unwrap();
+    let transform = gpu
+        .test_context()
+        .uniform(&crate::render::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::Srgb));
     let expected_codes = |rgb: [f32; 3]| {
         rgb.map(|v| {
             let encoded = if v <= 0.0031308 {
@@ -192,8 +206,8 @@ fn shader_black_calibration_and_orientation() {
             crop: [0, 0, 2, 2],
             output: [2, 2, 0, 0],
         };
-        let uniform = gpu.uniform(&params);
-        let mut output = gpu.storage("Test RGB16", 32).unwrap();
+        let uniform = gpu.test_context().uniform(&params);
+        let mut output = gpu.test_context().storage("Test RGB16", 32).unwrap();
         gpu.dispatch(
             Kernel::Encode,
             &mut [

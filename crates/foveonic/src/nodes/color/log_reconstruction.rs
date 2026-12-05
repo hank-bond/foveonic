@@ -10,7 +10,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{RetainedBytes, Shared},
@@ -126,7 +126,7 @@ impl Prepared {
             .exp()
     }
 }
-fn image(gpu: &Gpu, label: &str, extent: [u32; 2], channels: u32) -> Result<ReadGuard> {
+fn image(gpu: &Context, label: &str, extent: [u32; 2], channels: u32) -> Result<ReadGuard> {
     gpu.storage(
         label,
         u64::from(extent[0]) * u64::from(extent[1]) * u64::from(channels) * 4,
@@ -135,7 +135,7 @@ fn image(gpu: &Gpu, label: &str, extent: [u32; 2], channels: u32) -> Result<Read
 
 /// Recursive passes keep complete rows in queue order. Camera identity never enters the worker.
 fn recursive(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: &ReadGuard,
     params: Params,
@@ -182,7 +182,7 @@ fn recursive(
     Ok(output)
 }
 fn edge(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     slope: f32,
@@ -240,7 +240,7 @@ fn edge(
     Ok(guide)
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &ReadGuard,
     filtered: &ReadGuard,
     p: &Prepared,

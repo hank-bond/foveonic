@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -175,7 +175,7 @@ impl Evidence {
     }
     pub(crate) fn apply(
         &self,
-        gpu: &Gpu,
+        gpu: &Context,
         input: &ReadGuard,
         profile: &mut Profile,
     ) -> Result<ReadGuard> {
@@ -285,7 +285,7 @@ pub(crate) struct EvidenceInput<'a> {
     pub unfiltered: &'a ReadGuard,
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     evidence: Option<EvidenceInput<'_>>,
     prepared: &Prepared,

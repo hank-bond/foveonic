@@ -1296,7 +1296,10 @@ mod tests {
                 working_scale: crate::render::Scale::NATIVE,
                 view: None,
                 view_baked: false,
-                buffer: gpu.upload("Cache probe fixture", &[1_f32; 3]).unwrap(),
+                buffer: gpu
+                    .test_context()
+                    .upload("Cache probe fixture", &[1_f32; 3])
+                    .unwrap(),
                 description: None,
             },
             used: 17,
@@ -1527,7 +1530,10 @@ mod tests {
         let checkpoints = cache.plan(&graph, &[root]).unwrap();
         let value = Value {
             view_baked: false,
-            buffer: gpu.upload("restart input", &[1_f32; 3]).unwrap(),
+            buffer: gpu
+                .test_context()
+                .upload("restart input", &[1_f32; 3])
+                .unwrap(),
             description: None,
             working_scale: crate::render::Scale::NATIVE,
             view: None,
@@ -1874,7 +1880,10 @@ mod tests {
     #[ignore = "requires a GPU"]
     fn cached_aliases_count_one_allocation() {
         let gpu = crate::gpu::Gpu::test_executor();
-        let buffer = gpu.upload("cache alias", &[0_f32; 16]).unwrap();
+        let buffer = gpu
+            .test_context()
+            .upload("cache alias", &[0_f32; 16])
+            .unwrap();
         let value = Value {
             view_baked: false,
             buffer,
@@ -1950,7 +1959,10 @@ mod tests {
             "finish.base",
             &Value {
                 view_baked: false,
-                buffer: gpu.upload("retained edit input", &[0.3_f32; 3]).unwrap(),
+                buffer: gpu
+                    .test_context()
+                    .upload("retained edit input", &[0.3_f32; 3])
+                    .unwrap(),
                 description: None,
                 working_scale: crate::render::Scale::NATIVE,
                 view: None,

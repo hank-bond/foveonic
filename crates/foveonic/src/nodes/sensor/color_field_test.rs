@@ -31,7 +31,7 @@ fn color_field_shaders_validate() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_matches_independent_cpu_recovery_equations() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let width = 48usize;
     let height = 32usize;
     let p = [0.284206, 0.604436, 1.0];
@@ -272,7 +272,7 @@ fn check_real_inputs(full: bool) {
         std::env::var_os("FOVEONIC_HIGHLIGHT_DIR").expect("set FOVEONIC_HIGHLIGHT_DIR"),
     );
     let engine = Engine::new().unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let names: &[&str] = if full {
         &[
             "_P2M0009.X3F",
@@ -552,7 +552,7 @@ fn check_real_inputs(full: bool) {
 #[ignore = "requires a GPU"]
 fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
     use bytemuck::Zeroable;
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu.upload("cancelled input", &[1_f32; 3]).unwrap();
     let prepared = Prepared {
         grid: None,
@@ -564,7 +564,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
         cancel: Some(&cancelled),
         ..Default::default()
     };
-    let before = gpu.activity();
+    let before = gpu.executor().activity();
     assert!(apply(
         &gpu,
         Inputs {
@@ -580,7 +580,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
         &mut execution
     )
     .is_err());
-    assert_eq!(gpu.activity().submissions, before.submissions);
+    assert_eq!(gpu.executor().activity().submissions, before.submissions);
     gpu.prepare_color_field().unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -620,7 +620,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -732,7 +732,7 @@ fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -859,7 +859,7 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -945,7 +945,7 @@ fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     let capacity = 257_u32 * 256 + 13;
     let mut resources = vec![
@@ -1040,7 +1040,7 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_weights() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
     let pixels: Vec<[f32; 3]> = (0..128)
         .map(|i| {
@@ -1144,7 +1144,7 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_color_field_cutoff_preserves_healthy_samples_brightness_and_consistent_regions() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let width = 40;
     let height = 16;
     let neutral = [0.284206, 0.604436, 1.0];

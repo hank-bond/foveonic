@@ -14,6 +14,10 @@ pub use gpu::instance_descriptor as gpu_instance_descriptor;
 pub use gpu::map_readback;
 pub use gpu::memory_hints as gpu_memory_hints;
 pub use gpu::recent_stages as recent_gpu_stages;
+/// GPU memory the engine holds, by owner, and what the device reports.
+pub mod gpu_memory {
+    pub use crate::gpu::{DeviceMemory, MemoryReport, MemoryWindow, Owner, OwnerBytes};
+}
 mod graph;
 pub mod image;
 pub mod importing;

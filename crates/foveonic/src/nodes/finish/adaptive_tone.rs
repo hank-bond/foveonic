@@ -8,7 +8,7 @@ use crate::{
     color_space::ColorSpace,
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -228,7 +228,7 @@ impl Samples<'_> {
 /// Fit the scene response from whole-photo samples. The result does not
 /// depend on where the response is later applied.
 pub(crate) fn fit_scene(
-    gpu: &Gpu,
+    gpu: &Context,
     analysis: Samples<'_>,
     curve: &crate::recipe::Shared<f32>,
     params: Params,
@@ -322,7 +322,7 @@ pub(crate) fn fit_scene(
 
 /// Apply a fitted scene response as one spatial RGB gain.
 pub(crate) fn apply_response(
-    gpu: &Gpu,
+    gpu: &Context,
     input: Samples<'_>,
     fitted: &ReadGuard,
     curve: &crate::recipe::Shared<f32>,
@@ -403,13 +403,13 @@ struct FitBuffers {
     global_reference: ReadGuard,
     regions: ReadGuard,
 }
-fn checkpoint(gpu: &Gpu, buffers: &mut FitBuffers) {
+fn checkpoint(gpu: &Context, buffers: &mut FitBuffers) {
     gpu.copy(&buffers.chosen, buffers.reference.write(), RESPONSE_BYTES);
 }
 
 /// One coarse lattice pass and two refinements, each followed by selection.
 fn search(
-    gpu: &Gpu,
+    gpu: &Context,
     buffers: &mut FitBuffers,
     mut params: Params,
     regional: bool,

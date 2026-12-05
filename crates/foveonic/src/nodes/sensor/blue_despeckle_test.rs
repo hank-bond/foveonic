@@ -42,7 +42,7 @@ fn complete_native_wrappers_match_immutable_gpu_filters() {
     let dir = std::path::PathBuf::from(std::env::var("BLUE_DESPECKLE_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = std::array::from_fn(|k| case["extent"][k].as_u64().unwrap() as u32);
@@ -96,7 +96,7 @@ fn original_wrappers_match_captured_boundaries() {
     let dir = std::path::PathBuf::from(std::env::var("LUMA_NATIVE_BOUNDARIES").unwrap());
     let data: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("luma-boundaries.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for (label, stage) in [
         ("dark-despeckle", Stage::DarkPairs),
         ("despeckle", Stage::General),
@@ -173,7 +173,7 @@ fn physical_bottom_pairs_preserve_pixels_without_inventing_tail_context() {
     let y = extent[1] - 6;
     pixels[(y * extent[0] + x) as usize] = 0.;
     pixels[((y + 1) * extent[0] + x) as usize] = 0.;
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let source = gpu
         .upload("Dark pair at physical bottom context", &pixels)
         .unwrap();
@@ -229,7 +229,7 @@ fn original_neighbor_range_matches_monochrome_boundary() {
         MissingContext::Preserve,
     )
     .unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu.upload("Original monochrome blue", &source).unwrap();
     let result = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
     let bytes = gpu.readback(&result).unwrap();
@@ -253,7 +253,7 @@ fn neighbor_range_matches_bounded_native_workers() {
     let root = std::path::PathBuf::from(std::env::var("NEIGHBOR_RANGE_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in manifest["cases"].as_array().unwrap() {
         let extent = std::array::from_fn(|i| case["extent"][i].as_u64().unwrap() as u32);
         let original = std::fs::read(root.join(case["input"].as_str().unwrap())).unwrap();

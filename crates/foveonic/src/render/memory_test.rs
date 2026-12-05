@@ -232,7 +232,13 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
     let engine = Engine::new().unwrap();
     let mut working = WorkingSet::new();
     let job = engine.gpu.reuse_scope();
-    drop(engine.gpu.storage("released by the job", 4 * MIB).unwrap());
+    drop(
+        engine
+            .gpu
+            .test_context()
+            .storage("released by the job", 4 * MIB)
+            .unwrap(),
+    );
     assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
     let held = MemoryReservation {
         exclusive_bytes: 10,
@@ -256,6 +262,7 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
     drop(
         engine
             .gpu
+            .test_context()
             .output_storage("warm idle spare", 4 * MIB)
             .unwrap(),
     );
@@ -501,6 +508,7 @@ fn trimming_frees_only_the_spare_over_the_target() {
             .map(|_| {
                 engine
                     .gpu
+                    .test_context()
                     .output_storage("released by the job", BUFFER)
                     .unwrap()
             })
@@ -514,7 +522,13 @@ fn trimming_frees_only_the_spare_over_the_target() {
     assert_eq!(trim.over_target_bytes, 0);
     assert_eq!(engine.gpu.spare_bytes(), 2 * BUFFER);
     let reused = engine.gpu.activity().reused_bytes;
-    drop(engine.gpu.output_storage("next render", BUFFER).unwrap());
+    drop(
+        engine
+            .gpu
+            .test_context()
+            .output_storage("next render", BUFFER)
+            .unwrap(),
+    );
     assert_eq!(engine.gpu.activity().reused_bytes, reused + BUFFER);
 }
 
@@ -654,7 +668,11 @@ fn a_reservation_bounds_what_releasing_it_frees() {
     let engine = Engine::test_executor();
     let working = WorkingSet::new();
     let mut reservation = MemoryReservation::default();
-    let buffer = engine.gpu.upload("cached image", &[1_f32; 64]).unwrap();
+    let buffer = engine
+        .gpu
+        .test_context()
+        .upload("cached image", &[1_f32; 64])
+        .unwrap();
     reservation.add_buffer(&buffer);
     let empty = MemoryReservation::default();
     let freed = engine.memory_resources(&working, &reservation).total_bytes

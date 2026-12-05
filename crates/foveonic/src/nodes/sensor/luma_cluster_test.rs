@@ -23,7 +23,7 @@ fn batches_preserve_dependencies_through_the_donor_patch_halo() {
 #[test]
 #[ignore = "requires a GPU"]
 fn batched_repair_matches_catalogue_order() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let samples: Vec<f32> = (0..4096_u32)
         .map(|i| ((i * 17 + i / 11) % 503) as f32)
         .collect();
@@ -58,7 +58,7 @@ fn bounded_native_clusters_match() {
     let dir = std::path::PathBuf::from(std::env::var("LUMA_CLUSTER_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let points = case["points"]

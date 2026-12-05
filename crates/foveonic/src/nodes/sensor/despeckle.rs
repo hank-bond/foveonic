@@ -6,7 +6,7 @@
 
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
 };
@@ -200,7 +200,7 @@ pub(crate) fn prepare(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     original: Option<&crate::gpu::ReadGuard>,
     prepared: &Prepared,

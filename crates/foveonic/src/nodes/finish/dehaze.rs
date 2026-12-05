@@ -4,7 +4,7 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Gpu, GpuTrace, Kernel, ReadGuard,
+        Context, GpuTrace, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -269,7 +269,7 @@ impl Params {
 }
 
 pub(crate) fn estimate(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: Estimate,
     profile: &mut Profile,
@@ -287,7 +287,7 @@ pub(crate) fn estimate(
 }
 
 fn estimate_brightness(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: Estimate,
     profile: &mut Profile,
@@ -327,7 +327,7 @@ fn estimate_brightness(
 }
 
 fn prepare_analysis_pixels(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: Estimate,
     uniform: &ReadGuard,
@@ -349,7 +349,7 @@ fn prepare_analysis_pixels(
 }
 
 fn estimate_color(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: Estimate,
     offsets: Option<&[u32]>,
@@ -441,7 +441,7 @@ fn minimum_offsets(radius: u32) -> Vec<u32> {
 }
 
 fn neighborhood_minimum(
-    gpu: &Gpu,
+    gpu: &Context,
     pixels: &ReadGuard,
     p: Estimate,
     uniform: &ReadGuard,
@@ -504,7 +504,7 @@ fn neighborhood_minimum(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     analysis: &ReadGuard,
     p: Params,

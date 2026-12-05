@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::{Metadata, Result},
@@ -72,7 +72,7 @@ impl Defects {
     }
     pub(crate) fn apply(
         &self,
-        gpu: &Gpu,
+        gpu: &Context,
         input: &ReadGuard,
         profile: &mut Profile,
     ) -> Result<ReadGuard> {
@@ -110,7 +110,7 @@ impl Despeckle {
 
     pub(crate) fn apply(
         &self,
-        gpu: &Gpu,
+        gpu: &Context,
         input: &ReadGuard,
         profile: &mut Profile,
     ) -> Result<ReadGuard> {
@@ -126,7 +126,7 @@ impl Despeckle {
 }
 
 fn dispatch(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &Params,
     records: Option<&[u32]>,
@@ -225,7 +225,7 @@ mod tests {
                 }
             }
         }
-        let gpu = Gpu::test_executor();
+        let gpu = Context::test();
         let source = gpu.upload("Tiled signed repair fixture", &input).unwrap();
         let output = Despeckle::new([width as u32, height as u32], true)
             .apply(&gpu, &source, &mut Default::default())
@@ -241,7 +241,7 @@ mod tests {
             "../../../tests/data/signed-repair-reference.json"
         ))
         .unwrap();
-        let gpu = Gpu::test_executor();
+        let gpu = Context::test();
         for case in fixture["cases"].as_array().unwrap() {
             let width = case["width"].as_u64().unwrap() as u32;
             let height = case["height"].as_u64().unwrap() as u32;

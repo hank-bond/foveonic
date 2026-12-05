@@ -405,8 +405,12 @@ mod tests {
                 let bytes = std::fs::read(root.join(format!("{name}-{kind}.f32"))).unwrap();
                 bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
             };
-            let rgb = gpu.upload("LOW reference RGB", &read("rgb-input")).unwrap();
+            let rgb = gpu
+                .test_context()
+                .upload("LOW reference RGB", &read("rgb-input"))
+                .unwrap();
             let blue = gpu
+                .test_context()
                 .upload("LOW reference blue", &read("blue-input"))
                 .unwrap();
             let prepared = prepare_for(
@@ -418,7 +422,7 @@ mod tests {
             )
             .unwrap();
             let output = crate::nodes::sensor::hlp_calibration::apply(
-                &gpu,
+                &gpu.test_context(),
                 &rgb,
                 &blue,
                 &prepared,
@@ -484,14 +488,18 @@ mod tests {
                 let bytes = std::fs::read(directory.join(case[kind].as_str().unwrap())).unwrap();
                 bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
             };
-            let input_rgb = gpu.upload("Nonunit HLP RGB", &floats("input_rgb")).unwrap();
+            let input_rgb = gpu
+                .test_context()
+                .upload("Nonunit HLP RGB", &floats("input_rgb"))
+                .unwrap();
             let input_blue = gpu
+                .test_context()
                 .upload("Nonunit HLP blue", &floats("input_blue"))
                 .unwrap();
             let prepared =
                 prepare_for(&metadata, [112, 76], [0, 0, 16, 4], 4., "Sunlight").unwrap();
             let output = crate::nodes::sensor::hlp_calibration::apply(
-                &gpu,
+                &gpu.test_context(),
                 &input_rgb,
                 &input_blue,
                 &prepared,
@@ -544,8 +552,14 @@ mod tests {
                 .map(|v| f32::from_le_bytes(*v))
                 .collect()
         };
-        let rgb = gpu.upload("HLP fixture RGB", &read("rgb.f32")).unwrap();
-        let blue = gpu.upload("HLP fixture blue", &read("blue.f32")).unwrap();
+        let rgb = gpu
+            .test_context()
+            .upload("HLP fixture RGB", &read("rgb.f32"))
+            .unwrap();
+        let blue = gpu
+            .test_context()
+            .upload("HLP fixture blue", &read("blue.f32"))
+            .unwrap();
         for (name, aperture) in [("28", 2.8), ("40", 4.), ("54", 5.4)] {
             let p = prepare_for(
                 &source.metadata,
@@ -556,7 +570,7 @@ mod tests {
             )
             .unwrap();
             let out = crate::nodes::sensor::hlp_calibration::apply(
-                &gpu,
+                &gpu.test_context(),
                 &rgb,
                 &blue,
                 &p,
@@ -615,9 +629,11 @@ mod tests {
         };
         let gpu = crate::gpu::Gpu::new().unwrap();
         let rgb = gpu
+            .test_context()
             .upload("Actual HLP input RGB", &read("hlp-input-rgb.f32"))
             .unwrap();
         let blue = gpu
+            .test_context()
             .upload("Actual HLP input blue", &read("hlp-input-blue.f32"))
             .unwrap();
         // This retained request explicitly uses f/4, independently of file f/2.8.
@@ -628,7 +644,7 @@ mod tests {
             .insert("APERTURE".into(), "4".into());
         let prepared = prepare(&metadata).unwrap();
         let output = crate::nodes::sensor::hlp_calibration::apply(
-            &gpu,
+            &gpu.test_context(),
             &rgb,
             &blue,
             &prepared,

@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -69,7 +69,7 @@ enum Stage {
 }
 
 struct Run<'a> {
-    gpu: &'a Gpu,
+    gpu: &'a Context<'a>,
     prepared: &'a Prepared,
     profile: &'a mut Profile,
     dummy: ReadGuard,
@@ -245,7 +245,7 @@ impl Run<'_> {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,

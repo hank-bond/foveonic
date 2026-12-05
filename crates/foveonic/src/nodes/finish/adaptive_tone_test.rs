@@ -20,7 +20,7 @@ struct Output {
 }
 
 /// Inspection expands the guide to one value per pixel. The node reads one per cell.
-fn compact_guide(gpu: &Gpu, expanded: &crate::image::RenderedImage) -> ReadGuard {
+fn compact_guide(gpu: &Context, expanded: &crate::image::RenderedImage) -> ReadGuard {
     let bytes = gpu.readback(&expanded.buffer).unwrap();
     let values: &[f32] = bytemuck::cast_slice(&bytes);
     let [width, height] = expanded.description.extent;
@@ -37,7 +37,7 @@ fn compact_guide(gpu: &Gpu, expanded: &crate::image::RenderedImage) -> ReadGuard
 }
 
 fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mask: &ReadGuard,
     curve: &[f32],
@@ -56,7 +56,7 @@ fn apply(
 }
 
 fn apply_with_analysis(
-    gpu: &Gpu,
+    gpu: &Context,
     input: Samples<'_>,
     analysis: Samples<'_>,
     curve: &[f32],
@@ -73,7 +73,7 @@ fn apply_with_analysis(
 #[test]
 #[ignore = "requires GPU"]
 fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [64, 64];
     let values: Vec<f32> = (0..64)
         .flat_map(|_| (0..64).flat_map(|x| [4095. * (-13. + x as f32 / 16.).exp2(); 3]))
@@ -212,7 +212,7 @@ fn photographic_shadow_limit_sweep() {
     let crate::image::Space::LinearRgb(space) = input.description.space else {
         panic!("linear RGB")
     };
-    let guide = compact_guide(engine.test_gpu(), &mask);
+    let guide = compact_guide(&engine.test_gpu(), &mask);
     let mode =
         crate::nodes::color::color_mode::prepare(&source.metadata, &settings.color_mode).unwrap();
     let curve = super::super::tone::prepare(&source.metadata, &mode, Default::default()).unwrap();
@@ -233,7 +233,7 @@ fn photographic_shadow_limit_sweep() {
         .with_exposure(settings.exposure)
         .unwrap();
         let result = apply(
-            engine.test_gpu(),
+            &engine.test_gpu(),
             &input.buffer,
             &guide,
             &curve,
@@ -488,7 +488,7 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
 #[ignore = "requires GPU"]
 fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
     use crate::color_space::ColorSpace;
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [256, 256];
     let mut values = vec![0.01 * 4095.; 256 * 256 * 3];
     for y in 100..130 {
@@ -630,7 +630,7 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
 #[ignore = "requires GPU"]
 fn blacks_rescue_only_structured_near_black_without_flattening_or_touching_visible_tones() {
     use crate::color_space::ColorSpace;
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [512, 512];
     let mut values = vec![0_f32; 512 * 512 * 3];
     for y in 32..224 {
@@ -736,7 +736,7 @@ fn blacks_rescue_only_structured_near_black_without_flattening_or_touching_visib
 #[test]
 #[ignore = "requires GPU"]
 fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [64, 64];
     let values: Vec<f32> = (0..64)
         .flat_map(|y| {
@@ -920,7 +920,7 @@ fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
 #[test]
 #[ignore = "requires GPU"]
 fn mapped_application_guide_clamps_probes_to_photo_cells_inside_padding() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let values: Vec<f32> = (0..32)
         .flat_map(|y| (0..32).flat_map(move |x| [4095. * (-13. + (x + y) as f32 / 5.).exp2(); 3]))
         .collect();

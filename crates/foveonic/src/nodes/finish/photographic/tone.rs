@@ -4,14 +4,14 @@ use super::{validate_geometry, Params};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
 };
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &ReadGuard,
     p: Params,
     extent: [u32; 2],
@@ -29,7 +29,7 @@ pub(crate) fn apply(
 }
 
 pub(crate) fn brightness(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &ReadGuard,
     p: Params,
     extent: [u32; 2],
@@ -48,7 +48,7 @@ pub(crate) fn brightness(
 
 #[allow(clippy::too_many_arguments)]
 fn dispatch(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &ReadGuard,
     mut p: Params,
     extent: [u32; 2],

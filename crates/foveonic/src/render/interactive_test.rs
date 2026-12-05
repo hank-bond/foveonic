@@ -65,6 +65,7 @@ fn white_balance_patch_samples_linear_input_and_rejects_invalid_samples() {
         let pixels: Vec<_> = (0..120).flat_map(|_| rgb.map(|v| v * white)).collect();
         guide.buffer = engine
             .gpu
+            .test_context()
             .upload("white balance test patch", &pixels)
             .unwrap();
         for rotation in [0, 90, 180, 270] {

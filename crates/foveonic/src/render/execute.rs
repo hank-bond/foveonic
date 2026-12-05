@@ -346,6 +346,45 @@ pub(super) struct Traversal {
     /// Profile index of the node observation from the latest step, completed at its tick.
     pending_observation: Option<usize>,
     shared_ranges: Option<Vec<(usize, usize, usize)>>,
+    /// GPU memory by owner while the graph runs, when a profile or the
+    /// memory log asks for it.
+    memory: Option<(crate::gpu_memory::MemoryWindow, Vec<&'static str>)>,
+}
+
+/// Appends one JSON line per graph with its GPU memory by owner.
+const GPU_MEMORY_LOG: &str = "FOVEONIC_GPU_MEMORY_LOG";
+
+fn gpu_memory_log() -> Option<&'static std::path::Path> {
+    static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| std::env::var_os(GPU_MEMORY_LOG).map(Into::into))
+        .as_deref()
+}
+
+fn log_gpu_memory(
+    path: &std::path::Path,
+    targets: &[&'static str],
+    report: &crate::gpu_memory::MemoryReport,
+) -> Result<()> {
+    use std::io::Write;
+    static LOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let mut line = serde_json::to_vec(&serde_json::json!({
+        "unix_ms": unix_ms,
+        "targets": targets,
+        "report": report,
+    }))?;
+    line.push(b'\n');
+    let _log = LOG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(&line)?;
+    Ok(())
 }
 
 impl Engine {
@@ -455,6 +494,10 @@ impl Engine {
             profile.record("prepare graph execution", start);
         }
         let shared_ranges = profile.mode.gpu().then(Vec::new);
+        let memory = (profile.mode.enabled() || gpu_memory_log().is_some()).then(|| {
+            let targets = targets.iter().map(|&id| graph.outputs[id].name).collect();
+            (gpu.memory_window(), targets)
+        });
         Ok(Traversal {
             next_node: 0,
             graph_id,
@@ -471,6 +514,7 @@ impl Engine {
             pending_stages: 0,
             pending_observation: None,
             shared_ranges,
+            memory,
         })
     }
 }
@@ -602,6 +646,7 @@ impl Traversal {
             pending_stages,
             pending_observation,
             shared_ranges,
+            memory: _,
         } = self;
         let graph_id = *graph_id;
         while *next_node < graph.nodes.len() {
@@ -849,6 +894,19 @@ impl Traversal {
             let groups = [inherited[0].div_ceil(8), inherited[1].div_ceil(8)];
             let dimensions = [inherited[0], inherited[1], 0, 0];
             let bytes = u64::from(inherited[0]) * u64::from(inherited[1]) * 12;
+            let declared: Vec<crate::gpu::DeclaredOutput> = (0..node.outputs.len())
+                .map(|slot| crate::gpu::DeclaredOutput {
+                    name: graph.outputs[node.outputs[slot]].name,
+                    bytes: if slot == 0 {
+                        desc
+                    } else {
+                        side_description(slot)
+                    }
+                    .map(|description| description.byte_len()),
+                })
+                .collect();
+            let node_gpu = engine.gpu.node_context(node.operation.kind(), &declared);
+            let gpu = &node_gpu;
             let mut dispatch = |kernel, buffers: &mut [(u32, crate::gpu::Binding<'_>)], groups| {
                 gpu.dispatch(kernel, buffers, groups, trace)
             };
@@ -1397,8 +1455,8 @@ impl Traversal {
                     check_residual_extents(params, inherited, input(1))?;
                     // The native lookahead can leave reconstruction scratch in flight.
                     if *wait_for_reconstruction && node.inputs.iter().any(|&id| !cached[id]) {
-                        if let Some(last) = gpu.last_submission() {
-                            gpu.wait_until(last, "reconstruction-scratch")?;
+                        if let Some(last) = engine.gpu.last_submission() {
+                            engine.gpu.wait_until(last, "reconstruction-scratch")?;
                         }
                         execution.check()?;
                     }
@@ -2143,7 +2201,7 @@ impl Traversal {
                     Some(output)
                 }
                 Operation::Saturation { params, .. } => {
-                    let mut output = gpu.output_storage(IMAGE_LABEL, bytes)?;
+                    let mut output = gpu.output(0)?;
                     let mut params = *params;
                     params.source[..2].copy_from_slice(&inherited);
                     let uniform = gpu.uniform(&params);
@@ -2159,7 +2217,7 @@ impl Traversal {
                     Some(output)
                 }
                 Operation::ColorDq { table, .. } => {
-                    let mut output = gpu.output_storage(IMAGE_LABEL, bytes)?;
+                    let mut output = gpu.output(0)?;
                     let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
                     let uniform = gpu.uniform(&[inherited[0], inherited[1], table.period, 0]);
                     dispatch(
@@ -2401,7 +2459,7 @@ impl Traversal {
                 Operation::Tone {
                     curve, exposure, ..
                 } => {
-                    let mut output = gpu.output_storage(IMAGE_LABEL, bytes)?;
+                    let mut output = gpu.output(0)?;
                     let curve = gpu.upload_shared("Color-mode tone curve", curve)?;
                     let uniform = gpu.uniform(&ScalarParams {
                         source: dimensions,
@@ -2453,7 +2511,7 @@ impl Traversal {
                     if *amount == 0. {
                         Some(input(0).buffer.clone())
                     } else {
-                        let mut output = gpu.output_storage(IMAGE_LABEL, bytes)?;
+                        let mut output = gpu.output(0)?;
                         let uniform = gpu.uniform(&ScalarParams {
                             source: dimensions,
                             value: [*amount, 0., 0., 0.],
@@ -2508,7 +2566,7 @@ impl Traversal {
             let mut diagnostic =
                 diagnostic.map(|(mut observation, started, before, shared_start)| {
                     observation.host_milliseconds = Some(started.elapsed().as_secs_f64() * 1000.);
-                    observation.activity = Some(gpu.activity().since(before));
+                    observation.activity = Some(engine.gpu.activity().since(before));
                     observation.nested_gpu_end = profile.gpu.len();
                     let shared_end = profile.mode.gpu().then(|| trace.len());
                     (observation, started, shared_start.zip(shared_end))
@@ -2524,11 +2582,12 @@ impl Traversal {
                     description: desc,
                 });
             }
-            for &id in &node.outputs {
+            for (slot, &id) in node.outputs.iter().enumerate() {
                 if let (Some(view), Some(value)) = (graph.outputs[id].view, values[id].as_mut()) {
                     value.view = Some(view);
                 }
                 if let Some(value) = values[id].as_ref() {
+                    node_gpu.returned(slot, &value.buffer);
                     execution.store(&graph.outputs[id].cache_name(), value);
                 }
             }
@@ -2553,6 +2612,9 @@ impl Traversal {
                 reachable.as_deref(),
                 execution,
             );
+            if crate::diagnostics::enabled() {
+                engine.gpu.trace_memory();
+            }
             *stage_completed += 1;
             *pending_stages += 1;
             let retirement = profile.mode.enabled().then(Instant::now);
@@ -2616,11 +2678,26 @@ impl Traversal {
             mut values,
             shared_ranges,
             targets,
+            memory,
             ..
         } = self;
         let gpu = &engine.gpu;
         let shared_gpu_base = profile.mode.gpu().then_some(profile.gpu.len());
         gpu.finish_trace(&trace, profile)?;
+        if let Some((window, names)) = memory {
+            let report = window.report();
+            if let Some(path) = gpu_memory_log() {
+                // The log is measurement only, so a failed write must not fail the render.
+                if let Err(error) = log_gpu_memory(path, &names, &report) {
+                    eprintln!("Could not append to {GPU_MEMORY_LOG}: {error}");
+                }
+            }
+            if let Some(graph_id) = graph_id.filter(|_| profile.mode.enabled()) {
+                profile
+                    .gpu_memory
+                    .push(crate::profile::GraphMemory { graph_id, report });
+            }
+        }
         if let (Some(base), Some(ranges)) = (shared_gpu_base, shared_ranges) {
             for (index, start, end) in ranges {
                 profile.nodes[index].shared_gpu_start = Some(base + start);
@@ -2703,6 +2780,7 @@ mod observation_tests {
         let image = RenderedImage {
             buffer: engine
                 .gpu
+                .test_context()
                 .upload(
                     "resumable signed codes",
                     &[100_f32, -200., 13000.].repeat(4),
@@ -2757,13 +2835,140 @@ mod observation_tests {
 
     #[test]
     #[ignore = "requires a GPU"]
+    fn every_render_allocation_is_charged_and_outputs_belong_to_their_declared_names() {
+        use crate::{gpu_memory::Owner, nodes::sensor::calibration::ColorParams};
+        // A fresh device, so its books hold only this test.
+        let engine = Engine::new().unwrap();
+        let (image, graph, gain) = resumable_fixture(&engine);
+        let alias = graph.outputs.len() - 1;
+        // Saturation's output is created by the executor at its declared size.
+        let mut toned = image.clone();
+        toned.description = Description::new(
+            image.description.extent,
+            Space::ToneMappedRgb(crate::color_space::ColorSpace::Srgb),
+        );
+        let mut tone_graph = Graph::default();
+        let root = tone_graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::ToneMappedRgb(crate::color_space::ColorSpace::Srgb),
+                },
+                &[],
+            )
+            .unwrap();
+        let saturated = tone_graph
+            .add(
+                Operation::Saturation {
+                    params: ColorParams {
+                        source: [0; 4],
+                        matrix: [[2., 0., 0., 0.], [0., 2., 0., 0.], [0., 0., 2., 0.]],
+                    },
+                    space: crate::color_space::ColorSpace::Srgb,
+                },
+                &[root],
+            )
+            .unwrap();
+        let declared = |graph: &Graph, id: usize| Owner::Output {
+            node: graph.nodes[graph.outputs[id].producer].operation.kind(),
+            output: graph.outputs[id].name,
+        };
+        // wgpu's own count of live buffers checks the books independently:
+        // a buffer created without a charge raises it alone.
+        let live = || {
+            engine.wait_for_submitted_work().unwrap();
+            let buffers = engine.gpu.device.get_internal_counters().hal.buffers.read();
+            (buffers, engine.gpu.memory_totals().charges as isize)
+        };
+        let before = live();
+        let window = engine.gpu_memory_window();
+        let run = |graph: &Graph, input: &RenderedImage, roots: &[usize]| {
+            engine
+                .run_graph(
+                    Input::Rendered(input),
+                    graph,
+                    roots,
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap()
+        };
+        let values = run(&graph, &image, &[gain, alias]);
+        assert_eq!(values[0].buffer.owner(), declared(&graph, gain));
+        // The alias passes the gain on, so the buffer keeps the gain's owner.
+        assert!(values[1].buffer.shares_storage(&values[0].buffer));
+        assert_eq!(values[1].buffer.owner(), declared(&graph, gain));
+        let toned_values = run(&tone_graph, &toned, &[saturated]);
+        assert_eq!(
+            toned_values[0].buffer.owner(),
+            declared(&tone_graph, saturated)
+        );
+        assert_eq!(toned_values[0].buffer.size(), toned.description.byte_len());
+
+        let after = live();
+        assert_eq!(
+            after.0 - before.0,
+            after.1 - before.1,
+            "wgpu buffers and charges created by the renders"
+        );
+        assert!(after.1 > before.1);
+        let report = window.report();
+        let kinds: std::collections::HashSet<_> = graph
+            .nodes
+            .iter()
+            .chain(&tone_graph.nodes)
+            .map(|node| node.operation.kind())
+            .collect();
+        for owner in &report.owners {
+            assert!(
+                matches!(
+                    owner.category,
+                    "node" | "output" | "spare" | "upload-staging" | "readback" | "test"
+                ),
+                "a render allocation outside its nodes: {owner:?}"
+            );
+            assert!(
+                owner.node.is_none_or(|node| kinds.contains(node)),
+                "{owner:?}"
+            );
+        }
+        assert_eq!(
+            report.owners.iter().map(|o| o.held_bytes).sum::<u64>(),
+            report.held_bytes
+        );
+        let totals = engine.gpu.memory_totals();
+        assert_eq!(totals.held, report.held_bytes);
+        assert_eq!(totals.held_by_owners, totals.held);
+        assert_eq!(totals.held_by_charges, totals.held);
+        assert_eq!(
+            totals.created - totals.freed,
+            totals.held + totals.in_flight
+        );
+
+        // Everything the allocator created is freed once nothing holds it.
+        drop((values, toned_values, image, toned));
+        engine.release_reuse_storage();
+        engine.wait_for_submitted_work().unwrap();
+        let totals = engine.gpu.memory_totals();
+        assert_eq!((totals.held, totals.in_flight), (0, 0));
+        assert_eq!(totals.created, totals.freed);
+        let end = live();
+        assert_eq!(end.1, 0);
+        assert_eq!(before.0 - end.0, before.1, "every charged buffer is gone");
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
     fn packed_lab_preserves_the_requested_intermediate_and_reuses_the_last_read() {
         use crate::nodes::color::packed_lab::{Direction, Prepared};
         let engine = Engine::new().unwrap();
         let (mut image, _, _) = resumable_fixture(&engine);
         let extent = image.description.extent;
         let samples = [100_f32, 200., 13000.].repeat(4);
-        image.buffer = engine.gpu.upload("Unsigned RGB codes", &samples).unwrap();
+        image.buffer = engine
+            .gpu
+            .test_context()
+            .upload("Unsigned RGB codes", &samples)
+            .unwrap();
         image.description = Description::new(extent, Space::UnsignedCodeRgb);
         let mut graph = Graph::default();
         let source = graph
@@ -2999,6 +3204,7 @@ mod observation_tests {
         let image = RenderedImage {
             buffer: engine
                 .gpu
+                .test_context()
                 .upload("calibrated fixture", &[1_f32; 8 * 8 * 3])
                 .unwrap(),
             description: Description::new(extent, Space::CalibratedLayers),
@@ -3085,6 +3291,7 @@ mod observation_tests {
         let image = RenderedImage {
             buffer: engine
                 .gpu
+                .test_context()
                 .upload("linear fixture", &[100_i32; 8 * 8 * 3])
                 .unwrap(),
             description: Description::new(extent, Space::LinearCodeRgb),

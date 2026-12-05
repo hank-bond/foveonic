@@ -383,6 +383,7 @@ mod tests {
         );
         let gpu = crate::gpu::Gpu::new().unwrap();
         let image = gpu
+            .test_context()
             .upload(
                 "Native monochrome calibrated RGB",
                 bytemuck::cast_slice::<u8, f32>(&input),
@@ -401,7 +402,8 @@ mod tests {
             };
             let mut profile = crate::profile::Profile::new(mode);
             let start = std::time::Instant::now();
-            let output = channel_noise::apply(&gpu, &image, &prepared, &mut profile).unwrap();
+            let output =
+                channel_noise::apply(&gpu.test_context(), &image, &prepared, &mut profile).unwrap();
             let actual = gpu.readback(&output.rgb).unwrap();
             timings.push(serde_json::json!({
                 "iteration": iteration,
@@ -475,16 +477,28 @@ mod tests {
             let input = std::fs::read(root.join(input_name)).unwrap();
             let expected = std::fs::read(root.join(output_name)).unwrap();
             let image = gpu
+                .test_context()
                 .upload(
                     "Owned native boundary",
                     bytemuck::cast_slice::<u8, f32>(&input),
                 )
                 .unwrap();
             let result = if name == "decorrelate" {
-                neighborhood_decorrelate::apply(&gpu, &image, &decorrelate, &mut Default::default())
-                    .unwrap()
+                neighborhood_decorrelate::apply(
+                    &gpu.test_context(),
+                    &image,
+                    &decorrelate,
+                    &mut Default::default(),
+                )
+                .unwrap()
             } else {
-                rgb_prefilter::apply_range(&gpu, &image, &filter, &mut Default::default()).unwrap()
+                rgb_prefilter::apply_range(
+                    &gpu.test_context(),
+                    &image,
+                    &filter,
+                    &mut Default::default(),
+                )
+                .unwrap()
             };
             let actual = gpu.readback(&result).unwrap();
             if let Some(output) = std::env::var_os("QUATTRO_MONO_BOUNDARY_OUTPUT") {
@@ -569,6 +583,7 @@ mod tests {
         let gpu = Gpu::new().unwrap();
         let bytes = std::fs::read(root.join("input-rgb.f32")).unwrap();
         let input = gpu
+            .test_context()
             .upload(
                 "Native monochrome Stage1 return",
                 bytemuck::cast_slice::<u8, f32>(&bytes),
@@ -578,12 +593,12 @@ mod tests {
         let shaded = if let Some(p) =
             super::super::stage2::prepare_shading(&source.metadata, "Auto").unwrap()
         {
-            spatial_color_gain::apply(&gpu, &input, &p, &mut profile).unwrap()
+            spatial_color_gain::apply(&gpu.test_context(), &input, &p, &mut profile).unwrap()
         } else {
             input
         };
         let raw = raw_color_blend::apply(
-            &gpu,
+            &gpu.test_context(),
             &shaded,
             None,
             &prepare_stage2(&source.metadata, 1., "Standard").unwrap(),
@@ -591,7 +606,7 @@ mod tests {
         )
         .unwrap();
         let output = sector_color::apply(
-            &gpu,
+            &gpu.test_context(),
             &raw.rgb,
             &super::super::mcc::prepare(&source.metadata, "Standard").unwrap(),
             &mut profile,
@@ -630,7 +645,8 @@ mod tests {
         let read = |name: &str| std::fs::read(root.join(name)).unwrap();
         let upload = |name| {
             let b = read(name);
-            gpu.upload(name, bytemuck::cast_slice::<u8, f32>(&b))
+            gpu.test_context()
+                .upload(name, bytemuck::cast_slice::<u8, f32>(&b))
                 .unwrap()
         };
         let prepared = prepare_stage2b(
@@ -640,7 +656,7 @@ mod tests {
         )
         .unwrap();
         let rgb = blue_guided_reconstruct::apply(
-            &gpu,
+            &gpu.test_context(),
             &upload("filtered-input.f32"),
             &upload("calibrated-input.f32"),
             &upload("processed-input.f32"),
@@ -672,10 +688,12 @@ mod tests {
         assert!(maximum <= 0.0001 && sum / count as f64 <= 0.0000001);
         let mask: Vec<u32> = read("apply-mask.bin").into_iter().map(u32::from).collect();
         let (finished_rgb, detail) = residual_finish::tests::both(
-            &gpu,
+            &gpu.test_context(),
             &rgb.rgb,
             &rgb.residual,
-            &gpu.upload("Native full saturation mask", &mask).unwrap(),
+            &gpu.test_context()
+                .upload("Native full saturation mask", &mask)
+                .unwrap(),
             &prepared.finish,
             &mut profile,
         )
@@ -739,10 +757,11 @@ mod tests {
             .collect();
         let gpu = Gpu::new().unwrap();
         let image = gpu
+            .test_context()
             .upload("Native full RGB before neutral channel mixing", &input)
             .unwrap();
         let output = code_channel_map::apply(
-            &gpu,
+            &gpu.test_context(),
             &image,
             &code_channel_map::Prepared::mix([5888, 3776], [1.; 3]).unwrap(),
             &mut Default::default(),

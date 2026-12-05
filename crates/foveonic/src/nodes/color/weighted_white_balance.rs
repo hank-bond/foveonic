@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, GpuTrace, Kernel, ReadGuard,
+        Context, GpuTrace, Kernel, ReadGuard,
     },
     nodes::finish::signed_response,
     profile::Profile,
@@ -79,11 +79,11 @@ const CANDIDATES: [[f64; 3]; 6] = [
     [102.8524, 100., 49.5528],
     [108.854, 100., 33.4394],
 ];
-fn read_i32(gpu: &Gpu, value: &ReadGuard) -> Result<Vec<i32>> {
+fn read_i32(gpu: &Context, value: &ReadGuard) -> Result<Vec<i32>> {
     let bytes = gpu.readback(value)?;
     Ok(bytemuck::cast_slice::<u8, i32>(&bytes).to_vec())
 }
-fn read_f32(gpu: &Gpu, value: &ReadGuard) -> Result<Vec<f32>> {
+fn read_f32(gpu: &Context, value: &ReadGuard) -> Result<Vec<f32>> {
     let bytes = gpu.readback(value)?;
     Ok(bytemuck::cast_slice::<u8, f32>(&bytes).to_vec())
 }
@@ -93,7 +93,7 @@ fn read_f32(gpu: &Gpu, value: &ReadGuard) -> Result<Vec<f32>> {
 const REDUCTION_CHUNK: u32 = 256;
 
 fn black_statistics(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &Params,
     trace: &mut GpuTrace,
@@ -180,7 +180,7 @@ fn combine_partials(values: &[f32], channels: usize) -> Vec<f64> {
 /// Measures the original signed layers after the constant mean drift offset.
 /// Only integer row statistics leave the GPU; the reference averages rows in f64.
 pub(crate) fn mean(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     extent: [u32; 2],
     shields: [[u32; 4]; 2],
@@ -224,7 +224,7 @@ pub(crate) fn mean(
 }
 
 pub(crate) fn estimate(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -448,7 +448,7 @@ pub(crate) fn estimate(
     Ok(result)
 }
 fn refine(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     cube: &ReadGuard,
     params: &mut Params,
@@ -528,7 +528,7 @@ fn refine(
 mod tests {
     #[test]
     fn signed_row_statistics_preserve_integer_offsets() {
-        let gpu = crate::gpu::Gpu::test_executor();
+        let gpu = crate::gpu::Context::test();
         let values = [
             -32768f32, 100., 32767., 7., -4., 2., 1000., 2000., 3000., -5., 6., -7.,
         ];

@@ -4,7 +4,7 @@ use super::{validate_geometry, Params};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -27,7 +27,7 @@ pub(crate) const LEVELS: u32 = 6;
 const STATE_BYTES: u64 = size_of::<[f32; 2]>() as u64;
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &ReadGuard,
     mut p: Params,
     extent: [u32; 2],

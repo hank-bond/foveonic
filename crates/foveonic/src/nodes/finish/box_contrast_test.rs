@@ -23,7 +23,7 @@ fn complete_native_two_average_passes_match_the_active_image() {
         .iter()
         .map(|v| f32::from(u16::from_le_bytes(*v)))
         .collect::<Vec<_>>();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu
         .upload("Native before spatial averages", &values)
         .unwrap();

@@ -3,7 +3,7 @@
 // Kernel preparation and 16.16 crop mapping are adapted with owner permission
 // from the reference implementation's resizing.rs at e47af35.
 use crate::{
-    gpu::{Binding::Read, Binding::Write, Gpu, Kernel, ReadGuard},
+    gpu::{Binding::Read, Binding::Write, Context, Kernel, ReadGuard},
     nodes::sensor::calibration::EncodeParams,
     profile::Profile,
     source::Result,
@@ -281,7 +281,7 @@ pub(crate) fn allocation(
 
 /// Materialize only resized exports. Native-size encoding retains its exact old path.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &EncodeParams,
     profile: &mut Profile,
@@ -299,7 +299,7 @@ pub(crate) fn apply(
     let groups = [ow.div_ceil(WORKGROUP_WIDTH), oh.div_ceil(WORKGROUP_HEIGHT)];
     if groups
         .iter()
-        .any(|&n| n > gpu.device.limits().max_compute_workgroups_per_dimension)
+        .any(|&n| n > gpu.limits().max_compute_workgroups_per_dimension)
     {
         return Err("photographic resize exceeds GPU dispatch limits".into());
     }

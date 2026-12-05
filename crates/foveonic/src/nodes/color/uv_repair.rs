@@ -6,7 +6,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -102,7 +102,7 @@ pub(crate) const YUV_TO_RGB: [f64; 9] = [1., 0., 1.13983, 1., -0.39465, -0.5806,
 
 /// Converts unclamped floating RGB or YUV codes using fixed numerical coefficients.
 pub(crate) fn convert(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     extent: [u32; 2],
     matrix: [f64; 9],
@@ -117,7 +117,7 @@ pub(crate) fn convert(
 /// workgroup, which a kernel test checks for each caller, and write every
 /// pixel.
 pub(crate) fn convert_with(
-    gpu: &Gpu,
+    gpu: &Context,
     kernel: Kernel,
     input: &ReadGuard,
     extent: [u32; 2],
@@ -158,7 +158,7 @@ pub(crate) fn convert_with(
 /// Preserves Y and all borders; accepted interior pixels replace U/V by box means.
 /// Classification and guide storage are initialized to zero on the borders.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     rgb: &ReadGuard,
     yuv: &ReadGuard,
     prepared: &Prepared,

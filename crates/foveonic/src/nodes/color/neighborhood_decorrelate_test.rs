@@ -17,7 +17,7 @@ fn ordered_updates_match_bounded_native_workers() {
     let root = std::path::PathBuf::from(std::env::var_os("NEIGHBORHOOD_NOISE_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in manifest["cases"].as_array().unwrap() {
         let read = |key: &str| std::fs::read(root.join(case[key].as_str().unwrap())).unwrap();
         let input = read("source");

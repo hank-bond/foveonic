@@ -4,14 +4,14 @@ use super::{Prepared, Stage};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
 };
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     stage: Stage,
     inputs: &[&ReadGuard],
     prepared: &Prepared,

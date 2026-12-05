@@ -5,7 +5,7 @@
 //! and clusters.rs at e47af35. Original sensor data and metadata remain immutable.
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     nodes::sensor::repair::Threshold,
     profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
@@ -360,7 +360,7 @@ fn prepare_clusters(
 }
 
 fn select_bad_reds(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &crate::gpu::ReadGuard,
     records: &mut crate::gpu::ReadGuard,
     uniform: &crate::gpu::ReadGuard,
@@ -426,7 +426,7 @@ fn select_bad_reds(
 }
 
 fn correct_lists(
-    gpu: &Gpu,
+    gpu: &Context,
     records: &crate::gpu::ReadGuard,
     output: &mut crate::gpu::ReadGuard,
     uniform: &crate::gpu::ReadGuard,
@@ -466,7 +466,7 @@ fn correct_lists(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &crate::gpu::ReadGuard,
     input: crate::gpu::ReadGuard,
     p: &Prepared,

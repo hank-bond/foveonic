@@ -312,7 +312,7 @@ pub(crate) struct Output {
 }
 
 pub(crate) fn apply(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     p: &Prepared,
     want_image: bool,
@@ -443,7 +443,7 @@ pub(crate) fn apply(
 }
 
 fn apply_rows(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     offsets: &crate::gpu::ReadGuard,
     params: &Params,

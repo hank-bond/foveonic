@@ -9,7 +9,7 @@ use crate::gpu::Binding::{Read, Write};
 mod tests;
 
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     profile::Profile,
     source::Result,
 };
@@ -67,7 +67,7 @@ pub(crate) struct Output {
     pub mask: Option<crate::gpu::ReadGuard>,
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     edges: &crate::gpu::ReadGuard,
     p: &Prepared,

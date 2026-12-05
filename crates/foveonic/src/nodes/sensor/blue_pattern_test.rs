@@ -11,7 +11,7 @@ fn complete_native_blue_pattern_cases() {
     let directory = std::path::PathBuf::from(std::env::var("BLUE_PATTERN_FIXTURES").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = std::array::from_fn(|i| case["extent"][i].as_u64().unwrap() as u32);

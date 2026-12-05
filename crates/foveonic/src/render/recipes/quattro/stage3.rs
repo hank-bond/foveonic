@@ -446,11 +446,14 @@ mod tests {
             captured_crop
         );
         let original = read("main-input-rgb.u16");
-        let input = gpu.upload("Original pre-LCE RGB", &original).unwrap();
+        let input = gpu
+            .test_context()
+            .upload("Original pre-LCE RGB", &original)
+            .unwrap();
         let size = extent(&source.metadata, WorkingGrid::NATIVE).unwrap();
         let start = std::time::Instant::now();
         let lab = crate::nodes::color::packed_lab::apply(
-            &gpu,
+            &gpu.test_context(),
             input,
             &crate::nodes::color::packed_lab::Prepared::new(
                 size,
@@ -462,14 +465,14 @@ mod tests {
         )
         .unwrap();
         let adjusted = wavelet_contrast::apply(
-            &gpu,
+            &gpu.test_context(),
             &lab,
             &prepare_lce(&source.metadata, 6, "Standard", None, WorkingGrid::NATIVE).unwrap(),
             &mut Default::default(),
         )
         .unwrap();
         let output = crate::nodes::color::packed_lab::apply(
-            &gpu,
+            &gpu.test_context(),
             adjusted,
             &crate::nodes::color::packed_lab::Prepared::new(
                 size,
@@ -537,20 +540,22 @@ mod tests {
         let mut profile = Default::default();
         let extent = extent(&source.metadata, WorkingGrid::NATIVE).unwrap();
         let image = gpu
+            .test_context()
             .upload("Native monochrome Stage3 mixed RGB", &input)
             .unwrap();
         let detail = gpu
+            .test_context()
             .upload("Native monochrome Stage3 detail", &detail)
             .unwrap();
         let lab = packed_lab::apply(
-            &gpu,
+            &gpu.test_context(),
             image,
             &Prepared::new(extent, Direction::Forward, RGB_TO_XYZ).unwrap(),
             &mut profile,
         )
         .unwrap();
         let adjusted = wavelet_contrast::apply(
-            &gpu,
+            &gpu.test_context(),
             &lab,
             &prepare_lce(
                 &source.metadata,
@@ -564,14 +569,14 @@ mod tests {
         )
         .unwrap();
         let rgb = packed_lab::apply(
-            &gpu,
+            &gpu.test_context(),
             adjusted,
             &Prepared::new(extent, Direction::Inverse, XYZ_TO_RGB).unwrap(),
             &mut profile,
         )
         .unwrap();
         let output = proportional_sharpen::apply(
-            &gpu,
+            &gpu.test_context(),
             &rgb,
             &detail,
             &super::super::monochrome::prepare_sharpen(&source.metadata, 6, 0.).unwrap(),

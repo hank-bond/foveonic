@@ -2,7 +2,7 @@
 
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     image::{RenderedImage, Space},
     profile::Profile,
     source::Result,
@@ -53,7 +53,7 @@ impl Scopes {
 pub type Region = [u32; 4];
 
 pub(crate) fn analyze(
-    gpu: &Gpu,
+    gpu: &Context,
     image: &RenderedImage,
     region: Option<Region>,
     profile: &mut Profile,

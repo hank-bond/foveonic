@@ -51,7 +51,7 @@ fn gpu_log_reconstruction_matches_bounded_native_output() {
         "../../../tests/data/log-reconstruction-reference.json"
     ))
     .unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for case in f["cases"].as_array().unwrap() {
         let array = |name: &str| {
             case[name]
@@ -125,7 +125,7 @@ fn gpu_log_reconstruction_matches_original_camera_boundary() {
             .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32)
             .collect::<Vec<_>>()
     };
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let original = gpu
         .upload("Actual camera FIR input", &read("original.i16"))
         .unwrap();

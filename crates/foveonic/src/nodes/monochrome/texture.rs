@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     nodes::color::texture::{FINE_BOUNDARY_STEP, NATIVE_STEPS},
     noise::TextureControls,
@@ -42,7 +42,7 @@ struct Params {
     values: [f32; 4],
 }
 fn pass(
-    gpu: &Gpu,
+    gpu: &Context,
     kernel: Kernel,
     inputs: &[&ReadGuard],
     p: Params,
@@ -73,7 +73,7 @@ fn pass(
     Ok(output)
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     controls: TextureControls,
     scale: f32,

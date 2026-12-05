@@ -4,7 +4,7 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     noise::{Controls, Parameters},
     profile::Profile,
@@ -173,7 +173,7 @@ pub(crate) struct Output {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     inputs: Inputs<'_>,
     params: Parameters,
     prepared: Prepared,

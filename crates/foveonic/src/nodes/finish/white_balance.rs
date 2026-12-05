@@ -118,7 +118,7 @@ impl PickParams {
 }
 
 pub(crate) fn pick(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     params: PickParams,
 ) -> Result<Controls> {

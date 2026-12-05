@@ -114,7 +114,10 @@ fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
     let pixels: Vec<f32> = (0..96)
         .flat_map(|y| (0..128).flat_map(move |x| [x as f32, y as f32, 1.]))
         .collect();
-    let input = gpu.upload("Native registration ramps", &pixels).unwrap();
+    let input = gpu
+        .test_context()
+        .upload("Native registration ramps", &pixels)
+        .unwrap();
     let native = EncodeParams {
         source: [128, 96, 0, 0],
         crop: [9, 7, 119, 87],
@@ -123,7 +126,13 @@ fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
     };
     for divisor in [2, 4, 8] {
         let grid = Grid::new(native, None, Scale::new(divisor).unwrap()).unwrap();
-        let pooled = pool::apply(&gpu, &input, &grid.reduction, &mut Profile::default()).unwrap();
+        let pooled = pool::apply(
+            &gpu.test_context(),
+            &input,
+            &grid.reduction,
+            &mut Profile::default(),
+        )
+        .unwrap();
         let bytes = gpu.readback(&pooled).unwrap();
         let values: &[f32] = bytemuck::cast_slice(&bytes);
         let width = grid.grid.extent[0];

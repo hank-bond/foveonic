@@ -4,7 +4,7 @@ use super::{validate_geometry, Params, GAUSSIAN_SUPPORT_SIGMAS};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -20,7 +20,7 @@ pub(crate) fn support(p: &Params) -> u32 {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &ReadGuard,
     mut p: Params,
     extent: [u32; 2],

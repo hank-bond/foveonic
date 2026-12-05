@@ -3,7 +3,7 @@
 use super::Engine;
 use crate::{
     dng::appearance::Prepared,
-    gpu::{Binding, Kernel},
+    gpu::{Binding, Kernel, Owner},
     image::{Layout, RenderedImage, Space},
     profile::Profile,
     source::Result,
@@ -34,12 +34,13 @@ impl Engine {
         {
             return Err("DNG requires a linear technical base".into());
         }
+        let gpu = self.gpu.context(Owner::Export);
         let params = image.params();
         let [w, h, _, _] = params.output;
         let size = u64::from(w) * u64::from(h);
-        let mut stats = self.gpu.storage("DNG needed range", 8)?;
-        let mut packed = self.gpu.storage("DNG uint16 samples", size * 8)?;
-        let geometry = self.gpu.uniform(&params);
+        let mut stats = gpu.storage("DNG needed range", 8)?;
+        let mut packed = gpu.storage("DNG uint16 samples", size * 8)?;
+        let geometry = gpu.uniform(&params);
         let mut basis = Basis {
             rows: std::array::from_fn(|r| {
                 [
@@ -66,9 +67,9 @@ impl Engine {
         {
             return Err("unrepresentable DNG basis".into());
         }
-        let uniform = self.gpu.uniform(&basis);
-        let mut trace = self.gpu.trace(profile.mode.gpu(), 2);
-        self.gpu.dispatch(
+        let uniform = gpu.uniform(&basis);
+        let mut trace = gpu.trace(profile.mode.gpu(), 2);
+        gpu.dispatch(
             Kernel::DngConvert,
             &mut [
                 (0, Binding::Read(image.buffer())),
@@ -79,15 +80,15 @@ impl Engine {
             [w.div_ceil(8), h.div_ceil(8)],
             &mut trace,
         );
-        let statistics = self.gpu.readback(&stats)?;
+        let statistics = gpu.readback(&stats)?;
         let words = bytemuck::cast_slice::<u8, u32>(&statistics);
         let scale = f32::from_bits(words[0]).max(1.) * 1.001;
         if words[1] != 0 || !scale.is_finite() {
             return Err("non-finite DNG camera samples or range".into());
         }
         basis.neutral[3] = scale;
-        let uniform = self.gpu.uniform(&basis);
-        self.gpu.dispatch(
+        let uniform = gpu.uniform(&basis);
+        gpu.dispatch(
             Kernel::DngQuantize,
             &mut [
                 (0, Binding::Read(image.buffer())),
@@ -98,7 +99,7 @@ impl Engine {
             [w.div_ceil(8), h.div_ceil(8)],
             &mut trace,
         );
-        self.gpu.finish_trace(&trace, profile)?;
-        Ok((self.gpu.readback(&packed)?, scale))
+        gpu.finish_trace(&trace, profile)?;
+        Ok((gpu.readback(&packed)?, scale))
     }
 }

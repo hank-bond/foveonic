@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -197,7 +197,7 @@ pub(crate) struct Output {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prior_mask: Option<&ReadGuard>,
     prepared: &Prepared,
@@ -240,7 +240,7 @@ pub(crate) fn apply(
         } else {
             count.div_ceil(64)
         };
-        let groups_x = groups.min(gpu.device.limits().max_compute_workgroups_per_dimension);
+        let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
         params.counts[2] = groups_x * 64;
         let uniform = gpu.uniform(&params);
         gpu.dispatch(
