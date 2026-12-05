@@ -33,6 +33,7 @@ Code that differs between native operating systems still checks `target_os` wher
 | Threads | Operating-system threads | Cooperative tasks on the page's one thread. The build has no worker threads. |
 | GPU backends | Vulkan, Metal, DX12 | WebGPU |
 | GPU memory limit where the device reports none | none | 2 GiB |
+| System memory ceiling | none | 3 GiB: the 4 GiB module heap less 1 GiB for code, stacks, the interface and decoded originals |
 | Disk cache | yes | no |
 | JPEG XL export | yes | no |
 | Exports | Staged in the destination folder and renamed into place | Offered as downloads. DNG export is unavailable. |
@@ -60,7 +61,7 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 - No disk cache, JPEG XL export, DNG export, import copies, Perfetto trace capture, system inventory or support-log files.
 - Noise calibration cannot choose files.
-- The GPU memory limit is a fixed default. The out-of-memory retry remains the backstop. The limit takes effect once the memory ledger splits CPU and GPU totals.
+- Memory follows the one ledger with separate CPU and GPU totals, whatever the hardware shares, because the module heap does not hold GPU memory. Automatic means 3 GiB of system memory and 2 GiB of GPU memory. A memory preference can lower either total but not raise them. The 2 GiB GPU limit is a fixed default, and the out-of-memory retry remains the backstop.
 
 ## Checks
 
@@ -86,10 +87,12 @@ After the catch-up with main, the same check measured these on 2026-12-05, so it
 | `dp3-quattro.x3f` | 0.20% | 7 of 255 |
 | `dp1.x3f` | 0.010% | 3 of 255 |
 
+Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not crash. On 2026-12-05 the heap peaked at 750 MiB, after the fifth photo.
+
 ## Open questions
 
 - Confirm the comparison tolerances above. Classic exports are no longer byte-identical after the catch-up with main, and Merrill differs in slightly more bytes. The cause is not investigated.
 - Revisit the 2 GiB GPU memory default with measurements.
-- Set the browser's CPU memory limit through the memory ledger once it splits CPU and GPU totals: the 4 GiB WebAssembly heap less a margin.
+- Confirm the 1 GiB heap margin with measurements of what the ledger does not count.
 - Add the check to the test coordinator. Hosts need a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.
 - Decide hosting and how the page is published.

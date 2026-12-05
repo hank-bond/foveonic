@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the browser build: start it, open one photo per camera family, export JPEGs and compare them with native exports."""
+"""Check the browser build: export one photo per camera family and compare it with a native export, then open large photos in a row and record the peak heap."""
 
 import argparse
 import json
@@ -36,6 +36,18 @@ PHOTOS = (
 DESTINATION_BUTTON = [217, 20]
 # The toolbar widens once the destination is named.
 PROCESS_BUTTON = [503, 20]
+# Opened one after another, these must fit the 4 GiB module heap.
+LARGE_PHOTOS = (
+    "sd-quattro-h.x3f",
+    "dp3-quattro.x3f",
+    "dp3-quattro-iso800.x3f",
+    "sd-quattro.x3f",
+    "dp0-quattro.x3f",
+    "dp2-quattro.x3f",
+    "merrill-hazy-coast.x3f",
+    "sunlit-metal-latch.x3f",
+)
+HEAP = "window.foveonicHeapBytes()"
 STARTUP_MS = 12_000
 OPEN_MS = 20_000
 DESTINATION_MS = 1_000
@@ -73,6 +85,34 @@ def steps(native: pathlib.Path) -> list[dict]:
     ]
 
 
+def memory_steps() -> list[dict]:
+    opened = [{"wait": OPEN_MS}, {"evaluate": HEAP, "label": "heap"}]
+    return [
+        {"wait": STARTUP_MS},
+        {"files": True},
+        *opened,
+        *[step for _ in LARGE_PHOTOS[1:] for step in ({"key": "ArrowRight"}, *opened)],
+        {"shot": "last"},
+    ]
+
+
+def drive(arguments, evidence: pathlib.Path, steps: list[dict], photos: list[pathlib.Path]) -> str:
+    evidence.mkdir(parents=True, exist_ok=True)
+    step_file = evidence / "steps.json"
+    step_file.write_text(json.dumps(steps, indent=1))
+    run = subprocess.run(
+        ["node", str(DRIVER), str(arguments.browser), str(arguments.build), str(evidence),
+         f"--steps={step_file}", *map(str, photos)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    print(run.stdout, end="")
+    if run.returncode:
+        raise SystemExit(f"{evidence.name} check failed\n{run.stderr}")
+    return run.stdout
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=pathlib.Path, default=os.environ.get("FOVEONIC_CHROME", DEFAULT_BROWSER),
@@ -84,21 +124,19 @@ def main() -> None:
     parser.add_argument("--skip-build", action="store_true", help="check the existing build")
     arguments = parser.parse_args()
     photos = [arguments.photos / name for name, _, _ in PHOTOS]
-    if missing := [str(photo) for photo in photos if not photo.is_file()]:
+    large = [arguments.photos / name for name in LARGE_PHOTOS]
+    if missing := [str(photo) for photo in photos + large if not photo.is_file()]:
         raise SystemExit(f"missing photos: {', '.join(missing)}")
     if not arguments.skip_build:
         web_build.build(arguments.build, arguments.bindgen)
     shutil.rmtree(arguments.evidence, ignore_errors=True)
     native = arguments.evidence / "native"
     native_exports(photos, native)
-    step_file = arguments.evidence / "steps.json"
-    step_file.write_text(json.dumps(steps(native), indent=1))
-    subprocess.run(
-        ["node", str(DRIVER), str(arguments.browser), str(arguments.build), str(arguments.evidence),
-         f"--steps={step_file}", *map(str, photos)],
-        cwd=ROOT,
-        check=True,
-    )
+    drive(arguments, arguments.evidence / "exports", steps(native), photos)
+    output = drive(arguments, arguments.evidence / "memory", memory_steps(), large)
+    heaps = [int(line.split(": ", 1)[1]) for line in output.splitlines() if line.startswith("heap: ")]
+    print(f"peak heap after each photo: {', '.join(f'{heap / 2**20:.0f} MiB' for heap in heaps)}")
+    (arguments.evidence / "heap.json").write_text(json.dumps({"photos": LARGE_PHOTOS, "heap_bytes": heaps}))
 
 
 if __name__ == "__main__":

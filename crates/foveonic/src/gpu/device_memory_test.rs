@@ -12,6 +12,7 @@ fn the_limit_keeps_a_tenth_of_the_budget_free() {
         budget_bytes: Some(4500 * MIB),
         usage_bytes: Some(GIB),
         unified: false,
+        fixed_limit_bytes: None,
     };
     assert_eq!(memory.limit_bytes(), Some(4500 * MIB - 450 * MIB));
     assert_eq!(memory.others_bytes(), Some(6 * GIB - 4500 * MIB));
@@ -40,4 +41,22 @@ fn without_a_budget_the_limit_follows_the_device_size() {
     assert_eq!(memory.limit_bytes(), Some(8 * GIB - 858_993_450));
     assert_eq!(memory.others_bytes(), None);
     assert_eq!(DeviceMemory::default().limit_bytes(), None);
+}
+
+#[test]
+fn a_browser_device_that_reports_nothing_gets_the_fixed_limit_and_its_own_total() {
+    let browser = for_build(
+        DeviceMemory::default(),
+        wgpu::DeviceType::IntegratedGpu,
+        &crate::platform::BROWSER,
+    );
+    assert_eq!(browser.limit_bytes(), Some(2 * GIB));
+    assert!(!browser.unified);
+    let native = for_build(
+        DeviceMemory::default(),
+        wgpu::DeviceType::IntegratedGpu,
+        &crate::platform::NATIVE,
+    );
+    assert_eq!(native.limit_bytes(), None);
+    assert!(native.unified);
 }

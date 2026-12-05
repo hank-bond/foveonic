@@ -26,7 +26,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Run the full check. Quattro holds the pinned level. Classic and Merrill exceed it; see the specification's measurements.
 - [x] Native output unchanged: `render_fingerprints.py` against main found 104 of 104 renders identical. The change gate passed on every reachable host. gaming-box was offline.
 - [x] Measure again. Module 22.6 MiB. Opening a Merrill: longest frame gap about 385 ms, about 32 over 50 ms. Slider drags: longest 17 to 33 ms. Idle: 17 ms.
-- [ ] Merge the memory ledger branch and set the browser's CPU limit to the 4 GiB heap less a margin.
+- [x] Merge the memory ledger branch (1934a87). Capabilities give the browser a 3 GiB CPU ceiling and a fixed 2 GiB GPU limit, and Automatic follows from them. Behavioural tests cover both. Eight large photos in a row peaked the heap at 750 MiB.
 - [ ] Owner trial.
 
 ## Follow-ups

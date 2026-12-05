@@ -33,15 +33,18 @@ pub enum Kind {
     Other,
 }
 
-/// What a build target supports. One constant per target, chosen here.
+/// What a build target supports. `CAPABILITIES` is the current target's.
 #[derive(Clone, Copy, Debug)]
 pub struct Capabilities {
     pub threads: Threads,
     /// GPU backends the instance may use.
     pub gpu_backends: wgpu::Backends,
-    /// The GPU memory limit to use where the device reports no budget. The
-    /// memory ledger that splits CPU and GPU totals will read it; nothing does yet.
+    /// The GPU limit where the device reports no memory at all.
     pub gpu_memory_bytes: Option<u64>,
+    /// The most system memory the engine may hold where the build has a hard
+    /// ceiling. A build with one keeps CPU and GPU totals apart, since that
+    /// ceiling does not cover GPU memory.
+    pub cpu_memory_bytes: Option<u64>,
     /// Decoded originals and previews kept on disk between sessions.
     pub disk_cache: bool,
     pub jpeg_xl_export: bool,
@@ -68,23 +71,35 @@ pub enum Threads {
     Cooperative,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub const CAPABILITIES: Capabilities = Capabilities {
+pub const CAPABILITIES: Capabilities = if cfg!(target_arch = "wasm32") {
+    BROWSER
+} else {
+    NATIVE
+};
+
+pub const NATIVE: Capabilities = Capabilities {
     threads: Threads::Native,
     gpu_backends: wgpu::Backends::PRIMARY,
     gpu_memory_bytes: None,
+    cpu_memory_bytes: None,
     disk_cache: true,
     jpeg_xl_export: true,
     exports: Exports::Folders,
 };
 
-/// WebGPU reports no memory budget. GPU memory lives in the browser's GPU
-/// process, not the module's heap, so its limit is a fixed conservative value.
-#[cfg(target_arch = "wasm32")]
-pub const CAPABILITIES: Capabilities = Capabilities {
+/// A WebAssembly module addresses at most 4 GiB.
+const BROWSER_HEAP_BYTES: u64 = 4 << 30;
+/// Kept free in the heap for what the memory ledger does not count: the
+/// module's code and data, task stacks, the interface and decoded originals.
+const BROWSER_HEAP_MARGIN_BYTES: u64 = 1 << 30;
+
+/// WebGPU reports no memory, so its GPU limit is a fixed conservative value.
+/// GPU memory lives in the browser's GPU process, outside the module's heap.
+pub const BROWSER: Capabilities = Capabilities {
     threads: Threads::Cooperative,
     gpu_backends: wgpu::Backends::BROWSER_WEBGPU,
     gpu_memory_bytes: Some(2 << 30),
+    cpu_memory_bytes: Some(BROWSER_HEAP_BYTES - BROWSER_HEAP_MARGIN_BYTES),
     disk_cache: false,
     jpeg_xl_export: false,
     exports: Exports::Downloads,

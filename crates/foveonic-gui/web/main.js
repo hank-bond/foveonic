@@ -53,5 +53,8 @@ requestAnimationFrame(function tick(now) {
   requestAnimationFrame(tick);
 });
 
-attach(await init());
+const exports = await init();
+attach(exports);
+// Checks read the module's heap, which grows but never shrinks, so it is its peak.
+window.foveonicHeapBytes = () => exports.memory.buffer.byteLength;
 window.foveonicReady = true;

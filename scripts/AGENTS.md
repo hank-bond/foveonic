@@ -27,7 +27,7 @@ Keep measurement orchestration outside the Rust processing and GUI layers. Do no
 - **[setup_tests.py](./setup_tests.py)** Prepare shared test tools, Python dependencies and reproducible example images.
 - **[verify_gui_release.py](./verify_gui_release.py)** Verify a packaged release reaches real native GUI smoke checkpoints on a desktop.
 - **[web_build.py](./web_build.py)** Build the browser interface into a static directory and optionally serve it locally.
-- **[web_check.py](./web_check.py)** Check the browser build: start it, open one photo per camera family, export JPEGs and compare them with native exports.
+- **[web_check.py](./web_check.py)** Check the browser build: export one photo per camera family and compare it with a native export, then open large photos in a row and record the peak heap.
 - **[windows_av_diagnosis.py](./windows_av_diagnosis.py)** Run a fixed, bounded matrix against the retained Windows core-test executable.
 
 <!-- INDEX:END -->

@@ -910,3 +910,37 @@ fn a_shortfall_lowers_each_side_of_a_split_target_and_one_combined_total() {
         MemoryTarget::Combined(300)
     );
 }
+
+#[test]
+fn automatic_in_a_browser_is_the_heap_less_its_margin_and_the_fixed_gpu_limit() {
+    const GIB: u64 = 1 << 30;
+    let browser = crate::platform::BROWSER;
+    // WebGPU reports no memory, so the build's fixed limit applies and the
+    // module heap keeps the CPU total apart.
+    let gpu = crate::gpu::GpuMemoryNow {
+        unified: false,
+        limit_bytes: browser.gpu_memory_bytes.unwrap(),
+        used_bytes: 0,
+        in_flight_bytes: 0,
+    };
+    let automatic = MemoryTarget::for_build(None, Some(gpu), &browser);
+    assert_eq!(
+        automatic,
+        MemoryTarget::Split {
+            cpu_bytes: 3 * GIB,
+            gpu_bytes: 2 * GIB,
+        }
+    );
+    // A preference may lower either total but never pass the heap or the GPU limit.
+    assert_eq!(
+        MemoryTarget::for_build(Some(8 * GIB), Some(gpu), &browser),
+        automatic
+    );
+    assert_eq!(
+        MemoryTarget::for_build(Some(GIB), Some(gpu), &browser),
+        MemoryTarget::Split {
+            cpu_bytes: GIB,
+            gpu_bytes: GIB,
+        }
+    );
+}
