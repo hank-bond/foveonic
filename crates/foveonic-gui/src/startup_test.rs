@@ -118,6 +118,65 @@ fn first_present_is_retained_once_even_without_recording() {
 }
 
 #[test]
+fn startup_that_never_presents_expires_with_what_it_saw() {
+    let observations = Observations::new(Instant::now());
+    observations.paint(egui_wgpu::PaintTiming {
+        stage: egui_wgpu::PaintStage::QueueSubmit,
+        viewport: egui::ViewportId::ROOT,
+        pass: 0,
+        started: Instant::now(),
+        finished: Instant::now(),
+    });
+    observations.surface_status(&wgpu::CurrentSurfaceTexture::Timeout);
+    let (expired, seen) = mpsc::channel();
+    let _watch = watch_with(observations, Duration::from_millis(50), move |state| {
+        expired.send(state).unwrap();
+    });
+    let seen = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(seen["first_present"], false);
+    assert_eq!(seen["occluded"], false);
+    assert_eq!(seen["last_surface_problem"], "Timeout");
+    assert_eq!(seen["last_paint_stage"], "QueueSubmit");
+}
+
+#[test]
+fn ready_startup_ends_the_watch_without_expiring() {
+    let observations = Observations::new(Instant::now());
+    let (expired, seen) = mpsc::channel();
+    let _watch = watch_with(
+        observations.clone(),
+        Duration::from_secs(30),
+        move |state| {
+            expired.send(state).unwrap();
+        },
+    );
+    observations.mark_ready();
+    assert_watch_ended_without_expiring(&seen);
+}
+
+#[test]
+fn startup_that_returns_ends_the_watch_without_expiring() {
+    let (expired, seen) = mpsc::channel();
+    let watch = watch_with(
+        Observations::new(Instant::now()),
+        Duration::from_secs(30),
+        move |state| {
+            expired.send(state).unwrap();
+        },
+    );
+    drop(watch);
+    assert_watch_ended_without_expiring(&seen);
+}
+
+/// The watch drops its expiry, and with it the sender, when it ends without expiring.
+fn assert_watch_ended_without_expiring(seen: &mpsc::Receiver<serde_json::Value>) {
+    assert!(matches!(
+        seen.recv_timeout(Duration::from_secs(2)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+}
+
+#[test]
 fn opt_in_paint_recording_collects_and_stops_cleanly() {
     let observations = Observations::new(Instant::now());
     let paint = egui_wgpu::PaintTiming {
