@@ -17,8 +17,8 @@ from cache_workflow import latency_samples
 # rank test (Mann-Whitney) of their per-trial values must give at most this probability that unchanged
 # builds would be as far apart. It assumes nothing about the trials' distribution, so the rate holds for
 # skewed or occasionally slow trials too. Across about six actions, as the catalog's default comparison
-# checks, this keeps a false regression to about one comparison in 150 or fewer. With six trials each,
-# only trials that do not overlap at all pass it (chance 1 in 924).
+# checks, this keeps a false regression to about one comparison in 110 or fewer. With six trials each,
+# only trials that do not overlap at all pass it (chance 1 in 924); with eight, five overlapping pairs.
 SIGNIFICANCE = 0.0015
 # Spread within one session misses slower drift between trials and sessions, so a change must also
 # exceed this share of the before median. Identical builds on a quiet timing host agreed within

@@ -6,6 +6,7 @@ import unittest
 
 from compare import NOISE_FLOOR_MS, NOISE_FLOOR_PERCENT, change, compare_reports
 from interaction_latency import matched_workload, value_hash
+from perf_compare import DEFAULT_TRIALS, MINIMUM_TRIALS
 
 
 def workload():
@@ -216,7 +217,7 @@ class VerdictTests(unittest.TestCase):
         shifted=[value+60 for value in steady]
         self.assertEqual(change(steady,shifted)['verdict'],'regression')
         self.assertEqual(change(noisy,[value+60 for value in noisy])['verdict'],'within noise')
-        # Six trials on each side that overlap at all are within noise; ten tolerate one slow trial.
+        # Six trials on each side that overlap at all are within noise; more tolerate one slow trial.
         self.assertEqual(change(steady[:-1]+[5000],shifted)['verdict'],'within noise')
         steady10=steady+[1001,999,1003,997]
         self.assertEqual(change(steady10[:-1]+[5000],[value+60 for value in steady10])['verdict'],'regression')
@@ -261,17 +262,28 @@ class FalseRegressionTests(unittest.TestCase):
         shapes = {'normal': lambda rng: rng.gauss(100, 5),
                   'skewed': lambda rng: 100 * rng.lognormvariate(0, 0.3),
                   'one slow trial in ten': lambda rng: rng.gauss(100, 5) * (3 if rng.random() < 0.1 else 1)}
-        for trials in (6, 10):
+        for trials in (MINIMUM_TRIALS, DEFAULT_TRIALS, 10):
             for name, shape in shapes.items():
                 with self.subTest(shape=name, trials=trials):
                     self.assertLessEqual(self.false_regression_rate(shape, trials), 0.012)
 
-    def test_a_clear_shift_is_still_found(self):
+    def test_the_default_trials_find_a_clear_shift(self):
         rng = random.Random(3)
-        # Six trials each find a shift of five times the trials' spread.
-        found = sum(change([rng.gauss(100, 5) for _ in range(6)], [rng.gauss(125, 5) for _ in range(6)],
-                           floor_percent=0, floor=0)['verdict'] == 'regression' for _ in range(500))
-        self.assertGreater(found / 500, 0.9)
+        # The default finds a shift of three times the trials' spread; six trials each find one of five.
+        for trials, shift in ((DEFAULT_TRIALS, 15), (MINIMUM_TRIALS, 25)):
+            found = sum(change([rng.gauss(100, 5) for _ in range(trials)],
+                               [rng.gauss(100 + shift, 5) for _ in range(trials)],
+                               floor_percent=0, floor=0)['verdict'] == 'regression' for _ in range(500))
+            with self.subTest(trials=trials):
+                self.assertGreater(found / 500, 0.9)
+
+    def test_the_default_trials_tolerate_a_slow_trial_among_the_other_builds(self):
+        steady = [1000 + offset for offset in (0, 4, -4, 2, -2, 1, -1, 3)][:DEFAULT_TRIALS]
+        shifted = [value + 60 for value in steady]
+        # The slow trial sits above four of the changed build's trials.
+        self.assertEqual(change(steady[:-1] + [1060.5], shifted)['verdict'], 'regression')
+        # One above all of them is too many overlapping pairs for eight; ten tolerate it.
+        self.assertEqual(change(steady[:-1] + [5000], shifted)['verdict'], 'within noise')
 
     def test_a_tie_between_the_builds_counts_against_the_change(self):
         # One tied pair: the exact chance is 2 in 924, short of the significance.

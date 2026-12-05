@@ -16,8 +16,11 @@ from interaction_latency import value_hash
 
 HERE = Path(__file__).resolve().parent
 # Trials per build for each workflow, an even count so each build goes first equally often. Six is the
-# fewest whose rank test can reach compare.SIGNIFICANCE: five each give at best a 1 in 252 chance.
-DEFAULT_TRIALS = MINIMUM_TRIALS = 6
+# fewest whose rank test can reach compare.SIGNIFICANCE: five each give at best a 1 in 252 chance. With
+# six, a slow trial that reaches into the other build's hides any change; eight tolerate one that
+# passes up to five of them, for about a third more time.
+MINIMUM_TRIALS = 6
+DEFAULT_TRIALS = 8
 # A cached before-set is reused for this long, and checked in every comparison that reuses it by this
 # many new trials of the before build, alternating with the after build's first rounds. Should their
 # per-trial medians move past the floors from the cached ones, as when the host runs warmer or slower
