@@ -42,17 +42,12 @@ fn automatic_scale_bound(
     let (_, image) = view
         .image_rectangles()
         .ok_or("missing image display bounds")?;
-    let extent = frame.native_display_extent();
-    let density = (image.width() / extent[0] as f32).max(image.height() / extent[1] as f32)
-        * pixels_per_point;
-    let limit = match policy {
-        ProcessingQuality::Quality => 1.1,
-        ProcessingQuality::Speed => 1.2,
-    };
-    let divisor = [8, 4, 2, 1]
-        .into_iter()
-        .find(|divisor| density * *divisor as f32 <= limit)
-        .unwrap_or(1);
+    let divisor = display_divisor(
+        image,
+        frame.native_display_extent(),
+        policy,
+        pixels_per_point,
+    );
     if divisor == 8 {
         foveonic::render::family_of(&frame.artifact.metadata)
             .map(|family| family.thumb_scale())
@@ -60,6 +55,26 @@ fn automatic_scale_bound(
     } else {
         Ok(foveonic::render::Scale::new(divisor).unwrap())
     }
+}
+
+/// The coarsest grid divisor whose enlargement of `extent` drawn as `image`
+/// stays within the policy's limit on screen.
+fn display_divisor(
+    image: egui::Rect,
+    extent: [u32; 2],
+    policy: ProcessingQuality,
+    pixels_per_point: f32,
+) -> u32 {
+    let density = (image.width() / extent[0] as f32).max(image.height() / extent[1] as f32)
+        * pixels_per_point;
+    let limit = match policy {
+        ProcessingQuality::Quality => 1.1,
+        ProcessingQuality::Speed => 1.2,
+    };
+    [8, 4, 2, 1]
+        .into_iter()
+        .find(|divisor| density * *divisor as f32 <= limit)
+        .unwrap_or(1)
 }
 
 /// Scope coordinates belong to the complete visible source, not its retained overview.
@@ -1387,15 +1402,27 @@ impl App {
                         self.preferences.value.processing_quality,
                         foveonic::render::ProcessingQuality::Quality
                     );
-                    assert_eq!(
-                        requested_preview_scale.unwrap(),
-                        foveonic::render::Scale::new(2).unwrap()
-                    );
                     let preview = self
                         .browser
                         .thumbnail(self.selected.as_ref().unwrap())
                         .unwrap();
-                    let report = serde_json::json!({"processing_quality":"Quality", "render_received":self.active_image().is_some(), "requested_scale_divisor":requested_preview_scale.unwrap().divisor(),"native_extent":preview.native_extent,"thumbnail_extent":preview.texture.size()});
+                    // The fitted preview's physical display pixels set the grid, so
+                    // the expected divisor depends on the display's density. The
+                    // thumbnail's extent is oriented but uncropped.
+                    let (_, drawn) = self
+                        .viewport()
+                        .image_rectangles()
+                        .expect("the preview is drawn");
+                    let [left, top, right, bottom] =
+                        self.smoke_recipe().crop.pixels(preview.native_extent);
+                    let expected_divisor = display_divisor(
+                        drawn,
+                        [right - left, bottom - top],
+                        self.preferences.value.processing_quality,
+                        ctx.pixels_per_point(),
+                    );
+                    assert_eq!(requested_preview_scale.unwrap().divisor(), expected_divisor);
+                    let report = serde_json::json!({"processing_quality":"Quality", "render_received":self.active_image().is_some(), "requested_scale_divisor":requested_preview_scale.unwrap().divisor(),"expected_scale_divisor":expected_divisor,"pixels_per_point":ctx.pixels_per_point(),"native_extent":preview.native_extent,"thumbnail_extent":preview.texture.size()});
                     std::fs::write(
                         smoke.directory.join("preview.json"),
                         serde_json::to_vec_pretty(&report).unwrap(),
