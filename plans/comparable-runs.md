@@ -60,6 +60,7 @@ The scenarios currently run through several drivers with their own step bookkeep
 - [ ] **4. Stage times.** Add one profiled render per item and report stages by name.
 - [ ] **6. Step timing.** Record action-to-settled time for every named step in the one driver.
 - [ ] **7. Compare behavioral reports** with the same comparer and retire the latency jobs.
+  The latency jobs are now the workflows of the [build comparison](../docs/profiling.md#compare-two-builds), which alternates two builds' trials and judges each step against its noise. Retiring them means giving it behavioral scenarios as workflows instead.
 
 ## Release measurement (0.10.0)
 

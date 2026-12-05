@@ -321,11 +321,39 @@ python3 scripts/profiling/compare.py \
   --output .local/comparison.json
 ```
 
-The command requires complete behavioral success, checked/uncontended timing for every trial, identical workload keys and matching action groups. It reports median and nearest-rank p95 deltas by action, with sample counts and preserved report/build/artifact identities. Wall/GPU runs, failed or partial trials, mixed inputs/settings and contended or unmonitored timings are rejected. Reports created before workload keys were recorded are not accepted.
+The command requires complete behavioral success, checked/uncontended timing for every trial, identical workload keys and matching action groups. Keys that differ are refused with the parts of the workload that differ, such as `inputs` when a change alters the settings the app first applies. It reports median and nearest-rank p95 deltas by action, with sample counts and preserved report/build/artifact identities, and each action's verdict against its noise, described in [compare two builds](#compare-two-builds). Wall/GPU runs, failed or partial trials, mixed inputs/settings and contended or unmonitored timings are rejected. Reports created before workload keys were recorded are not accepted.
 
-Without a budget it reports deltas without a regression verdict. An explicit `--max-regression-percent 10` checks both median and p95 against a caller-selected 10% maximum increase. `--budget warm-edit=5` overrides the limit for that action. Limits are examples, not recommended thresholds. A budget violation returns a nonzero status after emitting the comparison. Choose budgets from controlled repeated variability and review the raw trials. These samples do not establish statistical significance.
+A budget is a separate, optional pass or fail. An explicit `--max-regression-percent 10` checks both median and p95 against a caller-selected 10% maximum increase. `--budget warm-edit=5` overrides the limit for that action. Limits are examples, not recommended thresholds. A budget violation returns a nonzero status after emitting the comparison. Choose budgets from controlled repeated variability and review the raw trials. These samples do not establish statistical significance.
 
 Hardware matching includes the recorded host descriptor and actual application adapter, backend, vendor, device and related hardware fields from the native result. Window size, viewport size, pixel density and per-step geometry are recorded in the workload key. Match other operating conditions separately when making a performance claim. The comparison command does not add app capture work.
+
+## Compare two builds
+
+[perf_compare.py](../scripts/profiling/perf_compare.py) times two app builds on the same workflows and judges each change against its noise. It is the one way to compare app latency, during work through the coordinator's [`compare`](./testing-coverage.md#compare-two-builds), which builds both revisions on a host trusted for timing, and before a release with the packaged apps:
+
+```sh
+python3 scripts/profiling/perf_compare.py --before PREVIOUS_APP --after CANDIDATE_APP \
+  --cases .local/test-inputs/scenario-cases.json --directory .local/compare \
+  --workflow latency-slider-drag-2
+```
+
+A workflow is a latency job of the [acceptance catalog](../scripts/profiling/acceptance_cases.json): a natural Off scenario with its photo count, quality and cache budgets. Without `--workflow` it runs the catalog's `compare_default`; `--full` runs every one; `--list` prints the selection. Each trial is one launch of `scenarios.py` with one trial, in a background window. Workflows run one after another. Within one, the two builds alternate: before then after in the first round, after then before in the next, and so on, so slow drift and whatever one launch leaves to the next fall on both builds alike. The trials of each build make one report, compared as [above](#compare-controlled-off-baselines). `comparison.json` is written after each workflow, so a comparison that stops keeps the ones it finished.
+
+An action's verdict compares the median of its per-trial medians. The samples of one trial are not independent, so repeated edits within a trial do not narrow the noise. The noise is the largest of:
+
+- three standard errors of the difference of the two medians (`NOISE_SIGMAS`), each estimated from its side's median absolute deviation, so one bad trial does not widen it. A comparison checks many actions at once, and three keeps the chance that an unchanged build shows a regression in one of them small;
+- 3% of the before median (`NOISE_FLOOR_PERCENT`), for drift that one session's spread misses. Identical builds on a quiet timing host agreed within about 1.3%;
+- 20 ms (`NOISE_FLOOR_MS`), because milestones are seen on UI frames, which scenarios repaint at least every 20 ms.
+
+A change beyond the noise is a `regression` or an `improvement`; anything else is `within noise`. A workflow's verdict is its worst action's, and the comparison's its worst workflow's. Changes the floors hide need a longer, focused measurement, such as a [render run](#render-runs-from-any-revision) for processing time.
+
+Six trials per build is the default (`DEFAULT_TRIALS`): the median absolute deviation needs about five values to settle, and an even count puts each build first equally often. Four is the minimum. A trial lasts a few seconds to half a minute, so a two-workflow comparison takes minutes. A trial whose timing is invalid, because another workload ran, stops the comparison; rerun it on a quiet host.
+
+`--memory` also compares each workflow's peak physical footprint, in trials of its own with the sampler on, so timing trials run without it. It needs macOS. Its noise uses the same rule with a 32 MiB floor (`MEMORY_FLOOR_MIB`), since the 100 ms sampler can miss a short spike, and, until identical builds' peaks have been compared, the timing's 3%.
+
+`--cache FOLDER` keeps each before-set, by the before build's hash, workflow, cases, trial count, memory setting and the measuring scripts' hashes, and reuses it for a day (`CACHE_HOURS`), so comparing several changes against the same main measures main once. A reused set was not alternated with the new trials; the summary names when it was measured, and `--fresh-before` measures it again. A change to the scripts in `scripts/profiling` measures it again too. A set whose workload no longer matches, because the host's system, display or window size changed, stops the comparison and asks for `--fresh-before`. The folder's owner bounds it; the coordinator's is in its [host disk use](./testing-coverage.md#host-disk-use).
+
+`comparison.json` holds each workflow's actions with both sides' medians, p95, the noise and the verdict, and `summary.txt` the text the command prints. Each trial's scenario output stays under its workflow, kind (`timing` or `memory`) and build.
 
 ## Capture an existing smoke suite
 

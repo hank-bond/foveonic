@@ -9,21 +9,22 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 from coordinator.jobs import STAGES, Job, Placement, Plan, Stage, Step
-from coordinator.layout import (CHECKOUT, FIXTURES, INPUTS, LOCK, LOCK_OWNER, RUN, STATUS_TASK, TOOLS, WORK_FOLDER,
+from coordinator.layout import (BUILDS, CHECKOUT, TARGET, TEMPORARY, FIXTURES, INPUTS, LOCK, LOCK_OWNER, RUN, STATUS_TASK, TOOLS, WORK_FOLDER,
                                 in_work_folder)
 from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
-from coordinator.runner import (RECONNECT_FIRST_PAUSE, RECONNECT_SECONDS, RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS,
+from coordinator.runner import (CLOCK_TOLERANCE_SECONDS, RUN_FILES, RECONNECT_FIRST_PAUSE, RECONNECT_SECONDS, RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS,
                                 LOCK_HELD_ELSEWHERE, PREPARE, STEP_TIMED_OUT, HostRun, bootstrap)
 from coordinator.shards import ShardPool
 from coordinator.test_jobs import host as host_row, registry
 
 LOCK_PATH = in_work_folder(LOCK)
-FIXTURES_PATH = in_work_folder(RUN, INPUTS, FIXTURES)
+RUN_FILES_PATHS = list(RUN_FILES)
 
 
 def marked(argv, mark):
@@ -148,9 +149,9 @@ class FakeShipment:
     def bundle(self, base, path):
         self.bases.append(base)
         if self.kind == 'present':
-            return {'kind': 'present', 'base': base, 'bytes': 0}
+            return {'kind': 'present', 'base': base, 'bytes': 0, 'refs': []}
         Path(path).write_text('not a bundle')
-        return {'kind': self.kind, 'base': base, 'bytes': 12}
+        return {'kind': self.kind, 'base': base, 'bytes': 12, 'refs': [self.ref]}
 
 
 def job(*steps, name='local', stages=()):
@@ -252,7 +253,7 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(self.rex.copied[0], in_work_folder(LOCK, LOCK_OWNER))
         self.assertEqual(self.rex.copied[1:3], [in_work_folder(TOOLS, 'host_tool.py'), in_work_folder(TOOLS, 'layout.py')])
         self.assertIn(in_work_folder('revision.bundle'), self.rex.copied)
-        self.assertEqual([step['name'] for step in report['prepare']], ['bootstrap', 'tools', 'init', 'fetch'])
+        self.assertEqual([step['name'] for step in report['prepare']], ['bootstrap', 'tools', 'prune', 'state', 'init', 'fetch'])
         # A new checkout has no HEAD yet, so the whole history ships, and the local bundle is removed.
         self.assertEqual(self.shipment.bases, [None])
         self.assertEqual(report['shipped']['kind'], 'full')
@@ -265,7 +266,7 @@ class HostRunTests(unittest.TestCase):
         self.shipment.kind = 'present'
         report = self.run_host([job()])
         self.assertNotIn(in_work_folder('revision.bundle'), self.rex.copied)
-        self.assertEqual([step['name'] for step in report['prepare']][:4], ['bootstrap', 'tools', 'init', 'checkout'])
+        self.assertEqual([step['name'] for step in report['prepare']][:6], ['bootstrap', 'tools', 'prune', 'state', 'init', 'checkout'])
 
     def test_only_the_example_originals_the_host_lacks_are_copied(self):
         local = self.home / 'local-photographs'
@@ -295,11 +296,46 @@ class HostRunTests(unittest.TestCase):
         (checkout / '.git/HEAD').write_text('a' * 40 + '\n')
         self.assertEqual(self.run_.checkout_head(), 'a' * 40)
 
+    def test_a_host_clock_off_by_more_than_the_tolerance_stops_the_host_before_its_checkout(self):
+        for offset, verdict in ((CLOCK_TOLERANCE_SECONDS / 2, None), (-2 * CLOCK_TOLERANCE_SECONDS, 'ahead of'),
+                                (2 * CLOCK_TOLERANCE_SECONDS, 'behind')):
+            with self.subTest(offset=offset):
+                run = HostRun(self.host, self.rex, self.home / f'results{offset}', 'run1', log=lambda line: None,
+                              sleep=self.sleep, wall_clock=lambda: time.time() + offset)
+                report = self.run_host([job()], run=run)
+                names = [step['name'] for step in report['prepare']]
+                self.assertEqual(names[:4], ['bootstrap', 'tools', 'prune', 'state'])
+                if verdict is None:
+                    # The fake bundle fails later, after the clock passed.
+                    self.assertIn('fetch', names)
+                    continue
+                self.assertEqual(names, ['bootstrap', 'tools', 'prune', 'state'])
+                self.assertEqual(report['status'], 'error')
+                self.assertIn(f"clock is {abs(offset):.0f} s {verdict} this machine's", report['reason'])
+                # The host is still put back.
+                self.assertEqual(report['restore']['unlock']['returncode'], 0)
+
+    def test_the_host_disk_is_reported_and_too_little_free_space_stops_the_host_before_its_checkout(self):
+        report = self.run_host([job()])
+        self.assertGreater(report['disk']['free_bytes'], 0)
+        with mock.patch('coordinator.runner.DISK_FLOOR_BYTES', 1 << 60):
+            report = self.run_host([job()], run=self.host_run(self.host))
+        self.assertEqual([step['name'] for step in report['prepare']], ['bootstrap', 'tools', 'prune', 'state'])
+        self.assertEqual(report['status'], 'error')
+        self.assertIn('GiB free, below the', report['reason'])
+        self.assertEqual(report['restore']['unlock']['returncode'], 0)
+
+    def test_steps_keep_temporary_files_in_the_work_folder_and_the_restore_deletes_them(self):
+        temporary = self.work / TEMPORARY
+        report = self.jobs_run([job(Step('t', ('sh', '-c', 'touch "$TMPDIR/left" && test -e ../tmp/left')))])
+        self.assertEqual(report['jobs'][0]['outcome'], 'passed')
+        self.assertFalse(temporary.exists())
+
     def test_setup_runs_in_the_checkout_first_and_teardown_runs_after_a_failed_preparation(self):
         host = dataclasses.replace(self.host, setup=(('sh', '-c', 'pwd > ../setup-ran'),),
                                    teardown=(('sh', '-c', 'echo torn > ../torn; exit 2'), ('touch', '../second')))
         report = self.run_host([job()], run=self.host_run(host))
-        self.assertEqual([step['name'] for step in report['prepare']][:3], ['bootstrap', 'setup-0', 'tools'])
+        self.assertEqual([step['name'] for step in report['prepare']][:5], ['bootstrap', 'setup-0', 'tools', 'prune', 'state'])
         self.assertEqual(Path((self.work / 'setup-ran').read_text().strip()), self.work / CHECKOUT)
         self.assertEqual([step['returncode'] for step in report['restore']['teardown']], [2, 0])
         self.assertTrue((self.work / 'second').exists())
@@ -339,7 +375,7 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual((report['status'], report['reason']), ('error', 'OSError: disk full'))
         self.assertEqual([(stage['name'], stage['passed']) for stage in report['stages']],
                          [('inputs', True), ('later', False)])
-        self.assertEqual(report['restore']['drop_fixtures']['returncode'], 0)
+        self.assertEqual(report['restore']['drop_run_files']['returncode'], 0)
         self.assertFalse((self.work / LOCK).exists())
 
     def lose_contact(self, refusals=float('inf')):
@@ -357,7 +393,7 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(self.rex.labels, ['coord-run1-prepare', 'coord-run1-first', 'coord-run1-broken'])
         self.assertEqual(self.slept, [RESTORE_RETRY_SECONDS] * (RESTORE_ATTEMPTS - 1))
         self.assertEqual(report['left_behind'], {'lock': LOCK_PATH, 'teardown': [['touch', '../torn']],
-                                                 'fixtures': FIXTURES_PATH, 'sessions': ['coord-run1-broken']})
+                                                 'run_files': RUN_FILES_PATHS, 'sessions': ['coord-run1-broken']})
         self.assertTrue((self.work / LOCK).is_dir())
 
     def test_putting_the_host_back_is_retried_until_contact_returns(self):
@@ -391,7 +427,7 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(report['jobs'][0]['outcome'], 'passed')
         self.assertEqual((report['status'], report['reason']), ('error', 'the host was not put back; see left_behind'))
         self.assertEqual(report['left_behind'], {'lock': LOCK_PATH, 'teardown': [['touch', '../torn']],
-                                                 'fixtures': FIXTURES_PATH,
+                                                 'run_files': RUN_FILES_PATHS,
                                                  'sessions': ['coord-run1-restore', 'coord-run1-restore-teardown-0']})
 
     def test_a_session_rex_no_longer_holds_does_not_stop_the_restore(self):
@@ -597,6 +633,19 @@ class HostRunTests(unittest.TestCase):
         result = self.jobs_run([evidence])['jobs'][0]
         self.assertEqual((result['outcome'], result['reason']), ('failed', 'step fails failed'))
 
+    def test_emptying_the_caches_holds_the_lock_keeps_the_checkout_and_reports_the_disk(self):
+        for name in (TARGET, BUILDS, CHECKOUT):
+            (self.work / name).mkdir(parents=True)
+        report = self.run_.empty_caches({'run': 'clean'})
+        self.assertEqual([step['name'] for step in report['prepare']], ['bootstrap', 'clean', 'state'])
+        self.assertEqual((report['status'], report['left_behind']), ('ran', None))
+        self.assertGreater(report['disk']['free_bytes'], 0)
+        # Putting the host back deleted the temporary folder.
+        self.assertEqual(sorted(path.name for path in self.work.iterdir()), [CHECKOUT, TOOLS])
+        (self.work / LOCK).mkdir()
+        self.assertEqual(self.host_run(self.host).empty_caches({'run': 'clean'})['status'], 'busy')
+        self.assertTrue((self.work / LOCK).exists())
+
     def test_cleanup_kills_coordinator_sessions_runs_teardown_and_releases_any_lock(self):
         (self.work / LOCK).mkdir(parents=True)
         (self.work / LOCK / LOCK_OWNER).write_text('{"run": "old"}')
@@ -621,10 +670,10 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(list(self.rex.open), ['coord-other-prepare'])
         self.assertIsNone(report['left_behind'])
 
-    def test_fixture_copies_that_could_not_be_deleted_are_left_behind(self):
-        self.rex.timeout_on = lambda argv: argv[:2] == ['rm', '-rf'] and 'rust-fixtures' in argv[-1]
+    def test_run_files_that_could_not_be_deleted_are_left_behind(self):
+        self.rex.timeout_on = lambda argv: argv[:2] == ['rm', '-rf'] and 'rust-fixtures' in argv[2]
         report = self.jobs_run([job(step('ok'))])
-        self.assertEqual(report['left_behind'], {'fixtures': FIXTURES_PATH})
+        self.assertEqual(report['left_behind'], {'run_files': RUN_FILES_PATHS})
 
     def shards(self, count):
         shards = tuple(Job(f'split.{index}', frozenset({'macos'}), frozenset(), shard_of='split',
@@ -701,7 +750,7 @@ class HostRunTests(unittest.TestCase):
         self.assertIn('agent refused', result['jobs'][0]['reason'])
         self.assertEqual({attempt['host'] for shard in result['jobs'][2]['shards'] for attempt in shard['attempts']},
                          {'b'})
-        self.assertEqual(result['left_behind'], {'a': {'lock': LOCK_PATH, 'fixtures': FIXTURES_PATH,
+        self.assertEqual(result['left_behind'], {'a': {'lock': LOCK_PATH, 'run_files': RUN_FILES_PATHS,
                                                        'sessions': ['coord-run1-own']}})
 
 

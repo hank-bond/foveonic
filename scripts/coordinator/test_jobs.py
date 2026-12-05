@@ -7,8 +7,8 @@ import unittest
 from change_gate import PYTHON_SUITES
 from coordinator.hosts import parse_registry
 from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GATE_SETTINGS, GROUP_STRIPES, RUST_INVENTORY,
-                              SLIDER_STRIPES, Job,
-                              acceptance_jobs, load_jobs, plan, stage_order)
+                              SLIDER_STRIPES, STAGES, Job,
+                              acceptance_jobs, compare_job, load_jobs, plan, stage_order)
 from coordinator.layout import HOST_TOOL, TOOLS, from_checkout
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -109,11 +109,11 @@ class PlanTests(unittest.TestCase):
 
 
 class CatalogJobTests(unittest.TestCase):
-    def test_every_catalog_job_and_inventory_group_becomes_a_job(self):
+    def test_every_catalog_job_and_inventory_group_becomes_a_job_but_the_compared_workflows(self):
         catalog = json.loads((ROOT / ACCEPTANCE_CATALOG).read_text())
         inventory = json.loads((ROOT / RUST_INVENTORY).read_text())
         for entry in [*catalog['jobs'], *inventory['groups']]:
-            self.assertIn(entry['id'], JOBS)
+            self.assertEqual(entry['id'] in JOBS, entry.get('driver') != 'latency')
         for name in catalog['change_gate']['jobs']:
             self.assertTrue(JOBS[name].change_gate or JOBS[name + '-change-gate'].change_gate)
         for group in inventory['groups']:
@@ -122,11 +122,24 @@ class CatalogJobTests(unittest.TestCase):
     def test_platforms_and_needs_follow_the_driver_and_resource(self):
         self.assertEqual(JOBS['smoke-workspace'].platforms, frozenset({'macos', 'windows', 'linux'}))
         self.assertEqual(JOBS['scenario-initial'].platforms, frozenset({'macos', 'linux'}))
-        self.assertIn('trusted_timing', JOBS['latency-initial-1'].needs)
         self.assertEqual(JOBS['smoke-workspace'].needs, frozenset({'gpu', 'display', 'interactive_desktop'}))
         self.assertEqual(JOBS['core_synthetic-none-macos'].platforms, frozenset({'macos'}))
         self.assertEqual(JOBS['core_synthetic-none'].needs, frozenset({'gpu'}))
         self.assertEqual(JOBS['encoding_options'].needs, frozenset())
+
+    def test_a_comparison_builds_the_base_then_compares_on_a_desktop_trusted_for_timing(self):
+        job = compare_job('b' * 40, ['--workflow', 'latency-initial-1'])
+        self.assertEqual((job.platforms, job.needs), (frozenset({'macos', 'linux'}),
+                                                      frozenset({*DESKTOP, 'trusted_timing'})))
+        mac = registry({**host('mac', 'macos', **DESKTOP), 'gui_prefix': ['caffeinate', '-u']}).host('mac')
+        build, compare = job.steps(mac)
+        # The base is built as the app-build stage builds the tested app.
+        self.assertEqual(build.argv, ('.local/test-python/bin/python', TOOL, 'base-build', 'b' * 40,
+                                      *STAGES['app-build'].steps(mac)[0].argv))
+        self.assertEqual(compare.argv, ('caffeinate', '-u', '.local/test-python/bin/python', TOOL, 'compare', 'b' * 40,
+                                        '--workflow', 'latency-initial-1'))
+        self.assertEqual(stage_order([job]), ['app-build', 'inputs'])
+        self.assertEqual(compare_job('b' * 40, ['--memory'], memory=True).platforms, frozenset({'macos'}))
 
     def test_acceptance_steps_carry_the_gate_selection_and_the_host_settings(self):
         mac = registry({**host('mac', 'macos', **DESKTOP), 'trace_processor': 'tools/tp',

@@ -3,7 +3,7 @@
 from copy import deepcopy
 import unittest
 
-from compare import compare_reports
+from compare import NOISE_FLOOR_MS, change, compare_reports
 from interaction_latency import matched_workload, value_hash
 
 
@@ -17,15 +17,24 @@ def workload():
     return manifest,result
 
 
-def report(values, build='one'):
+def report(values, build='one', trials=1):
+    """A report of `trials` trials, each with one warm-edit step per value."""
     manifest,native=workload();key=matched_workload(manifest,native)
     trial={'mode':'off','input_kind':'baseline','passed':True,'timing_valid':True,
            'contention':{'checked':True,'uncontended':True},'workload_key':key,
            'steps':[{'action':'warm-edit','baseline_elapsed_ms':value} for value in values],
            'artifacts':{'binary':build,'binary_sha256':build+'-sha','source_tree_sha256':build+'-source',
                         'launch':build+'-launch','result':build+'-result','result_sha256':build+'-result-sha'}}
-    return {'mode':'off','passed':True,'timing_valid':True,'trials_requested':1,'workload_consistent':True,
-            'workload_key':key,'trials':[trial]}
+    return {'mode':'off','passed':True,'timing_valid':True,'trials_requested':trials,'workload_consistent':True,
+            'workload_key':key,'trials':[{**deepcopy(trial),'workload_key':key} for _ in range(trials)]}
+
+
+def trials(*per_trial):
+    """A report with one trial per list of warm-edit values."""
+    result=report(per_trial[0],trials=len(per_trial))
+    for trial,values in zip(result['trials'],per_trial):
+        trial['steps']=[{'action':'warm-edit','baseline_elapsed_ms':value} for value in values]
+    return result
 
 
 def cache_report():
@@ -155,7 +164,7 @@ class CompareTests(unittest.TestCase):
         before=report([10]);after=report([10])
         after['workload_key']['descriptor']['inputs'][0]['sha256']='different'
         after['workload_key']['sha256']=value_hash(after['workload_key']['descriptor'])
-        with self.assertRaisesRegex(ValueError,'different workload'):
+        with self.assertRaisesRegex(ValueError,'different workload keys, differing in inputs'):
             compare_reports(before,after)
 
     def test_modes_contention_failed_or_incomplete_trials_are_rejected(self):
@@ -191,6 +200,42 @@ class CompareTests(unittest.TestCase):
         self.assertIsNone(result['actions'][0]['median']['within_budget'])
         self.assertAlmostEqual(result['actions'][0]['p95']['delta_percent'],-20.)
         with self.assertRaises(ValueError):compare_reports(before,after,action_budgets={'missing':5.})
+
+
+class VerdictTests(unittest.TestCase):
+    def test_a_shift_beyond_the_trial_noise_is_a_regression_or_an_improvement(self):
+        before=[100,102,98,101,99,100]
+        self.assertEqual(change(before,[value+40 for value in before])['verdict'],'regression')
+        self.assertEqual(change(before,[value-40 for value in before])['verdict'],'improvement')
+        self.assertEqual(change(before,before)['verdict'],'within noise')
+
+    def test_noisy_trials_widen_the_noise_but_one_bad_trial_does_not(self):
+        steady=[1000,1004,996,1002,998,1000]
+        noisy=[1000,1200,800,1150,850,1000]
+        shifted=[value+60 for value in steady]
+        self.assertEqual(change(steady,shifted)['verdict'],'regression')
+        self.assertEqual(change(noisy,[value+60 for value in noisy])['verdict'],'within noise')
+        self.assertEqual(change(steady[:-1]+[5000],shifted)['verdict'],'regression')
+
+    def test_changes_under_the_floors_are_within_noise(self):
+        # Perfectly steady trials have no spread, so only the floors stand between them.
+        self.assertEqual(change([1000]*6,[1025]*6)['verdict'],'within noise')
+        self.assertEqual(change([1000]*6,[1035]*6)['verdict'],'regression')
+        self.assertEqual(change([100]*6,[100+NOISE_FLOOR_MS-1]*6)['verdict'],'within noise')
+        self.assertEqual(change([1000]*6,[1300]*6,floor=500)['verdict'],'within noise')
+
+    def test_the_verdict_takes_each_trials_median_so_repeats_within_a_trial_do_not_narrow_it(self):
+        # Many repeats per trial agree closely; the trials themselves differ.
+        before=trials(*[[base]*5 for base in (100,140,60,130,70,100)])
+        after=trials(*[[base+25]*5 for base in (100,140,60,130,70,100)])
+        row=compare_reports(before,after)['actions'][0]
+        self.assertEqual((row['before_samples'],row['trial_median']['before_ms']),(30,100))
+        self.assertEqual(row['verdict'],'within noise')
+        steady=trials(*[[100]*5]*6)
+        slower=trials(*[[160]*5]*6)
+        result=compare_reports(steady,slower)
+        self.assertEqual((result['actions'][0]['verdict'],result['verdict']),('regression','regression'))
+        self.assertEqual(compare_reports(steady,steady)['verdict'],'within noise')
 
 
 if __name__=='__main__':unittest.main()

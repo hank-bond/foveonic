@@ -106,17 +106,12 @@ python3 scripts/profiling/pipeline_benchmark.py compare .local/runs/before .loca
   --output .local/runs/comparison.json
 ```
 
-The correctness command `acceptance.py --full` deliberately excludes latency jobs. Run the existing latency domain separately for both versions:
+Compare the two apps' latency and peak memory with every latency workflow, on the test host itself. This is the same comparison the coordinator's [`compare`](./testing-coverage.md#compare-two-builds) runs during work, with the full workflow set and the packaged apps. Its memory trials are separate from its timing trials:
 
 ```sh
-python3 scripts/profiling/acceptance.py --domain latency \
-  --binary PATH_TO_PREVIOUS_APP --cases CASES.json \
-  --directory .local/release-performance-before \
-  --record-latency-baseline --latency-trials 3
-python3 scripts/profiling/acceptance.py --domain latency \
-  --binary PATH_TO_CANDIDATE_APP --cases CASES.json \
-  --directory .local/release-performance-after \
-  --latency-before .local/release-performance-before --latency-trials 3
+python3 scripts/profiling/perf_compare.py --full --memory \
+  --before PATH_TO_PREVIOUS_APP --after PATH_TO_CANDIDATE_APP \
+  --cases CASES.json --directory .local/release-performance
 ```
 
 Record interaction smoothness for both versions the same way, and compare them:
@@ -134,7 +129,7 @@ python3 scripts/profiling/smoothness.py compare .local/release-smoothness-before
 
 It drives pans, zooms and loupe sweeps while the app is idle and while it renders, and records each interaction's median, p95, p99, p99.9 and maximum frame gap and its frames over budget. Review the tail and the maximum for each interaction, since a single long frame is the fault a user sees and the median hides it. These timings are compared between versions and are never a pass or fail threshold in the test plan. The [structural tests](./specs/render-scheduling.md#what-tests-prove-and-what-is-measured) are what fail when the app could make a frame wait.
 
-Use fresh output directories and enough repetitions to assess variability. The existing comparator requires complete behavior, checked uncontended timing and matching workload identities. Review per-action median and p95 changes, first-photo and complete-group delivery, and UI-update gaps. Three trials are a minimum, not evidence of statistical significance. These scenarios begin after the app and one active photograph have loaded. They do not measure cold process startup. Repeated exposure edits may reuse upstream recovery, so they do not establish ColorField or denoiser recomputation costs. Add the maintained [fresh-processing, checkpoint and native-detail measurements](profiling.md) needed by the declared coverage. The latency catalog alone does not cover every enabled feature or native-detail workflow.
+Use fresh output directories. The comparator requires complete behavior, checked uncontended timing and matching workload identities. Review each workflow's verdict and per-action median and p95 changes, first-photo and complete-group delivery, and UI-update gaps. A verdict judges a change against the noise of its trials, as [profiling](profiling.md#compare-two-builds) describes; it is not a significance test. These scenarios begin after the app and one active photograph have loaded. They do not measure cold process startup. Repeated exposure edits may reuse upstream recovery, so they do not establish ColorField or denoiser recomputation costs. Add the maintained [fresh-processing, checkpoint and native-detail measurements](profiling.md) needed by the declared coverage. The latency catalog alone does not cover every enabled feature or native-detail workflow.
 
 Differences consistent with ordinary run-to-run variation are not regressions. Investigate meaningful, repeatable slowdowns or memory growth. Repeat suspicious comparisons in reversed order and inspect the raw trials before attributing them to the release. A small isolated p95 change does not require a fix merely because its percentage is nonzero.
 

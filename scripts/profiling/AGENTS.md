@@ -21,7 +21,7 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[cache_workflow.py](./cache_workflow.py)** Check and report the multi-photo native-detail cache workflow.
 - **[checkpoint_trace.py](./checkpoint_trace.py)** Explain observed graph rebuilds using task timing and scalar checkpoint snapshots.
 - **[checkpoints.py](./checkpoints.py)** Analyze graph checkpoint storage and measured GPU ancestry without changing retention.
-- **[compare.py](./compare.py)** Compare matched, uncontended native Off reports with explicit optional regression budgets.
+- **[compare.py](./compare.py)** Compare matched, uncontended native Off reports: a verdict against trial noise, and explicit optional regression budgets.
 - **[correctness_cohort.py](./correctness_cohort.py)** Authorize owned macOS slider workers without weakening ordinary quiet-host checks.
 - **[correctness_workers.py](./correctness_workers.py)** Schedule finite isolated slider groups and validate their complete case evidence.
 - **[fetch_samples.py](./fetch_samples.py)** Fetch pinned external RAW samples and verify cached originals without replacing them.
@@ -31,6 +31,7 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[interaction_latency.py](./interaction_latency.py)** Describe comparable application workloads and summarize observed UI timing.
 - **[loupe_motion.py](./loupe_motion.py)** Check retained loupe coverage and sustained input independently of render scheduling.
 - **[native.py](./native.py)** Record shared native captures and inject explicit macOS pointer drags without changing app scheduling.
+- **[perf_compare.py](./perf_compare.py)** Compare two app builds on the same latency workflows in alternating trials, and judge each change against its noise.
 - **[pipeline_benchmark.py](./pipeline_benchmark.py)** Record a render run from any revision and compare two runs by case for timing and pixel changes.
 - **[prepare_inputs.py](./prepare_inputs.py)** Resolve tracked test recipes and explicit photo aliases into portable runner inputs.
 - **[process_memory.py](./process_memory.py)** Identify owned macOS processes and guard their OS-accounted physical footprint.

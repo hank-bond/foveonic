@@ -1,4 +1,4 @@
-"""Check that a run names what it left on a host and how to clean it up."""
+"""Check that a run names what it left on a host and how to clean it up, and where a comparison runs."""
 
 import contextlib
 import io
@@ -9,7 +9,9 @@ import tempfile
 import unittest
 
 import coordinate
-from coordinate import combine_coverage, report_left_behind
+from coordinate import combine_coverage, comparison_host, comparison_outcome, report_left_behind
+from coordinator.jobs import compare_job
+from coordinator.test_jobs import DESKTOP, host, registry
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -82,6 +84,60 @@ def sharded_result(reports, shards):
     return {'hosts': {'a': {'jobs': ran[::2]}, 'b': {'jobs': ran[1::2]}},
             'jobs': [{'host': None, 'job': 'slider-matrix', 'outcome': 'passed',
                       'shards': [{'id': f'slider-matrix.{index + 1}'} for index in range(shards)]}]}
+
+
+class ComparisonOutcomeTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+
+    def host(self, outcome, verdict=None, finished=(), reason=None, summary=True):
+        evidence = []
+        if verdict is not None:
+            path = self.folder / 'comparison.json'
+            path.write_text(json.dumps({'verdict': verdict, 'workflows': [{'workflow': name, 'verdict': verdict}
+                                                                            for name in finished]}))
+            evidence.append(str(path))
+        if summary:
+            (self.folder / 'summary.txt').write_text('the summary\n')
+            evidence.append(str(self.folder / 'summary.txt'))
+        return {'reason': 'host reason', 'jobs': [{'id': 'compare', 'outcome': outcome, 'reason': reason,
+                                                  'evidence': evidence}]}
+
+    def test_a_passed_comparison_prints_its_summary_and_says_whether_it_regressed(self):
+        self.assertEqual(comparison_outcome(self.host('passed', 'within noise')), ('the summary', False))
+        self.assertEqual(comparison_outcome(self.host('passed', 'regression')), ('the summary', True))
+
+    def test_a_failed_comparison_prints_the_workflows_it_finished_and_why_it_failed(self):
+        text, regressed = comparison_outcome(self.host('failed', 'regression', ['a'], 'step compare failed', False))
+        self.assertEqual((text, regressed), ('a: regression\nFAILED: step compare failed', True))
+        self.assertEqual(comparison_outcome(self.host('failed', reason='no evidence', summary=False)),
+                         ('FAILED: no evidence', False))
+
+    def test_a_host_that_never_ran_the_comparison_gives_its_own_reason(self):
+        self.assertEqual(comparison_outcome({'reason': 'the host lock is held', 'jobs': []}),
+                         ('FAILED: the host lock is held', False))
+
+
+class ComparisonHostTests(unittest.TestCase):
+    hosts = registry(host('win', 'windows', **DESKTOP, trusted_timing=True), host('mac', 'macos', **DESKTOP),
+                     host('linux', 'linux', **DESKTOP, trusted_timing=True),
+                     host('timed-mac', 'macos', **DESKTOP, trusted_timing=True))
+
+    def test_the_first_unix_desktop_trusted_for_timing_is_the_default(self):
+        self.assertEqual(comparison_host(self.hosts, compare_job('b', [])).name, 'linux')
+        self.assertEqual(comparison_host(self.hosts, compare_job('b', [], memory=True)).name, 'timed-mac')
+        with self.assertRaisesRegex(ValueError, 'no registered host can compare builds'):
+            comparison_host(registry(host('mac', 'macos', **DESKTOP)), compare_job('b', []))
+
+    def test_a_named_host_that_cannot_compare_says_what_it_lacks(self):
+        self.assertEqual(comparison_host(self.hosts, compare_job('b', []), 'timed-mac').name, 'timed-mac')
+        for name, missing in (('mac', 'lacks trusted_timing'), ('win', 'linux or macos, not windows')):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, missing):
+                comparison_host(self.hosts, compare_job('b', []), name)
+        with self.assertRaisesRegex(ValueError, 'macos, not linux'):
+            comparison_host(self.hosts, compare_job('b', [], memory=True), 'linux')
 
 
 if __name__ == '__main__':

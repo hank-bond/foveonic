@@ -1,5 +1,6 @@
 """Run selected test jobs for one revision on registered hosts through Rex and merge their results,
-or put back what an interrupted run left on a host.
+compare a revision's app with a base commit's on one host, empty hosts' caches, or put back what an
+interrupted run left on a host.
 """
 
 import argparse
@@ -16,7 +17,8 @@ import tempfile
 import time
 
 from coordinator.hosts import load_registry
-from coordinator.jobs import CHANGE_GATE, load_jobs, plan
+from coordinator.layout import GIB
+from coordinator.jobs import CHANGE_GATE, COMPARE, Placement, Plan, compare_job, eligible, load_jobs, plan
 from coordinator.report import merge
 from coordinator.rex import Rex
 from coordinator.runner import UNKNOWN, HostRun
@@ -40,8 +42,8 @@ def report_left_behind(result, registry):
             what.append(f"the lock {left['lock']} may be held")
         if 'teardown' in left:
             what.append(f"teardown did not finish: {'; '.join(shlex.join(argv) for argv in left['teardown'])}")
-        if 'fixtures' in left:
-            what.append(f"the fixture copies in {left['fixtures']} may remain")
+        if 'run_files' in left:
+            what.append(f"the run's own files in {' and '.join(left['run_files'])} may remain")
         if 'sessions' in left:
             what.append(f"Rex sessions still open: {', '.join(left['sessions'])}")
         print(f"{name} was left behind: {', '.join(what)}.\n  Clean up with: {left['cleanup']}", file=sys.stderr)
@@ -94,6 +96,25 @@ def clean_up(args, registry):
     return 1 if left else 0
 
 
+def empty_caches(args, registry):
+    """Empty the coordinator's caches on each chosen host in turn, holding its lock, and print its free disk."""
+    run_id = 'clean-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    owner = {'run': run_id, 'coordinator': socket.gethostname(), 'pid': os.getpid(),
+             'started': datetime.datetime.now().astimezone().isoformat(timespec='seconds')}
+    failed = False
+    for host in [registry.host(name) for name in args.host]:
+        name = host.name
+        directory = (ROOT / '.local/coordinator' / f'{run_id}-{host.name}').resolve()
+        report = HostRun(host, Rex(registry.rex_cli, host.rex_address), directory, run_id).empty_caches(owner)
+        report_left_behind({'left_behind': {name: report['left_behind']} if report['left_behind'] else {}}, args.hosts)
+        (directory / 'clean.json').write_text(json.dumps(report, indent=2) + '\n')
+        disk = report['disk']
+        print(f"{name}: {report['reason'] or 'emptied'}"
+              + (f", {disk['free_bytes'] / GIB:.1f} GiB free" if disk else '') + f"; {directory / 'clean.json'}")
+        failed |= report['status'] != 'ran' or bool(report['left_behind'])
+    return 1 if failed else 0
+
+
 def write_result(args, repository, revision, planned, reports, pool, run_id, snapshot, started, directory):
     result = {**merge(revision, planned, reports, pool.results()), 'run': run_id, 'working_tree_snapshot': snapshot,
               'seconds': round(time.monotonic() - started, 1)}
@@ -103,33 +124,20 @@ def write_result(args, repository, revision, planned, reports, pool, run_id, sna
     return result
 
 
-def run(args, registry):
-    repository = Repository(ROOT)
-    if args.working_tree:
-        # A snapshot commit is reachable from no branch. Its first parent is the HEAD it was made on.
-        head = repository.commit('HEAD')
-        revision = repository.working_tree()
-        snapshot = {'head': head, 'uncommitted_changes': revision != head}
-    else:
-        revision, snapshot = repository.commit(args.revision), None
-    # The tested revision's own catalogs define its jobs.
-    jobs = load_jobs(lambda path: repository.read(revision, path))
-    if args.list:
-        for job in jobs.values():
-            print(f"{job.id}: {', '.join(sorted(job.platforms))}; needs {', '.join(sorted(job.needs)) or 'nothing'}"
-                  f"{'; change gate' if job.change_gate else ''}"
-                  f"{f'; shardable into {len(job.shards)}' if job.shards else ''}")
-        return 0
-    if not args.jobs:
-        raise ValueError('select at least one --job')
-    planned = plan(registry, args.jobs, jobs)
-    if not planned.hosts:
-        raise ValueError('no selected job can run on the selected hosts')
-    if args.plan_only:
-        print(json.dumps([{'job': p.job.id, 'hosts': [host.name for host in p.hosts],
-                           'shards': [shard.id for shard in p.job.shards] if p.split else []}
-                          for p in planned.placements], indent=2))
-        return 0
+def tested_revision(repository, revision):
+    """The commit to test, from `revision` or else a working-tree snapshot, and what the snapshot was made from."""
+    if revision is not None:
+        return repository.commit(revision), None
+    # A snapshot commit is reachable from no branch. Its first parent is the HEAD it was made on.
+    head = repository.commit('HEAD')
+    revision = repository.working_tree()
+    return revision, {'head': head, 'uncommitted_changes': revision != head}
+
+
+def execute(args, registry, repository, revision, snapshot, planned, *others):
+    """Run the planned jobs for `revision` on their hosts, shipping `others` with it, and write and
+    return the merged result with its directory.
+    """
     run_id = datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + revision[:8]
     directory = (args.directory or ROOT / '.local/coordinator' / run_id).resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -144,7 +152,7 @@ def run(args, registry):
 
     futures = []
     try:
-        with Shipment(repository, revision, f'refs/coordinator/{run_id}') as shipment, \
+        with Shipment(repository, f'refs/coordinator/{run_id}', revision, *others) as shipment, \
                 ThreadPoolExecutor(max_workers=len(planned.hosts)) as executor:
             futures = [executor.submit(run_host, host) for host in planned.hosts]
             try:
@@ -167,9 +175,100 @@ def run(args, registry):
         why = f" ({job['reason']})" if job.get('reason') and job['outcome'] == 'not-run' else ''
         print(f"{where} {job['job']}: {job['outcome']}{suspects}{why}")
     print(f"{result['seconds']} s")
+    return result, directory
+
+
+def run(args, registry):
+    repository = Repository(ROOT)
+    revision, snapshot = tested_revision(repository, None if args.working_tree else args.revision)
+    # The tested revision's own catalogs define its jobs.
+    jobs = load_jobs(lambda path: repository.read(revision, path))
+    if args.list:
+        for job in jobs.values():
+            print(f"{job.id}: {', '.join(sorted(job.platforms))}; needs {', '.join(sorted(job.needs)) or 'nothing'}"
+                  f"{'; change gate' if job.change_gate else ''}"
+                  f"{f'; shardable into {len(job.shards)}' if job.shards else ''}")
+        return 0
+    if not args.jobs:
+        raise ValueError('select at least one --job')
+    planned = plan(registry, args.jobs, jobs)
+    if not planned.hosts:
+        raise ValueError('no selected job can run on the selected hosts')
+    if args.plan_only:
+        print(json.dumps([{'job': p.job.id, 'hosts': [host.name for host in p.hosts],
+                           'shards': [shard.id for shard in p.job.shards] if p.split else []}
+                          for p in planned.placements], indent=2))
+        return 0
+    result, directory = execute(args, registry, repository, revision, snapshot, planned)
     print(f"{'passed' if result['passed'] else 'FAILED'}: {directory / 'result.json'}")
     # A host left behind needs attention even when every job passed.
     return 0 if result['passed'] and not result['left_behind'] else 1
+
+
+def selected_workflows(repository, revision, options):
+    """The workflows `options` select, as the tested revision's perf_compare.py lists them, which
+    checks the selection before anything is built."""
+    with tempfile.TemporaryDirectory() as scripts:
+        repository.extract(revision, 'scripts/profiling', scripts)
+        listed = subprocess.run([sys.executable, f'{scripts}/scripts/profiling/perf_compare.py', '--list', *options],
+                                capture_output=True, text=True)
+    if listed.returncode:
+        raise ValueError(listed.stderr.strip() or 'the tested revision cannot list its workflows')
+    return json.loads(listed.stdout)
+
+
+def comparison_host(registry, job, name=None):
+    """The named host, which must be able to run the comparison, or else the first registered one that can."""
+    if name is None:
+        host = next((host for host in registry.hosts if eligible(job, host)), None)
+        if host is None:
+            raise ValueError(f"no registered host can compare builds: one needs {', '.join(sorted(job.needs))} "
+                             f"on {' or '.join(sorted(job.platforms))}")
+        return host
+    host = registry.host(name)
+    if not eligible(job, host):
+        lacking = [*sorted(job.needs - host.capabilities), *([] if host.platform in job.platforms else
+                                                             [f"{' or '.join(sorted(job.platforms))}, not {host.platform}"])]
+        raise ValueError(f"{host.name} cannot compare builds: it lacks {', '.join(lacking)}")
+    return host
+
+
+def compare(args, registry):
+    repository = Repository(ROOT)
+    revision, snapshot = tested_revision(repository, args.revision)
+    base = repository.commit(args.base)
+    options = [*(f'--workflow={name}' for name in args.workflows), *(['--full'] if args.full else []),
+               *(['--memory'] if args.memory else []),
+               *([f'--trials={args.trials}'] if args.trials is not None else []), *(['--fresh-before'] if args.fresh_base else [])]
+    workflows = selected_workflows(repository, revision, options)
+    if args.list:
+        for workflow in selected_workflows(repository, revision, ['--full']):
+            chosen = ' (selected)' if workflow in workflows else ''
+            print(f"{workflow['id']}{chosen}: {workflow['scenario']}, {workflow['count']} photos. {workflow['evidence']}")
+        return 0
+    job = compare_job(base, options, args.memory)
+    host = comparison_host(registry, job, args.host)
+    print(f"comparing {revision[:8]} with {base[:8]} on {host.name}: {', '.join(w['id'] for w in workflows)}")
+    result, directory = execute(args, registry, repository, revision, snapshot,
+                                Plan((Placement(job, (host,), split=False),)), base)
+    text, regressed = comparison_outcome(result['hosts'][host.name])
+    print(text)
+    print(f"{directory / 'result.json'}")
+    return 0 if result['passed'] and not regressed and not result['left_behind'] else 1
+
+
+def comparison_outcome(host_report):
+    """What to print of the comparison job in a host's report, and whether it found a regression."""
+    report = next((row for row in host_report['jobs'] if row['id'] == COMPARE), None)
+    evidence = {Path(path).name: Path(path) for path in report['evidence']} if report else {}
+    compared = json.loads(evidence['comparison.json'].read_text()) if 'comparison.json' in evidence else None
+    regressed = bool(compared) and compared['verdict'] == 'regression'
+    if report and report['outcome'] == 'passed' and 'summary.txt' in evidence:
+        return evidence['summary.txt'].read_text().rstrip('\n'), regressed
+    # A comparison that stopped part way still wrote the workflows it finished.
+    lines = [f"{workflow['workflow']}: {workflow['verdict']}" for workflow in (compared or {}).get('workflows', [])]
+    lines.append(f"FAILED: {(report or host_report)['reason']}")
+    return '\n'.join(lines), regressed
 
 
 def main():
@@ -180,6 +279,22 @@ def main():
     tested.add_argument('--revision', default='HEAD', help='commit to test (default HEAD)')
     tested.add_argument('--working-tree', action='store_true',
                         help='test a snapshot commit of the tracked working tree, including uncommitted changes')
+    comparing = commands.add_parser('compare', help=(
+        "time a revision's app against a base commit's on one host, alternating their trials, and judge "
+        'each workflow against its noise'))
+    comparing.add_argument('--revision', help='commit to compare (default: a snapshot of the tracked working tree, '
+                                              'including uncommitted changes)')
+    comparing.add_argument('--base', default='main', help='commit to compare against (default main)')
+    comparing.add_argument('--host', help='the host to measure on (default: the first registered one that can)')
+    comparing.add_argument('--workflow', action='append', default=[], dest='workflows', metavar='WORKFLOW',
+                           help="a latency workflow of the revision's acceptance catalog; repeat for more "
+                                '(default: its compare_default; --list shows them)')
+    comparing.add_argument('--full', action='store_true', help='every latency workflow, as before a release')
+    comparing.add_argument('--memory', action='store_true', help='also compare peak memory, in trials of its own (macOS)')
+    comparing.add_argument('--trials', type=int, help="trials per build (default: perf_compare.py's)")
+    comparing.add_argument('--fresh-base', action='store_true', help="measure the base again even when the host has its results")
+    comparing.add_argument('--list', action='store_true', help="print the revision's workflows and exit")
+    comparing.add_argument('--directory', type=Path, help='new output directory (default .local/coordinator/RUN)')
     running.add_argument('--job', action='append', default=[], dest='jobs', metavar='JOB[@HOST]',
                          help=f'job to run on every eligible host, or on HOST only; {CHANGE_GATE} selects '
                               "the change gate's jobs (--list shows the revision's jobs)")
@@ -190,14 +305,18 @@ def main():
         'put back what an interrupted run left on a host: kill its coordinator Rex sessions, run its teardown '
         'commands and release its lock. Use it only when no run is using the host.'))
     cleaning.add_argument('--host', required=True, help='the host to clean up')
-    for command in (running, cleaning):
+    emptying = commands.add_parser('clean', help=(
+        "empty the coordinator's caches on hosts: Cargo targets, base builds, measurements and the last run's "
+        'files. The checkout and example originals stay.'))
+    emptying.add_argument('--host', action='append', required=True, help='a host to empty; repeat for more')
+    for command in (running, comparing, cleaning, emptying):
         command.add_argument('--hosts', type=Path, required=True, help='host registry JSON (kept outside the repository)')
     args = parser.parse_args()
     # Progress lines should reach a log file as each step ends.
     sys.stdout.reconfigure(line_buffering=True)
     try:
         registry = load_registry(args.hosts)
-        return (run if args.command == 'run' else clean_up)(args, registry)
+        return {'run': run, 'compare': compare, 'cleanup': clean_up, 'clean': empty_caches}[args.command](args, registry)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
     except KeyboardInterrupt:
