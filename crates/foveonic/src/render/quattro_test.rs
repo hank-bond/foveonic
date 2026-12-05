@@ -202,6 +202,65 @@ fn planes_keep_their_extents_and_retained_siblings() {
         .is_err());
 }
 
+/// The memory plan sizes each output as the render does. The blue plane has
+/// twice the colour grid's width and height, and the nodes reading it keep it.
+#[test]
+#[ignore = "requires a GPU"]
+fn blue_plane_outputs_are_planned_at_their_rendered_size() {
+    let engine = Engine::test_executor();
+    let source = supported_source();
+    let input = recipes::RecipeInput::Original(&source);
+    let settings = Settings::new("", "");
+    let names = ["sensor.blue", "extraction.blue", "phase-gain.blue"];
+    let mut planned = Vec::new();
+    let mut rendered = Vec::new();
+    for name in names {
+        let (mut profile, mut execution) = (Profile::default(), Default::default());
+        let mut prepared = engine
+            .prepare_recipe(
+                input,
+                &settings,
+                recipes::Recipe::Photographic(&[name]),
+                &mut profile,
+                &mut execution,
+            )
+            .unwrap();
+        let plan = engine
+            .plan_artifacts(
+                &prepared.settings,
+                input,
+                &mut prepared.built,
+                &[name],
+                &mut profile,
+                &mut execution,
+            )
+            .unwrap();
+        let graph = &prepared.built.graph;
+        let traversal = engine
+            .start_graph(
+                input.context(),
+                graph,
+                &plan.roots,
+                &mut profile,
+                &mut execution,
+                None,
+            )
+            .unwrap();
+        let costs = traversal.allocation_plan(graph, input.context()).unwrap();
+        planned.push(
+            costs[graph.outputs[plan.roots[0]].producer]
+                .allocation
+                .output_bytes,
+        );
+        let artifacts = engine
+            .render_artifacts(&source, &settings, &[name], &mut Profile::default())
+            .unwrap();
+        let bytes = engine.readback_image(artifacts[0].content.image().unwrap());
+        rendered.push(bytes.unwrap().len() as u64);
+    }
+    assert_eq!(planned, rendered, "{names:?}");
+}
+
 #[test]
 #[ignore = "requires QUATTRO_X3F and a GPU"]
 fn original_quattro_planes_have_independent_geometry() {

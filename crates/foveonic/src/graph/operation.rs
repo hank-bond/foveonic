@@ -525,6 +525,27 @@ impl Operation {
         }
     }
 
+    /// The extent of output `output`, counting the main output as 0, given
+    /// the first input's. Side outputs keep the main output's unless declared
+    /// here.
+    pub(crate) fn output_extent(&self, output: usize, inherited: [u32; 2]) -> [u32; 2] {
+        match (self, output) {
+            (Self::PhaseExtraction(p), 1) => p.blue_extent(),
+            (Self::HlpCalibration(p), 1) => p.blue_extent(),
+            (Self::HlpCalibration(p), 2) => p.scratch_extent(),
+            (Self::SparseRepair(p), 1) => p.blue_extent(),
+            (Self::DirectionalBanding { prepared, .. }, 1) => prepared.params().output_extent(),
+            (Self::NoiseBase(params) | Self::Pattern { params, .. }, 1 | 2) => {
+                params.output_extent()
+            }
+            (
+                Self::Column { params, .. } | Self::Ratio(params) | Self::Texture { params, .. },
+                1,
+            ) => params.output_extent(),
+            _ => self.extent(inherited),
+        }
+    }
+
     /// Tell an operation which rectangle of each input it receives. Whether
     /// it can take one is declared in its reach; an operation whose
     /// parameters address its input moves them onto the rectangle.

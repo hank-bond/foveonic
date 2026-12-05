@@ -517,10 +517,10 @@ impl Traversal {
                 .iter()
                 .find_map(|id| extents[*id])
                 .unwrap_or_else(|| context.extent());
-            let extent = node.operation.extent(input_extent);
             let mut output_bytes = 0_u64;
-            for (&id, required) in node.outputs.iter().zip(&outputs) {
+            for (output, (&id, required)) in node.outputs.iter().zip(&outputs).enumerate() {
                 if *required {
+                    let extent = node.operation.output_extent(output, input_extent);
                     let description = graph.outputs[id].data.image_description(extent);
                     extents[id] =
                         Some(description.map_or(extent, |description| description.extent));
@@ -753,6 +753,11 @@ impl Traversal {
                 _ => inherited_scale,
             };
             let extent = node.operation.extent(inherited);
+            let side_description = |output: usize| {
+                graph.outputs[node.outputs[output]]
+                    .data
+                    .image_description(node.operation.output_extent(output, inherited))
+            };
             let inherited_view = reads[node_index]
                 .iter()
                 .find_map(|id| values[*id].as_ref().and_then(|value| value.view));
@@ -1485,17 +1490,15 @@ impl Traversal {
                         },
                         profile,
                     )?;
-                    for (side, buffer, extent) in [
-                        (node.outputs[1], output.blue, prepared.blue_extent()),
-                        (node.outputs[2], output.defects, inherited),
-                    ] {
+                    for (slot, buffer) in [(1, output.blue), (2, output.defects)] {
+                        let side = node.outputs[slot];
                         if required[side] {
                             values[side] = Some(Value {
                                 working_scale,
                                 view_baked,
                                 view,
                                 buffer: buffer.ok_or("missing requested sparse repair output")?,
-                                description: graph.outputs[side].data.image_description(extent),
+                                description: side_description(slot),
                             });
                         }
                     }
@@ -1517,17 +1520,15 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    for (side, buffer, extent) in [
-                        (node.outputs[1], output.blue, prepared.blue_extent()),
-                        (node.outputs[2], output.scratch, prepared.scratch_extent()),
-                    ] {
+                    for (slot, buffer) in [(1, output.blue), (2, output.scratch)] {
+                        let side = node.outputs[slot];
                         if required[side] {
                             values[side] = Some(Value {
                                 working_scale,
                                 view_baked,
                                 view,
                                 buffer,
-                                description: graph.outputs[side].data.image_description(extent),
+                                description: side_description(slot),
                             });
                         }
                     }
@@ -1561,9 +1562,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: blue,
-                            description: graph.outputs[side]
-                                .data
-                                .image_description(prepared.blue_extent()),
+                            description: side_description(1),
                         });
                     }
                     required[index].then_some(rgb)
@@ -1853,8 +1852,7 @@ impl Traversal {
                                 3,
                                 profile,
                             )?,
-                            description: DataType::CalibratedLayers
-                                .image_description(params.output_extent()),
+                            description: side_description(1),
                         });
                     }
                     if required[edge_id] {
@@ -1869,8 +1867,7 @@ impl Traversal {
                                 1,
                                 profile,
                             )?,
-                            description: DataType::ScalarField
-                                .image_description(params.output_extent()),
+                            description: side_description(2),
                         });
                     }
                     if required[node.outputs[3]] {
@@ -1905,8 +1902,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: reconstruction::project(gpu, &tiles, params, 3, profile)?,
-                            description: DataType::CalibratedLayers
-                                .image_description(params.output_extent()),
+                            description: side_description(1),
                         });
                     }
                     required[index].then_some(tiles)
@@ -1924,8 +1920,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: reconstruction::project(gpu, &tiles, *params, 3, profile)?,
-                            description: DataType::CalibratedLayers
-                                .image_description(params.output_extent()),
+                            description: side_description(1),
                         });
                     }
                     required[index].then_some(tiles)
@@ -1945,8 +1940,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: reconstruction::project(gpu, &ratio, *params, 1, profile)?,
-                            description: DataType::LuminanceRatio
-                                .image_description(params.output_extent()),
+                            description: side_description(1),
                         });
                     }
                     required[index].then_some(ratio)
@@ -1975,8 +1969,7 @@ impl Traversal {
                                 1,
                                 profile,
                             )?,
-                            description: DataType::LuminanceRatio
-                                .image_description(params.output_extent()),
+                            description: side_description(1),
                         });
                     }
                     if required[mask] {
@@ -1991,8 +1984,7 @@ impl Traversal {
                                 1,
                                 profile,
                             )?,
-                            description: DataType::ScalarField
-                                .image_description(params.output_extent()),
+                            description: side_description(2),
                         });
                     }
                     if required[index] {
@@ -2031,8 +2023,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer,
-                            description: DataType::LuminanceRatio
-                                .image_description(params.output_extent()),
+                            description: side_description(1),
                         });
                     }
                     result.layers

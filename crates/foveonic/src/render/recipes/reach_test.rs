@@ -20,22 +20,6 @@ const REDRAWN: u32 = 96;
 /// How a check reports an operation that refuses its noise inputs.
 const CANNOT_RUN: &str = "cannot run on noise";
 
-/// Quattro blue-plane operations that cannot run alone on noise: the graph
-/// gives Quattro's two sensor grids one extent, so their noise inputs have
-/// the RGB grid's size. This is the open gap in the view-planning
-/// specification's "Rendering a rectangle"; each must still fail to run, so
-/// the list shrinks when the gap closes.
-const BLUE_PLANE_EXTENT_GAP: &[&str] = &[
-    "blue-mismatch.blue",
-    "blue-refresh.rgb",
-    "hlp.rgb",
-    "luma-despeckle.blue",
-    "luma-despeckle.dark-pairs",
-    "phase-detection.blue",
-    "phase-gain.blue",
-    "shading.blue",
-];
-
 /// SplitMix64, so a failure can be replayed from its seed.
 struct Noise(u64);
 impl Noise {
@@ -395,7 +379,6 @@ fn every_operation_reads_no_further_than_its_footprints() {
     monochrome.rendering = Rendering::Monochrome;
     monochrome.monochrome.texture.fine = 1.5;
     let mut checked: Vec<(&'static str, crate::recipe::Key)> = Vec::new();
-    let mut refused = Vec::new();
     let (mut passed, mut failed, mut skipped, mut unread, mut unbuilt) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for name in [
@@ -454,12 +437,6 @@ fn every_operation_reads_no_further_than_its_footprints() {
                         }
                         passed.push(label);
                     }
-                    Some(Err(error))
-                        if error.starts_with(CANNOT_RUN)
-                            && BLUE_PLANE_EXTENT_GAP.contains(&output) =>
-                    {
-                        refused.push(output)
-                    }
                     Some(Err(error)) => failed.push(format!("{label}: {error}")),
                     None => skipped.push(label),
                 }
@@ -477,12 +454,6 @@ fn every_operation_reads_no_further_than_its_footprints() {
         unbuilt.join("; ")
     );
     assert!(!passed.is_empty(), "no operation was checked");
-    for known in BLUE_PLANE_EXTENT_GAP {
-        assert!(
-            refused.contains(known) && !passed.iter().any(|label| label.ends_with(known)),
-            "{known} runs on noise; remove it from BLUE_PLANE_EXTENT_GAP"
-        );
-    }
     assert!(
         failed.is_empty(),
         "{} of {}:\n{}",

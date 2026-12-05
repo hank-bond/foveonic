@@ -85,9 +85,8 @@ impl Graph {
         let mut extents = vec![source; self.outputs.len()];
         for node in &self.nodes {
             let inherited = node.inputs.first().map_or(source, |&id| extents[id]);
-            let extent = node.operation.extent(inherited);
-            for &id in &node.outputs {
-                extents[id] = extent;
+            for (output, &id) in node.outputs.iter().enumerate() {
+                extents[id] = node.operation.output_extent(output, inherited);
             }
         }
         extents

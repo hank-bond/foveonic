@@ -1,7 +1,11 @@
 //! Checks backward branch union and regional storage selection without executing image work.
 
 use super::*;
-use crate::{graph::Operation, noise::Parameters};
+use crate::{
+    graph::{DataType, Operation},
+    nodes::sensor::phase_extraction,
+    noise::Parameters,
+};
 use bytemuck::Zeroable;
 
 /// The rectangle an operation's main output is stored on: its own, or the
@@ -648,4 +652,39 @@ fn a_consumer_without_a_window_keeps_its_producers_whole() {
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
     assert_eq!(operation(hdr).stored(), None);
     assert_eq!(operation(adaptive).stored(), None);
+}
+
+#[test]
+fn side_outputs_keep_their_declared_extents() {
+    // Quattro's blue plane has twice the colour grid's width and height, and
+    // what reads it keeps that extent.
+    let mut quattro = Graph::default();
+    let cells = quattro.add(Operation::SourcePhaseCells, &[]).unwrap();
+    let params = phase_extraction::Params::new(6, 4).unwrap();
+    let rgb = quattro
+        .add(Operation::PhaseExtraction(params), &[cells])
+        .unwrap();
+    let blue = quattro.named_output(rgb, "sensor.blue").unwrap();
+    let alias = quattro
+        .add(
+            Operation::ImageAlias {
+                dehaze_basis: None,
+                data: DataType::SensorBlue,
+                output: "blue.alias",
+            },
+            &[blue],
+        )
+        .unwrap();
+    let extents = quattro.extents([6, 4]);
+    assert_eq!(
+        [extents[rgb], extents[blue], extents[alias]],
+        [[6, 4], [12, 8], [12, 8]]
+    );
+
+    // A regional noise estimate projects its side outputs onto its region.
+    let (mut graph, _, rows) = graph();
+    let p = parameters().for_region([140, 110, 160, 130]).unwrap();
+    let tiles = graph.add(Operation::NoiseBase(p), &[rows]).unwrap();
+    let layers = graph.named_output(tiles, "noise.layers").unwrap();
+    assert_eq!(graph.extents([512, 384])[layers], p.output_extent());
 }
