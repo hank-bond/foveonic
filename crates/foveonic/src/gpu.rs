@@ -257,7 +257,7 @@ impl GpuTrace {
 /// wgpu's DX12 allocator takes this as its block size for image buffers and
 /// uses half of it for host-visible memory. The first is its default. The
 /// second is twice its default.
-const DX12_MEMORY_BLOCK_BYTES: u64 = 256 << 20;
+pub(crate) const DX12_MEMORY_BLOCK_BYTES: u64 = 256 << 20;
 
 /// The allocator settings processing uses, for whoever creates the device.
 /// On DX12 an upload passes through host-visible memory, and one larger than

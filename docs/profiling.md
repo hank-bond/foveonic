@@ -114,7 +114,7 @@ Every GPU resource the engine creates is charged to an owner: the node, or the d
 
 - Traces carry `gpu_memory.held_bytes`, `gpu_memory.in_flight_bytes`, `gpu_memory.untracked_bytes` and the three `gpu_memory.device_*` counters after each executed node.
 - A profiled graph run records `gpu_memory` in its profile JSON. For each owner it gives held and in-flight bytes, its peak, and what it had when all owners together peaked. It also gives the device numbers at the end.
-- `untracked_bytes` is the device's usage less the engine's held and in-flight bytes: what the engine cannot see, such as the GUI's and egui's textures, wgpu's own resources and driver padding. On Vulkan and DX12 the usage covers device-local memory only, while the engine also counts host-visible staging and readback, so the gap can read low there.
+- `untracked_bytes` is the device's usage less the engine's held and in-flight bytes: what the engine cannot see, such as the GUI's and egui's textures, wgpu's own resources and driver padding. On Vulkan and DX12 the usage covers device-local memory only, while the engine also counts host-visible staging and readback, so the gap can read low there. Their usage also counts whole allocator blocks, up to 256 MiB on DX12, so free space inside reserved blocks reads as untracked.
 - `FOVEONIC_GPU_MEMORY_LOG=PATH` appends the same report as one JSON line per graph run, with its targets and a Unix time in milliseconds, without enabling profiling. It works in tests and the app.
 
 Owners are device-wide, so concurrent graph runs share a report. The GUI's own textures are counted only within the untracked figure.

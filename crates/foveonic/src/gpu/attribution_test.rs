@@ -165,24 +165,46 @@ fn a_window_reports_each_owners_peak_and_what_it_held_at_the_overall_peak() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn the_device_reports_plausible_memory() {
+    // Usage moves by the allocator's blocks, not by buffers: on DX12 a
+    // buffer is placed in a heap of `DX12_MEMORY_BLOCK_BYTES`, and a block
+    // reserved earlier can absorb up to that much. Allocating well beyond
+    // one block must still show.
+    const PROBE_BYTES: u64 = 128 * MIB;
+    const PROBES: u64 = 8;
+    let largest_block = crate::gpu::DX12_MEMORY_BLOCK_BYTES;
     let gpu = Gpu::new().unwrap();
+    let reserved = |gpu: &Gpu| {
+        gpu.device
+            .generate_allocator_report()
+            .map(|report| report.total_reserved_bytes)
+    };
     let before = super::super::device_memory::read(&gpu.device);
-    let mut probe = gpu.test_context().storage("probe", 64 * MIB).unwrap();
-    // Write it so every backend makes it resident.
-    let zeros = gpu.test_context().storage("zeros", 64 * MIB).unwrap();
-    gpu.copy(&zeros, probe.write(), 64 * MIB);
+    let reserved_before = reserved(&gpu);
+    let test = gpu.test_context();
+    let zeros = test.storage("zeros", PROBE_BYTES).unwrap();
+    // Write each probe so every backend makes it resident.
+    let probes: Vec<_> = (0..PROBES)
+        .map(|_| {
+            let mut probe = test.storage("probe", PROBE_BYTES).unwrap();
+            gpu.copy(&zeros, probe.write(), PROBE_BYTES);
+            probe
+        })
+        .collect();
     gpu.wait_for_submitted_work().unwrap();
     let after = super::super::device_memory::read(&gpu.device);
     // Printed so host runs record what each backend reports.
-    eprintln!("device memory before {before:?} after {after:?}");
+    eprintln!(
+        "device memory before {before:?} after {after:?}, allocator reserved {reserved_before:?} -> {:?}",
+        reserved(&gpu)
+    );
     if let Some(size) = after.size_bytes {
         assert!(size >= 256 * MIB, "{after:?}");
     }
     if let (Some(budget), Some(usage)) = (after.budget_bytes, after.usage_bytes) {
         assert!(budget >= 256 * MIB, "{after:?}");
-        assert!(usage >= 128 * MIB, "{after:?}");
+        let allocated = (PROBES + 1) * PROBE_BYTES;
         assert!(
-            usage >= before.usage_bytes.unwrap() + 64 * MIB,
+            usage >= before.usage_bytes.unwrap() + allocated - largest_block,
             "{before:?} {after:?}"
         );
     }
@@ -194,7 +216,7 @@ fn the_device_reports_plausible_memory() {
     // What the engine cannot see is the device's usage less what it counts.
     let report = gpu.memory_window().report();
     let counted = (report.held_bytes + report.in_flight_bytes) as i64;
-    assert!(counted >= 128 * MIB as i64);
+    assert!(counted >= ((PROBES + 1) * PROBE_BYTES) as i64);
     assert_eq!(
         report.untracked_bytes,
         report
@@ -202,7 +224,7 @@ fn the_device_reports_plausible_memory() {
             .usage_bytes
             .map(|usage| usage as i64 - counted)
     );
-    drop((probe, zeros));
+    drop((probes, zeros));
 }
 
 #[test]
