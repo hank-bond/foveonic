@@ -71,6 +71,7 @@ pub(super) fn missing(path: &Path) -> io::Error {
 }
 
 /// Read from `offset` into `buffer`, suspending the calling task.
+#[track_caller]
 pub(super) fn read(file: &Chosen, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
     let count = (buffer.len() as u64).min(file.length.saturating_sub(offset));
     if count == 0 {

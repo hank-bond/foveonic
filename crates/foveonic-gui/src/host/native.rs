@@ -146,7 +146,7 @@ fn run() -> eframe::Result {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        viewport = viewport.with_icon(icon::window_icon());
+        viewport = viewport.with_icon(crate::icon::window_icon());
     }
     if background {
         viewport = viewport

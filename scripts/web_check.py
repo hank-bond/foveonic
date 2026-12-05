@@ -25,10 +25,12 @@ DEFAULT_BROWSER = pathlib.Path.home().joinpath(
 # and color mode. Browser and native shader compilers round differently, so
 # Merrill and Quattro exports may differ by up to these levels.
 # (photo, largest fraction of compared bytes that differ, largest difference of 255)
+# The browser lists photos by name and Process exports the current one, so
+# this order lets the check step from each photo to the next.
 PHOTOS = (
-    ("merrill-hazy-coast.x3f", 0.0002, 14),
-    ("dp3-quattro.x3f", 0.0025, 9),
     ("dp1.x3f", 0.0, 0),
+    ("dp3-quattro.x3f", 0.0025, 9),
+    ("merrill-hazy-coast.x3f", 0.0002, 14),
 )
 # The window the driver opens is 1500 by 1000 pixels, which fixes these toolbar positions.
 DESTINATION_BUTTON = [217, 20]
@@ -36,6 +38,7 @@ DESTINATION_BUTTON = [217, 20]
 PROCESS_BUTTON = [503, 20]
 STARTUP_MS = 12_000
 OPEN_MS = 20_000
+DESTINATION_MS = 1_000
 EXPORT_TIMEOUT_MS = 300_000
 
 
@@ -49,23 +52,24 @@ def native_exports(photos: list[pathlib.Path], output: pathlib.Path) -> None:
 
 def steps(native: pathlib.Path) -> list[dict]:
     checks = []
-    for name, differing, largest in PHOTOS:
-        export = f"{pathlib.Path(name).stem}.jpg"
+    for index, (name, differing, largest) in enumerate(PHOTOS):
+        stem = pathlib.Path(name).stem
+        export = f"{stem}.jpg"
+        if index:
+            checks += [{"key": "ArrowRight"}, {"wait": OPEN_MS}]
         checks += [
+            {"shot": stem},
+            {"click": PROCESS_BUTTON},
             {"download": export, "timeout": EXPORT_TIMEOUT_MS},
             {"compare": export, "with": str(native / export), "differing": differing, "largest": largest},
         ]
     return [
         {"wait": STARTUP_MS},
-        {"shot": "started"},
         {"files": True},
         {"wait": OPEN_MS},
-        {"shot": "opened"},
         {"click": DESTINATION_BUTTON},
-        {"wait": 1000},
-        {"click": PROCESS_BUTTON},
+        {"wait": DESTINATION_MS},
         *checks,
-        {"shot": "exported"},
     ]
 
 

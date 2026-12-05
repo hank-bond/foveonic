@@ -9,6 +9,13 @@
 //! No task suspends while it holds a lock (see [`cooperative`]), so the page's
 //! own calls, such as drawing a frame, never find a lock held.
 
+// The `Send` and `Sync` claims below hold only while memory cannot be shared
+// between threads.
+#[cfg(target_feature = "atomics")]
+compile_error!(
+    "the browser stand-ins assume no worker threads; replace them before enabling atomics"
+);
+
 mod cooperative;
 pub mod page;
 
@@ -42,7 +49,8 @@ pub fn process_id() -> u32 {
 }
 
 /// Browser futures resolve on the event loop, so the wait gives way each turn.
-/// The page enters the module through a suspendable export for this to return.
+/// Only a task can wait, since the page's own calls cannot suspend.
+#[track_caller]
 pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -103,6 +111,7 @@ pub mod thread {
         pub fn is_finished(&self) -> bool {
             self.0.value.lock().unwrap().is_some()
         }
+        #[track_caller]
         pub fn join(self) -> Result<T> {
             loop {
                 if let Some(value) = self.0.value.lock().unwrap().take() {
@@ -423,7 +432,11 @@ pub mod sync {
         impl<T> SyncSender<T> {
             pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
                 let sent = self.0.try_send(value);
-                self.1 .0.wake_all();
+                // Only a send changes what waiters see. Waking on a full channel
+                // would let two blocked senders wake each other without end.
+                if sent.is_ok() {
+                    self.1 .0.wake_all();
+                }
                 sent
             }
             #[track_caller]
@@ -436,6 +449,13 @@ pub mod sync {
                     }
                     self.1 .0.wait(None);
                 }
+            }
+        }
+        /// A sender waiting on a full channel learns of the disconnect. It runs
+        /// only after this task gives way, by which time the receiver is gone.
+        impl<T> Drop for Receiver<T> {
+            fn drop(&mut self) {
+                self.1.wake_all();
             }
         }
         impl<T> Receiver<T> {
@@ -495,13 +515,7 @@ pub mod files {
     /// Where exports go. The page offers each one as a download named after its file.
     pub const DOWNLOADS: &str = "/downloads";
 
-    pub struct Metadata {
-        pub is_file: bool,
-        pub is_folder: bool,
-        pub length: u64,
-        /// Time since the Unix epoch.
-        pub modified: Duration,
-    }
+    pub use crate::platform::Metadata;
 
     pub fn metadata(path: &Path) -> io::Result<Metadata> {
         if let Some(file) = page::chosen(path) {
@@ -526,12 +540,7 @@ pub mod files {
     pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
         metadata(path).map(|_| path.to_owned())
     }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Kind {
-        File,
-        Folder,
-        Other,
-    }
+    pub use crate::platform::Kind;
     /// Entries directly inside `folder`, in no particular order. Folders are
     /// the parents of chosen files.
     pub fn list(folder: &Path) -> io::Result<Vec<(PathBuf, Kind)>> {

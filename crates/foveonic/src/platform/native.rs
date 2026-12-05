@@ -36,18 +36,12 @@ pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
 pub mod files {
     use std::io;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     pub type File = std::fs::File;
     pub type NewFile = std::fs::File;
 
-    pub struct Metadata {
-        pub is_file: bool,
-        pub is_folder: bool,
-        pub length: u64,
-        /// Time since the Unix epoch.
-        pub modified: Duration,
-    }
+    pub use crate::platform::Metadata;
 
     pub fn open(path: &Path) -> io::Result<File> {
         File::open(path)
@@ -70,13 +64,7 @@ pub mod files {
     pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
         path.canonicalize()
     }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Kind {
-        File,
-        Folder,
-        /// Symbolic links and special files, which are not followed.
-        Other,
-    }
+    pub use crate::platform::Kind;
     /// Entries directly inside `folder`, in no particular order.
     pub fn list(folder: &Path) -> io::Result<Vec<(PathBuf, Kind)>> {
         std::fs::read_dir(folder)?

@@ -63,7 +63,11 @@ mod browser {
     impl<T> Sender<T> {
         pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
             let sent = self.0.try_send(value);
-            WAITERS.wake_all();
+            // Only a send changes what waiters see. Waking on a full channel
+            // would let two blocked senders wake each other without end.
+            if sent.is_ok() {
+                WAITERS.wake_all();
+            }
             sent
         }
         #[track_caller]

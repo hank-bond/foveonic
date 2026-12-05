@@ -15,6 +15,24 @@ mod native;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{block_on, files, process_id, storage, sync, thread};
 
+/// What `files::metadata` reports about a path.
+pub struct Metadata {
+    pub is_file: bool,
+    pub is_folder: bool,
+    pub length: u64,
+    /// Time since the Unix epoch.
+    pub modified: std::time::Duration,
+}
+
+/// What `files::list` reports about each entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Folder,
+    /// Symbolic links and special files, which are not followed.
+    Other,
+}
+
 /// What a build target supports. One constant per target, chosen here.
 #[derive(Clone, Copy, Debug)]
 pub struct Capabilities {

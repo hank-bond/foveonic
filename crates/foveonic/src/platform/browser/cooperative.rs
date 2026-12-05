@@ -36,6 +36,8 @@ static NEXT: AtomicU32 = AtomicU32::new(1);
 static HELD_LOCKS: AtomicU32 = AtomicU32::new(0);
 thread_local! {
     static BODIES: RefCell<HashMap<u32, Box<dyn FnOnce()>>> = RefCell::default();
+    /// When a task last returned control to the page. Wakes resume tasks as
+    /// microtasks, which give the page no turn, so only `yield_turn` restarts it.
     static SLICE_BEGAN: Cell<Option<web_time::Instant>> = const { Cell::new(None) };
 }
 
@@ -65,13 +67,12 @@ pub(super) fn suspend() -> u32 {
     CURRENT.swap(HOST, Ordering::Relaxed)
 }
 
-/// The host page restores this task's stack pointer and identity before any
-/// other call can allocate stack, so call this directly after the import returns.
+/// Restores this task's stack pointer and identity. Call it directly after the
+/// suspending import returns, before any other call can allocate stack.
 pub(super) fn resumed(task: u32) {
     // SAFETY: the import only assigns the stack pointer saved for this task.
     unsafe { restore_stack(task) };
     CURRENT.store(task, Ordering::Relaxed);
-    SLICE_BEGAN.set(Some(web_time::Instant::now()));
 }
 
 /// Let the browser run one event-loop turn, then continue.
@@ -81,6 +82,7 @@ pub fn yield_turn() {
     // SAFETY: the import suspends this call stack and returns on a later turn.
     unsafe { turn(task) };
     resumed(task);
+    SLICE_BEGAN.set(Some(web_time::Instant::now()));
 }
 
 /// Give the page a turn if this task has run for a whole time slice and holds no lock.
@@ -91,7 +93,7 @@ pub fn yield_if_due() {
     }
     if SLICE_BEGAN
         .get()
-        .is_some_and(|began| began.elapsed() >= TIME_SLICE)
+        .is_none_or(|began| began.elapsed() >= TIME_SLICE)
     {
         yield_turn();
     }
@@ -132,7 +134,6 @@ pub fn start(stack_bytes: usize, body: impl FnOnce() + 'static) -> u32 {
 #[no_mangle]
 pub extern "C" fn foveonic_task_run(task: u32) {
     CURRENT.store(task, Ordering::Relaxed);
-    SLICE_BEGAN.set(Some(web_time::Instant::now()));
     let body = BODIES.with_borrow_mut(|bodies| bodies.remove(&task));
     if let Some(body) = body {
         body();

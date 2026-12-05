@@ -34,7 +34,7 @@ pollster = "0.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 time = { version = "0.3", features = ["wasm-bindgen"] }
-# Spike: marking browser GPU handles Send and Sync is sound only without worker threads.
+# Marking browser GPU handles Send and Sync is sound only without worker threads.
 wgpu = { version = "30", features = ["naga-ir", "fragile-send-sync-non-atomic-wasm"] }
 # Color Field kernels reflect their resource use from WGSL at run time.
 naga = { version = "30", features = ["wgsl-in"] }
