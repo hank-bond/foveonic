@@ -23,13 +23,17 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Remove the first-pass page crate, the in-memory source entry, the browser export buffer, the spike's check script and WebGL.
 - [x] `scripts/web_build.py` builds and `scripts/web_check.py` checks, with `scripts/web_browser.mjs` as the browser driver.
 - [x] The page names missing browser features.
-- [ ] Run the full check and confirm the pinned tolerances still hold. Blocked by free disk space.
-- [ ] Prove native output unchanged with `scripts/render_fingerprints.py` against main, and run the change gate.
-- [ ] Measure frame gaps, module size and timings again.
+- [x] Run the full check. Quattro holds the pinned level. Classic and Merrill exceed it; see the specification's measurements.
+- [x] Native output unchanged: `render_fingerprints.py` against main found 104 of 104 renders identical. The change gate passed on every reachable host. gaming-box was offline.
+- [x] Measure again. Module 22.6 MiB. Opening a Merrill: longest frame gap about 385 ms, about 32 over 50 ms. Slider drags: longest 17 to 33 ms. Idle: 17 ms.
 - [ ] Merge the memory ledger branch and set the browser's CPU limit to the 4 GiB heap less a margin.
 - [ ] Owner trial.
 
 ## Follow-ups
+
+- Decide the Classic and Merrill tolerance or find why they differ.
+- Review findings left open: a suspending `OnceLock` initializer, such as the Color Field compile, would panic if a second task reached it; restoring the stack pointer from Rust after a suspension relies on `resumed` not touching the stack; ratings files now take the owner-only permissions of `json_file` on Unix; `files::metadata` needs a readable modification time.
+- Remaining long frame gaps come from decode and preparation work without checkpoints.
 
 - Move code that differs between native operating systems, now about 80 `target_os` checks and the per-backend device-memory readers, into `platform` where it reads better there.
 - Add the check to the test coordinator once hosts have a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.
