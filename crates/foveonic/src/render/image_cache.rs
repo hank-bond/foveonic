@@ -120,12 +120,12 @@ mod tests {
             .into_iter()
             .map(|bytes| {
                 let mut reservation = MemoryReservation::default();
-                reservation.exclusive_bytes = bytes;
+                reservation.exclusive_gpu_bytes = bytes;
                 cache.insert(bytes, reservation)
             })
             .collect();
-        assert_eq!(cache.reservation().exclusive_bytes, 123);
+        assert_eq!(cache.reservation().exclusive_bytes(), 123);
         drop(handles);
-        assert_eq!(cache.reservation().exclusive_bytes, 0);
+        assert_eq!(cache.reservation().exclusive_bytes(), 0);
     }
 }

@@ -104,8 +104,9 @@ struct Config {
     timeout_seconds: u64,
     #[serde(default = "default_disk_cache_bytes")]
     disk_cache_bytes: u64,
-    #[serde(default = "default_memory_cache_bytes")]
-    memory_cache_bytes: u64,
+    /// `None` leaves the target to the device, as the app's default does.
+    #[serde(default)]
+    memory_cache_bytes: Option<u64>,
     #[serde(default = "default_control_pointer")]
     control_pointer: String,
     #[serde(default = "default_drag_steps")]
@@ -158,9 +159,6 @@ fn default_drag_steps() -> usize {
 }
 fn default_drag_fraction() -> f32 {
     0.2
-}
-fn default_memory_cache_bytes() -> u64 {
-    crate::preferences::DEFAULT_MEMORY_CACHE_BYTES
 }
 fn default_disk_cache_bytes() -> u64 {
     foveonic::disk_cache::Settings::default().max_bytes
@@ -1841,7 +1839,7 @@ impl Scenario {
                 self.rapid_left = self.config.rapid_edits;
             }
             Action::Pressure => {
-                app.preferences.value.memory_cache_bytes = self.config.pressure_bytes;
+                app.preferences.value.memory_cache_bytes = Some(self.config.pressure_bytes);
             }
             Action::SliderDrag => {
                 crate::automation::reveal(Some(&self.config.control_pointer));
@@ -1864,7 +1862,7 @@ impl Scenario {
                     .into_iter()
                     .map(|(path, _)| path)
                     .collect();
-                app.preferences.value.memory_cache_bytes = self.config.pressure_bytes;
+                app.preferences.value.memory_cache_bytes = Some(self.config.pressure_bytes);
             }
             Action::Rebuild => {
                 let index = self

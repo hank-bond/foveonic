@@ -2,8 +2,8 @@
 
 use super::{
     interruption, memory_inventory, memory_snapshot, presentation::Presentation, processing,
-    processing::Photos, resolve_settings, ColorPickReply, Comparison, MemoryStatus, MemoryTarget,
-    Pending, RenderOutcome, RenderResult, Reply, Update,
+    processing::Photos, resolve_settings, ColorPickReply, Comparison, MemoryPreference,
+    MemoryStatus, Pending, RenderOutcome, RenderResult, Reply, Update,
 };
 use crate::rendering::coordinator::{PickTask, ScopeTask, Stamp, Target, Task};
 use eframe::egui;
@@ -114,7 +114,7 @@ struct Started {
 pub(super) struct WorkerHost {
     pub(super) photos: Photos,
     pub(super) presented: Presentation,
-    pub(super) target: MemoryTarget,
+    pub(super) preference: MemoryPreference,
     pub(super) pending_images: Vec<crate::memory::PendingImage>,
     pub(super) sources: crate::rendering::source_loader::Handle,
     slot: Slot,
@@ -165,7 +165,7 @@ impl WorkerHost {
         Self {
             photos: Photos::default(),
             presented: Presentation::default(),
-            target: MemoryTarget::default(),
+            preference: MemoryPreference::default(),
             pending_images: Vec::new(),
             sources,
             slot,
@@ -349,20 +349,22 @@ impl WorkerHost {
         }
         let plan = self.slot.0.lock().unwrap().plan.clone();
         self.protect(scheduler, &plan);
-        let target = self.target.bytes;
         let inventory = memory_inventory(
             &self.presented,
-            &self.target,
+            &self.preference,
             &mut self.pending_images,
             &self.slot,
         );
-        if foveonic::diagnostics::enabled() {
+        let before = foveonic::diagnostics::enabled().then(|| {
             let held = scheduler.with_cached_images(inventory.reservation().clone());
             let (engine, working) = scheduler.engine_and_working();
-            let resources = engine.memory_resources(working, &held);
-            memory_snapshot("before_trim", resources, target, working);
+            engine.memory_resources(working, &held)
+        });
+        let (_, trim) = scheduler.trim(inventory.reservation());
+        if let Some(before) = before {
+            let (_, working) = scheduler.engine_and_working();
+            memory_snapshot("before_trim", before, trim.target, working);
         }
-        let (_, trim) = scheduler.release_cache(inventory.reservation(), target);
         // Spare storage and cached uploads serve the next render. With no
         // photo shown or loading and nothing left to run, nothing would reuse
         // them.
@@ -372,12 +374,14 @@ impl WorkerHost {
         {
             scheduler.engine().release_reuse_storage();
         }
+        let automatic_preference_bytes = Some(scheduler.automatic_preference());
         let (_, working) = scheduler.engine_and_working();
         self.photos.prune(working);
-        memory_snapshot("after_trim", trim.resources, target, working);
+        memory_snapshot("after_trim", trim.resources, trim.target, working);
         let status = MemoryStatus {
             resources: trim.resources,
             over_target_bytes: trim.over_target_bytes,
+            automatic_preference_bytes,
             reduced_sources: self.photos.reduced_sources(working),
         };
         let (changed, freed) = {
@@ -402,7 +406,7 @@ impl WorkerHost {
             if crate::timing::enabled() {
                 crate::timing::emit(
                     "memory",
-                    || serde_json::json!({"target_bytes": target, "resources": trim.resources, "over_target_bytes": trim.over_target_bytes, "evicted_photos": trim.evicted_photos}),
+                    || serde_json::json!({"target": trim.target, "resources": trim.resources, "over_target_bytes": trim.over_target_bytes, "evicted_photos": trim.evicted_photos}),
                 );
             }
             self.context.request_repaint();
@@ -1147,7 +1151,7 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
     fn retained(&mut self) -> foveonic::render::MemoryReservation {
         memory_inventory(
             &self.presented,
-            &self.target,
+            &self.preference,
             &mut self.pending_images,
             &self.slot,
         )

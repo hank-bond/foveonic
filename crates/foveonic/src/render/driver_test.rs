@@ -466,7 +466,7 @@ fn live_graph_shares_one_inventory_with_sessions_and_frontend() {
             .collect();
         let mut union = retained.clone();
         let mut frontend = MemoryReservation::default();
-        frontend.exclusive_bytes = 257;
+        frontend.exclusive_gpu_bytes = 257;
         for buffer in graph.buffers() {
             cursor_only_seen |= !retained.contains_key(&buffer.identity().0);
             union.insert(buffer.identity().0, buffer.capacity());
@@ -477,7 +477,8 @@ fn live_graph_shares_one_inventory_with_sessions_and_frontend() {
             frontend.add_buffer(buffer);
         }
         let before = engine.execution_memory_resources(&working, &frontend, &[&execution]);
-        assert_eq!(before.gpu_bytes, union.values().sum::<u64>());
+        // The frontend's exclusive pool here is GPU memory.
+        assert_eq!(before.gpu_bytes, union.values().sum::<u64>() + 257);
         assert_eq!(before.reserved_bytes, 257);
         let session_cpu = engine
             .memory_resources(&working, &Default::default())
@@ -492,10 +493,7 @@ fn live_graph_shares_one_inventory_with_sessions_and_frontend() {
                 .execution_memory_resources(&working, &Default::default(), &[&execution])
                 .cpu_bytes
         );
-        assert_eq!(
-            before.total_bytes,
-            before.cpu_bytes + before.gpu_bytes + 257
-        );
+        assert_eq!(before.total_bytes, before.cpu_bytes + before.gpu_bytes);
         if !more {
             break;
         }

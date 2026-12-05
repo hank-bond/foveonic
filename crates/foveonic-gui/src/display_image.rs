@@ -414,6 +414,6 @@ mod memory_tests {
         let mut inventory = crate::memory::Inventory::default();
         texture.memory_resources(&mut inventory);
         alias.memory_resources(&mut inventory);
-        assert_eq!(inventory.finish().exclusive_bytes, 20 * 10 * 4);
+        assert_eq!(inventory.finish().exclusive_bytes(), 20 * 10 * 4);
     }
 }

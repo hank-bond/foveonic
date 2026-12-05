@@ -304,7 +304,7 @@ pub(super) struct Pending {
     pub(super) source: Option<super::source_loader::Loaded>,
     // Paths queued, loading or awaiting consumption of their source handoff.
     pub(super) source_requests: std::collections::HashSet<PathBuf>,
-    pub(super) memory: Option<MemoryTarget>,
+    pub(super) memory: Option<MemoryPreference>,
     /// Tests cap how many jobs run together. None leaves width to memory.
     #[cfg(test)]
     pub(super) width_cap: Option<usize>,
@@ -319,22 +319,21 @@ pub(super) struct Pending {
     pub(super) clear_all: bool,
     pub(super) retained: Arc<[Arc<presentation::Snapshot>]>,
 }
-pub(super) struct MemoryTarget {
-    pub(super) bytes: u64,
+/// The memory cache preference and the frontend's memory, which the
+/// scheduler's target counts.
+#[derive(Default)]
+pub(super) struct MemoryPreference {
+    /// `None` leaves the target to the device.
+    pub(super) bytes: Option<u64>,
     pub(super) frontend: crate::memory::Inventory,
-}
-impl Default for MemoryTarget {
-    fn default() -> Self {
-        Self {
-            bytes: crate::preferences::DEFAULT_MEMORY_CACHE_BYTES,
-            frontend: Default::default(),
-        }
-    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemoryStatus {
     pub resources: foveonic::render::MemoryResources,
     pub over_target_bytes: u64,
+    /// The memory cache preference Automatic stands for on this device,
+    /// `None` before the first trim.
+    pub automatic_preference_bytes: Option<u64>,
     pub reduced_sources: Vec<(PathBuf, foveonic::source::SourceOrigin)>,
 }
 
@@ -509,7 +508,7 @@ impl Worker {
             CHECKS.with(|slot| *slot.borrow_mut() = Some(observations.clone()));
             #[cfg(test)]
             let released = observations.clone();
-            let mut scheduler = Scheduler::new(engine, MemoryTarget::default().bytes, image_cache);
+            let mut scheduler = Scheduler::new(engine, None, image_cache);
             let mut host = host::WorkerHost::new(
                 sources,
                 slot.clone(),
@@ -546,9 +545,9 @@ impl Worker {
                 }
                 // A target taken with a clear applies before the clear's trim.
                 let retargeted = memory.is_some();
-                if let Some(target) = memory {
-                    scheduler.set_target(target.bytes);
-                    host.target = target;
+                if let Some(preference) = memory {
+                    scheduler.set_memory_preference(preference.bytes);
+                    host.preference = preference;
                 }
                 if let Some(all) = clear {
                     scheduler.drop_jobs();
@@ -689,8 +688,13 @@ impl Worker {
     ) {
         self.runtime.pick(request, image_request_id, origin);
     }
-    pub fn set_memory_target(&self, target: u64, frontend: crate::memory::Inventory) {
-        self.runtime.memory(target, frontend);
+    /// `preference` is the memory cache preference, `None` for the default.
+    pub fn set_memory_preference(
+        &self,
+        preference: Option<u64>,
+        frontend: crate::memory::Inventory,
+    ) {
+        self.runtime.memory(preference, frontend);
     }
     pub fn memory_status(&self) -> MemoryStatus {
         if let Ok(status) = self.memory.try_lock() {
@@ -735,7 +739,7 @@ impl Worker {
 pub(super) fn memory_snapshot(
     phase: &'static str,
     resources: foveonic::render::MemoryResources,
-    target: u64,
+    target: foveonic::render::MemoryTarget,
     working: &WorkingSet,
 ) {
     foveonic::diagnostics::event(
@@ -748,10 +752,10 @@ pub(super) fn memory_snapshot(
                 .u64("gpu_bytes", resources.gpu_bytes)
                 .u64("reserved_bytes", resources.reserved_bytes)
                 .u64("retained_bytes", resources.total_bytes)
-                .u64("target_bytes", target)
+                .str("target", &format!("{target:?}"))
                 .u64(
                     "over_target_bytes",
-                    resources.total_bytes.saturating_sub(target),
+                    target.over(&resources, foveonic::render::Side::Any),
                 );
             fields.u64("native_sessions", working.native_count() as u64);
         },
@@ -760,7 +764,7 @@ pub(super) fn memory_snapshot(
 
 fn memory_inventory(
     presented: &presentation::Presentation,
-    target: &MemoryTarget,
+    target: &MemoryPreference,
     pending_images: &mut Vec<crate::memory::PendingImage>,
     slot: &Arc<(Mutex<Pending>, Condvar)>,
 ) -> crate::memory::Inventory {
@@ -1134,7 +1138,7 @@ pub(crate) mod tests {
         let export = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
         // A target nothing fits, so every byte kept for reuse is over it.
-        worker.set_memory_target(1, Default::default());
+        worker.set_memory_preference(Some(1), Default::default());
         worker.submit(whole_image(&path, 1));
         receive(&worker).result.unwrap_rendered();
         kept_becomes(&export, |bytes| bytes == 0);
@@ -1178,7 +1182,7 @@ pub(crate) mod tests {
         let engine = foveonic::render::Engine::new().unwrap();
         let observer = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
-        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         worker.submit(whole_image(&path, 1));
         receive(&worker).result.unwrap_rendered();
         trimmed(&worker);
@@ -1231,7 +1235,7 @@ pub(crate) mod tests {
             let observer = engine.executor(foveonic::priority::Priority::Viewport);
             let gate = engine.priority();
             let worker = TestWorker::new(engine, eframe::egui::Context::default());
-            worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+            worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
             worker.submit(whole_image(&path, 1));
             receive(&worker).result.unwrap_rendered();
             trimmed(&worker);
@@ -1241,7 +1245,7 @@ pub(crate) mod tests {
             if clear {
                 worker.clear_all();
             }
-            worker.set_memory_target(1, Default::default());
+            worker.set_memory_preference(Some(1), Default::default());
             // The render thread woke for the request and is held by the motion.
             while gate.gpu_waiting() == 0 {
                 foveonic::platform::thread::yield_now();
@@ -1264,7 +1268,7 @@ pub(crate) mod tests {
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
         );
-        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         let mut whole = whole_image(&path, 2);
         whole.settings = foveonic::render::Settings::new("Sunlight", "Standard");
         let mut region = whole.clone();
@@ -1295,7 +1299,7 @@ pub(crate) mod tests {
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
         );
-        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         let mut whole = whole_image(&path, 2);
         whole.settings = foveonic::render::Settings::new("Sunlight", "Standard");
         let mut region = whole.clone();
@@ -1950,7 +1954,7 @@ pub(crate) mod tests {
         let engine = foveonic::render::Engine::new().unwrap();
         let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
-        worker.set_memory_target(4 * 1024 * 1024 * 1024, Default::default());
+        worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
         let mut full = Settings::new("Sunlight", "Standard");
         let mut thumb = full.clone();
         thumb.reconstruction = Some(Default::default());
@@ -2054,7 +2058,7 @@ pub(crate) mod tests {
                 foveonic::render::Engine::new().unwrap(),
                 eframe::egui::Context::default(),
             );
-            worker.set_memory_target(4 * 1024 * 1024 * 1024, Default::default());
+            worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
             let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
             settings.reconstruction = Some(Default::default());
             let request = |revision: u64, index: usize| super::RenderRequest {
@@ -2526,7 +2530,7 @@ pub(crate) mod tests {
         use std::sync::atomic::Ordering;
         let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
-        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         worker.set_width_cap(width);
         let request = |name: &str, revision: u64, detail: bool| {
             let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
@@ -2597,7 +2601,7 @@ pub(crate) mod tests {
         const TRIALS: u64 = 7;
         let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
-        worker.set_memory_target(8 * 1024 * 1024 * 1024, Default::default());
+        worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         worker.set_width_cap(width);
         let requests = |revision: u64| -> Vec<super::RenderRequest> {
             FAMILY_FIXTURES
@@ -2725,7 +2729,7 @@ pub(crate) mod tests {
     /// Fit the target to what is retained now, so any further work is under pressure.
     fn tighten_target(worker: &TestWorker) {
         let retained = worker.memory_status().resources.total_bytes;
-        worker.set_memory_target(retained, Default::default());
+        worker.set_memory_preference(Some(retained), Default::default());
     }
 
     #[test]
@@ -2733,7 +2737,7 @@ pub(crate) mod tests {
     fn speculative_whole_image_waits_for_free_memory_and_keeps_the_edited_region_warm() {
         use std::sync::atomic::Ordering;
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
-        worker.set_memory_target(4 * 1024 * 1024 * 1024, Default::default());
+        worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
         let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
         settings.parameters.preview_region = Some([100, 100, 612, 612]);
         let refine = |revision: u64, settings: &foveonic::render::Settings| {
@@ -2787,7 +2791,7 @@ pub(crate) mod tests {
     fn before_render_keeps_the_current_edit_warm() {
         use std::sync::atomic::Ordering;
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
-        worker.set_memory_target(4 * 1024 * 1024 * 1024, Default::default());
+        worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
         let camera = foveonic::render::Settings::new("Sunlight", "Standard");
         let mut current = camera.clone();
         current.reconstruction = Some(Default::default());

@@ -11,8 +11,11 @@ pub struct MemoryReservation {
     buffers: Vec<crate::gpu::ReadGuard>,
     metadata: Vec<Arc<crate::source::Metadata>>,
     sources: Vec<Arc<crate::source::Source>>,
-    /// Other uniquely counted pools, such as display textures and browser thumbnails.
-    pub exclusive_bytes: u64,
+    /// Other uniquely counted pools in system memory, such as scope counts.
+    pub exclusive_cpu_bytes: u64,
+    /// Other uniquely counted pools on the GPU, such as display textures and
+    /// browser thumbnails.
+    pub exclusive_gpu_bytes: u64,
 }
 impl MemoryReservation {
     pub(super) fn add_buffer(&mut self, buffer: &crate::gpu::ReadGuard) {
@@ -42,7 +45,11 @@ impl MemoryReservation {
             .iter()
             .map(|source| source.retained_source_bytes() + source.metadata.retained_bytes())
             .sum();
-        buffers + metadata + sources + self.exclusive_bytes
+        buffers + metadata + sources + self.exclusive_bytes()
+    }
+    pub fn exclusive_bytes(&self) -> u64 {
+        self.exclusive_cpu_bytes
+            .saturating_add(self.exclusive_gpu_bytes)
     }
     /// Merge shared owners from another current snapshot. Exclusive pools need
     /// their caller's own identity-based inventory and are deliberately omitted.
@@ -61,7 +68,12 @@ impl MemoryReservation {
     /// exclusive bytes add.
     pub fn merge(&mut self, other: &Self) {
         self.extend_shared(other);
-        self.exclusive_bytes = self.exclusive_bytes.saturating_add(other.exclusive_bytes);
+        self.exclusive_cpu_bytes = self
+            .exclusive_cpu_bytes
+            .saturating_add(other.exclusive_cpu_bytes);
+        self.exclusive_gpu_bytes = self
+            .exclusive_gpu_bytes
+            .saturating_add(other.exclusive_gpu_bytes);
     }
     pub fn add_image(&mut self, image: &(impl crate::image::Shown + ?Sized)) {
         let image = crate::image::rendered(image);
@@ -90,16 +102,175 @@ impl MemoryReservation {
 /// Driver, allocator and temporary rendering overhead need separate headroom.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct MemoryResources {
+    /// System memory, the caller's exclusive CPU pools included.
     pub cpu_bytes: u64,
+    /// GPU memory, the caller's exclusive GPU pools included.
     pub gpu_bytes: u64,
-    /// Exclusive caller-owned pools; shared reserved images are included in CPU/GPU totals.
+    /// The caller's exclusive pools, of both kinds.
     pub reserved_bytes: u64,
     pub total_bytes: u64,
+}
+
+/// The unified-memory target when the owner sets none: what the memory
+/// cache preference has defaulted to.
+pub const DEFAULT_COMBINED_TARGET_BYTES: u64 = 2 << 30;
+/// The system-memory target beside a discrete GPU when the owner sets none.
+pub const DEFAULT_CPU_TARGET_BYTES: u64 = 4 << 30;
+
+/// What retained memory settles at. One ledger keeps two totals, CPU and
+/// GPU. On unified memory they share one target. Beside a discrete GPU
+/// each has its own, and a shortfall releases only from its side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum MemoryTarget {
+    Combined(u64),
+    Split { cpu_bytes: u64, gpu_bytes: u64 },
+}
+
+/// Bytes on each side of the ledger: what must be released, or what could be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SideBytes {
+    pub cpu_bytes: u64,
+    pub gpu_bytes: u64,
+}
+
+impl SideBytes {
+    /// The larger side's bytes.
+    pub fn bytes(self) -> u64 {
+        self.cpu_bytes.max(self.gpu_bytes)
+    }
+}
+
+/// Which total a trimming step concerns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Cpu,
+    Gpu,
+    /// Either: whichever is further over.
+    Any,
+}
+
+impl From<u64> for MemoryTarget {
+    fn from(bytes: u64) -> Self {
+        Self::Combined(bytes)
+    }
+}
+
+impl MemoryTarget {
+    /// The target for a memory cache preference on this device: `None` is
+    /// the default. On unified memory, or a device that reports no limit,
+    /// the preference is one combined target under the GPU limit. Beside a
+    /// discrete GPU it is the system-memory target, and it lowers the GPU
+    /// limit but never raises it.
+    pub fn for_device(preference: Option<u64>, gpu: Option<crate::gpu::GpuMemoryNow>) -> Self {
+        match gpu {
+            Some(gpu) if !gpu.unified => Self::Split {
+                cpu_bytes: preference.unwrap_or(DEFAULT_CPU_TARGET_BYTES),
+                gpu_bytes: gpu_limit(preference, gpu),
+            },
+            _ => {
+                let bytes = preference.unwrap_or(DEFAULT_COMBINED_TARGET_BYTES);
+                Self::Combined(gpu.map_or(bytes, |gpu| bytes.min(gpu.limit_bytes)))
+            }
+        }
+    }
+
+    /// The preference Automatic stands for on the device: the combined
+    /// target on unified memory, the system-memory target beside a discrete
+    /// GPU. Switching Automatic off starts from it.
+    pub fn automatic_preference(gpu: Option<crate::gpu::GpuMemoryNow>) -> u64 {
+        match Self::for_device(None, gpu) {
+            Self::Combined(bytes) => bytes,
+            Self::Split { cpu_bytes, .. } => cpu_bytes,
+        }
+    }
+
+    /// How far `resources` exceed the target on `side`. A combined target
+    /// has one total, whichever side is asked.
+    pub fn over(self, resources: &MemoryResources, side: Side) -> u64 {
+        match self {
+            Self::Combined(bytes) => resources.total_bytes.saturating_sub(bytes),
+            Self::Split {
+                cpu_bytes,
+                gpu_bytes,
+            } => {
+                let cpu = resources.cpu_bytes.saturating_sub(cpu_bytes);
+                let gpu = resources.gpu_bytes.saturating_sub(gpu_bytes);
+                match side {
+                    Side::Cpu => cpu,
+                    Side::Gpu => gpu,
+                    Side::Any => cpu.max(gpu),
+                }
+            }
+        }
+    }
+
+    /// What must go from `resources` on each side to meet the target. On
+    /// a combined target both sides carry the one total's excess.
+    pub fn shortfall(self, resources: &MemoryResources) -> SideBytes {
+        SideBytes {
+            cpu_bytes: self.over(resources, Side::Cpu),
+            gpu_bytes: self.over(resources, Side::Gpu),
+        }
+    }
+
+    /// The target below `resources` by `shortfall` on each side. A combined
+    /// target drops by the larger of the two.
+    pub fn lowered(self, resources: &MemoryResources, shortfall: SideBytes) -> Self {
+        match self {
+            Self::Combined(_) => {
+                Self::Combined(resources.total_bytes.saturating_sub(shortfall.bytes()))
+            }
+            Self::Split { .. } => Self::Split {
+                cpu_bytes: resources.cpu_bytes.saturating_sub(shortfall.cpu_bytes),
+                gpu_bytes: resources.gpu_bytes.saturating_sub(shortfall.gpu_bytes),
+            },
+        }
+    }
+
+    /// The larger of two targets on each side.
+    fn max(self, other: Self) -> Self {
+        match (self, other) {
+            (
+                Self::Split {
+                    cpu_bytes,
+                    gpu_bytes,
+                },
+                Self::Split {
+                    cpu_bytes: other_cpu,
+                    gpu_bytes: other_gpu,
+                },
+            ) => Self::Split {
+                cpu_bytes: cpu_bytes.max(other_cpu),
+                gpu_bytes: gpu_bytes.max(other_gpu),
+            },
+            (Self::Combined(bytes), Self::Combined(other)) => Self::Combined(bytes.max(other)),
+            _ => unreachable!("one device has one kind of target"),
+        }
+    }
+
+    /// GPU memory that fits beside `resources`: the room on the GPU side,
+    /// or in the one total.
+    fn gpu_room(self, resources: &MemoryResources) -> u64 {
+        match self {
+            Self::Combined(bytes) => bytes.saturating_sub(resources.total_bytes),
+            Self::Split { gpu_bytes, .. } => gpu_bytes.saturating_sub(resources.gpu_bytes),
+        }
+    }
+}
+
+/// The GPU limit for a memory cache preference: the device's own, lowered
+/// beside a discrete GPU by a preference below it.
+pub fn gpu_limit(preference: Option<u64>, gpu: crate::gpu::GpuMemoryNow) -> u64 {
+    match preference {
+        Some(bytes) if !gpu.unified => bytes.min(gpu.limit_bytes),
+        _ => gpu.limit_bytes,
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
 pub struct MemoryTrim {
     pub resources: MemoryResources,
+    pub target: MemoryTarget,
     /// Visible photos, sensor data and reserved pools may exceed the target.
     pub over_target_bytes: u64,
     pub evicted_photos: Vec<PhotoKey>,
@@ -150,22 +321,30 @@ impl Engine {
             .sum();
         let cpu_bytes = containers
             .saturating_add(retained.bytes() as u64)
-            .saturating_add(buffer_owners);
-        let gpu_bytes = buffers.into_iter().map(|buffer| buffer.capacity()).sum();
+            .saturating_add(buffer_owners)
+            .saturating_add(reservation.exclusive_cpu_bytes);
+        let gpu_bytes = buffers
+            .into_iter()
+            .map(|buffer| buffer.capacity())
+            .sum::<u64>()
+            .saturating_add(reservation.exclusive_gpu_bytes);
         MemoryResources {
             cpu_bytes,
             gpu_bytes,
-            reserved_bytes: reservation.exclusive_bytes,
-            total_bytes: cpu_bytes
-                .saturating_add(gpu_bytes)
-                .saturating_add(reservation.exclusive_bytes),
+            reserved_bytes: reservation.exclusive_bytes(),
+            total_bytes: cpu_bytes.saturating_add(gpu_bytes),
         }
     }
 
-    /// An upper estimate of what `trim_memory` could release, to within
-    /// bookkeeping bytes. Storage with several owners is counted for each.
-    pub(super) fn releasable_bytes(&self, working: &WorkingSet) -> u64 {
-        working.releasable_bytes() + self.cached_preparation_bytes() as u64
+    /// An upper estimate of what `trim_memory` could release from each
+    /// side, to within bookkeeping bytes. Storage with several owners is
+    /// counted for each.
+    pub(super) fn releasable_bytes(&self, working: &WorkingSet) -> SideBytes {
+        let working = working.releasable_bytes();
+        SideBytes {
+            cpu_bytes: working.cpu_bytes + self.cached_preparation_bytes() as u64,
+            ..working
+        }
     }
 
     /// Trim optional checkpoints on unprotected photos, then preparation no
@@ -174,14 +353,16 @@ impl Engine {
     /// on eviction-protected photos go only if the target is still exceeded.
     /// Eviction-protected and guarded photos are never evicted. When they alone
     /// exceed the target, the overage is reported instead of rebuilding them
-    /// after every render.
+    /// after every render. With a CPU and a GPU target, each step runs only
+    /// while the side it frees is over.
     pub fn trim_memory(
         &self,
         working: &mut WorkingSet,
-        target_bytes: u64,
+        target: impl Into<MemoryTarget>,
         reservation: &MemoryReservation,
     ) -> MemoryTrim {
-        self.release_memory(working, target_bytes, target_bytes, reservation)
+        let target = target.into();
+        self.release_memory(working, target, target, reservation)
     }
 
     /// Trim as `trim_memory` does, down to `limit`, which admission sets
@@ -192,114 +373,140 @@ impl Engine {
     pub fn release_memory(
         &self,
         working: &mut WorkingSet,
-        limit: u64,
-        target_bytes: u64,
+        limit: MemoryTarget,
+        target: MemoryTarget,
         reservation: &MemoryReservation,
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
         let mut resources = self.memory_resources(working, reservation);
         // Spare and cached uploads are resident too. They only make later work
-        // cheaper, so whatever of them does not fit beside what is retained
-        // goes before anything retained. Admission does not count them,
-        // because the next render allocates out of them.
-        self.gpu
-            .trim_kept_for_reuse(limit.saturating_sub(resources.total_bytes));
-        self.trim_while(working, reservation, limit, &mut resources, |_, working| {
-            working.trim_optional_unprotected()
-        });
-        let mut evicted_photos = Vec::new();
+        // cheaper, so whatever of them does not fit the target beside what is
+        // retained goes before anything retained. Admission does not count
+        // them, because the next render allocates out of them, so releasing
+        // for admission, below the target, leaves them.
+        self.gpu.trim_kept_for_reuse(target.gpu_room(&resources));
         self.trim_while(
             working,
             reservation,
             limit,
+            Side::Gpu,
             &mut resources,
-            |engine, working| {
-                let (retained, origins): (Vec<_>, Vec<_>) = working.retained_inputs().unzip();
-                // Cold preparation frees at most all the preparation held.
-                let preparation = engine.cached_preparation_bytes() as u64;
-                if engine.trim_cold_preparation(&retained, &origins) {
-                    return Some(preparation);
-                }
-                let (trimmed, freed) = working.trim_least_recent()?;
-                if let Trimmed::Photo(key) = trimmed {
-                    crate::diagnostics::event(
-                        crate::diagnostics::Category::Cache,
-                        "cache.processing.evicted",
-                        |fields| {
-                            fields.u64("session", key.photo);
-                            fields.str(
-                                "kind",
-                                match key.resolution {
-                                    super::Resolution::Native => "native",
-                                    super::Resolution::Reduced => "reduced",
-                                },
-                            );
-                            fields.str("reason", "memory_target");
-                            fields.u64("target_bytes", target_bytes);
-                        },
-                    );
-                    evicted_photos.push(key);
-                }
-                Some(freed)
-            },
+            |_, working| working.trim_optional_unprotected(),
         );
-        self.trim_while(working, reservation, limit, &mut resources, |_, working| {
-            working.trim_optional_protected(false)
-        });
+        // Preparation is system memory alone. Beside a discrete GPU it goes
+        // only for a CPU shortfall.
+        if limit.over(&resources, Side::Cpu) > 0 {
+            self.trim_while(
+                working,
+                reservation,
+                limit,
+                Side::Cpu,
+                &mut resources,
+                |engine, working| {
+                    let (retained, origins): (Vec<_>, Vec<_>) = working.retained_inputs().unzip();
+                    // Cold preparation frees at most all the preparation held.
+                    let preparation = engine.cached_preparation_bytes() as u64;
+                    engine
+                        .trim_cold_preparation(&retained, &origins)
+                        .then_some(preparation)
+                },
+            );
+        }
+        let mut evicted_photos = Vec::new();
+        // Restart inputs are GPU stages, so a system-memory shortfall passes
+        // them over. On a combined target the GPU pass meets the one total.
+        for (side, restart_inputs) in [(Side::Gpu, true), (Side::Cpu, false)] {
+            self.trim_while(
+                working,
+                reservation,
+                limit,
+                side,
+                &mut resources,
+                |_, working| {
+                    let (trimmed, freed) = working.trim_least_recent(restart_inputs)?;
+                    if let Trimmed::Photo(key) = trimmed {
+                        crate::diagnostics::event(
+                            crate::diagnostics::Category::Cache,
+                            "cache.processing.evicted",
+                            |fields| {
+                                fields.u64("session", key.photo);
+                                fields.str(
+                                    "kind",
+                                    match key.resolution {
+                                        super::Resolution::Native => "native",
+                                        super::Resolution::Reduced => "reduced",
+                                    },
+                                );
+                                fields.str("reason", "memory_target");
+                            },
+                        );
+                        evicted_photos.push(key);
+                    }
+                    Some(freed)
+                },
+            );
+        }
         self.trim_while(
             working,
             reservation,
-            limit.max(target_bytes),
+            limit,
+            Side::Gpu,
+            &mut resources,
+            |_, working| working.trim_optional_protected(false),
+        );
+        self.trim_while(
+            working,
+            reservation,
+            limit.max(target),
+            Side::Gpu,
             &mut resources,
             |_, working| working.trim_optional_protected(true),
         );
         // Storage released above returns as spare.
-        self.gpu
-            .trim_kept_for_reuse(limit.saturating_sub(resources.total_bytes));
-        crate::diagnostics::counter(
-            crate::diagnostics::Category::Memory,
+        self.gpu.trim_kept_for_reuse(target.gpu_room(&resources));
+        let over_target_bytes = target.over(&resources, Side::Any);
+        use crate::diagnostics::{counter, Category::Memory};
+        counter(
+            Memory,
             "memory.retained_bytes",
             resources.total_bytes as f64,
         );
-        crate::diagnostics::counter(
-            crate::diagnostics::Category::Memory,
-            "memory.gpu_bytes",
-            resources.gpu_bytes as f64,
-        );
-        crate::diagnostics::counter(
-            crate::diagnostics::Category::Memory,
-            "memory.cpu_bytes",
-            resources.cpu_bytes as f64,
-        );
-        crate::diagnostics::counter(
-            crate::diagnostics::Category::Memory,
+        counter(Memory, "memory.gpu_bytes", resources.gpu_bytes as f64);
+        counter(Memory, "memory.cpu_bytes", resources.cpu_bytes as f64);
+        counter(
+            Memory,
             "memory.reserved_bytes",
             resources.reserved_bytes as f64,
         );
-        crate::diagnostics::counter(
-            crate::diagnostics::Category::Memory,
-            "memory.target_bytes",
-            target_bytes as f64,
-        );
-        crate::diagnostics::counter(
-            crate::diagnostics::Category::Memory,
-            "memory.over_target_bytes",
-            resources.total_bytes.saturating_sub(target_bytes) as f64,
-        );
+        match target {
+            MemoryTarget::Combined(bytes) => {
+                counter(Memory, "memory.target_bytes", bytes as f64);
+            }
+            MemoryTarget::Split {
+                cpu_bytes,
+                gpu_bytes,
+            } => {
+                counter(Memory, "memory.cpu_target_bytes", cpu_bytes as f64);
+                counter(Memory, "memory.gpu_target_bytes", gpu_bytes as f64);
+            }
+        }
+        counter(Memory, "memory.over_target_bytes", over_target_bytes as f64);
         MemoryTrim {
             resources,
-            over_target_bytes: resources.total_bytes.saturating_sub(target_bytes),
+            target,
+            over_target_bytes,
             evicted_photos,
         }
     }
 
-    /// Trim with `step` while memory exceeds `limit`, as [`bounded_trim`]
-    /// does. `resources` is the last walk, current again on return.
+    /// Trim with `step` while memory exceeds `limit` on `side`, as
+    /// [`bounded_trim`] does. `resources` is the last walk, current again on return.
     fn trim_while(
         &self,
         working: &mut WorkingSet,
         reservation: &MemoryReservation,
-        limit: u64,
+        limit: MemoryTarget,
+        side: Side,
         resources: &mut MemoryResources,
         mut step: impl FnMut(&Self, &mut WorkingSet) -> Option<u64>,
     ) {
@@ -308,8 +515,8 @@ impl Engine {
         bounded_trim(
             working,
             resources,
-            limit,
-            |resources| resources.total_bytes,
+            0,
+            |resources| limit.over(resources, side),
             |working| self.memory_resources(working, reservation),
             |working| {
                 let freed = step(self, working)?;

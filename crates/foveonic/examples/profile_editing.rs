@@ -351,7 +351,7 @@ fn render(
                 reservation.add_image(image);
             }
             if let Some(texture) = &photo.texture {
-                reservation.exclusive_bytes += texture.description().byte_len();
+                reservation.exclusive_gpu_bytes += texture.description().byte_len();
             }
             if let PhotoRender::Rendered(artifacts) = &outcome {
                 for artifact in artifacts {

@@ -18,15 +18,15 @@ fn merging_shared_snapshots_preserves_unique_metadata_and_excludes_exclusive_poo
     ));
     let mut first = MemoryReservation::default();
     first.add_metadata(&metadata);
-    first.exclusive_bytes = 123;
+    first.exclusive_gpu_bytes = 123;
     let mut second = MemoryReservation::default();
     second.add_metadata(&metadata);
-    second.exclusive_bytes = 456;
+    second.exclusive_gpu_bytes = 456;
     first.extend_shared(&second);
     first.extend_shared(&second);
     assert_eq!(first.metadata.len(), 1);
     assert!(Arc::ptr_eq(&first.metadata[0], &metadata));
-    assert_eq!(first.exclusive_bytes, 123);
+    assert_eq!(first.exclusive_bytes(), 123);
 }
 
 #[test]
@@ -106,12 +106,13 @@ fn shared_reservations_and_processing_owners_are_counted_once() {
     reservation.add_metadata(&source.metadata);
     reservation.add_source(&source);
     let mut another = reservation.clone();
-    another.exclusive_bytes = 9999;
+    another.exclusive_gpu_bytes = 9999;
     reservation.extend_shared(&another);
-    reservation.exclusive_bytes = 1234;
+    reservation.exclusive_gpu_bytes = 1234;
     let shared = engine.memory_resources(&reduced, &reservation);
     assert_eq!(shared.cpu_bytes, baseline.cpu_bytes);
-    assert_eq!(shared.gpu_bytes, baseline.gpu_bytes);
+    // The exclusive pool here is GPU memory.
+    assert_eq!(shared.gpu_bytes, baseline.gpu_bytes + 1234);
     assert_eq!(shared.total_bytes, baseline.total_bytes + 1234);
 
     let super::super::ReducedPreparation::Prepared(session) = engine
@@ -241,7 +242,7 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
     );
     assert_eq!(engine.gpu.spare_bytes(), 4 * MIB);
     let held = MemoryReservation {
-        exclusive_bytes: 10,
+        exclusive_gpu_bytes: 10,
         ..Default::default()
     };
     // Spare is resident, so the target has to hold it beside what is retained.
@@ -791,4 +792,121 @@ fn counted_memory_matches_the_process_footprint() {
             counted as f64 / GIB
         );
     }
+}
+
+fn device(unified: bool, budget_bytes: u64) -> crate::gpu::GpuMemoryNow {
+    crate::gpu::GpuMemoryNow {
+        unified,
+        limit_bytes: budget_bytes,
+        used_bytes: 0,
+        in_flight_bytes: 0,
+    }
+}
+
+/// On unified memory the preference is one target for CPU and GPU together,
+/// under the GPU limit. Beside a discrete GPU it is the system-memory
+/// target, and it lowers the GPU target, which follows the device's limit,
+/// but never raises it.
+#[test]
+fn the_preference_sets_one_target_on_unified_memory_and_two_beside_a_discrete_gpu() {
+    const GIB: u64 = 1 << 30;
+    let unified = device(true, 20 * GIB);
+    assert_eq!(
+        MemoryTarget::for_device(None, Some(unified)),
+        MemoryTarget::Combined(DEFAULT_COMBINED_TARGET_BYTES)
+    );
+    assert_eq!(
+        MemoryTarget::for_device(Some(64 * GIB), Some(unified)),
+        MemoryTarget::Combined(20 * GIB)
+    );
+    assert_eq!(
+        MemoryTarget::for_device(Some(GIB), None),
+        MemoryTarget::Combined(GIB)
+    );
+    for budget in [4 * GIB, 20 * GIB] {
+        let discrete = device(false, budget);
+        assert_eq!(
+            MemoryTarget::for_device(None, Some(discrete)),
+            MemoryTarget::Split {
+                cpu_bytes: DEFAULT_CPU_TARGET_BYTES,
+                gpu_bytes: budget,
+            }
+        );
+        assert_eq!(
+            MemoryTarget::for_device(Some(8 * GIB), Some(discrete)),
+            MemoryTarget::Split {
+                cpu_bytes: 8 * GIB,
+                gpu_bytes: budget.min(8 * GIB),
+            }
+        );
+        assert_eq!(gpu_limit(Some(8 * GIB), discrete), budget.min(8 * GIB));
+    }
+    assert_eq!(gpu_limit(Some(GIB), unified), 20 * GIB);
+}
+
+/// Switching Automatic off starts from what Automatic stands for on the
+/// device: the combined target on unified memory, and the system-memory
+/// target beside a discrete GPU.
+#[test]
+fn automatic_stands_for_the_devices_default_preference() {
+    const GIB: u64 = 1 << 30;
+    assert_eq!(
+        MemoryTarget::automatic_preference(Some(device(true, 20 * GIB))),
+        DEFAULT_COMBINED_TARGET_BYTES
+    );
+    assert_eq!(
+        MemoryTarget::automatic_preference(Some(device(true, GIB))),
+        GIB
+    );
+    assert_eq!(
+        MemoryTarget::automatic_preference(Some(device(false, 20 * GIB))),
+        DEFAULT_CPU_TARGET_BYTES
+    );
+    assert_eq!(
+        MemoryTarget::automatic_preference(None),
+        DEFAULT_COMBINED_TARGET_BYTES
+    );
+}
+
+/// A combined target has one total, so both sides carry its excess and it
+/// drops by the larger. Split targets drop each side by its own.
+#[test]
+fn a_shortfall_lowers_each_side_of_a_split_target_and_one_combined_total() {
+    let resources = MemoryResources {
+        cpu_bytes: 100,
+        gpu_bytes: 300,
+        reserved_bytes: 0,
+        total_bytes: 400,
+    };
+    let split = MemoryTarget::Split {
+        cpu_bytes: 150,
+        gpu_bytes: 200,
+    };
+    let shortfall = split.shortfall(&resources);
+    assert_eq!(
+        shortfall,
+        SideBytes {
+            cpu_bytes: 0,
+            gpu_bytes: 100
+        }
+    );
+    assert_eq!(
+        split.lowered(&resources, shortfall),
+        MemoryTarget::Split {
+            cpu_bytes: 100,
+            gpu_bytes: 200
+        }
+    );
+    let combined = MemoryTarget::Combined(350);
+    assert_eq!(
+        combined.shortfall(&resources),
+        SideBytes {
+            cpu_bytes: 50,
+            gpu_bytes: 50
+        }
+    );
+    assert_eq!(
+        combined.lowered(&resources, shortfall),
+        MemoryTarget::Combined(300)
+    );
 }

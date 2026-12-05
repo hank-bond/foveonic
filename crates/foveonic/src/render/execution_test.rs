@@ -638,7 +638,7 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
     let base = settings();
     let mut working = WorkingSet::new();
     let mut frontend = MemoryReservation::default();
-    frontend.exclusive_bytes = 257;
+    frontend.exclusive_gpu_bytes = 257;
     frontend.add_source(&source);
     let mut displayed = Vec::new();
     for photo in 1..=2 {
@@ -696,7 +696,8 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
         for output in &displayed {
             buffers.insert(output.buffer.identity().0, output.buffer.capacity());
         }
-        assert_eq!(resources.gpu_bytes, buffers.values().sum::<u64>());
+        // The frontend's exclusive pool here is GPU memory.
+        assert_eq!(resources.gpu_bytes, buffers.values().sum::<u64>() + 257);
         assert_eq!(resources.reserved_bytes, 257);
         assert!(
             resources.cpu_bytes > baseline.cpu_bytes,
@@ -704,7 +705,7 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
         );
         assert_eq!(
             resources.total_bytes,
-            resources.cpu_bytes + resources.gpu_bytes + 257
+            resources.cpu_bytes + resources.gpu_bytes
         );
         let repeated = [executions[0], executions[1], executions[0]];
         assert_eq!(

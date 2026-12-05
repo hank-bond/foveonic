@@ -5,7 +5,7 @@ use super::coordinator::TaskId;
 use super::{
     coordinator::{Photos, RenderCoordinator, WorkPlan},
     view_plan::{ImageState, Planned},
-    worker::{ColorPickRequest, MemoryTarget, Pending, ScopeRequest, Update},
+    worker::{ColorPickRequest, MemoryPreference, Pending, ScopeRequest, Update},
 };
 use crate::channels::{Receiver, Select, Sender};
 use crate::rendering::request::RequestId;
@@ -28,7 +28,7 @@ enum Command {
     Scopes(Box<ScopeRequest>),
     Pick(Box<ColorPickRequest>, RequestId, Option<SourceOrigin>),
     WholeDelivered(RequestId),
-    Memory(MemoryTarget),
+    Memory(MemoryPreference),
     Stop,
 }
 
@@ -214,8 +214,8 @@ impl Handle {
     pub fn whole_delivered(&self, request_id: RequestId) {
         self.send(Command::WholeDelivered(request_id), false);
     }
-    pub fn memory(&self, bytes: u64, frontend: crate::memory::Inventory) {
-        self.send(Command::Memory(MemoryTarget { bytes, frontend }), false);
+    pub fn memory(&self, bytes: Option<u64>, frontend: crate::memory::Inventory) {
+        self.send(Command::Memory(MemoryPreference { bytes, frontend }), false);
     }
 }
 
