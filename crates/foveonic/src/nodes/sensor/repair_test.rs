@@ -103,7 +103,7 @@ fn gpu_camera_repair_matches_reference_masks_order_borders_and_sentinels() {
                 .unwrap();
             gpu.copy(&source, output.write(), source.size());
             let rec = gpu.upload("Ordered camera records", &p.records).unwrap();
-            let uniform = gpu.uniform(&p.params);
+            let uniform = gpu.uniform(&p.params).unwrap();
             gpu.dispatch(
                 Kernel::Repair,
                 &mut [

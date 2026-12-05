@@ -74,7 +74,7 @@ pub(crate) fn apply(
     }
     let mut output = gpu.storage("Blue mismatch repair", input.size())?;
     gpu.copy(input, output.write(), input.size());
-    let params = gpu.uniform(&prepared.params);
+    let params = gpu.uniform(&prepared.params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::BlueMismatch,

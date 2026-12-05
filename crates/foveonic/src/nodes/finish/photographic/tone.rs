@@ -62,7 +62,7 @@ fn dispatch(
     let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8)];
     let mut output = gpu.output_storage(name, count * 12)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
         kernel,
         &mut [

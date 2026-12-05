@@ -30,7 +30,7 @@ pub(crate) fn apply(
         return Err("linear gain transfer requires matching RGB geometry".into());
     }
     let mut output = gpu.output_storage("Baked linear brightness edits", bytes)?;
-    let params = gpu.uniform(&[extent[0], extent[1], 0, 0]);
+    let params = gpu.uniform(&[extent[0], extent[1], 0, 0])?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::TransferLinearGain,

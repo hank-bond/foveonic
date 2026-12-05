@@ -53,7 +53,7 @@ fn pass(
         return Err("mono texture geometry mismatch".into());
     }
     let mut output = gpu.storage(kernel.label(), bytes)?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut bindings = vec![
         (0, Read(inputs[0])),
         (1, Read(&uniform)),

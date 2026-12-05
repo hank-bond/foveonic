@@ -223,14 +223,14 @@ pub(crate) fn apply(
     let mut current = workspace(gpu, full, 3)?;
     let mut spare: Option<ReadGuard> = None;
     let mut params = prepared.params;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), MAXIMUM_TRACE_PASSES);
     let calibration = prepared
         .working
         .as_ref()
         .map(|(_, c)| -> Result<_> {
             Ok((
-                gpu.uniform(&c.params),
+                gpu.uniform(&c.params)?,
                 gpu.upload("Multiscale spatial calibration", &c.grid_values)?,
             ))
         })
@@ -279,7 +279,7 @@ pub(crate) fn apply(
         let coarse_extent = full.map(|v| v / scale);
         params.stage = [coarse_extent[0], coarse_extent[1], scale, radius];
         params.controls = [strength, 1. / (scale * scale) as f32, VARIANCE_FLOOR, 0.];
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params)?;
         let groups = [
             coarse_extent[0].div_ceil(WORKGROUP_SIDE),
             coarse_extent[1].div_ceil(WORKGROUP_SIDE),
@@ -376,7 +376,7 @@ pub(crate) fn apply(
         );
         drop((average_a, average_b, average_weight, coarse));
         params.controls[3] = UPDATE_PHASE;
-        let update = gpu.uniform(&params);
+        let update = gpu.uniform(&params)?;
         let mut next = match spare.take() {
             Some(buffer) => buffer,
             None => workspace(gpu, full, 3)?,
@@ -400,7 +400,7 @@ pub(crate) fn apply(
         spare = Some(std::mem::replace(&mut current, next));
     }
     let mut output = gpu.storage("Multiscale sensor layers", bytes)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let (finish, mut bindings) = match &evidence {
         Evidence::Native { original, black } => (
             Kernel::MultiscaleFinish,

@@ -655,7 +655,8 @@ fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
                     size: [1, 1, 1, 0],
                     metric: [1., 1., 0., 0.],
                     tolerance: [1e-6, fixed_rhs_max, 1., 0.],
-                }),
+                })
+                .unwrap(),
             ),
             (1, gpu.upload("checkpoint equation", &[equation]).unwrap()),
             (
@@ -762,7 +763,8 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
                     size: [1, 1, 1, 0],
                     metric: [1., 1., 0., 1.],
                     tolerance: [2e-6, 0., 1., 0.],
-                }),
+                })
+                .unwrap(),
             ),
             (
                 1,
@@ -969,7 +971,7 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
             gpu.storage("stable block totals", u64::from(capacity.div_ceil(256)) * 4)
                 .unwrap(),
         ),
-        (20, gpu.uniform(&[capacity, 0, 0, 0])),
+        (20, gpu.uniform(&[capacity, 0, 0, 0]).unwrap()),
     ];
     for count in [capacity, 1, 255, 256, 257, 65535, 65536, 65537, capacity] {
         for pattern in 0..3 {
@@ -1003,7 +1005,11 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
                     6,
                     gpu.upload("stable eligibility", &flags).unwrap(),
                 );
-                replace(&mut resources, 20, gpu.uniform(&[count, slot, 0, 0]));
+                replace(
+                    &mut resources,
+                    20,
+                    gpu.uniform(&[count, slot, 0, 0]).unwrap(),
+                );
                 let mut trace = gpu.trace(false, 3);
                 gpu.field_batch(
                     &[
@@ -1072,7 +1078,7 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
             options: [1, 1, 0, 0],
         };
         let mut resources = vec![
-            (0, gpu.uniform(&params)),
+            (0, gpu.uniform(&params).unwrap()),
             (1, input.clone()),
             (2, input.clone()),
             (3, black.clone()),
@@ -1091,7 +1097,7 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
             (18, input.clone()),
             (22, input.clone()),
             (19, gpu.storage("selection row blocks", 4).unwrap()),
-            (20, gpu.uniform(&[2_u32, 2, 0, 0])),
+            (20, gpu.uniform(&[2_u32, 2, 0, 0]).unwrap()),
         ];
         let mut trace = gpu.trace(false, 8);
         resources.push((

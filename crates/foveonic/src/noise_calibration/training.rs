@@ -49,7 +49,7 @@ fn floats(bytes: Vec<u8>) -> Vec<f32> {
 }
 fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<ReadGuard> {
     let params = calibration::black(&source.metadata)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut histogram = gpu.storage("Cap black histogram", 3 * 4096 * 4)?;
     let mut black = gpu.storage("Cap black levels", 12)?;
     let mut trace = gpu.trace(false, 2);
@@ -89,7 +89,7 @@ fn measure_profiles(
         params.source[..2].try_into().unwrap(),
         regions,
     )?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut profiles = gpu.storage(
         "Active cap profiles",
         2 * u64::from(params.source[3]) * 3 * 4,
@@ -207,7 +207,7 @@ fn measure_group(
                 }
             })?,
         );
-        let uniform = gpu.uniform(params);
+        let uniform = gpu.uniform(params)?;
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
             Kernel::CapAccumulate,
@@ -244,7 +244,7 @@ fn detect_defects(
         return Ok(None);
     };
     let params = &measurements.params;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut count = gpu.storage("Persistent cap defect count", 4)?;
     let mut records = gpu.storage(
         "Persistent cap defects",
@@ -383,7 +383,7 @@ mod tests {
             }
             params.source[2] = i + 1;
             let original = gpu.upload("Test cap", &samples).unwrap();
-            let uniform = gpu.uniform(&params);
+            let uniform = gpu.uniform(&params).unwrap();
             gpu.dispatch(
                 Kernel::CapAccumulate,
                 &mut [
@@ -403,7 +403,7 @@ mod tests {
         assert!(average[0..3].iter().all(|v| v.abs() < 1e-5));
         assert!(variance[0..3].iter().all(|v| (*v - 28.).abs() < 1e-4));
         assert_eq!(average[persistent as usize * 3 + 1], 40.);
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params).unwrap();
         let original = gpu.upload("Last cap", &last).unwrap();
         let mut profiles = gpu
             .storage("Test line profiles", u64::from(extent[0]) * 2 * 12)

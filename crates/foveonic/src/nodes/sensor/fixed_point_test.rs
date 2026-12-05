@@ -58,7 +58,7 @@ fn flare_tiles_preserve_sequential_float_rounding() {
         };
         let gpu = Context::test();
         let input = gpu.upload("Ordered flare fixture", &values).unwrap();
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params).unwrap();
         let mut output = gpu.storage("Measured flare offsets", 12).unwrap();
         gpu.dispatch(
             Kernel::FixedPointStatistics,

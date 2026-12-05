@@ -175,7 +175,7 @@ mod tests {
                         })
                     }),
                 };
-                let uniform = gpu.uniform(&params);
+                let uniform = gpu.uniform(&params).unwrap();
                 let mut output = gpu
                     .storage("saturation guard result", input.size())
                     .unwrap();

@@ -196,7 +196,7 @@ fn gpu_finalizer_applies_matrix_before_nonlinear_correction() {
     }
     let input = gpu.upload("finalizer RGB", &input).unwrap();
     let ratios = gpu.upload("finalizer luminance", &ratios).unwrap();
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params).unwrap();
     let tables = gpu.upload("finalizer lookup", &p.tables).unwrap();
     let black = gpu.upload("finalizer black", &[0_f32; 4]).unwrap();
     let mut output = gpu.storage("finalizer result", 64 * 12).unwrap();
@@ -282,7 +282,7 @@ fn gpu_reduction_matches_recovered_finite_support() {
         c.downsample = case["factor"].as_u64().unwrap() as u32;
         let factor = c.downsample;
         let p = Prepared::new([w, h], c).unwrap();
-        let uniform = gpu.uniform(&p.params);
+        let uniform = gpu.uniform(&p.params).unwrap();
         let rw = w / factor;
         let rh = h / factor;
         let mut output = gpu

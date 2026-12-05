@@ -77,7 +77,7 @@ pub(crate) fn apply(
     if source.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
         return Err("chroma-sector input geometry differs".into());
     }
-    let params = gpu.uniform(&[extent[0], extent[1], 0_u32, 0]);
+    let params = gpu.uniform(&[extent[0], extent[1], 0_u32, 0])?;
     let tables = gpu.upload("Prepared chroma-sector matrices", &prepared.tables)?;
     let mut output = gpu.storage("Chroma-sector corrected RGB", source.size())?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

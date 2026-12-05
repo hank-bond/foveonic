@@ -226,7 +226,7 @@ pub(crate) fn apply(
         return Err("Advanced Color Range guide geometry mismatch".into());
     }
     params.shape[..2].copy_from_slice(&extent);
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("Advanced Color Range", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

@@ -8,7 +8,8 @@ use super::{
     SENSOR_WIDEN_ROW_GROUPS, SENSOR_WIDEN_WORKGROUP, STORAGE_USAGE,
 };
 use crate::{profile::Profile, source::Result};
-use wgpu::util::DeviceExt;
+
+const UNIFORM_LABEL: &str = "Node parameters";
 
 /// An output a node declares: its name and, for an image, its byte length.
 #[derive(Clone, Copy, Debug)]
@@ -291,7 +292,7 @@ impl Context<'_> {
             u32::try_from(pixels).map_err(|_| "sensor upload size overflow")?,
             u32::from(planes.len() > 1),
             row,
-        ]);
+        ])?;
         // Uploads have no render profile; diagnostic captures still time the pass.
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
@@ -308,7 +309,7 @@ impl Context<'_> {
         Ok(output)
     }
 
-    pub(crate) fn uniform<T: bytemuck::Pod>(&self, value: &T) -> ReadGuard {
+    pub(crate) fn uniform<T: bytemuck::Pod>(&self, value: &T) -> Result<ReadGuard> {
         let gpu = self.gpu();
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
@@ -322,15 +323,28 @@ impl Context<'_> {
             activity.uniform_bytes += std::mem::size_of::<T>() as u64;
             activity.allocations += 1;
         }
-        let buffer = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Node parameters"),
-                contents: bytemuck::bytes_of(value),
+        let contents = bytemuck::bytes_of(value);
+        // The size `create_buffer_init` would give it.
+        let size = (contents.len() as u64)
+            .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+            .max(wgpu::COPY_BUFFER_ALIGNMENT);
+        let (buffer, charge) = gpu.allocate(self.owner, UNIFORM_LABEL, size, |device| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(UNIFORM_LABEL),
+                size,
                 usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let charge = gpu.attribution.charge(self.owner, buffer.size());
-        ReadGuard::new(buffer, charge, "Node parameters")
+                mapped_at_creation: true,
+            })
+        })?;
+        // Written only once the buffer exists: a buffer that failed to
+        // allocate has no mapping, which is why `create_buffer_init` panics.
+        buffer
+            .get_mapped_range_mut(..)
+            .expect("a buffer created mapped")
+            .slice(..contents.len())
+            .copy_from_slice(contents);
+        buffer.unmap();
+        Ok(ReadGuard::new(buffer, charge, UNIFORM_LABEL))
     }
 
     /// Zero-initialized storage buffer. Recycled buffers are cleared before returning.

@@ -748,6 +748,8 @@ impl Gpu {
             failing_allocations: Default::default(),
             #[cfg(test)]
             stalling_submission: Default::default(),
+            #[cfg(test)]
+            instance: None,
         }
     }
 

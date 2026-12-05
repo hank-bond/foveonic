@@ -69,7 +69,7 @@ pub(crate) fn apply(
         return Err("column-gain input does not match its extent".into());
     }
     let mut output = gpu.storage("Column-corrected sensor cells", input.size())?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let gains = gpu.upload("Column gain coefficients", &p.gains)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

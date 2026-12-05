@@ -91,7 +91,7 @@ impl Run<'_> {
         let mut params = self.prepared.params;
         params.shape[2] = stage as u32;
         params.shape[3] = u32::from(vertical);
-        let uniform = self.gpu.uniform(&params);
+        let uniform = self.gpu.uniform(&params)?;
         let mut output = self
             .gpu
             .storage("Blue-pattern samples", floats.max(1) * 4)?;

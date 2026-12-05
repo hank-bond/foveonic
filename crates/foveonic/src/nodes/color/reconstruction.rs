@@ -45,17 +45,18 @@ fn in_bands(
     params: Parameters,
     across: u32,
     mut dispatch: impl FnMut(&crate::gpu::ReadGuard, [u32; 2]),
-) {
+) -> Result<()> {
     let [width, height] = params.atlas_extent();
     for first in (0..height).step_by(BAND_ROWS as usize) {
         let mut band = params;
         band.sampling[2] = first;
         let rows = BAND_ROWS.min(height - first);
         dispatch(
-            &gpu.uniform(&band),
+            &gpu.uniform(&band)?,
             [width.div_ceil(across), rows.div_ceil(8)],
         );
     }
+    Ok(())
 }
 /// Filter the atlas into `filtered`.
 fn filter_bilateral(
@@ -80,7 +81,7 @@ fn filter_bilateral(
             groups,
             trace,
         );
-    });
+    })?;
     Ok(())
 }
 
@@ -127,7 +128,7 @@ pub(crate) fn project(
         * 4;
     let mut output = gpu.output_storage("Projected processing tiles", size)?;
     params.weights[3] = components as f32;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::NoiseStitch,
@@ -164,7 +165,7 @@ pub(crate) fn raw_tiles(
 ) -> Result<crate::gpu::ReadGuard> {
     p.validate_input(input.size())?;
     let mut raw = gpu.storage("Noise input tiles", p.atlas_pixels() * 12)?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::NoiseTile,
@@ -191,7 +192,7 @@ fn global_tiles(
         "Global reduced context tiles",
         p.atlas_pixels() * u64::from(components) * 4,
     )?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     let mut bindings = if components == 1 {
         vec![
@@ -227,7 +228,7 @@ pub(crate) fn pattern_seed(
     profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
     let mut out = gpu.storage("Native transposed pattern seed", p.atlas_pixels() * 4)?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::NoisePatternSeed,
@@ -411,7 +412,7 @@ fn filter(
     )?;
     let mut radii = gpu.storage("Adaptive noise radii", block_mean.size())?;
     let tables = gpu.upload("Reference noise lookup tables", &tables(params))?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 8 + bands(params));
     if params.geometry[3] == 0 {
         gpu.dispatch(
@@ -494,7 +495,7 @@ fn filter(
     let mut transposed = params;
     transposed.tile.swap(0, 1);
     transposed.diffusion[3] = 1.;
-    let transposed_uniform = gpu.uniform(&transposed);
+    let transposed_uniform = gpu.uniform(&transposed)?;
     gpu.dispatch(
         Kernel::NoiseMean,
         &mut [
@@ -520,7 +521,7 @@ fn filter(
     );
     let mut vertical = params;
     vertical.diffusion[3] = 1.;
-    let uniform = gpu.uniform(&vertical);
+    let uniform = gpu.uniform(&vertical)?;
     gpu.dispatch(
         Kernel::NoiseMean,
         &mut [
@@ -563,7 +564,7 @@ pub(crate) fn column(
         "Column block deltas",
         u64::from(params.tile[0]) * u64::from(blocks) * u64::from(params.tile_count()) * 12,
     )?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let table = gpu.upload("Column bilateral lookup", &tables(params)[..2048])?;
     let mut trace = gpu.trace(profile.mode.gpu(), 3 + bands(params));
     gpu.dispatch(
@@ -588,7 +589,7 @@ pub(crate) fn column(
             groups,
             &mut trace,
         );
-    });
+    })?;
     gpu.dispatch(
         Kernel::ColumnDeltas,
         &mut [
@@ -625,7 +626,7 @@ pub(crate) fn ratio(
     let n = params.atlas_pixels();
     let mut a = gpu.storage("Conditioned luminance A", n * 4)?;
     let mut b = gpu.storage("Conditioned luminance B", n * 4)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 5);
     gpu.dispatch(
         Kernel::NoiseLuminance,
@@ -641,7 +642,7 @@ pub(crate) fn ratio(
     );
     let mut fixed = params;
     fixed.diffusion[3] = 1.;
-    let fixed_uniform = gpu.uniform(&fixed);
+    let fixed_uniform = gpu.uniform(&fixed)?;
     gpu.dispatch(
         Kernel::NoiseDiffuse,
         &mut [

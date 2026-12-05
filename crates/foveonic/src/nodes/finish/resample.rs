@@ -139,7 +139,7 @@ fn apply_components(
     )?;
     let mut geometry = p.params;
     geometry.source[3] = components;
-    let params = gpu.uniform(&geometry);
+    let params = gpu.uniform(&geometry)?;
     let weights = gpu.upload("Native polyphase coefficients", &p.weights)?;
     let starts = gpu.upload("Native polyphase source starts", &p.starts)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

@@ -303,7 +303,7 @@ pub(crate) fn build_guide(
             Kernel::ToneMaskReduce,
             &mut [
                 (0, Read(input)),
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (3, Write(target.write())),
                 (5, Write(output.write())),
             ],
@@ -332,7 +332,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskHorizontal,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(signal)),
                 (3, Write(b.write())),
             ],
@@ -342,7 +342,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskStatistics,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&b)),
                 (3, Write(a.write())),
                 (8, Read(signal)),
@@ -359,7 +359,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskHorizontal,
             &mut [
-                (1, Read(&gpu.uniform(&residual))),
+                (1, Read(&gpu.uniform(&residual)?)),
                 (2, Read(&a)),
                 (3, Write(b.write())),
             ],
@@ -369,7 +369,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskCoefficients,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&b)),
                 (3, Write(a.write())),
             ],
@@ -379,7 +379,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskHorizontal,
             &mut [
-                (1, Read(&gpu.uniform(&coefficients))),
+                (1, Read(&gpu.uniform(&coefficients)?)),
                 (2, Read(&a)),
                 (3, Write(b.write())),
             ],
@@ -389,7 +389,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskVertical,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&b)),
                 (3, Write(a.write())),
             ],
@@ -399,7 +399,7 @@ pub(crate) fn build_guide(
         gpu.dispatch(
             Kernel::ToneMaskUpdate,
             &mut [
-                (1, Read(&gpu.uniform(&parameters))),
+                (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&a)),
                 (5, Write(output.write())),
             ],
@@ -409,7 +409,7 @@ pub(crate) fn build_guide(
     }
     gpu.dispatch(
         Kernel::ToneMaskFinish,
-        &mut [(1, Read(&gpu.uniform(&guide))), (5, Write(output.write()))],
+        &mut [(1, Read(&gpu.uniform(&guide)?)), (5, Write(output.write()))],
         fine_groups,
         &mut trace,
     );
@@ -437,7 +437,7 @@ pub(crate) fn expand_mask(
     gpu.dispatch(
         Kernel::ToneMaskExpand,
         &mut [
-            (1, Read(&gpu.uniform(&guide))),
+            (1, Read(&gpu.uniform(&guide)?)),
             (4, Read(input)),
             (5, Write(output.write())),
         ],
@@ -558,7 +558,7 @@ pub(crate) fn apply_with_white(
         amounts: controls.amounts(),
         luma: luminance(space)?.map(|v| v * NOMINAL_WHITE / white),
         pivot: [pivot, sample as f32, 0., 0.],
-    });
+    })?;
     let mut gains = gpu.output_storage(
         "HDR range gains",
         u64::from(half[0]) * u64::from(half[1]) * 4,
@@ -572,7 +572,7 @@ pub(crate) fn apply_with_white(
             (4, Read(mask)),
             (6, Read(&uniform)),
             (10, Write(gains.write())),
-            (12, Read(&gpu.uniform(&sampling.unwrap_or_default()))),
+            (12, Read(&gpu.uniform(&sampling.unwrap_or_default())?)),
         ],
         [half[0].div_ceil(8), half[1].div_ceil(8)],
         &mut trace,

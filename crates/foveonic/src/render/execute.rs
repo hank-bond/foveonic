@@ -1792,7 +1792,7 @@ impl Traversal {
                 }
                 Operation::Black(params) => {
                     let mut histogram = gpu.storage("Dark-shield histogram", 3 * 4096 * 4)?;
-                    let uniform = gpu.uniform(params);
+                    let uniform = gpu.uniform(params)?;
                     dispatch(
                         Kernel::Histogram,
                         &mut [
@@ -1836,7 +1836,7 @@ impl Traversal {
                     }
                     let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let grid = gpu.upload("Spatial gain grids", &calibration.grid_values)?;
-                    let uniform = gpu.uniform(&calibration.params);
+                    let uniform = gpu.uniform(&calibration.params)?;
                     dispatch(
                         Kernel::Calibration,
                         &mut [
@@ -2184,11 +2184,12 @@ impl Traversal {
                         IMAGE_LABEL,
                         u64::from(extent[0]) * u64::from(extent[1]) * 12,
                     )?;
-                    let uniform = gpu.uniform(&crate::nodes::sensor::calibration::ColorUniform {
-                        source: [extent[0], extent[1], inherited[0], 0],
-                        origin: [left, top, 0, 0],
-                        matrix: params.matrix,
-                    });
+                    let uniform =
+                        gpu.uniform(&crate::nodes::sensor::calibration::ColorUniform {
+                            source: [extent[0], extent[1], inherited[0], 0],
+                            origin: [left, top, 0, 0],
+                            matrix: params.matrix,
+                        })?;
                     dispatch(
                         Kernel::Color,
                         &mut [
@@ -2204,7 +2205,7 @@ impl Traversal {
                     let mut output = gpu.output(0)?;
                     let mut params = *params;
                     params.source[..2].copy_from_slice(&inherited);
-                    let uniform = gpu.uniform(&params);
+                    let uniform = gpu.uniform(&params)?;
                     dispatch(
                         Kernel::ReferenceSaturation,
                         &mut [
@@ -2219,7 +2220,7 @@ impl Traversal {
                 Operation::ColorDq { table, .. } => {
                     let mut output = gpu.output(0)?;
                     let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
-                    let uniform = gpu.uniform(&[inherited[0], inherited[1], table.period, 0]);
+                    let uniform = gpu.uniform(&[inherited[0], inherited[1], table.period, 0])?;
                     dispatch(
                         Kernel::ColorDq,
                         &mut [
@@ -2464,7 +2465,7 @@ impl Traversal {
                     let uniform = gpu.uniform(&ScalarParams {
                         source: dimensions,
                         value: [*exposure, 0., 0., 0.],
-                    });
+                    })?;
                     dispatch(
                         Kernel::Tone,
                         &mut [
@@ -2489,7 +2490,7 @@ impl Traversal {
                     let uniform = gpu.uniform(&ScalarParams {
                         source: dimensions,
                         value: [*scale, margin as f32, 0., 0.],
-                    });
+                    })?;
                     dispatch(
                         Kernel::SharpSignal,
                         &mut [
@@ -2515,7 +2516,7 @@ impl Traversal {
                         let uniform = gpu.uniform(&ScalarParams {
                             source: dimensions,
                             value: [*amount, 0., 0., 0.],
-                        });
+                        })?;
                         dispatch(
                             if matches!(node.operation, Operation::MonoSharpen { .. }) {
                                 Kernel::MonoSharpen
@@ -2544,12 +2545,12 @@ impl Traversal {
                         params,
                         profile,
                     )?;
-                    let transform = gpu.uniform(&destination.transform(*space));
+                    let transform = gpu.uniform(&destination.transform(*space))?;
                     let mut output = gpu.storage(
                         "Encoded packed RGB16",
                         desc.expect("encoded description").byte_len(),
                     )?;
-                    let uniform = gpu.uniform(&encoded_params);
+                    let uniform = gpu.uniform(&encoded_params)?;
                     dispatch(
                         Kernel::Encode,
                         &mut [
@@ -2876,7 +2877,7 @@ mod observation_tests {
         // a buffer created without a charge raises it alone.
         let live = || {
             engine.wait_for_submitted_work().unwrap();
-            let buffers = engine.gpu.device.get_internal_counters().hal.buffers.read();
+            let buffers = engine.gpu.live_buffers() as isize;
             (buffers, engine.gpu.memory_totals().charges as isize)
         };
         let before = live();
@@ -2937,8 +2938,10 @@ mod observation_tests {
         );
         let totals = engine.gpu.memory_totals();
         assert_eq!(totals.held, report.held_bytes);
-        assert_eq!(totals.held_by_owners, totals.held);
-        assert_eq!(totals.held_by_charges, totals.held);
+        assert_eq!(totals.counted_by_owners, totals.held + totals.in_flight);
+        assert_eq!(totals.in_flight_by_owners, totals.in_flight);
+        assert_eq!(totals.counted_by_charges, totals.held + totals.in_flight);
+        assert_eq!(totals.in_flight_by_charges, totals.in_flight);
         assert_eq!(
             totals.created - totals.freed,
             totals.held + totals.in_flight

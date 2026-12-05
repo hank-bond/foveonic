@@ -122,7 +122,7 @@ fn black_statistics(
         };
         return gpu.upload("White-balance fixed black offsets", &fixed);
     }
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut partials = gpu.storage("White-balance partial black sums", u64::from(chunks) * 48)?;
     gpu.dispatch(
         Kernel::WbBlack,
@@ -197,7 +197,7 @@ pub(crate) fn mean(
     p.shields = shields;
     p.drift = [drift[0], drift[1], drift[2], 0.];
     p.options[0] = u32::from(estimate_drift);
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     let black = black_statistics(gpu, input, &p, &mut trace)?;
     let mut rows = gpu.storage("Camera-layer integer row sums", u64::from(h) * 12)?;
@@ -286,7 +286,7 @@ pub(crate) fn estimate(
             0,
         ],
     };
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let root = signed_response::root();
     let root_gpu = gpu.upload("White-balance root table", &root)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 6);
@@ -327,7 +327,7 @@ pub(crate) fn estimate(
         params.saturation[c] = params.saturation[c].min(f32::from_bits(max_words[3 + c] as u32));
     }
     params.maximum = std::array::from_fn(|i| if i < 3 { max_words[i].max(1) } else { 0 });
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut hist = gpu.upload(
         "White-balance auto-tone histograms",
         &vec![0_i32; 32768 + 2048],
@@ -459,7 +459,7 @@ fn refine(
     params.white = [white[0] as f32, white[1] as f32, white[2] as f32, 0.];
     params.control[1] = radius;
     let [_, _, w, h] = params.shape;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut distance = gpu.storage("White-balance neutral candidates", u64::from(w * h) * 4)?;
     // The reference starts minima at 10,000 and maxima at zero. These are part
     // of its binning behavior when all selected tone codes lie on one side.
@@ -486,7 +486,7 @@ fn refine(
     }
     params.minimum = [values[0], values[1], values[2], 0];
     params.maximum = [values[3], values[4], values[5], 0];
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut histogram = gpu.upload("White-balance neutral histogram", &vec![0_i32; 32768])?;
     gpu.dispatch(
         Kernel::WbHistogram,

@@ -33,6 +33,7 @@ fn shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing(
         bytes.extend(bytemuck::bytes_of(&[amount, margin, 0., 0.]));
         gpu.test_context()
             .uniform(&<[u8; 32]>::try_from(bytes).unwrap())
+            .unwrap()
     };
     let mut signal = gpu
         .test_context()
@@ -116,7 +117,8 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
     let input = gpu.test_context().upload("Resize input", &pixels).unwrap();
     let transform = gpu
         .test_context()
-        .uniform(&crate::render::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::Srgb));
+        .uniform(&crate::render::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::Srgb))
+        .unwrap();
     for rotation in [0, 90, 180, 270] {
         let natural = if rotation == 90 || rotation == 270 {
             [2_u32, 3]
@@ -131,7 +133,7 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
                     crop: [1, 1, 4, 3],
                     output: [size[0], size[1], route, 0],
                 };
-                let uniform = gpu.test_context().uniform(&params);
+                let uniform = gpu.test_context().uniform(&params).unwrap();
                 let mut output = gpu
                     .test_context()
                     .storage("Resized output", u64::from(size[0] * size[1]) * 8)
@@ -206,7 +208,10 @@ fn shader_color_dq_matches_signed_lookup_math() {
         .test_context()
         .upload("ColorDQ lookup", &table.values)
         .unwrap();
-    let uniform = gpu.test_context().uniform(&[6_u32, 1, table.period, 0]);
+    let uniform = gpu
+        .test_context()
+        .uniform(&[6_u32, 1, table.period, 0])
+        .unwrap();
     let mut output = gpu
         .test_context()
         .storage("ColorDQ output", pixels.len() as u64 * 4)
@@ -281,7 +286,8 @@ fn small_high_pass_preserves_native_quadratic_support_and_scaled_borders() {
             bytes.extend(bytemuck::bytes_of(&[scale, margin, 0., 0.]));
             let uniform = gpu
                 .test_context()
-                .uniform(&<[u8; 32]>::try_from(bytes).unwrap());
+                .uniform(&<[u8; 32]>::try_from(bytes).unwrap())
+                .unwrap();
             gpu.dispatch(
                 Kernel::SharpSignal,
                 &mut [

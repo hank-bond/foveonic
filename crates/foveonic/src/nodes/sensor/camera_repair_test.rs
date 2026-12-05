@@ -151,7 +151,7 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
                 selection: [0, capacity, n, 0],
                 ..Default::default()
             };
-            let uniform = gpu.uniform(&p);
+            let uniform = gpu.uniform(&p).unwrap();
             let masks: Vec<u32> = (0..n)
                 .map(|i| [0, 255, 0, 3, 1, 128, 15][i as usize % 7])
                 .collect();
@@ -302,7 +302,7 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
         )
         .unwrap();
     let members = gpu.upload("Tie member", &[[69_u32, 69, 0, 0]]).unwrap();
-    let params = gpu.uniform(&[12_u32, 8, 0, 0]);
+    let params = gpu.uniform(&[12_u32, 8, 0, 0]).unwrap();
     for (known, expected) in [(256_u32, [111_f32, 222., 333.]), (0, [0., 0., 0.])] {
         let mut output = gpu.upload("Tie pixels", &pixels).unwrap();
         let mut masks = gpu.upload("Tie masks", &[known; 96]).unwrap();
@@ -379,7 +379,7 @@ fn gpu_complete_camera_matches_native_raw_detection_lists_and_clusters() {
         )
         .unwrap();
     let mut records = gpu.upload("Detector records", &p.records).unwrap();
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params).unwrap();
     select_bad_reds(
         &gpu,
         &original,
@@ -436,7 +436,7 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
         )
         .unwrap();
     let mut records = gpu.upload("Capacity records", &p.records).unwrap();
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params).unwrap();
     select_bad_reds(
         &gpu,
         &original,
@@ -667,7 +667,9 @@ fn independent_cluster_batches_match_ordered_dispatches() {
             .unwrap();
         let mut masks = gpu.upload("Cluster scheduling masks", &p.masks).unwrap();
         for &[first, count] in batches {
-            let uniform = gpu.uniform(&[width as u32, height as u32, first, 0]);
+            let uniform = gpu
+                .uniform(&[width as u32, height as u32, first, 0])
+                .unwrap();
             gpu.dispatch(
                 Kernel::ClusterRepair,
                 &mut [

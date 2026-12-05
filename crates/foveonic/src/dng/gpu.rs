@@ -40,7 +40,7 @@ impl Engine {
         let size = u64::from(w) * u64::from(h);
         let mut stats = gpu.storage("DNG needed range", 8)?;
         let mut packed = gpu.storage("DNG uint16 samples", size * 8)?;
-        let geometry = gpu.uniform(&params);
+        let geometry = gpu.uniform(&params)?;
         let mut basis = Basis {
             rows: std::array::from_fn(|r| {
                 [
@@ -67,7 +67,7 @@ impl Engine {
         {
             return Err("unrepresentable DNG basis".into());
         }
-        let uniform = gpu.uniform(&basis);
+        let uniform = gpu.uniform(&basis)?;
         let mut trace = gpu.trace(profile.mode.gpu(), 2);
         gpu.dispatch(
             Kernel::DngConvert,
@@ -87,7 +87,7 @@ impl Engine {
             return Err("non-finite DNG camera samples or range".into());
         }
         basis.neutral[3] = scale;
-        let uniform = gpu.uniform(&basis);
+        let uniform = gpu.uniform(&basis)?;
         gpu.dispatch(
             Kernel::DngQuantize,
             &mut [

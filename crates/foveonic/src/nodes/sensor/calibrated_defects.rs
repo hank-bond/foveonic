@@ -79,7 +79,7 @@ fn repair(
         ],
         area: [0; 4],
     };
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("Calibrated sensor defects", input.size())?;
     gpu.copy(input, output.write(), input.size());
     let mut trace = gpu.trace(false, 1);

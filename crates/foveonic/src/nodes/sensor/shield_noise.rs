@@ -184,7 +184,7 @@ fn measure(
     let maximum = params.source[2];
     let axes = if params.source[3] != 0 { AXES } else { 1 };
     let profile_groups = [maximum.div_ceil(LINE_WORKGROUP), axes as u32];
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut histogram = gpu.storage(
         "Shield sample histograms",
         AXES * LAYERS * HISTOGRAM_BINS * 4,

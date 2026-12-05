@@ -20,7 +20,7 @@ pub(crate) fn apply(
     if extent.contains(&0) || input.size() != bytes * 3 {
         return Err("blue-channel extraction input geometry mismatch".into());
     }
-    let uniform = gpu.uniform(&[w, h, 0, 0]);
+    let uniform = gpu.uniform(&[w, h, 0, 0])?;
     let mut blue = gpu.storage("Extracted blue channel", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

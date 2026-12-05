@@ -131,7 +131,7 @@ pub(crate) fn apply(
         prepared.inverse_spacing[1].to_bits(),
         0,
         0,
-    ]);
+    ])?;
     let tables = gpu.upload("Spatial color gain knots", &prepared.tables)?;
     let axes = gpu.upload("Spatial color gain axes", &prepared.axes)?;
     let mut output = gpu.storage("Spatially corrected camera RGB", input.size())?;

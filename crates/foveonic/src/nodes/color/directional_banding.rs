@@ -268,8 +268,8 @@ fn measure_axis(
         "Measured band offsets",
         delta_bytes(p, direction, kind, band.block_size),
     )?;
-    let noise = gpu.uniform(&p);
-    let uniform = gpu.uniform(&band);
+    let noise = gpu.uniform(&p)?;
+    let uniform = gpu.uniform(&band)?;
     let lookup = gpu.upload(
         "Directional range weights",
         &super::reconstruction::tables(p),
@@ -342,8 +342,8 @@ fn correct_axis(
         return Err("Band estimates do not match working tile geometry".into());
     }
     let mut output = gpu.storage("Corrected band tiles", p.atlas_pixels() * COMPONENT_BYTES)?;
-    let noise = gpu.uniform(&p);
-    let uniform = gpu.uniform(&band);
+    let noise = gpu.uniform(&p)?;
+    let uniform = gpu.uniform(&band)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::DirectionalBandingApply,

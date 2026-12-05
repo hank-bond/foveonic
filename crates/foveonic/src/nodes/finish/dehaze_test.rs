@@ -881,7 +881,7 @@ fn shadow_protector_stays_continuous_when_an_input_channel_crosses_zero() {
 
 fn estimate_serial(gpu: &Context, input: &ReadGuard, p: Estimate) -> ReadGuard {
     assert!(p.selection[2] <= 1000);
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p).unwrap();
     let mut output = gpu.storage("Dehaze estimate", 32).unwrap();
     let mut trace = gpu.trace(false, 0);
     let pixels = prepare_analysis_pixels(gpu, input, p, &uniform, &mut trace).unwrap();
@@ -1615,7 +1615,7 @@ fn expanded_dark_minima_match_rectangular_cpu_truth_at_edges_and_partial_steps()
                     ProcessingQuality::Quality,
                 );
                 p.selection[0] = radius;
-                let uniform = gpu.uniform(&p);
+                let uniform = gpu.uniform(&p).unwrap();
                 let expected = square_minimum_truth(&pixels, extent, radius);
                 for expanded in [false, true] {
                     let actual = neighborhood_minimum(

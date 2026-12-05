@@ -41,10 +41,6 @@ ash = { version = "0.38", default-features = false, features = ["std"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
 
 
-[dev-dependencies]
-# wgpu's own resource counts, an independent check that every buffer is charged.
-wgpu = { version = "30", features = ["counters"] }
-
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The process footprint, which counts Metal memory, for the memory accounting check.
 libc = "0.2"

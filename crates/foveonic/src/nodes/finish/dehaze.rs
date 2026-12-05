@@ -292,7 +292,7 @@ fn estimate_brightness(
     p: Estimate,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut output = gpu.storage("Dehaze estimate", 32)?;
     let mut histogram = gpu.storage(
         "Dehaze brightness histogram",
@@ -355,7 +355,7 @@ fn estimate_color(
     offsets: Option<&[u32]>,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut output = gpu.storage("Dehaze estimate", 32)?;
     let minimum_passes = offsets.map_or(2, |steps| steps.len() as u32);
     let mut trace = gpu.trace(profile.mode.gpu(), 3 + minimum_passes);
@@ -453,7 +453,7 @@ fn neighborhood_minimum(
     let mut dark = gpu.storage("Dehaze neighborhood minimum", count * 4)?;
     let mut horizontal = gpu.storage("Dehaze horizontal minimum", count * 4)?;
     if let Some(offsets) = offsets {
-        let first = gpu.uniform(&[p.shape[2], p.shape[3], offsets[0], 0]);
+        let first = gpu.uniform(&[p.shape[2], p.shape[3], offsets[0], 0])?;
         gpu.dispatch(
             Kernel::DehazeMinimumPrepare,
             &mut [
@@ -465,7 +465,7 @@ fn neighborhood_minimum(
             trace,
         );
         for &offset in &offsets[1..] {
-            let step = gpu.uniform(&[p.shape[2], p.shape[3], offset, 0]);
+            let step = gpu.uniform(&[p.shape[2], p.shape[3], offset, 0])?;
             gpu.dispatch(
                 Kernel::DehazeMinimumExpand,
                 &mut [
@@ -515,7 +515,7 @@ pub(crate) fn apply(
     if p.shape[..2] != extent || input.size() != bytes || analysis.size() != 32 {
         return Err("Dehaze correction geometry mismatch".into());
     }
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut output = gpu.output_storage("Dehaze corrected RGB", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

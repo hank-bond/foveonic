@@ -249,7 +249,7 @@ pub(crate) fn apply(
         return Err("code crop input geometry mismatch".into());
     }
     let [ow, oh] = prepared.extent();
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let weights = gpu.upload("Code interpolation phases", &prepared.kernel)?;
     let mut output = gpu.output_storage(
         "Cropped integral RGB codes",

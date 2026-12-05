@@ -84,7 +84,7 @@ pub(crate) fn rgb(
     params.check_inputs(&input, residual)?;
     let [width, height] = params.extent();
     let groups = [width.div_ceil(8), height.div_ceil(8)];
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     let output = if input.exclusive() {
         gpu.dispatch(
@@ -130,7 +130,7 @@ pub(crate) fn detail(
         return Err("residual detail mask geometry mismatch".into());
     }
     let [w, h] = params.extent();
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut output = gpu.storage("Damped signed residual detail", residual.size())?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

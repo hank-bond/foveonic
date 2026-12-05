@@ -96,7 +96,7 @@ pub(crate) fn apply(
     let mut mono = gpu.storage("Root-space weighted mono", pixels * 4)?;
     let mut vertical = gpu.storage("Signed detail first pass", pixels * 4)?;
     let mut detail = gpu.storage("Signed detail", pixels * 4)?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let tables = gpu.upload("Root and green response tables", &p.tables)?;
     let groups = [w.div_ceil(8), h.div_ceil(8)];
     let mut trace = gpu.trace(profile.mode.gpu(), 3);

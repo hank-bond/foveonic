@@ -92,7 +92,7 @@ pub(crate) fn apply(
     let mut result = None;
     for params in &prepared.passes {
         let source = result.as_ref().unwrap_or(input);
-        let uniform = gpu.uniform(params);
+        let uniform = gpu.uniform(params)?;
         let mut output = gpu.storage("Box local-contrast RGB", bytes * 3)?;
         let mut trace = gpu.trace(profile.mode.gpu(), 2);
         gpu.dispatch(

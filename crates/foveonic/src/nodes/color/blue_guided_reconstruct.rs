@@ -221,7 +221,7 @@ pub(crate) fn apply(
     if !prepared.doubles_output() {
         return apply_same_size(gpu, guide, color, blue, prepared, profile);
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let spatial = gpu.upload("Quarter-cell spatial weights", &prepared.spatial)?;
     let mut vertical = gpu.storage("Double-word resized vertical guide", low * 2 * 3 * 8)?;
     let mut signed = gpu.storage("Signed code guide", high * 12)?;
@@ -304,7 +304,7 @@ fn apply_same_size(
 ) -> Result<Output> {
     let [w, h] = prepared.extent();
     let n = u64::from(w) * u64::from(h);
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let mut rgb = gpu.storage("Same-resolution code RGB", n * 12)?;
     let mut residual = gpu.storage("Same-resolution detail residual", n * 4)?;
     let mean = if prepared.params.controls[3] == NATIVE_SIZE_OUTPUT {

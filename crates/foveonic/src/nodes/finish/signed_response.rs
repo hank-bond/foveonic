@@ -507,7 +507,7 @@ fn dispatch_response(
         detail: [detail_q14, guard_white.to_bits() as i32, 0, 0],
     };
     let mut output = gpu.storage("Signed response RGB", pixels * 12)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let tables = gpu.upload("Signed response tables", tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

@@ -117,7 +117,7 @@ fn dispatch_pass(
         "Shadow neutrality",
         u64::from(params.extent[0]) * u64::from(params.extent[1]) * channels * COMPONENT_BYTES,
     )?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut bindings = vec![
         (0, Read(input)),
         (1, Read(&uniform)),

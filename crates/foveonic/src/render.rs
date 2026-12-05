@@ -914,7 +914,7 @@ impl Engine {
                 .create_view(&wgpu::TextureViewDescriptor::default()),
             kernel,
             &mut trace,
-        );
+        )?;
         profile.record("submit view texture", start);
         self.gpu.finish_trace(&trace, profile)?;
         Ok(ImageTexture {

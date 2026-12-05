@@ -166,7 +166,7 @@ fn dispatch(
             params.source[2] = 1 + batch * 32;
             [params.source[0].saturating_sub(2).div_ceil(192), 1]
         };
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params)?;
         let mut bindings = vec![
             (0, Read(input)),
             (1, Read(&uniform)),

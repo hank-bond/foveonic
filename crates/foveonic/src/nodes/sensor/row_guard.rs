@@ -259,7 +259,7 @@ pub(crate) fn apply(
     let mut means = workspace(gpu, "Row field means", 2 * LAYERS)?;
     let mut output = gpu.storage("Guarded sensor layers", bytes)?;
     let weights = gpu.upload("Row Gaussian weights", &prepared.weights)?;
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), PASSES);
     let clipping = match &inputs {
         Inputs::Calibrated { clipping, .. } => Some(*clipping),
@@ -370,7 +370,7 @@ pub(crate) fn apply(
     );
     let mut final_params = prepared.params;
     final_params.mean_pass = 1;
-    let final_uniform = gpu.uniform(&final_params);
+    let final_uniform = gpu.uniform(&final_params)?;
     gpu.dispatch(
         Kernel::RowGuardMean,
         &mut [
@@ -401,7 +401,7 @@ pub(crate) fn apply(
         .as_ref()
         .map(|(_, c)| -> Result<_> {
             Ok((
-                gpu.uniform(&c.params),
+                gpu.uniform(&c.params)?,
                 gpu.upload("Row guard spatial calibration", &c.grid_values)?,
             ))
         })

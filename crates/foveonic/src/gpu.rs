@@ -405,12 +405,37 @@ pub struct Gpu {
     /// driver to abort the command buffer.
     #[cfg(test)]
     stalling_submission: std::sync::Arc<std::sync::Mutex<Option<u32>>>,
+    /// The instance a test device came from, for wgpu's own resource counts.
+    #[cfg(test)]
+    instance: Option<wgpu::Instance>,
 }
 
 /// A texture for showing an image, and its charge.
 pub(crate) struct DisplayTexture {
     pub(crate) texture: wgpu::Texture,
     _charge: attribution::Charge,
+}
+
+/// An upload's host memory. Dropping it queues the copy, which goes with
+/// the next submission, and its staging stays counted until that retires.
+pub(crate) struct Staged {
+    // Fields drop in order: the view queues the copy before the charge
+    // waits for a submission to carry it.
+    view: wgpu::QueueWriteBufferView,
+    _charge: attribution::Charge,
+}
+
+impl std::ops::Deref for Staged {
+    type Target = wgpu::QueueWriteBufferView;
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
+impl std::ops::DerefMut for Staged {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.view
+    }
 }
 
 /// GPU memory was full when creating a resource. The scheduler frees cache
@@ -504,18 +529,31 @@ impl Gpu {
         self.attribution.totals()
     }
 
+    /// Buffers wgpu holds for the application, counted by wgpu itself: an
+    /// independent check that every buffer is charged.
+    #[cfg(test)]
+    pub(crate) fn live_buffers(&self) -> usize {
+        self.instance
+            .as_ref()
+            .expect("a device from Gpu::new")
+            .generate_report()
+            .expect("wgpu-core")
+            .hub
+            .buffers
+            .num_kept_from_user
+    }
+
     /// Record the device's memory now as trace counters: what the engine
     /// holds, what it released that is still in flight, and the device's numbers.
     pub(crate) fn trace_memory(&self) {
         use crate::diagnostics::{counter, Category::Memory};
         let (held, in_flight) = self.attribution.now();
         counter(Memory, "gpu_memory.held_bytes", held as f64);
-        counter(
-            Memory,
-            "gpu_memory.released_in_flight_bytes",
-            in_flight as f64,
-        );
+        counter(Memory, "gpu_memory.in_flight_bytes", in_flight as f64);
         let device = device_memory::read(&self.device);
+        if let Some(untracked) = device.untracked(held + in_flight) {
+            counter(Memory, "gpu_memory.untracked_bytes", untracked as f64);
+        }
         for (name, value) in [
             ("gpu_memory.device_size_bytes", device.size_bytes),
             ("gpu_memory.device_budget_bytes", device.budget_bytes),
@@ -532,11 +570,7 @@ impl Gpu {
     /// of it. Uploads never map their buffer: wgpu zeroes a mapping while it
     /// holds the device lock a display frame's present needs, which stopped
     /// the display for seconds under memory pressure.
-    fn stage(
-        &self,
-        label: &str,
-        buffer: &wgpu::Buffer,
-    ) -> Result<Option<wgpu::QueueWriteBufferView>> {
+    fn stage(&self, label: &str, buffer: &wgpu::Buffer) -> Result<Option<Staged>> {
         let Some(size) = wgpu::BufferSize::new(buffer.size()) else {
             return Ok(None);
         };
@@ -545,10 +579,10 @@ impl Gpu {
         let (staged, charge) = self.allocate(Owner::UploadStaging, label, size.get(), |_| {
             self.queue.write_buffer_with(buffer, 0, size)
         })?;
-        // wgpu frees the staging once the submission that copies it retires,
-        // and the copy goes with the next submission.
-        charge.release_after(self.ledger.next_submission());
-        Ok(Some(staged.ok_or("staging an upload failed")?))
+        Ok(Some(Staged {
+            view: staged.ok_or("staging an upload failed")?,
+            _charge: charge.into_staged(),
+        }))
     }
     /// Keep storage released from now on as spare for later requests.
     pub(crate) fn reuse_scope(&self) -> ReuseScope {
@@ -706,6 +740,8 @@ impl Gpu {
             failing_allocations: Default::default(),
             #[cfg(test)]
             stalling_submission: self.stalling_submission.clone(),
+            #[cfg(test)]
+            instance: self.instance.clone(),
         }
     }
     pub fn new() -> Result<Self> {
@@ -760,7 +796,13 @@ impl Gpu {
                 "capacity_source":"See system.gpu_inventory. API allocation limits are separate from physical capacity.",
             }),
         );
-        Ok(Self::from_device(device, queue, adapter_name))
+        let gpu = Self::from_device(device, queue, adapter_name);
+        #[cfg(test)]
+        let gpu = Self {
+            instance: Some(instance),
+            ..gpu
+        };
+        Ok(gpu)
     }
 
     pub fn activity(&self) -> crate::profile::GpuActivity {
@@ -771,7 +813,10 @@ impl Gpu {
     /// the engine: for errors and device-wide trims. A job waits for its own
     /// work instead. This parks the calling worker and must not run on the UI thread.
     pub fn wait_for_submitted_work(&self) -> Result<()> {
+        let staged = self.attribution.staged_count();
+        // Marking flushes staged copies no submission has carried.
         let id = self.ledger.mark();
+        self.attribution.carried(id, staged);
         self.wait_until(id, "submitted-work")
     }
 
@@ -805,7 +850,10 @@ impl Gpu {
                         .bool("diagnostic", false);
                 },
             );
+            // Copies staged before the submit starts go with it.
+            let staged = self.attribution.staged_count();
             let id = self.ledger.submit(reservation, command);
+            self.attribution.carried(id, staged);
             *self.last.lock().unwrap() = Some(id);
         }
         #[cfg(test)]
@@ -896,19 +944,26 @@ impl Gpu {
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY);
         let capture = self.diagnostics.capture(maximum_passes, supported);
-        let query =
-            ((enabled || capture.is_some()) && supported && maximum_passes > 0).then(|| {
-                let query = self.device.create_query_set(&wgpu::QuerySetDescriptor {
-                    label: Some("Stage timestamps"),
-                    ty: wgpu::QueryType::Timestamp,
-                    count: maximum_passes * 2,
-                });
-                let charge = self.attribution.charge(
-                    Owner::Profiling,
-                    u64::from(maximum_passes) * 2 * TIMESTAMP_BYTES,
-                );
-                (query, charge)
-            });
+        let timed = (enabled || capture.is_some()) && supported && maximum_passes > 0;
+        // Timing is diagnostic: with GPU memory full the work runs untimed
+        // rather than failing.
+        let query = if timed {
+            self.allocate(
+                Owner::Profiling,
+                "Stage timestamps",
+                u64::from(maximum_passes) * 2 * TIMESTAMP_BYTES,
+                |device| {
+                    device.create_query_set(&wgpu::QuerySetDescriptor {
+                        label: Some("Stage timestamps"),
+                        ty: wgpu::QueryType::Timestamp,
+                        count: maximum_passes * 2,
+                    })
+                },
+            )
+            .ok()
+        } else {
+            None
+        };
         let (query, query_charge) = query.unzip();
         GpuTrace {
             query,
@@ -935,15 +990,32 @@ impl Gpu {
             }
             return Ok(());
         }
+        // Timing is diagnostic: with GPU memory full the work keeps its
+        // results and goes untimed.
+        let untimed = |error: Box<dyn std::error::Error + Send + Sync>| {
+            if !error.is::<OutOfGpuMemory>() {
+                return Err(error);
+            }
+            if let Some(capture) = &trace.capture {
+                capture.failed(&error.to_string());
+            }
+            Ok(())
+        };
         let query = trace.query.as_ref().expect("timestamps have a query set");
         let count = trace.passes.len() as u32 * 2;
-        let resolved = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Resolved timestamps"),
-            size: u64::from(count) * TIMESTAMP_BYTES,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
+        let size = u64::from(count) * TIMESTAMP_BYTES;
+        let allocated = self.allocate(Owner::Profiling, "Resolved timestamps", size, |device| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Resolved timestamps"),
+                size,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
         });
-        let charge = self.attribution.charge(Owner::Profiling, resolved.size());
+        let (resolved, charge) = match allocated {
+            Ok(allocated) => allocated,
+            Err(error) => return untimed(error),
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -952,11 +1024,11 @@ impl Gpu {
             .lock()
             .expect("GPU activity counter")
             .timestamp_resolves += 1;
-        self.submit(
-            encoder,
-            Work::transfer("timestamp resolve", u64::from(count) * TIMESTAMP_BYTES),
-        );
-        let bytes = self.readback(&ReadGuard::new(resolved, charge, "Resolved timestamps"))?;
+        self.submit(encoder, Work::transfer("timestamp resolve", size));
+        let bytes = match self.readback(&ReadGuard::new(resolved, charge, "Resolved timestamps")) {
+            Ok(bytes) => bytes,
+            Err(error) => return untimed(error),
+        };
         let timestamps = bytemuck::cast_slice::<u8, u64>(&bytes);
         let period = f64::from(self.queue.get_timestamp_period());
         for (pass, pair) in trace.passes.iter().zip(timestamps.as_chunks::<2>().0) {
@@ -1153,10 +1225,10 @@ impl Gpu {
         texture: &wgpu::TextureView,
         kernel: Kernel,
         trace: &mut GpuTrace,
-    ) {
+    ) -> Result<()> {
         let display = self.context(Owner::Display);
-        let uniform = display.uniform(params);
-        let sampling = display.uniform(sampling);
+        let uniform = display.uniform(params)?;
+        let sampling = display.uniform(sampling)?;
         self.dispatch_entries(
             kernel,
             &[
@@ -1180,6 +1252,7 @@ impl Gpu {
             [params.output[0].div_ceil(8), params.output[1].div_ceil(8)],
             trace,
         );
+        Ok(())
     }
 
     fn dispatch_entries(
@@ -1288,13 +1361,19 @@ impl Gpu {
             activity.readbacks += 1;
             activity.readback_bytes += source.size();
         }
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Export readback"),
-            size: source.size(),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let _charge = self.attribution.charge(Owner::Readback, staging.size());
+        let (staging, _charge) = self.allocate(
+            Owner::Readback,
+            "Export readback",
+            source.size(),
+            |device| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Export readback"),
+                    size: source.size(),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                })
+            },
+        )?;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {

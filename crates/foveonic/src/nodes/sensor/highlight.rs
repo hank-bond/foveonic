@@ -409,7 +409,7 @@ pub(crate) fn apply(
     let params = p.processing_params();
     let [width, height] = params.extent;
     let size = u64::from(width) * u64::from(height) * 4;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let original = gpu.upload(
         "Original camera clipping flags",
         p.flags

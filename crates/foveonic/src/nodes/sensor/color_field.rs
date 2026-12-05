@@ -371,7 +371,7 @@ pub(crate) fn apply(
     let g = p.params.grid[2];
     let mut trace = gpu.trace(profile.mode.gpu(), 32);
     let mut resources = vec![
-        (0, gpu.uniform(&p.params)),
+        (0, gpu.uniform(&p.params)?),
         (1, input.clone()),
         (2, original.clone()),
         (3, black.clone()),
@@ -419,7 +419,7 @@ pub(crate) fn apply(
                 u64::from(n.max(g).div_ceil(256)) * 4,
             )?,
         ),
-        (20, gpu.uniform(&[n, 0_u32, 0, 0])),
+        (20, gpu.uniform(&[n, 0_u32, 0, 0])?),
     ];
     gpu.field_batch(
         &[
@@ -504,7 +504,7 @@ pub(crate) fn apply(
             gpu.storage("Color-field donor distances", u64::from(g) * 4)?,
         ),
     ]);
-    replace(&mut resources, 20, gpu.uniform(&[g, 2_u32, 0, 0]));
+    replace(&mut resources, 20, gpu.uniform(&[g, 2_u32, 0, 0])?);
     gpu.field_batch(
         &[
             (Kernel::FieldGrid, g.div_ceil(64)),
@@ -660,7 +660,7 @@ fn relax(
                 size: [count, count.div_ceil(SOLVER_GROUP_SIZE), 0, 0],
                 metric: [1., 0., 0., 0.],
                 tolerance: [0.; 4],
-            }),
+            })?,
         ),
         (1, equations.clone()),
         (2, owned),
@@ -786,7 +786,7 @@ fn solve(
                 ],
                 metric,
                 tolerance: [tolerance, fixed_rhs_max, 1., 0.],
-            }),
+            })?,
         ),
         (1, equations.clone()),
         (2, owned),

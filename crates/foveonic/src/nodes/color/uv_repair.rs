@@ -134,7 +134,7 @@ pub(crate) fn convert_with(
         shape,
         controls: [0.; 4],
         dark: [0.; 4],
-    });
+    })?;
     let mut output = gpu.output_storage("RGB/YUV conversion", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
@@ -169,7 +169,7 @@ pub(crate) fn apply(
     if rgb.size() != pixels * 12 || yuv.size() != pixels * 12 {
         return Err("UV classifier input size does not match its extent".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let model = gpu.upload("UV quadratic model", &prepared.model)?;
     let intensity = gpu.upload("UV intensity conditioning", &prepared.intensity)?;
     let mut result = Classification {

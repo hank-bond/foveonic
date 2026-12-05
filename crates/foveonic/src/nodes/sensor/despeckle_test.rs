@@ -725,7 +725,7 @@ fn serial_replay(
             u64::from(p.source[3]) * u64::from(BANKS) * 8,
         )
         .unwrap();
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p).unwrap();
     let lookup = gpu.upload("Serial thresholds", &prepared.tables).unwrap();
     let mut trace = gpu.trace(false, 4);
     gpu.dispatch(

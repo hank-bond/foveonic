@@ -71,7 +71,7 @@ pub(crate) fn apply(
     if source.size() != u64::from(width) * u64::from(height) * 12 {
         return Err("packed Lab conversion extent mismatch".into());
     }
-    let uniform = gpu.uniform(prepared);
+    let uniform = gpu.uniform(prepared)?;
     let mut output = if source.exclusive() {
         source
     } else {

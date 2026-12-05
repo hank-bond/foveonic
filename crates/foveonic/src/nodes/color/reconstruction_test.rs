@@ -377,7 +377,7 @@ fn noise_base_and_luminance_conditioning_match_synthetic_fixtures() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let p = parameters();
     let input = gpu.upload("Synthetic sensor layers", &source()).unwrap();
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p).unwrap();
     let lookup = gpu.upload("Noise tables", &tables(p)).unwrap();
     let mut block = gpu.storage("Block means", 9 * 4).unwrap();
     let mut radii = gpu.storage("Radii", 9 * 4).unwrap();
@@ -450,7 +450,7 @@ fn noise_base_and_luminance_conditioning_match_synthetic_fixtures() {
     check(&floats(&gpu, &b), &fixture, "noise_diffusion", 1, 0.001);
     let mut fixed = p;
     fixed.diffusion[3] = 1.;
-    let fixed = gpu.uniform(&fixed);
+    let fixed = gpu.uniform(&fixed).unwrap();
     gpu.dispatch(
         Kernel::NoiseDiffuse,
         &mut [(0, Read(&b)), (1, Read(&fixed)), (2, Write(a.write()))],
@@ -630,7 +630,7 @@ fn edge_map_covers_recursive_mean_outer_column() {
         .flat_map(|i| [100. + 100. * (i as u32 % width) as f32; 3])
         .collect();
     let input = gpu.upload("Edge gradient ramp", &ramp).unwrap();
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p).unwrap();
     let lookup = gpu.upload("Noise tables", &tables(p)).unwrap();
     let mut edges = gpu
         .storage("Recurrence edge weights", count as u64 * 4)

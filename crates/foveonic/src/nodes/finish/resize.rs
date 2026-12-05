@@ -307,8 +307,8 @@ pub(crate) fn apply(
         "Resized photographic RGB",
         u64::from(ow) * u64::from(oh) * 12,
     )?;
-    let uniform = gpu.uniform(params);
-    let mapping = gpu.uniform(&prepared.mapping);
+    let uniform = gpu.uniform(params)?;
+    let mapping = gpu.uniform(&prepared.mapping)?;
     let key = prepared
         .scales
         .map_or([0, 0], |[sx, sy]| [sx.to_bits(), sy.to_bits()]);

@@ -203,10 +203,12 @@ fn dedicated_filters_match_reference_arithmetic_fixture() {
         source: [u32; 4],
         value: [f32; 4],
     }
-    let uniform = gpu.uniform(&SharpenParams {
-        source: [48, 48, 0, 0],
-        value: [0.75, 0., 0., 0.],
-    });
+    let uniform = gpu
+        .uniform(&SharpenParams {
+            source: [48, 48, 0, 0],
+            value: [0.75, 0., 0., 0.],
+        })
+        .unwrap();
     let mut result = gpu
         .storage("Reference mono sharpen result", 48 * 48 * 12)
         .unwrap();

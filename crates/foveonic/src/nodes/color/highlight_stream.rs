@@ -88,10 +88,10 @@ pub(crate) fn apply(
         apriori: pad(p.apriori),
         scaled: pad(p.scaled),
     };
-    let initialize = gpu.uniform(&params);
+    let initialize = gpu.uniform(&params)?;
     let mut ordered_params = params;
     ordered_params.size[3] = ORDERED_SWEEP;
-    let ordered = gpu.uniform(&ordered_params);
+    let ordered = gpu.uniform(&ordered_params)?;
     let mut output = gpu.storage("Highlight neutralized signed RGB", input.size())?;
     let mut history = gpu.storage(
         "Highlight flag bits and row bounds",

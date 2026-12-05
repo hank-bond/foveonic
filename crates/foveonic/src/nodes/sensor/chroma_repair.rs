@@ -254,7 +254,7 @@ pub(crate) fn apply(
         params.shape[2] = groups_x * 64;
         params.controls[2] = start;
         params.controls[3] = count;
-        let params = gpu.uniform(&params);
+        let params = gpu.uniform(&params)?;
         let mut bindings = vec![
             (0, Write(output.write())),
             (1, Read(mask)),

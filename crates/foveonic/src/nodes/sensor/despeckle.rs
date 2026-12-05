@@ -217,7 +217,7 @@ pub(crate) fn apply(
         if original.size() != input.size() {
             return Err("compact despeckle inputs must share a working extent".into());
         }
-        let uniform = gpu.uniform(&p);
+        let uniform = gpu.uniform(&p)?;
         let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
         let mut trace = gpu.trace(profile.mode.gpu(), 1);
         gpu.dispatch(
@@ -248,7 +248,7 @@ pub(crate) fn apply(
         "Ordered speckle records",
         u64::from(p.source[3]) * u64::from(BANKS) * 8,
     )?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 7 + 2 * PARALLEL_ROUNDS);
     gpu.dispatch(

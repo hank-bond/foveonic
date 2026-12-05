@@ -104,11 +104,11 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
         let mut expected = gpu
             .storage("Single-pass evidence", u64::from(w) * u64::from(h) * 32)
             .unwrap();
-        let params = gpu.uniform(&prepared.params);
+        let params = gpu.uniform(&prepared.params).unwrap();
         let matrix = gpu
             .upload("Single-pass matrices", &prepared.matrix)
             .unwrap();
-        let uniform = gpu.uniform(&grid);
+        let uniform = gpu.uniform(&grid).unwrap();
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
             Kernel::HighlightEvidence,
@@ -218,7 +218,7 @@ fn pooled_detector_coverage_matches_native_classification() {
         [1., 0., 0., 0., 1., 0., 0., 0., 1.],
     )
     .unwrap();
-    let params = gpu.uniform(&prepared.params);
+    let params = gpu.uniform(&prepared.params).unwrap();
     let matrix = gpu
         .upload("Native detector matrices", &prepared.matrix)
         .unwrap();

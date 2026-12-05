@@ -77,7 +77,7 @@ pub(crate) fn apply(
     if input.size() != bytes * 3 {
         return Err("channel noise input geometry mismatch".into());
     }
-    let uniform = gpu.uniform(&[w, h, 0, 0]);
+    let uniform = gpu.uniform(&[w, h, 0, 0])?;
     let blue = super::extract_blue::apply(gpu, input, [w, h], profile)?;
     let blue = blue_despeckle::apply(gpu, &blue, &p.despeckle, profile)?;
     let mut replaced = gpu.storage("Nonnegative repaired channels", bytes * 3)?;

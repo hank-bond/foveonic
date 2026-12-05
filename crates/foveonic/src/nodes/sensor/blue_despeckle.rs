@@ -120,7 +120,7 @@ pub(crate) fn apply(
     let mut status = gpu.upload("Unowned blue context", &[0u32])?;
     let mut params = prepared.params;
     params.shape[3] = u32::try_from(input.size() / 4)?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::BlueDespeckle,

@@ -143,7 +143,7 @@ pub(crate) fn apply(
         "Extracted blue codes",
         u64::from(blue_extent[0]) * u64::from(blue_extent[1]) * 4,
     )?;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::PhaseExtraction,

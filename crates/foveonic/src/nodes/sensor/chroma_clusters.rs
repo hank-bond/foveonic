@@ -231,7 +231,7 @@ pub(crate) fn apply(
     for &[start, count] in prepared.batches.iter() {
         for offset in (0..count).step_by(maximum_groups as usize) {
             let count = (count - offset).min(maximum_groups);
-            let p = gpu.uniform(&[w, h, count, start + offset]);
+            let p = gpu.uniform(&[w, h, count, start + offset])?;
             gpu.dispatch(
                 Kernel::ChromaClusters,
                 &mut [

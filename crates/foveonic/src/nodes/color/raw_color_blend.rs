@@ -213,7 +213,7 @@ pub(crate) fn apply(
     if prepared.requires_highlight_mask() && mask.is_none_or(|m| m.size() != input.size() / 3) {
         return Err("mask-aware raw color requires a matching recovery mask".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let matrix = gpu.upload("Adaptive camera-color matrix", &prepared.matrix)?;
     let tables = gpu.upload("Adaptive raw-color response tables", &prepared.tables)?;
     let mut neutralized = gpu.storage("Highlight neutralized RGB", input.size())?;

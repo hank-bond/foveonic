@@ -145,7 +145,7 @@ pub(crate) fn apply(
     }
     p.shape[..2].copy_from_slice(&extent);
     let mut output = gpu.output_storage(p.name(), count * if p.is_mask() { 4 } else { 12 })?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::PerceptualGrade,

@@ -274,7 +274,8 @@ impl Recycler {
         spare.live -= buffer.size();
         let limit = spare.spare_limit();
         if buffer.size() <= limit {
-            charge.transfer(Owner::Spare);
+            // Work already submitted may still use it.
+            charge.hand_over(Owner::Spare);
             spare.bytes += buffer.size();
             spare.buffers.push_back(Spare { buffer, charge });
             spare.trim();

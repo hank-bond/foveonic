@@ -100,7 +100,7 @@ fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
             crate::render::Scale::new(divisor).unwrap().factor(),
         )
         .unwrap();
-        let context = gpu.uniform(&params);
+        let context = gpu.uniform(&params).unwrap();
         let mut histogram = gpu
             .upload("Empty adaptive histogram", &vec![0_u32; 8192])
             .unwrap();

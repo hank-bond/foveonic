@@ -241,7 +241,7 @@ pub(crate) fn apply(
                 width,
                 first_job: start + offset,
                 _padding: [0; 2],
-            });
+            })?;
             gpu.dispatch(
                 Kernel::LumaCluster,
                 &mut [

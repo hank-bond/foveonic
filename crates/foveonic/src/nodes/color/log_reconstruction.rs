@@ -153,7 +153,7 @@ fn recursive(
             u64::from(extent[0]) * u64::from(extent[1]) * u64::from(channels) * 4,
         );
     }
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         Kernel::LogForward,
@@ -193,7 +193,7 @@ fn edge(
     let mut stats = gpu.storage("Compensated gradient row statistics", u64::from(h) * 16)?;
     let mut guide = image(gpu, "Sigmoid edge guidance", p.extent, 1)?;
     let mut deviation = gpu.storage("Gradient standard deviation", 16)?;
-    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., slope));
+    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., slope))?;
     let mut trace = gpu.trace(profile.mode.gpu(), 4);
     gpu.dispatch(
         Kernel::LogGradient,
@@ -249,7 +249,7 @@ pub(crate) fn apply(
     let [w, h] = p.extent;
     let groups = [w.div_ceil(8), h.div_ceil(8)];
     let tables = gpu.upload("Log reconstruction numerical tables", &p.tables)?;
-    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., 0.));
+    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., 0.))?;
     let mut power = image(gpu, "Power-domain reference RGB", p.extent, 3)?;
     let mut residual = image(gpu, "Log RGB residual", p.extent, 3)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

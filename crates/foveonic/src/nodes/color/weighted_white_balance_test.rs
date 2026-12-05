@@ -69,7 +69,7 @@ fn candidate_scores_cover_all_candidates_and_only_first_quarter() {
         pixels[i * 8..i * 8 + 3].copy_from_slice(&[0.1 + i as f32 * 0.001, 0.2, 0.3]);
     }
     let input = gpu.upload("candidate quarter fixture", &pixels).unwrap();
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params).unwrap();
     let cube = gpu.upload("unused linear Lab lookup", &[0_f32]).unwrap();
     let chunks = n.div_ceil(REDUCTION_CHUNK);
     let mut output = gpu
@@ -132,7 +132,7 @@ fn weighted_reduction_preserves_sparse_tail_and_boundary_weights() {
             distances[i] = at * at;
         }
         let selection = gpu.upload("sparse tail distances", &distances).unwrap();
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params).unwrap();
         let chunks = n.div_ceil(REDUCTION_CHUNK);
         let mut output = gpu
             .storage("weighted partials", u64::from(chunks) * 24)

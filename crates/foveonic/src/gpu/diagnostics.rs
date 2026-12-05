@@ -129,7 +129,7 @@ impl CaptureTrace {
             });
         }
     }
-    fn failed(&self, reason: &str) {
+    pub(super) fn failed(&self, reason: &str) {
         if !self.complete.swap(true, Ordering::AcqRel) {
             self.event("gpu.query.failed", |fields| {
                 fields.str("reason", reason);
@@ -214,21 +214,35 @@ impl Gpu {
         let passes = trace.passes.clone();
         let count = passes.len() as u32 * 2;
         let size = u64::from(count) * super::TIMESTAMP_BYTES;
-        let resolved = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Capture timestamp resolve"),
-            size,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Capture timestamp readback"),
-            size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let charge = self
-            .attribution
-            .charge(super::Owner::Profiling, resolved.size() + readback.size());
+        let buffer = |label, usage| {
+            self.allocate(super::Owner::Profiling, label, size, |device| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            })
+        };
+        let buffers = || -> crate::source::Result<_> {
+            let resolved = buffer(
+                "Capture timestamp resolve",
+                wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            )?;
+            let readback = buffer(
+                "Capture timestamp readback",
+                wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            )?;
+            Ok((resolved, readback))
+        };
+        // A capture is diagnostic: with GPU memory full it goes without these timings.
+        let ((resolved, resolved_charge), (readback, readback_charge)) = match buffers() {
+            Ok(buffers) => buffers,
+            Err(error) => {
+                capture.failed(&error.to_string());
+                return Ok(());
+            }
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -257,7 +271,7 @@ impl Gpu {
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _query = query;
-                let _charge = charge;
+                let _charges = (resolved_charge, readback_charge);
                 if let Err(error) = result {
                     capture.failed(&error.to_string());
                     return;

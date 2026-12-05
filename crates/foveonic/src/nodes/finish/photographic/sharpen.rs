@@ -34,7 +34,7 @@ pub(crate) fn apply(
     let mut trace = gpu.trace(profile.mode.gpu(), 4);
 
     let mut signal = gpu.output_storage("Sharpen brightness", count * 4)?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
         Kernel::UniversalSharpExtract,
         &mut [
@@ -50,7 +50,7 @@ pub(crate) fn apply(
     let mut blur = p;
     blur.shape[2] = blur_radius(&p);
     blur.values[0] = p.values[3];
-    let uniform = gpu.uniform(&blur);
+    let uniform = gpu.uniform(&blur)?;
     gpu.dispatch(
         Kernel::UniversalSharpBlur,
         &mut [
@@ -62,7 +62,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     blur.shape[3] = 1;
-    let uniform = gpu.uniform(&blur);
+    let uniform = gpu.uniform(&blur)?;
     gpu.dispatch(
         Kernel::UniversalSharpBlur,
         &mut [
@@ -73,7 +73,7 @@ pub(crate) fn apply(
         groups,
         &mut trace,
     );
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
         Kernel::UniversalSharpen,
         &mut [

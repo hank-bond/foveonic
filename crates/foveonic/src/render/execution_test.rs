@@ -790,7 +790,7 @@ fn a_photographs_render_charges_every_allocation_and_profiles_its_peak_by_owner(
     // wgpu's own count of live buffers checks the books independently.
     let live = || {
         engine.wait_for_submitted_work().unwrap();
-        let buffers = engine.gpu.device.get_internal_counters().hal.buffers.read();
+        let buffers = engine.gpu.live_buffers() as isize;
         (buffers, engine.gpu.memory_totals().charges as isize)
     };
     let before = live();
@@ -809,7 +809,7 @@ fn a_photographs_render_charges_every_allocation_and_profiles_its_peak_by_owner(
     let peak = profile
         .gpu_memory
         .iter()
-        .map(|graph| graph.report.peak_held_bytes)
+        .map(|graph| graph.report.peak_bytes)
         .max();
     assert!(peak >= Some(output.buffer.capacity()));
     for graph in &profile.gpu_memory {
@@ -825,12 +825,14 @@ fn a_photographs_render_charges_every_allocation_and_profiles_its_peak_by_owner(
         }
         assert_eq!(
             report.owners.iter().map(|o| o.at_peak_bytes).sum::<u64>(),
-            report.peak_held_bytes
+            report.peak_bytes
         );
     }
     let totals = engine.gpu.memory_totals();
-    assert_eq!(totals.held_by_owners, totals.held);
-    assert_eq!(totals.held_by_charges, totals.held);
+    assert_eq!(totals.counted_by_owners, totals.held + totals.in_flight);
+    assert_eq!(totals.in_flight_by_owners, totals.in_flight);
+    assert_eq!(totals.counted_by_charges, totals.held + totals.in_flight);
+    assert_eq!(totals.in_flight_by_charges, totals.in_flight);
     assert_eq!(
         totals.created - totals.freed,
         totals.held + totals.in_flight

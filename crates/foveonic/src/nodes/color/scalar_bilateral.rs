@@ -124,7 +124,7 @@ pub(crate) fn apply(
     if input.size() != bytes {
         return Err("scalar bilateral input extent mismatch".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let intensity = gpu.upload("Scalar variance weights", &prepared.intensity)?;
     let range = gpu.upload("Scalar range weights", &prepared.range)?;
     let adaptive = gpu.upload("Scalar blend weights", &prepared.adaptive)?;

@@ -61,7 +61,7 @@ pub(crate) fn apply(
         return Err("unsigned code response input does not match its extent".into());
     }
     let tables = gpu.upload_shared("linear code response tables", &prepared.tables)?;
-    let uniform = gpu.uniform(&[width, height, 0, 0]);
+    let uniform = gpu.uniform(&[width, height, 0, 0])?;
     let mut output = gpu.output_storage("linear photographic response", source.size())?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

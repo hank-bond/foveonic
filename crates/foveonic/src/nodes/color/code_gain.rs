@@ -53,7 +53,7 @@ pub(crate) fn apply(
         "Gained signed RGB codes",
         u64::from(width) * u64::from(height) * 12,
     )?;
-    let uniform = gpu.uniform(prepared);
+    let uniform = gpu.uniform(prepared)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::CodeGain,

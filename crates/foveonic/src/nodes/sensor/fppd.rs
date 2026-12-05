@@ -120,7 +120,7 @@ pub(crate) fn apply(
     }
     let mut output = gpu.storage("Sparse phase correction", input.size())?;
     gpu.copy(input, output.write(), input.size());
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let gains = gpu.upload("Sparse phase gains", &p.gains)?;
     let mut mask = gpu.storage(
         "Phase-correction Boolean defects",

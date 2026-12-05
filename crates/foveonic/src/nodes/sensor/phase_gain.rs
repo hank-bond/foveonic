@@ -121,7 +121,7 @@ pub(crate) fn apply(
         return Err("phase gain input does not match its extent".into());
     }
     let mut output = gpu.storage("Phase gain corrected blue", input.size())?;
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let map = gpu.upload("Phase gain map", &prepared.map)?;
     let axes = gpu.upload("Phase gain resize axes", &prepared.axes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

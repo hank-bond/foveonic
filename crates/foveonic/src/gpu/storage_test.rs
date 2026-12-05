@@ -321,7 +321,7 @@ fn queued_read_precedes_guarded_overwrite_without_completion_fences() {
 fn shader_write_cannot_be_mislabeled_as_a_read_binding() {
     let gpu = Gpu::new().unwrap();
     let source = gpu.test_context().upload("input", &[1_f32; 3]).unwrap();
-    let params = gpu.test_context().uniform(&[0_u32; 32]);
+    let params = gpu.test_context().uniform(&[0_u32; 32]).unwrap();
     let output = gpu.test_context().storage("output", 12).unwrap();
     assert!(catch_unwind(AssertUnwindSafe(|| gpu.dispatch(
         Kernel::Color,

@@ -88,7 +88,7 @@ pub(crate) fn apply(
     if input.size() != pixels * 12 {
         return Err("neighborhood noise input does not match its extent".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let model = gpu.upload("Neighborhood variance coefficients", &prepared.model)?;
     let intensity = gpu.upload("Neighborhood intensity weights", &prepared.intensity)?;
     let range = gpu.upload("Neighborhood range weights", &prepared.range)?;

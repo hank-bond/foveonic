@@ -220,7 +220,7 @@ pub(crate) fn apply(
     let full = u64::from(w) * u64::from(h) * 16;
 
     if p.params.channel_noise[3] == 0.0 {
-        let uniform = gpu.uniform(&p.params);
+        let uniform = gpu.uniform(&p.params)?;
         let tables = gpu.upload("Floating color lookup", &p.tables)?;
         let black = gpu.upload("Floating color zero offset", &[0_f32; 4])?;
         let mut packed = gpu.output_storage("Floating color input", full)?;
@@ -262,7 +262,7 @@ pub(crate) fn apply(
     let mut guide = gpu.output_storage("Range fixed edge guide", reduced_scalar)?;
     let mut scratch = gpu.output_storage("Range recursive scratch", reduced)?;
     let mut black = gpu.output_storage("Range damped black estimate", 16)?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let tables = gpu.upload("Range tapered color lookup", &p.tables)?;
     let count = 9 + p.iterations[0] * 2 + p.iterations[1] + p.iterations[2];
     let mut trace = gpu.trace(profile.mode.gpu(), count);

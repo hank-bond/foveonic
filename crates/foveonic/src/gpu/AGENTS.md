@@ -14,7 +14,7 @@ Keep raw buffers inside the GPU/storage layer. Reads borrow tracked ownership an
 
 ### Source files
 
-- **[attribution.rs](./attribution.rs)** Charges every GPU resource the engine creates to the owner that asked for it, and keeps released bytes counted until the GPU work that used them retires.
+- **[attribution.rs](./attribution.rs)** Charges every GPU resource the engine creates to the owner that asked for it. Bytes an owner lets go stay counted to it until the GPU work that used them retires.
 - **[completion.rs](./completion.rs)** Paces polling for GPU completions and waits for buffer mappings while parking the caller outside wgpu's device locks.
 - **[context.rs](./context.rs)** What one owner's work may do on the GPU. Every resource created through a context is charged to its owner. The executor gives each node it runs a context of its own, so node code never names an owner; code outside the nodes takes one with its fixed owner.
 - **[device_memory.rs](./device_memory.rs)** Reads what the device reports about its memory. wgpu does not expose these numbers, so each backend has a small reader through wgpu's backend access, and nothing outside this module knows which backend it is on.

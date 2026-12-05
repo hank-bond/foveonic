@@ -114,7 +114,7 @@ pub(crate) fn apply(
         prepared.scale,
         0,
         0,
-    ]);
+    ])?;
     let grid = gpu.upload("Cell gain knots", &prepared.grid)?;
     let rows = gpu.upload("Cell gain vertical interpolation", &prepared.rows)?;
     let segments = gpu.upload("Cell gain horizontal segments", &prepared.segments)?;

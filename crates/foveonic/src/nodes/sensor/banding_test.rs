@@ -294,14 +294,16 @@ fn parallel_patch_statistics_keep_bright_dark_and_correlated_rejection_decisions
                         }],
                     )
                     .unwrap();
-                let params = gpu.uniform(&Params {
-                    source: [side, side, 1, 0],
-                    area: [0; 4],
-                    values: [0.; 4],
-                    gains: [1.; 4],
-                    output: [0, 0, side, side],
-                });
-                let batch = gpu.uniform(&[0_u32, 1, side, 6]);
+                let params = gpu
+                    .uniform(&Params {
+                        source: [side, side, 1, 0],
+                        area: [0; 4],
+                        values: [0.; 4],
+                        gains: [1.; 4],
+                        output: [0, 0, side, side],
+                    })
+                    .unwrap();
+                let batch = gpu.uniform(&[0_u32, 1, side, 6]).unwrap();
                 let mut accepted = gpu.storage("Patch rejection result", 4).unwrap();
                 let mut trace = gpu.trace(false, 1);
                 gpu.dispatch(

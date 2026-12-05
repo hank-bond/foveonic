@@ -242,7 +242,7 @@ pub(crate) fn apply(
         };
         let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
         params.counts[2] = groups_x * 64;
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
             Kernel::OrderedBlueRepair,
             &mut [

@@ -77,7 +77,7 @@ pub(crate) fn apply(
     if input.size() != u64::from(w) * u64::from(h) * 12 {
         return Err("channel mapping input geometry mismatch".into());
     }
-    let uniform = gpu.uniform(&p.shape);
+    let uniform = gpu.uniform(&p.shape)?;
     let coefficients = gpu.upload("Integral channel mixing coefficients", &p.coefficients)?;
     let mut output = gpu.storage("Mapped integral RGB channels", input.size())?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

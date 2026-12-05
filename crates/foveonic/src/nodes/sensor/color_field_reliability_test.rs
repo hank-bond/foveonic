@@ -55,7 +55,7 @@ fn field_masks_with_clipping(
     let n = params.size[2];
     gpu.prepare_color_field().unwrap();
     let mut resources = vec![
-        (0, gpu.uniform(&params)),
+        (0, gpu.uniform(&params).unwrap()),
         (1, input.clone()),
         (2, original.clone()),
         (3, black.clone()),

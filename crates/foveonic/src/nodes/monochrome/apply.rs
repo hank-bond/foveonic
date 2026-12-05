@@ -28,7 +28,7 @@ pub(crate) fn apply(
         let size = output.size();
         gpu.copy(inputs[1], output.write(), size);
     }
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let table = if matches!(stage, Stage::Directional | Stage::Histogram) {
         let (indexes, weights) = prepared.table(matches!(stage, Stage::Directional));
         Some((

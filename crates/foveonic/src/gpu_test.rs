@@ -70,7 +70,7 @@ fn activity_counts_engine_owned_transfers_and_not_device_copies_as_readbacks() {
         .upload("Activity source", &[1_f32, 2., 3., 4.])
         .unwrap();
     let mut target = gpu.test_context().storage("Activity target", 16).unwrap();
-    let _uniform = gpu.test_context().uniform(&[1_u32; 4]);
+    let _uniform = gpu.test_context().uniform(&[1_u32; 4]).unwrap();
     gpu.copy(&source, target.write(), 16);
     let pending = gpu.activity().since(before);
     assert_eq!(pending.upload_bytes, 16);
@@ -113,7 +113,7 @@ fn shader_black_calibration_and_orientation() {
         .storage("Test histogram", 3 * 4096 * 4)
         .unwrap();
     let mut black = gpu.test_context().storage("Test black", 12).unwrap();
-    let uniform = gpu.test_context().uniform(&params);
+    let uniform = gpu.test_context().uniform(&params).unwrap();
     gpu.dispatch(
         Kernel::Histogram,
         &mut [
@@ -151,7 +151,7 @@ fn shader_black_calibration_and_orientation() {
         .test_context()
         .upload("Test gains", &[2_f32, 3., 4.])
         .unwrap();
-    let uniform = gpu.test_context().uniform(&params);
+    let uniform = gpu.test_context().uniform(&params).unwrap();
     let mut calibrated = gpu.test_context().storage("Test calibrated", 48).unwrap();
     gpu.dispatch(
         Kernel::Calibration,
@@ -183,7 +183,8 @@ fn shader_black_calibration_and_orientation() {
         .unwrap();
     let transform = gpu
         .test_context()
-        .uniform(&crate::render::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::Srgb));
+        .uniform(&crate::render::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::Srgb))
+        .unwrap();
     let expected_codes = |rgb: [f32; 3]| {
         rgb.map(|v| {
             let encoded = if v <= 0.0031308 {
@@ -206,7 +207,7 @@ fn shader_black_calibration_and_orientation() {
             crop: [0, 0, 2, 2],
             output: [2, 2, 0, 0],
         };
-        let uniform = gpu.test_context().uniform(&params);
+        let uniform = gpu.test_context().uniform(&params).unwrap();
         let mut output = gpu.test_context().storage("Test RGB16", 32).unwrap();
         gpu.dispatch(
             Kernel::Encode,

@@ -201,8 +201,8 @@ pub(crate) fn apply(
         params.tile[0].div_ceil(8),
         (params.tile[1] * params.tile_count()).div_ceil(8),
     ];
-    let uniform = gpu.uniform(&params);
-    let controls = gpu.uniform(&prepared.uniforms);
+    let uniform = gpu.uniform(&params)?;
+    let controls = gpu.uniform(&prepared.uniforms)?;
     let steps = &prepared.uniforms.steps[..prepared.blur_step_count];
     let identity = prepared.identity;
     let restore = requested.layers && !identity;
@@ -243,7 +243,7 @@ pub(crate) fn apply(
                 let pass = gpu.uniform(&Uniforms {
                     steps: [step, axis as f32, 0., 0.],
                     ..prepared.uniforms
-                });
+                })?;
                 let mut output = gpu.storage("Texture binomial scale", bytes)?;
                 gpu.dispatch(
                     Kernel::TextureBlur,

@@ -208,7 +208,7 @@ pub(crate) fn apply(
         let phase = phase as u32;
         let mut params = prepared.params;
         params.shape[2] = phase;
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
             Kernel::SparseRepair,
             &mut [

@@ -67,7 +67,7 @@ pub(crate) fn apply(
         })
         .collect();
     let table = gpu.upload("Channel sharpening thresholds", &table)?;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut output = gpu.storage("Channel sharpening", input.size())?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

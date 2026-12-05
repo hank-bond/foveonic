@@ -16,6 +16,15 @@ pub struct DeviceMemory {
     pub usage_bytes: Option<u64>,
 }
 
+impl DeviceMemory {
+    /// The usage less the `counted` bytes the engine knows of: what it cannot
+    /// see, such as the GUI's textures, wgpu's own resources and driver padding.
+    pub(super) fn untracked(&self, counted: u64) -> Option<i64> {
+        let usage = i64::try_from(self.usage_bytes?).ok()?;
+        usage.checked_sub(i64::try_from(counted).ok()?)
+    }
+}
+
 pub(super) fn read(device: &wgpu::Device) -> DeviceMemory {
     #[cfg(target_vendor = "apple")]
     if let Some(memory) = metal::read(device) {
