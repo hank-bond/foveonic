@@ -13,6 +13,8 @@ $RexTask = 'Rex Server at sign-in'
 # so the sign-in task tries again this often, this many times.
 $RexStartAttempts = 30
 $RexStartIntervalSeconds = 10
+# Normal priority, as a program started at sign-in gets.
+$RexTaskPriority = 4
 # Where the Rex installers put rex.exe: per user, then for the whole machine.
 $RexCandidates = @("$env:LOCALAPPDATA\Programs\Rex Server\rex.exe", "$env:ProgramFiles\Rex Server\rex.exe")
 $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -24,6 +26,8 @@ function Owner($What) { "for you to run: $What"; $script:Pending = 1 }
 function Change($Description, [scriptblock]$Action) {
     if (-not $Apply) { "would change: $Description"; $script:Pending = 1; return }
     "changing: $Description"
+    # Cmdlets leave the last native command's exit status behind, so start from success.
+    $global:LASTEXITCODE = 0
     & $Action
     if ($LASTEXITCODE) { "failed: $Description (exit status $LASTEXITCODE)"; exit 1 }
 }
@@ -115,22 +119,27 @@ if ($rex) {
     $loop = "for (`$i = 0; `$i -lt $RexStartAttempts; `$i++) { $startCommand; if (`$LASTEXITCODE -eq 0) { break }; Start-Sleep $RexStartIntervalSeconds }"
     $arguments = "-NoProfile -WindowStyle Hidden -Command `"$loop`""
     $task = Get-ScheduledTask -TaskName $RexTask -ErrorAction SilentlyContinue
-    if ($task -and $task.Actions[0].Arguments -eq $arguments) {
+    # Task Scheduler's default priority is below normal, and the server and every test it starts would inherit it.
+    if ($task -and $task.State -ne 'Disabled' -and $task.Actions[0].Arguments -eq $arguments -and $task.Settings.Priority -eq $RexTaskPriority) {
         Ok 'the Rex server starts at sign-in with the tailnet listener, retrying until Tailscale is up'
     } else {
         Change 'start the Rex server at sign-in with the tailnet listener, retrying until Tailscale is up' {
             $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
-            $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-            $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
-            $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
-            Register-ScheduledTask -TaskName $RexTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+            # The account's own name: over SSH, USERDOMAIN can name the workgroup instead.
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+            $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
+            $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -Priority $RexTaskPriority
+            Register-ScheduledTask -TaskName $RexTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
         }
     }
     if ((Get-ItemProperty $RunKey -ErrorAction SilentlyContinue).'Rex Server') {
-        Change 'remove the Run entry that starts the Rex server once at sign-in' { Remove-ItemProperty $RunKey -Name 'Rex Server' }
+        Change 'remove the Run entry that starts the Rex server once at sign-in' { Remove-ItemProperty $RunKey -Name 'Rex Server' -ErrorAction Stop }
     }
     # Session 0 is outside the desktop, where a server started over SSH would run.
-    if (-not (Get-Process rex -ErrorAction SilentlyContinue | Where-Object SessionId -ne 0)) {
+    if (Get-Process rex -ErrorAction SilentlyContinue | Where-Object SessionId -ne 0) {
+        Ok 'a Rex server runs in the desktop session'
+    } else {
         Owner "sign out and in again, or run the sign-in task: Start-ScheduledTask -TaskName '$RexTask'"
     }
 }
