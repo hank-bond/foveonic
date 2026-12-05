@@ -332,6 +332,11 @@ impl<J: Job> Scheduler<J> {
         (held, trim)
     }
 
+    /// The preference Automatic stands for on this device.
+    pub fn automatic_preference(&self) -> u64 {
+        MemoryTarget::automatic_preference(self.engine.gpu.memory_now())
+    }
+
     /// Set the memory cache preference. The app restates it after every
     /// delivered frame, so an unchanged one must not retry deferred jobs. A
     /// smaller one retires running jobs instead (`retire_overflow`).

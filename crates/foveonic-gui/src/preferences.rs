@@ -132,6 +132,8 @@ pub const DEFAULT_MULTI_EDIT_LIMIT: usize = 8;
 pub const MIB: u64 = 1024 * 1024;
 /// The target has no upper bound, so large machines can raise it freely.
 pub const MIN_MEMORY_CACHE_BYTES: u64 = 64 * MIB;
+/// The default earlier versions saved as a number before Automatic existed.
+const EARLIER_DEFAULT_MEMORY_CACHE_BYTES: u64 = 2048 * MIB;
 pub const DEFAULT_THUMBNAIL_BYTES: u64 = foveonic::render::DEFAULT_COMBINED_TARGET_BYTES / 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -272,8 +274,12 @@ impl Preferences {
             self.adaptive_tone_tuning = Default::default();
         }
         self.direct_color.normalize();
+        // An earlier default loads as Automatic, so it brings no GPU cap
+        // nobody chose. A number chosen now that equals it loads as
+        // Automatic too, which is the same on unified memory.
         self.memory_cache_bytes = self
             .memory_cache_bytes
+            .filter(|&bytes| bytes != EARLIER_DEFAULT_MEMORY_CACHE_BYTES)
             .map(|bytes| bytes.max(MIN_MEMORY_CACHE_BYTES));
         crate::editor::normalize_sections(&mut self.editing_sections);
         let mut seen = BTreeSet::new();
@@ -977,6 +983,21 @@ mod tests {
 #[cfg(test)]
 mod preview_tests {
     use super::*;
+    /// Earlier versions saved their 2 GiB default as a number. It loads as
+    /// Automatic, so nobody gets a GPU cap they never chose. Any other saved
+    /// number was chosen and stays.
+    #[test]
+    fn a_saved_earlier_default_loads_as_automatic() {
+        let load = |bytes: u64| {
+            let mut loaded: Preferences =
+                serde_json::from_value(serde_json::json!({ "memory_cache_bytes": bytes })).unwrap();
+            loaded.normalize();
+            loaded.memory_cache_bytes
+        };
+        assert_eq!(load(2048 * MIB), None);
+        assert_eq!(load(1024 * MIB), Some(1024 * MIB));
+        assert_eq!(load(6144 * MIB), Some(6144 * MIB));
+    }
     #[test]
     fn master_memory_defaults_round_trips_and_bounds_thumbnail_share() {
         let old: Preferences = serde_json::from_str("{}").unwrap();

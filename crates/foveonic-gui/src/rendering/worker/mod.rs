@@ -336,6 +336,9 @@ pub(super) struct MemoryPreference {
 pub struct MemoryStatus {
     pub resources: foveonic::render::MemoryResources,
     pub over_target_bytes: u64,
+    /// The memory cache preference Automatic stands for on this device,
+    /// `None` before the first trim.
+    pub automatic_preference_bytes: Option<u64>,
     pub reduced_sources: Vec<(PathBuf, foveonic::source::SourceOrigin)>,
 }
 

@@ -55,8 +55,10 @@ pub fn show(
                 ui.label("Cache memory");
                 let mut automatic = preferences.memory_cache_bytes.is_none();
                 if ui.checkbox(&mut automatic, "Automatic").changed() {
-                    preferences.memory_cache_bytes =
-                        (!automatic).then_some(foveonic::render::DEFAULT_COMBINED_TARGET_BYTES);
+                    // Start from what Automatic stands for here, so switching it off changes nothing.
+                    let current = memory.automatic_preference_bytes
+                        .unwrap_or(foveonic::render::DEFAULT_COMBINED_TARGET_BYTES);
+                    preferences.memory_cache_bytes = (!automatic).then_some(current);
                 }
                 if let Some(bytes) = &mut preferences.memory_cache_bytes {
                     let mut mb = *bytes / preferences::MIB;

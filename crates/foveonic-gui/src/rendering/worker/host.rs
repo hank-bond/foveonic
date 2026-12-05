@@ -373,12 +373,14 @@ impl WorkerHost {
         {
             scheduler.engine().release_reuse_storage();
         }
+        let automatic_preference_bytes = Some(scheduler.automatic_preference());
         let (_, working) = scheduler.engine_and_working();
         self.photos.prune(working);
         memory_snapshot("after_trim", trim.resources, trim.target, working);
         let status = MemoryStatus {
             resources: trim.resources,
             over_target_bytes: trim.over_target_bytes,
+            automatic_preference_bytes,
             reduced_sources: self.photos.reduced_sources(working),
         };
         let (changed, freed) = {

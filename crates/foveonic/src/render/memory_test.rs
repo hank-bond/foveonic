@@ -844,6 +844,30 @@ fn the_preference_sets_one_target_on_unified_memory_and_two_beside_a_discrete_gp
     assert_eq!(gpu_limit(Some(GIB), unified), 20 * GIB);
 }
 
+/// Switching Automatic off starts from what Automatic stands for on the
+/// device: the combined target on unified memory, and the system-memory
+/// target beside a discrete GPU.
+#[test]
+fn automatic_stands_for_the_devices_default_preference() {
+    const GIB: u64 = 1 << 30;
+    assert_eq!(
+        MemoryTarget::automatic_preference(Some(device(true, 20 * GIB))),
+        DEFAULT_COMBINED_TARGET_BYTES
+    );
+    assert_eq!(
+        MemoryTarget::automatic_preference(Some(device(true, GIB))),
+        GIB
+    );
+    assert_eq!(
+        MemoryTarget::automatic_preference(Some(device(false, 20 * GIB))),
+        DEFAULT_CPU_TARGET_BYTES
+    );
+    assert_eq!(
+        MemoryTarget::automatic_preference(None),
+        DEFAULT_COMBINED_TARGET_BYTES
+    );
+}
+
 /// A combined target has one total, so both sides carry its excess and it
 /// drops by the larger. Split targets drop each side by its own.
 #[test]

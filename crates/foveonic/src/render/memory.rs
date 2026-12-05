@@ -174,6 +174,16 @@ impl MemoryTarget {
         }
     }
 
+    /// The preference Automatic stands for on the device: the combined
+    /// target on unified memory, the system-memory target beside a discrete
+    /// GPU. Switching Automatic off starts from it.
+    pub fn automatic_preference(gpu: Option<crate::gpu::GpuMemoryNow>) -> u64 {
+        match Self::for_device(None, gpu) {
+            Self::Combined(bytes) => bytes,
+            Self::Split { cpu_bytes, .. } => cpu_bytes,
+        }
+    }
+
     /// How far `resources` exceed the target on `side`. A combined target
     /// has one total, whichever side is asked.
     pub fn over(self, resources: &MemoryResources, side: Side) -> u64 {
