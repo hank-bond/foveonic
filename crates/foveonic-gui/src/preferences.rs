@@ -192,7 +192,7 @@ impl Default for Preferences {
             scope_viewport: true,
             zoom_snap: ZoomPreset::default(),
             loupe: Default::default(),
-            processing_quality: ProcessingQuality::Quality,
+            processing_quality: ProcessingQuality::Speed,
             white_viewport_background: false,
             equal_viewport_grid: false,
             disk_cache: Default::default(),
@@ -1029,13 +1029,13 @@ mod preview_tests {
         );
     }
     #[test]
-    fn processing_quality_defaults_to_quality_and_round_trips_as_workspace_state() {
+    fn processing_quality_defaults_to_speed_and_round_trips_as_workspace_state() {
         assert_eq!(
             Preferences::default().processing_quality,
-            ProcessingQuality::Quality
+            ProcessingQuality::Speed
         );
         let prefs = Preferences {
-            processing_quality: ProcessingQuality::Speed,
+            processing_quality: ProcessingQuality::Quality,
             white_viewport_background: true,
             ..Default::default()
         };
@@ -1048,7 +1048,7 @@ mod preview_tests {
     #[test]
     fn processing_and_cache_configuration_roundtrip_without_changing_photo_settings() {
         let prefs = Preferences {
-            processing_quality: ProcessingQuality::Speed,
+            processing_quality: ProcessingQuality::Quality,
             disk_cache: foveonic::disk_cache::Settings {
                 enabled: false,
                 max_bytes: 5_000_000_000,
