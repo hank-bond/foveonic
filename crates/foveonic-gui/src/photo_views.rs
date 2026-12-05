@@ -75,8 +75,8 @@ impl PhotoViews {
     }
 
     /// Keep only the views of the opened folder's photos, hidden ones included.
-    pub fn folder_opened(&mut self, files: &[PathBuf]) {
-        self.photos.retain(|path, _| files.contains(path));
+    pub fn folder_opened(&mut self, in_folder: impl Fn(&Path) -> bool) {
+        self.photos.retain(|path, _| in_folder(path));
     }
 
     pub fn take_interacted(&mut self) -> bool {
@@ -697,7 +697,7 @@ mod tests {
         for path in [&hidden].into_iter().chain(&elsewhere) {
             views.select(path, None);
         }
-        views.folder_opened(&[shown.clone(), hidden.clone()]);
+        views.folder_opened(|path| path == shown || path == hidden);
         assert!(views.photo(&hidden).is_some());
         assert!(elsewhere.iter().all(|path| views.photo(path).is_none()));
         views.select(&shown, None);

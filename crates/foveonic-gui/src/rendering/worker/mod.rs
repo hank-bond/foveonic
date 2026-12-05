@@ -964,18 +964,20 @@ pub(crate) mod tests {
         wanted: std::cell::RefCell<Vec<(super::RenderRequest, bool)>>,
         history: std::cell::RefCell<Vec<std::path::PathBuf>>,
         /// Dropped after `worker`, so it sees whether the worker's device went too.
-        _released: DeviceReleased,
+        _released: DevicesReleasedCheck,
     }
     /// Fails a test whose engine device outlives its worker. A test that
-    /// keeps an executor of that engine drops it before the worker.
-    struct DeviceReleased;
-    impl Drop for DeviceReleased {
+    /// keeps an executor of that engine drops it before the worker. The count
+    /// is process-wide, so it holds only for GPU tests run one at a time.
+    struct DevicesReleasedCheck;
+    impl Drop for DevicesReleasedCheck {
         fn drop(&mut self) {
             if !std::thread::panicking() {
                 assert_eq!(
                     foveonic::render::live_devices(),
                     0,
-                    "an engine device outlived its test worker"
+                    "an engine device outlived its test worker: drop executors and render state \
+                     before the worker, and run GPU tests with --test-threads=1"
                 );
             }
         }
@@ -992,7 +994,7 @@ pub(crate) mod tests {
                 worker: super::Worker::new(engine, context),
                 wanted: Default::default(),
                 history: Default::default(),
-                _released: DeviceReleased,
+                _released: DevicesReleasedCheck,
             }
         }
         /// Cap how many jobs run together. Set it before submitting work.

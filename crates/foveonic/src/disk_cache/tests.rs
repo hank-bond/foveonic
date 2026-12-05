@@ -712,7 +712,7 @@ fn a_summary_lasts_while_its_folder_is_open() {
     let hidden = fixture.source.clone();
     let shown = fixture.root.join("other.x3f");
     let record = fixture.record();
-    cache.folder_opened(&[hidden.clone(), shown.clone()]);
+    cache.folder_opened(|path| path == hidden || path == shown);
     cache.remember_summary(&hidden, Identity::read(&hidden).unwrap(), &record);
     cache.prefetch_window(vec![hidden.clone(), shown.clone()], None);
     // A filter hides the photo, then every row.
@@ -724,7 +724,7 @@ fn a_summary_lasts_while_its_folder_is_open() {
         .unwrap()
         .summaries
         .contains_key(&hidden));
-    cache.folder_opened(&[]);
+    cache.folder_opened(|_| false);
     assert!(cache.control.lock().unwrap().summaries.is_empty());
 }
 

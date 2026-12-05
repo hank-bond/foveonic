@@ -329,6 +329,10 @@ impl Browser {
         self.rendered_revisions.clear();
         self.order.clear();
     }
+    /// Whether the open folder holds this photo, hidden or not.
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.file_order.contains_key(path)
+    }
     pub(crate) fn reindex_files(&mut self) {
         self.file_order = self
             .files

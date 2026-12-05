@@ -557,7 +557,7 @@ fn lock(books: &Mutex<Books>) -> MutexGuard<'_, Books> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Devices whose ledgers created them and that wgpu has not yet dropped.
+/// Devices with a ledger that wgpu has not yet dropped.
 #[cfg(feature = "test-support")]
 static LIVE_DEVICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

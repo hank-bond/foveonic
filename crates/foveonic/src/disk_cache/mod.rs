@@ -238,12 +238,12 @@ impl Cache {
 
     /// Keep the capture summaries of the opened folder's photos, hidden ones
     /// included, and drop the rest.
-    pub fn folder_opened(&self, files: &[PathBuf]) {
+    pub fn folder_opened(&self, in_folder: impl Fn(&Path) -> bool) {
         self.control
             .lock()
             .unwrap()
             .summaries
-            .retain(|path, _| files.contains(path));
+            .retain(|path, _| in_folder(path));
     }
 
     /// Replace speculative work with a bounded neighborhood of the selected photo.
