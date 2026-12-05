@@ -11,6 +11,7 @@ fn the_limit_keeps_a_tenth_of_the_budget_free() {
         size_bytes: Some(6 * GIB),
         budget_bytes: Some(4500 * MIB),
         usage_bytes: Some(GIB),
+        unified: false,
     };
     assert_eq!(memory.limit_bytes(), Some(4500 * MIB - 450 * MIB));
     assert_eq!(memory.others_bytes(), Some(6 * GIB - 4500 * MIB));

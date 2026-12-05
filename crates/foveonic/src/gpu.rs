@@ -106,12 +106,15 @@ mod storage;
 pub use attribution::{MemoryReport, MemoryWindow, Owner, OwnerBytes};
 pub(crate) use context::{Context, DeclaredOutput};
 pub use device_memory::DeviceMemory;
+
 pub use kernels::Kernel;
 pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 
-/// The engine's GPU limit against what the device holds now.
+/// The device's memory now: the engine's GPU limit and what is used.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct GpuMemoryLimit {
+pub struct GpuMemoryNow {
+    /// The CPU and the GPU share one memory, as on Apple silicon.
+    pub unified: bool,
     pub limit_bytes: u64,
     pub used_bytes: u64,
     /// The part of `used_bytes` the engine released that its submitted
@@ -557,18 +560,24 @@ impl Gpu {
     }
 
     /// The engine's GPU limit and what the device holds now, read live so
-    /// the limit shrinks when other programs take memory. What the engine
-    /// does not hold, such as the GUI's textures and driver memory, counts
-    /// as used. Where the device reports no usage, what the engine holds and
+    /// the limit follows a driver budget that shrinks when other programs
+    /// take memory. Metal's budget is fixed, so there only usage moves. What
+    /// the engine does not hold, such as the GUI's textures and driver
+    /// memory, counts as used. Spare storage and cached uploads do not, as
+    /// they do not count against the target: the next render allocates out
+    /// of them, so counting them would release storage only to allocate it
+    /// again. Where the device reports no usage, what the engine holds and
     /// has in flight stands in. `None` where it reports neither a budget nor
     /// a size.
-    pub(crate) fn memory_limit(&self) -> Option<GpuMemoryLimit> {
+    pub(crate) fn memory_now(&self) -> Option<GpuMemoryNow> {
         let device = self.device_memory();
         let limit_bytes = device.limit_bytes()?;
         let (held, in_flight_bytes) = self.attribution.now();
-        Some(GpuMemoryLimit {
+        let used_bytes = device.usage_bytes.unwrap_or(held + in_flight_bytes);
+        Some(GpuMemoryNow {
+            unified: device.unified,
             limit_bytes,
-            used_bytes: device.usage_bytes.unwrap_or(held + in_flight_bytes),
+            used_bytes: used_bytes.saturating_sub(self.kept_for_reuse_bytes()),
             in_flight_bytes,
         })
     }

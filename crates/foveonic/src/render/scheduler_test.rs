@@ -156,7 +156,13 @@ fn edit(exposure: f32) -> Settings {
 }
 
 fn scheduler() -> Scheduler<TestJob> {
-    let mut scheduler = Scheduler::new(Engine::new().unwrap(), u64::MAX, ImageCache::default());
+    let mut scheduler = Scheduler::new(
+        Engine::new().unwrap(),
+        Some(u64::MAX),
+        ImageCache::default(),
+    );
+    // One combined target and a roomy GPU limit, whatever the host's GPU.
+    leave_gpu_room(&scheduler, ROOMY);
     let (engine, working) = scheduler.engine_and_working();
     for photo in [1, 2] {
         working
@@ -243,7 +249,7 @@ fn lowering_the_target_retires_the_newest_submitted_job() {
     scheduler.submit(job("newer", 2, false));
     assert!(scheduler.tick(&mut host));
     assert_eq!(admitted(&scheduler), ["newer", "older"]);
-    scheduler.set_target(0);
+    scheduler.set_memory_preference(Some(0));
     assert!(scheduler.tick(&mut host));
     assert_eq!(admitted(&scheduler), ["older"]);
     assert_eq!(queued(&scheduler), ["newer"]);
@@ -349,7 +355,7 @@ fn admission_releases_working_photos_nothing_needs_to_render_together() {
         .engine()
         .memory_resources(&scheduler.working, &MemoryReservation::default())
         .total_bytes;
-    scheduler.set_target(needed + held / 2);
+    scheduler.set_memory_preference(Some(needed + held / 2));
     scheduler.submit(job("first", 1, false));
     scheduler.submit(job("second", 2, false));
     assert!(scheduler.tick(&mut host));
@@ -389,7 +395,7 @@ fn admission_keeps_cache_that_could_not_make_room() {
     while scheduler.tick(&mut host) {}
     // The two edits need more than the target on their own, so they take
     // turns whether or not the leftover goes.
-    scheduler.set_target(needed / 2);
+    scheduler.set_memory_preference(Some(needed / 2));
     scheduler.submit(job("first", 1, false));
     scheduler.submit(job("second", 2, false));
     assert!(scheduler.tick(&mut host));
@@ -410,14 +416,14 @@ fn a_drag_that_takes_turns_retries_a_job_only_when_memory_changes() {
     let needed = needed_by_two_edits();
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
-    scheduler.set_target(needed / 2);
+    scheduler.set_memory_preference(Some(needed / 2));
     for _ in 0..4 {
         // Every frame of the drag resubmits both photos' edits and restates
         // the unchanged target.
         scheduler.submit(job("first", 1, false));
         scheduler.submit(job("second", 2, false));
         for _ in 0..3 {
-            scheduler.set_target(needed / 2);
+            scheduler.set_memory_preference(Some(needed / 2));
             scheduler.tick(&mut host);
             assert!(scheduler.admitted().count() <= 1, "the photos took turns");
         }
@@ -465,14 +471,14 @@ fn speculative_peer_never_drops_cached_images() {
         scheduler.submit(peer("first", 1));
         assert!(scheduler.tick(&mut host));
         assert_eq!(admitted(&scheduler), ["first"]);
-        scheduler.set_target(CACHED_BYTES / 2);
+        scheduler.set_memory_preference(Some(CACHED_BYTES / 2));
         let mut reservation = MemoryReservation::default();
-        reservation.exclusive_bytes = CACHED_BYTES;
+        reservation.exclusive_gpu_bytes = CACHED_BYTES;
         let _cached = scheduler.image_cache.insert((), reservation);
         scheduler.submit(peer("second", 2));
         assert!(scheduler.tick(&mut host));
         assert_eq!(host.starts, [("first", true), ("second", false)]);
-        let cached = scheduler.image_cache.reservation().exclusive_bytes;
+        let cached = scheduler.image_cache.reservation().exclusive_bytes();
         if peer_runs {
             assert_eq!(admitted(&scheduler), ["first", "second"]);
             assert_eq!(cached, 0);
@@ -902,8 +908,13 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
         assert!(finishing > 0 && other > 0, "{finishing} {other}");
         let limit = total - finishing - other;
         // Admission wants room below what is held; the target has room or not.
-        scheduler.set_target(if room { total } else { limit });
-        scheduler.release_cache(&MemoryReservation::default(), limit);
+        scheduler.set_memory_preference(Some(if room { total } else { limit }));
+        let target = scheduler.bounds(false).target;
+        scheduler.release_down_to(
+            &MemoryReservation::default(),
+            MemoryTarget::Combined(limit),
+            target,
+        );
         assert_eq!(other_optional_bytes(&scheduler.working, 2), 0);
         let kept: u64 = [1, 2]
             .map(|photo| finishing_input_bytes(&scheduler.working, photo))
@@ -969,7 +980,7 @@ fn running_out_of_gpu_memory_releases_editing_photos_optional_stages() {
 fn a_lone_speculative_job_short_of_free_memory_holds_nothing_back() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
-    scheduler.set_target(1);
+    scheduler.set_memory_preference(Some(1));
     scheduler.submit(TestJob {
         purpose: Purpose::Speculative,
         ..job("patch", 1, false)
@@ -1024,23 +1035,37 @@ fn protect(scheduler: &mut Scheduler<TestJob>, photos: &[u64]) {
 
 /// Report a device whose GPU limit leaves `room` beside what the engine
 /// holds and has in flight now. It reports no usage, so what the engine
-/// holds stands in for it as jobs run.
-fn leave_gpu_room(scheduler: &Scheduler<TestJob>, room: u64) {
-    const MIB: u64 = 1 << 20;
+/// holds stands in for it as jobs run. Returns what it reports.
+fn leave_gpu_room(scheduler: &Scheduler<TestJob>, room: u64) -> crate::gpu::DeviceMemory {
     let gpu = &scheduler.engine().gpu;
-    let budget = |budget| crate::gpu::DeviceMemory {
-        budget_bytes: Some(budget),
-        ..Default::default()
-    };
-    gpu.report_memory(budget(u64::MAX));
-    let limit = gpu.memory_limit().unwrap().used_bytes.saturating_add(room);
+    report_gpu(scheduler, None, ROOMY);
+    let limit = gpu.memory_now().unwrap().used_bytes.saturating_add(room);
+    report_gpu(scheduler, None, limit)
+}
+
+/// Report a unified device, as on Apple silicon, using `usage` bytes, or
+/// what the engine holds when `None`, whose GPU limit is at least `limit`.
+fn report_gpu(
+    scheduler: &Scheduler<TestJob>,
+    usage: Option<u64>,
+    limit: u64,
+) -> crate::gpu::DeviceMemory {
+    const MIB: u64 = 1 << 20;
     // The margin is 256 MiB until a tenth of the budget exceeds it.
     let mut budget_bytes = limit.saturating_add(256 * MIB);
     if budget_bytes / 10 > 256 * MIB {
         budget_bytes = limit.saturating_mul(10).div_ceil(9);
     }
-    gpu.report_memory(budget(budget_bytes));
-    assert!(gpu.memory_limit().unwrap().limit_bytes >= limit);
+    let memory = crate::gpu::DeviceMemory {
+        budget_bytes: Some(budget_bytes),
+        usage_bytes: usage,
+        unified: true,
+        ..Default::default()
+    };
+    let gpu = &scheduler.engine().gpu;
+    gpu.report_memory(memory);
+    assert!(gpu.memory_now().unwrap().limit_bytes >= limit);
+    memory
 }
 
 const ROOMY: u64 = 1 << 40;
@@ -1053,6 +1078,7 @@ fn exhaust_gpu_budget(scheduler: &Scheduler<TestJob>) {
         .gpu
         .report_memory(crate::gpu::DeviceMemory {
             budget_bytes: Some(1),
+            unified: true,
             ..Default::default()
         });
 }
@@ -1150,8 +1176,6 @@ fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
     scheduler.submit(job("leftover", leftover.photo, false));
     while scheduler.tick(&mut host) {}
     protect(&mut scheduler, &[1, 2]);
-    // Spare storage would make room first.
-    scheduler.engine().gpu.drop_spare();
     let before = photo_bytes(&scheduler.working, leftover.photo);
     // Room for all but half of what the leftover holds.
     let peak = estimated_peak(&mut scheduler, 1);
@@ -1187,39 +1211,132 @@ fn a_job_too_large_for_the_limit_runs_alone() {
     assert_eq!(scheduler.over_limit_alone(), 2);
 }
 
-/// System memory and GPU memory each have their own limit: either one,
-/// short, keeps two jobs apart while the other has room.
+/// Memory the engine does not hold, such as other programs' or the GUI's,
+/// counts as used: a job waits when it fills the
+/// GPU limit, though the engine itself holds little.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-fn cpu_and_gpu_limits_hold_jobs_apart_independently() {
-    for (cpu_limit, gpu_room, together) in [
-        (0, ROOMY, false),
-        (DEFAULT_CPU_LIMIT_BYTES, 0, false),
-        (DEFAULT_CPU_LIMIT_BYTES, ROOMY, true),
-    ] {
-        let mut scheduler = scheduler();
-        let mut host = RecordingHost::default();
-        protect(&mut scheduler, &[1, 2]);
-        scheduler.set_cpu_limit(cpu_limit);
-        if gpu_room == 0 {
-            exhaust_gpu_budget(&scheduler);
-        } else {
-            leave_gpu_room(&scheduler, gpu_room);
-        }
-        scheduler.submit(job("first", 1, false));
-        scheduler.submit(job("second", 2, false));
-        assert!(scheduler.tick(&mut host));
-        let expected: &[&str] = if together {
-            &["first", "second"]
-        } else {
-            &["first"]
-        };
-        assert_eq!(
-            admitted(&scheduler),
-            expected,
-            "CPU limit {cpu_limit}, GPU room {gpu_room}"
-        );
-        while scheduler.tick(&mut host) {}
-        assert_eq!(host.rendered.len(), 2);
+fn memory_the_engine_does_not_hold_counts_as_used() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    protect(&mut scheduler, &[1, 2]);
+    let reported = leave_gpu_room(&scheduler, ROOMY);
+    scheduler.submit(job("first", 1, false));
+    assert!(scheduler.tick(&mut host));
+    let gpu = &scheduler.engine().gpu;
+    gpu.report_memory(crate::gpu::DeviceMemory {
+        usage_bytes: reported.limit_bytes(),
+        ..reported
+    });
+    scheduler.submit(job("second", 2, false));
+    scheduler.tick(&mut host);
+    assert_eq!(admitted(&scheduler), ["first"], "the second waited");
+    leave_gpu_room(&scheduler, ROOMY);
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["first", "second"]);
+    assert_eq!(scheduler.widest(), 1);
+}
+
+/// Beside a discrete GPU, the CPU and the GPU each have a target, and a
+/// shortfall on one side releases nothing that frees only the other: an
+/// editing photo's optional GPU stages stay while only system memory is
+/// short, and go when GPU memory is.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_shortfall_releases_only_from_its_side() {
+    let mut scheduler = scheduler();
+    protect(&mut scheduler, &[1]);
+    // After an exposure edit, the noise edit's stages are optional.
+    let (initial, noise_edited) = noise_edits();
+    let mut exposed = noise_edited.clone();
+    exposed.exposure = 0.5;
+    for settings in [&initial, &noise_edited, &exposed] {
+        render(&mut scheduler, 1, settings);
     }
+    let optional = other_optional_bytes(&scheduler.working, 1);
+    assert!(optional > 0);
+    let release = |scheduler: &mut Scheduler<TestJob>, cpu_bytes, gpu_bytes| {
+        let target = MemoryTarget::Split {
+            cpu_bytes,
+            gpu_bytes,
+        };
+        let (engine, working) = scheduler.engine_and_working();
+        engine.release_memory(working, target, target, &MemoryReservation::default())
+    };
+    let trim = release(&mut scheduler, 0, u64::MAX);
+    assert!(trim.over_target_bytes > 0, "system memory stays short");
+    assert_eq!(other_optional_bytes(&scheduler.working, 1), optional);
+    release(&mut scheduler, u64::MAX, 0);
+    assert_eq!(other_optional_bytes(&scheduler.working, 1), 0);
+}
+
+/// A job too large for the GPU limit even with every cache released runs
+/// over it anyway, so releasing cache for it would only cost the cache's
+/// next use. A photo rendered earlier stays.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_too_large_to_ever_fit_leaves_cache_in_place() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    let leftover = PhotoKey {
+        photo: 3,
+        resolution: Resolution::Native,
+    };
+    let (engine, working) = scheduler.engine_and_working();
+    working
+        .insert_native(
+            leftover.photo,
+            NativePhoto::new(fixture()),
+            engine,
+            Purpose::View,
+        )
+        .unwrap();
+    scheduler.submit(job("leftover", leftover.photo, false));
+    while scheduler.tick(&mut host) {}
+    protect(&mut scheduler, &[1, 2]);
+    let before = photo_bytes(&scheduler.working, leftover.photo);
+    exhaust_gpu_budget(&scheduler);
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["leftover", "edit"]);
+    assert_eq!(scheduler.over_limit_alone(), 1);
+    assert_eq!(photo_bytes(&scheduler.working, leftover.photo), before);
+}
+
+/// Spare storage is GPU memory the next render allocates out of, so it does
+/// not count against the GPU limit, as it does not count against the
+/// target: a job that fits beside everything else releases no cache for it.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn spare_storage_does_not_count_against_the_gpu_limit() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    let leftover = PhotoKey {
+        photo: 3,
+        resolution: Resolution::Native,
+    };
+    let (engine, working) = scheduler.engine_and_working();
+    working
+        .insert_native(
+            leftover.photo,
+            NativePhoto::new(fixture()),
+            engine,
+            Purpose::View,
+        )
+        .unwrap();
+    scheduler.submit(job("leftover", leftover.photo, false));
+    while scheduler.tick(&mut host) {}
+    protect(&mut scheduler, &[1, 2]);
+    let spare = scheduler.engine().gpu.kept_for_reuse_bytes();
+    assert!(spare > 0);
+    let before = photo_bytes(&scheduler.working, leftover.photo);
+    // The device's usage is the spare alone, and the limit has room for
+    // the job's peak.
+    let peak = estimated_peak(&mut scheduler, 1);
+    report_gpu(&scheduler, Some(spare), peak);
+    scheduler.submit(job("edit", 1, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(photo_bytes(&scheduler.working, leftover.photo), before);
+    assert_eq!(scheduler.over_limit_alone(), 0);
+    while scheduler.tick(&mut host) {}
 }

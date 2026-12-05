@@ -576,7 +576,7 @@ fn a_finished_export_has_the_render_thread_trim_what_it_left() {
         egui::Context::default(),
     );
     // A target nothing fits, so every byte kept for reuse is over it.
-    render.set_memory_target(1, Default::default());
+    render.set_memory_preference(Some(1), Default::default());
     let worker = Worker::new(
         engine.executor(foveonic::priority::Priority::Viewport),
         Arc::new(Cache::new()),

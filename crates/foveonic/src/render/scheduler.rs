@@ -2,13 +2,14 @@
 
 use super::{
     image_cache::ImageCache,
+    memory::{MemoryTarget, Side, SideBytes},
     queue::{Queue, Queued},
-    Engine, MemoryReservation, MemoryTrim, PhotoKey, PhotoRender, Purpose, RenderExecution,
-    RenderExecutionStart, RenderProgress, Settings, WorkingSet,
+    Engine, MemoryReservation, MemoryResources, MemoryTrim, PhotoKey, PhotoRender, Purpose,
+    RenderExecution, RenderExecutionStart, RenderProgress, Settings, WorkingSet,
 };
 use crate::{
-    inspection::Artifact, interactive::Superseded, priority::Priority, profile::Profile,
-    source::Result,
+    gpu::GpuMemoryNow, inspection::Artifact, interactive::Superseded, priority::Priority,
+    profile::Profile, source::Result,
 };
 
 /// Work the scheduler orders. The host defines what a job means.
@@ -101,16 +102,71 @@ pub trait Host<J: Job> {
 /// What admission weighs: memory held now and what running jobs will add.
 #[derive(Clone, Copy)]
 struct Needed {
-    /// CPU, GPU and the host's other pools.
-    held_bytes: u64,
-    cpu_bytes: u64,
+    held: MemoryResources,
     /// The estimated GPU peaks of the jobs' remaining steps.
     future_bytes: u64,
 }
 
 impl Needed {
+    /// Held memory with every job at its peak.
+    fn at_peak(self) -> MemoryResources {
+        MemoryResources {
+            gpu_bytes: self.held.gpu_bytes.saturating_add(self.future_bytes),
+            total_bytes: self.held.total_bytes.saturating_add(self.future_bytes),
+            ..self.held
+        }
+    }
+
+    #[cfg(test)]
     fn total(self) -> u64 {
-        self.held_bytes.saturating_add(self.future_bytes)
+        self.at_peak().total_bytes
+    }
+}
+
+/// What a decision is checked against: the target, and at admission the
+/// GPU limit, both from one reading of the device.
+#[derive(Clone, Copy)]
+struct Bounds {
+    target: MemoryTarget,
+    /// The device's memory with the engine's GPU limit. Running jobs are not
+    /// checked against it between ticks: their usage grows into estimates
+    /// already counted.
+    gpu: Option<GpuMemoryNow>,
+}
+
+impl Bounds {
+    /// How far every job at its peak would take the device past the GPU limit.
+    fn over_gpu_limit(self, needed: Needed) -> u64 {
+        self.gpu.map_or(0, |gpu| {
+            gpu.used_bytes
+                .saturating_add(needed.future_bytes)
+                .saturating_sub(gpu.limit_bytes)
+        })
+    }
+
+    /// What must be released to meet the target and the GPU limit.
+    fn shortfall(self, needed: Needed) -> SideBytes {
+        let target = self.target.shortfall(&needed.at_peak());
+        SideBytes {
+            gpu_bytes: target.gpu_bytes.max(self.over_gpu_limit(needed)),
+            ..target
+        }
+    }
+
+    /// Whether releasing `releasable` could meet the target and the GPU
+    /// limit. Only GPU memory released lowers the device's usage, while a
+    /// combined target counts either side.
+    fn within_reach(self, needed: Needed, releasable: SideBytes) -> bool {
+        let target = self.target.shortfall(&needed.at_peak());
+        let target_reached = match self.target {
+            MemoryTarget::Combined(_) => {
+                target.bytes() <= releasable.cpu_bytes.saturating_add(releasable.gpu_bytes)
+            }
+            MemoryTarget::Split { .. } => {
+                target.cpu_bytes <= releasable.cpu_bytes && target.gpu_bytes <= releasable.gpu_bytes
+            }
+        };
+        target_reached && self.over_gpu_limit(needed) <= releasable.gpu_bytes
     }
 }
 
@@ -123,17 +179,15 @@ struct Admitted<J> {
     outcome: Option<Result<()>>,
 }
 
-/// The most system memory the engine may hold. The GPU's limit is read
-/// from the device at each admission (`Gpu::memory_limit`).
-pub const DEFAULT_CPU_LIMIT_BYTES: u64 = 4 << 30;
-
 pub struct Scheduler<J: Job> {
     engine: Engine,
     working: WorkingSet,
-    /// The steady state memory aims for, CPU and GPU together. Jobs may
-    /// exceed it while they run, but never the CPU or GPU limit.
-    target_bytes: u64,
-    cpu_limit_bytes: u64,
+    /// The owner's memory cache preference, `None` for the default. With
+    /// the device it sets the target memory settles at (`MemoryTarget`)
+    /// and lowers the GPU limit beside a discrete GPU. Jobs may exceed the
+    /// target while they run. Only a job too large to fit the GPU limit
+    /// alone exceeds that.
+    preference: Option<u64>,
     width_cap: Option<usize>,
     queue: Queue<J>,
     admitted: Vec<Admitted<J>>,
@@ -151,12 +205,11 @@ pub struct Scheduler<J: Job> {
 }
 
 impl<J: Job> Scheduler<J> {
-    pub fn new(engine: Engine, target_bytes: u64, image_cache: ImageCache) -> Self {
+    pub fn new(engine: Engine, preference: Option<u64>, image_cache: ImageCache) -> Self {
         Self {
             engine,
             working: WorkingSet::new(),
-            target_bytes,
-            cpu_limit_bytes: DEFAULT_CPU_LIMIT_BYTES,
+            preference,
             width_cap: None,
             queue: Queue::new(),
             admitted: Vec::new(),
@@ -184,57 +237,90 @@ impl<J: Job> Scheduler<J> {
         retained
     }
 
-    /// The one way memory is released. Cached images go first, oldest first,
-    /// then the working set in its trimming order, until held memory is at most
-    /// `limit` or only what jobs and eviction-protected photos need is left.
-    /// Below the target, eviction-protected photos keep their finishing
-    /// inputs: their next finishing edits restart from them.
-    /// Returns host memory plus the cached images that remain, and the trim.
-    pub fn release_cache(
-        &mut self,
-        retained: &MemoryReservation,
-        limit: u64,
-    ) -> (MemoryReservation, MemoryTrim) {
-        self.release_down_to(retained, limit, self.target_bytes)
+    /// Release memory down to the target: cached images first, oldest
+    /// first, then the working set in its trimming order. Returns host
+    /// memory plus the cached images that remain, and the trim.
+    pub fn trim(&mut self, retained: &MemoryReservation) -> (MemoryReservation, MemoryTrim) {
+        let target = self.bounds(false).target;
+        self.release_down_to(retained, target, target)
     }
 
-    /// Release cache, in the trimming order, until `bytes` have gone.
-    fn release_by(&mut self, retained: &MemoryReservation, bytes: u64) {
+    /// The target and, when `admitting`, the GPU limit, from one reading.
+    fn bounds(&self, admitting: bool) -> Bounds {
+        let gpu = self.engine.gpu.memory_now();
+        Bounds {
+            target: MemoryTarget::for_device(self.preference, gpu),
+            gpu: gpu.filter(|_| admitting).map(|gpu| GpuMemoryNow {
+                limit_bytes: super::memory::gpu_limit(self.preference, gpu),
+                ..gpu
+            }),
+        }
+    }
+
+    /// Release cache, in the trimming order, until `shortfall` has gone
+    /// from each side, or only what jobs and eviction-protected photos need
+    /// is left. Below the target, eviction-protected photos keep their
+    /// finishing inputs: their next finishing edits restart from them.
+    fn release_shortfall(
+        &mut self,
+        retained: &MemoryReservation,
+        target: MemoryTarget,
+        shortfall: SideBytes,
+    ) {
+        let limit = target.lowered(&self.resources(retained), shortfall);
+        self.release_down_to(retained, limit, target);
+    }
+
+    /// Host memory, cached images and the working set.
+    fn resources(&self, retained: &MemoryReservation) -> MemoryResources {
         let held = self.with_cached_images(retained.clone());
-        let total = self
-            .engine
-            .memory_resources(&self.working, &held)
-            .total_bytes;
-        self.release_cache(retained, total.saturating_sub(bytes));
+        self.engine.memory_resources(&self.working, &held)
+    }
+
+    /// An upper estimate of what releasing could free on each side: cached
+    /// images, counted on both, and the working set's releasable entries.
+    fn releasable_bytes(&self) -> SideBytes {
+        let images = self.image_cache.reservation().bytes();
+        let working = self.engine.releasable_bytes(&self.working);
+        SideBytes {
+            cpu_bytes: working.cpu_bytes + images,
+            gpu_bytes: working.gpu_bytes + images,
+        }
     }
 
     /// After the GPU ran out of memory: the device is short, which the target
-    /// does not describe, so eviction-protected photos' finishing inputs go
-    /// too.
+    /// does not describe, so everything on the GPU side goes that running
+    /// jobs and eviction-protected photos do not hold, finishing inputs too.
     fn release_for_gpu_shortage(&mut self, retained: &MemoryReservation) {
-        self.release_down_to(retained, 0, 0);
+        let shortfall = SideBytes {
+            cpu_bytes: 0,
+            gpu_bytes: u64::MAX,
+        };
+        let limit = self
+            .bounds(false)
+            .target
+            .lowered(&self.resources(retained), shortfall);
+        self.release_down_to(retained, limit, limit);
     }
 
     fn release_down_to(
         &mut self,
         retained: &MemoryReservation,
-        limit: u64,
-        target_bytes: u64,
+        limit: MemoryTarget,
+        target: MemoryTarget,
     ) -> (MemoryReservation, MemoryTrim) {
         let walk = |scheduler: &Self| {
             let held = scheduler.with_cached_images(retained.clone());
-            let total = scheduler
-                .engine
-                .memory_resources(&scheduler.working, &held)
-                .total_bytes;
-            (held, total)
+            let resources = scheduler.engine.memory_resources(&scheduler.working, &held);
+            (held, resources)
         };
         let mut walked = walk(self);
+        // Cached images are GPU memory.
         super::memory::bounded_trim(
             self,
             &mut walked,
-            limit,
-            |(_, total)| *total,
+            0,
+            |(_, resources)| limit.over(resources, Side::Gpu),
             walk,
             |scheduler| scheduler.image_cache.drop_oldest(),
         );
@@ -242,27 +328,17 @@ impl<J: Job> Scheduler<J> {
         // Dropped image storage returns as spare, which the trim counts.
         let trim = self
             .engine
-            .release_memory(&mut self.working, limit, target_bytes, &held);
+            .release_memory(&mut self.working, limit, target, &held);
         (held, trim)
     }
 
-    /// Only a larger target can let a deferred job fit; a smaller one retires
-    /// running jobs instead (`retire_overflow`). The app restates the target
-    /// after every delivered frame, so an unchanged one must not retry them.
-    pub fn set_target(&mut self, target_bytes: u64) {
-        let grew = target_bytes > self.target_bytes;
-        self.target_bytes = target_bytes;
-        if grew {
-            self.memory_changed();
-        }
-    }
-
-    /// A lower CPU limit lets nothing new fit until memory changes, as a
-    /// smaller target does.
-    pub fn set_cpu_limit(&mut self, bytes: u64) {
-        let grew = bytes > self.cpu_limit_bytes;
-        self.cpu_limit_bytes = bytes;
-        if grew {
+    /// Set the memory cache preference. The app restates it after every
+    /// delivered frame, so an unchanged one must not retry deferred jobs. A
+    /// smaller one retires running jobs instead (`retire_overflow`).
+    pub fn set_memory_preference(&mut self, preference: Option<u64>) {
+        let changed = preference != self.preference;
+        self.preference = preference;
+        if changed {
             self.memory_changed();
         }
     }
@@ -519,16 +595,18 @@ impl<J: Job> Scheduler<J> {
         let retained = host.retained();
         let speculative = priority == Priority::Speculative;
         let fits = if !self.admitted.is_empty() {
-            self.group_fits(priority, &retained, Some(&execution))
+            self.group_fits(priority, &retained, Some(&execution), self.bounds(true))
         } else if speculative {
             // A first speculative job runs only when its result fits in free
             // memory, so it never forces an eviction. The target describes
-            // the steady state, so its transient peak is not counted.
+            // the steady state, so its transient peak is not counted against
+            // it, only against the GPU limit.
+            let bounds = self.bounds(true);
             let held = self.with_cached_images(retained);
-            self.result_fits(&held, &execution)
+            self.result_fits(&held, &execution, bounds.target)
                 && self
                     .needed(&held, Some(&execution))
-                    .is_none_or(|needed| self.over_limits(needed) == 0)
+                    .is_none_or(|needed| bounds.over_gpu_limit(needed) == 0)
         } else {
             self.make_room_alone(&retained, &execution);
             true
@@ -548,126 +626,118 @@ impl<J: Job> Scheduler<J> {
         true
     }
 
-    /// Whether admitted jobs and the candidate fit. Viewport jobs release cache
-    /// down to the room they leave: cache has room only beside one render of
-    /// every editing target together, so a group that still cannot fit leaves
-    /// it none, and takes turns. Other work runs wider only in free memory.
-    /// A candidate must also fit the CPU and GPU limits. Without one, only the
-    /// target is checked: running jobs use the device memory their estimates
-    /// already count.
+    /// Whether admitted jobs and the candidate fit `bounds`. Viewport jobs
+    /// release cache down to the room they leave: cache has room only beside
+    /// one render of every editing target together, so a group that still
+    /// cannot fit leaves it none, and takes turns. Each side releases only
+    /// what it lacks. Other work runs wider only in free memory.
     fn group_fits(
         &mut self,
         priority: Priority,
         retained: &MemoryReservation,
         candidate: Option<&RenderExecution>,
+        bounds: Bounds,
     ) -> bool {
         let held = self.with_cached_images(retained.clone());
         if priority != Priority::Viewport {
-            return self.fits(&held, candidate);
+            return self.fits(&held, candidate, bounds);
         }
         let Some(needed) = self.needed(&held, candidate) else {
             return false;
         };
-        let mut excess = needed.total().saturating_sub(self.target_bytes);
-        if candidate.is_some() {
-            excess = excess.max(self.over_limits(needed));
-        }
-        if excess == 0 {
+        let shortfall = bounds.shortfall(needed);
+        if shortfall == SideBytes::default() {
             return true;
         }
         // Cache that could not make the room stays: releasing it would cost
         // its next use and the group would take turns all the same.
-        let cache =
-            self.image_cache.reservation().bytes() + self.engine.releasable_bytes(&self.working);
-        if excess > cache {
+        if !bounds.within_reach(needed, self.releasable_bytes()) {
             return false;
         }
-        self.release_by(retained, excess);
+        self.release_shortfall(retained, bounds.target, shortfall);
+        // Released memory shows in the device's usage once it is freed.
+        let bounds = Bounds {
+            gpu: bounds.gpu.and(self.bounds(true).gpu),
+            ..bounds
+        };
         let held = self.with_cached_images(retained.clone());
-        self.fits(&held, candidate)
+        self.fits(&held, candidate, bounds)
     }
 
-    /// Whether every admitted execution, and the candidate, fit the target
-    /// alongside retained memory without evicting anything, and a candidate
-    /// fits the limits.
-    fn fits(&self, retained: &MemoryReservation, candidate: Option<&RenderExecution>) -> bool {
-        self.needed(retained, candidate).is_some_and(|needed| {
-            needed.total() <= self.target_bytes
-                && (candidate.is_none() || self.over_limits(needed) == 0)
-        })
+    /// Whether every admitted execution, and the candidate, fit `bounds`
+    /// alongside retained memory without evicting anything.
+    fn fits(
+        &self,
+        retained: &MemoryReservation,
+        candidate: Option<&RenderExecution>,
+        bounds: Bounds,
+    ) -> bool {
+        self.needed(retained, candidate)
+            .is_some_and(|needed| bounds.shortfall(needed) == SideBytes::default())
     }
 
     /// The first job runs whatever the target, which describes the steady
     /// state: trimming after the tick returns memory to it. It must still fit
-    /// the CPU and GPU limits beside what is held, so this releases cache and
+    /// the GPU limit beside what is held, so this releases GPU-side cache and
     /// waits for released memory its submitted work still uses. A job that
     /// cannot fit even then runs alone, since nothing that will finish holds
-    /// the memory it lacks, and a shortage retries it once.
+    /// the memory it lacks, and a shortage retries it once. Cache that could
+    /// not make the room stays.
     fn make_room_alone(&mut self, retained: &MemoryReservation, execution: &RenderExecution) {
-        let excess = |scheduler: &Self| {
+        let over = |scheduler: &Self, bounds: Bounds| {
             let held = scheduler.with_cached_images(retained.clone());
-            scheduler
-                .needed(&held, Some(execution))
-                .map(|needed| (needed, scheduler.over_limits(needed)))
+            let needed = scheduler.needed(&held, Some(execution))?;
+            Some((needed, bounds.over_gpu_limit(needed)))
         };
+        let bounds = self.bounds(true);
         // A job without an estimate runs alone.
-        let Some((_, over)) = excess(self) else {
+        let Some((_, shortfall)) = over(self, bounds) else {
             return;
         };
-        if over == 0 {
+        if shortfall == 0 {
             return;
         }
-        self.release_by(retained, over);
-        // Released storage returns as spare, which the trim keeps while it
-        // fits the target. It is still GPU memory, so the shortfall goes too.
-        let gpu = &self.engine.gpu;
-        gpu.trim_kept_for_reuse(gpu.kept_for_reuse_bytes().saturating_sub(over));
-        if self
-            .engine
-            .gpu
-            .memory_limit()
-            .is_some_and(|gpu| gpu.in_flight_bytes > 0)
-        {
-            // A lost device fails the job's own work, so the error is its to report.
-            let _ = self.engine.wait_for_submitted_work();
+        // Memory in flight is free once submitted work retires, which this
+        // waits for, unlike admission beside running jobs.
+        let in_flight = bounds.gpu.map_or(0, |gpu| gpu.in_flight_bytes);
+        if shortfall <= self.releasable_bytes().gpu_bytes.saturating_add(in_flight) {
+            let gpu_side = SideBytes {
+                cpu_bytes: 0,
+                gpu_bytes: shortfall,
+            };
+            self.release_shortfall(retained, bounds.target, gpu_side);
+            // What was just released can still be in use by submitted work.
+            let after = self.bounds(true);
+            if after.gpu.is_some_and(|gpu| gpu.in_flight_bytes > 0)
+                && over(self, after).is_some_and(|(_, over)| over > 0)
+            {
+                // A lost device fails the job's own work, so the error is its to report.
+                let _ = self.engine.wait_for_submitted_work();
+            }
         }
-        let Some((needed, over)) = excess(self) else {
+        let bounds = self.bounds(true);
+        let Some((needed, shortfall)) = over(self, bounds) else {
             return;
         };
-        if over == 0 {
+        if shortfall == 0 {
             return;
         }
         #[cfg(test)]
         {
             self.over_limit_alone += 1;
         }
-        let gpu = self.engine.gpu.memory_limit();
         crate::diagnostics::event(
             crate::diagnostics::Category::Memory,
             "memory.over_limit_alone",
             |fields| {
-                fields.u64("over_bytes", over);
+                fields.u64("over_bytes", shortfall);
                 fields.u64("future_bytes", needed.future_bytes);
-                fields.u64("cpu_bytes", needed.cpu_bytes);
-                fields.u64("cpu_limit_bytes", self.cpu_limit_bytes);
-                if let Some(gpu) = gpu {
+                if let Some(gpu) = bounds.gpu {
                     fields.u64("gpu_used_bytes", gpu.used_bytes);
                     fields.u64("gpu_limit_bytes", gpu.limit_bytes);
                 }
             },
         );
-    }
-
-    /// How far what is needed exceeds the CPU or GPU limit, whichever is
-    /// further. The GPU limit and use are read from the device now.
-    fn over_limits(&self, needed: Needed) -> u64 {
-        let cpu = needed.cpu_bytes.saturating_sub(self.cpu_limit_bytes);
-        let gpu = self.engine.gpu.memory_limit().map_or(0, |gpu| {
-            gpu.used_bytes
-                .saturating_add(needed.future_bytes)
-                .saturating_sub(gpu.limit_bytes)
-        });
-        cpu.max(gpu)
     }
 
     /// What retained memory, every admitted execution and the candidate need
@@ -686,29 +756,33 @@ impl<J: Job> Scheduler<J> {
         let future_bytes = executions.iter().try_fold(0_u64, |total, execution| {
             total.checked_add(execution.future_bytes()?)
         })?;
-        let resources =
-            self.engine
-                .execution_memory_resources(&self.working, retained, &executions);
         Some(Needed {
-            held_bytes: resources.total_bytes,
-            cpu_bytes: resources.cpu_bytes,
+            held: self
+                .engine
+                .execution_memory_resources(&self.working, retained, &executions),
             future_bytes,
         })
     }
 
     /// Whether retained memory plus the execution's delivered image fit the target.
     /// A job without an estimate runs alone.
-    fn result_fits(&self, retained: &MemoryReservation, execution: &RenderExecution) -> bool {
+    fn result_fits(
+        &self,
+        retained: &MemoryReservation,
+        execution: &RenderExecution,
+        target: MemoryTarget,
+    ) -> bool {
         let Some(delivery) = execution.delivery_bytes() else {
             return true;
         };
-        let current = self
+        let held = self
             .engine
-            .execution_memory_resources(&self.working, retained, &[execution])
-            .total_bytes;
-        current
-            .checked_add(delivery)
-            .is_some_and(|total| total <= self.target_bytes)
+            .execution_memory_resources(&self.working, retained, &[execution]);
+        let delivered = Needed {
+            held,
+            future_bytes: delivery,
+        };
+        target.over(&delivered.at_peak(), Side::Any) == 0
     }
 
     /// Return the latest-submitted jobs to the queue while the admitted set no
@@ -718,6 +792,7 @@ impl<J: Job> Scheduler<J> {
             return;
         }
         let retained = host.retained();
+        let bounds = self.bounds(false);
         while self.admitted.len() > 1 {
             let priority = self
                 .admitted
@@ -725,7 +800,7 @@ impl<J: Job> Scheduler<J> {
                 .map(|admitted| admitted.job.purpose().priority())
                 .min()
                 .unwrap();
-            if self.group_fits(priority, &retained, None) {
+            if self.group_fits(priority, &retained, None, bounds) {
                 break;
             }
             let newest = self

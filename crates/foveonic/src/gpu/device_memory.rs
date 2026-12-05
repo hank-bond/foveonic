@@ -15,6 +15,8 @@ pub struct DeviceMemory {
     pub budget_bytes: Option<u64>,
     /// What this process uses now.
     pub usage_bytes: Option<u64>,
+    /// The CPU and the GPU share one memory. Only a discrete GPU has its own.
+    pub unified: bool,
 }
 
 /// Kept clear of the engine's work on the device: the display, the GUI's
@@ -47,6 +49,13 @@ impl DeviceMemory {
 }
 
 pub(super) fn read(device: &wgpu::Device) -> DeviceMemory {
+    DeviceMemory {
+        unified: device.adapter_info().device_type != wgpu::DeviceType::DiscreteGpu,
+        ..read_backend(device)
+    }
+}
+
+fn read_backend(device: &wgpu::Device) -> DeviceMemory {
     #[cfg(target_vendor = "apple")]
     if let Some(memory) = metal::read(device) {
         return memory;
@@ -79,6 +88,7 @@ mod metal {
             size_bytes: None,
             budget_bytes: Some(raw.recommendedMaxWorkingSetSize()),
             usage_bytes: Some(raw.currentAllocatedSize() as u64),
+            ..Default::default()
         })
     }
 }
@@ -131,6 +141,7 @@ mod vulkan {
             size_bytes: Some(sum(&sizes)),
             budget_bytes: budgeted.then(|| sum(&budget.heap_budget)),
             usage_bytes: budgeted.then(|| sum(&budget.heap_usage)),
+            ..Default::default()
         })
     }
 }
@@ -159,6 +170,7 @@ mod dx12 {
                 size_bytes: Some(description.DedicatedVideoMemory as u64),
                 budget_bytes: Some(info.Budget),
                 usage_bytes: Some(info.CurrentUsage),
+                ..Default::default()
             })
         }
     }
