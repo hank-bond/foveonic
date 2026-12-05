@@ -251,7 +251,7 @@
       "driver": "scenario",
       "scenario": "initial",
       "evidence": "Native scenario result and settlement checks; inspect its detailed report for individual assertions.",
-      "clean_start": "Checks the first images a new launch delivers, from cold caches and first pipeline compilation."
+      "clean_start": "Checks the first images a new app process delivers, starting from empty app caches."
     },
     {
       "id": "scenario-warm-disk",
@@ -391,7 +391,7 @@
       "scenario": "initial",
       "count": 1,
       "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-warm-disk-8",
@@ -401,7 +401,7 @@
       "count": 8,
       "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
       "disk_cache_bytes": 1073741824,
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-warm-edit-8",
@@ -410,7 +410,7 @@
       "scenario": "warm-edit",
       "count": 8,
       "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-cached-switch-8",
@@ -419,7 +419,7 @@
       "scenario": "cached-switch",
       "count": 8,
       "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-rapid-supersession-8",
@@ -428,7 +428,7 @@
       "scenario": "rapid-supersession",
       "count": 8,
       "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-memory-pressure-8",
@@ -437,7 +437,7 @@
       "scenario": "memory-pressure",
       "count": 8,
       "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "scenario-collection-journey",
@@ -468,7 +468,7 @@
       "count": 8,
       "folder_mode": "browse",
       "evidence": "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared to a matching explicit baseline.",
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "scenario-choice-journey",
@@ -486,7 +486,7 @@
       "quality": "quality",
       "count": 1,
       "evidence": "Repeated natural single-photo Quality editing timings, compared only with the same quality and workload.",
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-warm-edit-speed-1",
@@ -496,7 +496,7 @@
       "quality": "speed",
       "count": 1,
       "evidence": "Repeated natural single-photo Speed editing timings, compared only with the same quality and workload.",
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
       "id": "latency-initial-8",
@@ -505,7 +505,7 @@
       "scenario": "initial",
       "count": 8,
       "evidence": "Repeated natural group selection with disk caching disabled, after application setup; compares the same eight sources and workload.",
-      "clean_start": "Times a new launch, including cold caches, pipeline compilation and first allocations."
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     }
   ],
   "paths": [
