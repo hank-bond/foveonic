@@ -53,13 +53,22 @@ pub fn show(
             ui.heading("Memory");
             ui.horizontal(|ui| {
                 ui.label("Cache memory");
-                let mut mb = preferences.memory_cache_bytes / preferences::MIB;
-                if ui.add(widgets::count_drag_value(&mut mb)
-                    .range(preferences::MIN_MEMORY_CACHE_BYTES / preferences::MIB..=u64::MAX / preferences::MIB)
-                    .speed(64.).suffix(" MB")).changed() {
-                    preferences.memory_cache_bytes = mb * preferences::MIB;
+                let mut automatic = preferences.memory_cache_bytes.is_none();
+                if ui.checkbox(&mut automatic, "Automatic").changed() {
+                    // Start from what Automatic stands for here, so switching it off changes nothing.
+                    let current = memory.automatic_preference_bytes
+                        .unwrap_or(foveonic::render::DEFAULT_COMBINED_TARGET_BYTES);
+                    preferences.memory_cache_bytes = (!automatic).then_some(current);
                 }
-            }).response.on_hover_text("Target for retained image and browser caches. Temporary processing uses additional memory.");
+                if let Some(bytes) = &mut preferences.memory_cache_bytes {
+                    let mut mb = *bytes / preferences::MIB;
+                    if ui.add(widgets::count_drag_value(&mut mb)
+                        .range(preferences::MIN_MEMORY_CACHE_BYTES / preferences::MIB..=u64::MAX / preferences::MIB)
+                        .speed(64.).suffix(" MB")).changed() {
+                        *bytes = mb * preferences::MIB;
+                    }
+                }
+            }).response.on_hover_text("Target for retained image and browser caches. With a separate graphics card it governs system memory and can lower the graphics card's limit. Automatic keeps 4 GB of system memory and uses the graphics card's memory less a margin, or 2 GB in all on shared memory. Temporary processing uses additional memory.");
 
             ui.label(format!("Retained data: {:.0} MB", memory.resources.total_bytes as f64 / preferences::MIB as f64))
                 .on_hover_text("Known photo samples, display images and caches. Temporary processing and graphics-driver allocations are additional.");

@@ -31,10 +31,10 @@ The memory setting is one number, but today several caches divide it by fixed ru
 - [ ] Memory-pressure sensitivity. Deferred by the owner on 2026-12-03, to revisit only if swapping still hurts now that uploads no longer zero mapped buffers under the device lock ([optimization log](../docs/optimization-log.md#never-map-an-upload-buffer-while-the-display-presents)).
 - [ ] Caps that remain beside the working-set target: the preparation store's eight photographs, the source preparation's 32 entries and the twelve cached uploads. The store's 64 MiB byte cap made six Quattro photographs evict each other's constant tables on every slider value (MacBook q6 drag: mean update gap 260 → 22 ms, and 72 → 18 ordered blue repair builds in a traced drag), so it was removed. The ledger should make the others unnecessary.
 - [ ] The unified-memory default: one combined limit raised from 2 GB (for example 6 GB), or a share of system memory under the working-set ceiling.
-- [ ] Proposed: the first job in a tick trims caches until its learned peak fits before it runs, and runs anyway only if trimming cannot make room, so progress is still guaranteed. Today it always runs uncounted, as [render scheduling](../docs/specs/render-scheduling.md) requires.
+- [x] The first job in a tick releases cache until its estimated peak fits the limits before it runs, and runs anyway, alone, only if releasing cannot make room, so progress is still guaranteed (2026-12-05, below). It still runs beyond the target, which describes the steady state.
 - [ ] Whether learned memory is kept between launches. Decided by measurement: compare a fresh launch with remembered values by retries after running out of memory and time lost to cautious estimates (owner, 2026-12-04).
 - [ ] When one job's peak cannot fit even alone. First lower the peak without changing output: release buffers at their last read and reuse them in place, or recompute cheap stages instead of keeping them. Rendering in smaller regions is the general fallback. Half-float intermediates would halve memory but change output. Goal (owner, 2026-12-04): one full native render fits in 2 GB of GPU memory, as a measurement compared before release, not a gate. Today a native sd Quattro peaks at about 2.0 GB and a DP3 at about 1.9 GB.
-- [ ] The `memory.target_bytes` trace counter reports each trim's limit, not the target. Rename it with this work.
+- [x] The `memory.target_bytes` trace counter reported each trim's limit, not the target. It now reports the target, split by side beside a discrete GPU (2026-12-05).
 
 ## Steps
 
@@ -58,3 +58,40 @@ Measurement only, with no change to admission, scheduling or pixels.
 - [ ] The Vulkan reader checks the instance's API version, not the physical device's, before the memory-budget query. `VK_EXT_memory_budget` requires the properties-2 query, so this is safe in practice. On an integrated GPU the device-local heap can be system memory shared with the CPU, so its size overstates what the GPU alone may use.
 - [ ] Compare latency against the base before release. Each release and report takes the ledger's lock and the books' lock. Charging takes only the books' lock.
 - [ ] Run the measurement on the three hosts.
+
+### Live GPU limit and two totals (2026-12-05)
+
+Admission and trimming now use the limits. Estimates are unchanged: generic three times the output, plus the audited contracts.
+
+- [x] `DeviceMemory::limit_bytes` is the live budget where the device reports one, otherwise the device size, less a margin of a tenth and at least 256 MiB. On Apple silicon the budget is `recommendedMaxWorkingSetSize`, which is fixed. `others_bytes` is the size less the budget, unknown on Metal. Both are traced as `gpu_memory.limit_bytes` and `gpu_memory.others_bytes`, beside the three device numbers. `DeviceMemory::unified` is true unless wgpu reports a discrete GPU.
+- [x] `Gpu::memory_now` reads the device once per decision. What the device reports this process using counts as used, so other devices, the GUI's textures and driver memory are counted. Spare storage and cached uploads are left out, as the target leaves them out. Where the device reports no usage, what the engine holds and has in flight stands in. Tests report device memory through `Gpu::report_memory`.
+- [x] One ledger, two totals. `MemoryResources` counts the host's exclusive pools on their side (`exclusive_cpu_bytes`, `exclusive_gpu_bytes`). `MemoryTarget::for_device` turns the memory cache preference into the target: one combined total on unified memory (2 GiB by default, under the GPU limit), and beside a discrete GPU a system-memory target (the preference, 4 GiB by default) and a GPU target (the GPU limit, lowered by a preference below it). The preference is now optional, and Automatic is the default in settings.
+- [x] Trimming and release follow the side that is short: spare, cached images and optional checkpoints only for the GPU, cold preparation only for system memory. The least-recent pass runs for the GPU first, restart inputs and whole photos, then for system memory, whole photos only, since restart inputs are GPU stages. On a combined target the GPU pass meets the one total, as before. Admission checks what could be released on each side before releasing: GPU memory alone against the GPU limit.
+- [x] The scheduler admits every job, the first included, only when device usage plus the remaining estimated peaks of every admitted job and the candidate fit the GPU limit. Later jobs must also fit the target. A first job short of the GPU limit releases GPU-side cache, and waits for submitted work when it is still short and released memory is in flight, but only when an upper estimate of the GPU memory that could go, with memory in flight, covers the shortfall. The wait is for all of the engine's submitted work, not only this job's. If it still does not fit, it runs alone, leaves the cache, records `memory.over_limit_alone` and relies on the retry after a shortage. Later jobs that do not fit wait and retry when memory changes.
+- [x] `memory.target_bytes` now reports the combined target. A split target reports `memory.cpu_target_bytes` and `memory.gpu_target_bytes`.
+- [x] Behavioural tests in `scheduler_test.rs`:
+  - the limit follows a changed budget between admissions;
+  - the first job releases cache to fit the GPU limit;
+  - a job too large for the limit runs alone;
+  - a job too large to ever fit leaves the cache in place;
+  - memory the engine does not hold counts as used;
+  - a shortfall releases only from its side;
+  - spare storage does not count against the GPU limit.
+
+  The scheduler tests report a unified device with a roomy limit, so they behave alike on every host.
+
+  Tests without a GPU in `memory_test.rs` cover the preference's targets on each kind of device and the shortfall arithmetic. `device_memory_test.rs` covers the margin rule.
+- Decided in this step:
+  - **The preference follows this plan** (coordinator for the owner, 2026-12-05). The plan says both that the setting can lower the GPU limit and that the GPU limit defaults to the whole card, so the default has to be Automatic, not a number. Smoke scenarios and the profiling scripts still pass 2 GiB explicitly.
+  - **A saved 2 GiB loads as Automatic** (coordinator for the owner, 2026-12-05). It was the default of earlier versions, so keeping it as a number would bring a GPU cap nobody chose. Any other saved number was chosen and stays. A 2048 MB chosen now loads as Automatic too, which is the same on unified memory.
+  - **Switching Automatic off starts from what Automatic stands for on the device** (coordinator for the owner, 2026-12-05): the combined target on unified memory, 4 GiB of system memory beside a discrete GPU. The render thread reports it with its memory status. Beside a discrete GPU whose limit is above 4 GiB, that number also lowers the GPU limit to 4 GiB, since one number sets both, so the switch does change the GPU side there.
+  - **Usage, not the engine's count, is what the GPU has used.** It includes free space inside allocator blocks on Vulkan and DX12 (up to one 256 MiB block on DX12), so admission is cautious there by about that much.
+  - **Running jobs are not checked against the GPU limit between ticks.** Their usage grows into estimates already counted. A budget that shrinks under running jobs is met by the shortage retry.
+  - **System memory has a target and no separate ceiling at admission.** Estimates cover only GPU allocations, so a job adds no system memory to check.
+  - **Spare storage and cached uploads do not count against the GPU limit**, as they do not count against the target (accepted by the coordinator for the owner, 2026-12-05). The engine reuses them: the next render allocates out of them. Counting them, as first built, made admission near the limit drop spare and evict cache it did not need, then reallocate the same storage on the next frame (independent review, 2026-12-05).
+  - **The first job's wait is for all of the engine's submitted work**, exports included, not only its own.
+- [ ] **Known gap for per-node learning:** system memory has a target but no ceiling at admission, because estimates cover only GPU allocations. Learned per-node estimates should include system memory so admission can check it.
+- [ ] ResidualRgb still waits for reconstruction to retire inside the node. Moving that wait to the ledger needs per-node admission between steps, the next step.
+- [ ] The DX12 reader still creates a DXGI factory on each read, now on every trim and one to three times per admission. Measure it on Windows and cache the adapter if it shows.
+- [ ] A job deferred by the GPU limit retries when the engine's memory changes or a job ends, not when another program frees GPU memory.
+- [ ] The GUI's memory pressure tests and the smoke pressure scenarios set one preference. Beside a discrete GPU each side gets that number, which is looser than the combined target they were written for.

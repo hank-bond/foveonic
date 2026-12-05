@@ -38,7 +38,10 @@ mod settings;
 mod source_preparation;
 mod working_set;
 pub use image_cache::{CachedImage, ImageCache};
-pub use memory::{MemoryReservation, MemoryResources, MemoryTrim};
+pub use memory::{
+    MemoryReservation, MemoryResources, MemoryTarget, MemoryTrim, Side, SideBytes,
+    DEFAULT_COMBINED_TARGET_BYTES, DEFAULT_CPU_TARGET_BYTES,
+};
 pub use quality::ProcessingQuality;
 pub use reduced::{
     NeedsOriginal, ParameterResources, PhotoResources, ReducedPhoto, ReducedPreparation,

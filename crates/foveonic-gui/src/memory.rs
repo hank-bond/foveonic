@@ -13,13 +13,14 @@ pub struct Inventory {
 }
 impl Inventory {
     pub fn cpu(&mut self, bytes: u64) {
-        self.reservation.exclusive_bytes = self.reservation.exclusive_bytes.saturating_add(bytes);
+        self.reservation.exclusive_cpu_bytes =
+            self.reservation.exclusive_cpu_bytes.saturating_add(bytes);
     }
     pub fn texture(&mut self, id: egui::TextureId, bytes: u64) {
         let old = self.textures.insert(id, bytes).unwrap_or(0);
-        self.reservation.exclusive_bytes = self
+        self.reservation.exclusive_gpu_bytes = self
             .reservation
-            .exclusive_bytes
+            .exclusive_gpu_bytes
             .saturating_sub(old)
             .saturating_add(bytes);
     }
@@ -29,9 +30,9 @@ impl Inventory {
             .iter()
             .any(|prior| Arc::ptr_eq(prior, image))
         {
-            self.reservation.exclusive_bytes = self
+            self.reservation.exclusive_gpu_bytes = self
                 .reservation
-                .exclusive_bytes
+                .exclusive_gpu_bytes
                 .saturating_add(texture_bytes(image.texture()));
             self.image_textures.push(image.clone());
         }
@@ -142,7 +143,8 @@ pub fn frame_key(frame: &worker::RenderResult, key: &mut Vec<u64>) {
 impl crate::App {
     pub(crate) fn update_memory(&mut self) {
         let mut key = vec![
-            self.preferences.value.memory_cache_bytes,
+            // The preference is at least 64 MiB, so 0 is the default.
+            self.preferences.value.memory_cache_bytes.unwrap_or(0),
             self.memory_reply_epoch,
             self.browser.resource_revision(),
             self.navigator.resource_revision(),
@@ -183,7 +185,7 @@ impl crate::App {
             inventory.cpu((snapshot.data.counts.capacity() * size_of::<u32>()) as u64);
         }
         self.worker
-            .set_memory_target(self.preferences.value.memory_cache_bytes, inventory);
+            .set_memory_preference(self.preferences.value.memory_cache_bytes, inventory);
     }
 }
 
@@ -197,6 +199,6 @@ mod tests {
         inventory.texture(egui::TextureId::User(7), 1024);
         inventory.texture(egui::TextureId::User(8), 2048);
         inventory.cpu(512);
-        assert_eq!(inventory.finish().exclusive_bytes, 3584);
+        assert_eq!(inventory.finish().exclusive_bytes(), 3584);
     }
 }

@@ -130,10 +130,11 @@ pub use crate::editor::Section as EditingSection;
 pub const DEFAULT_MULTI_EDIT_LIMIT: usize = 8;
 
 pub const MIB: u64 = 1024 * 1024;
-pub const DEFAULT_MEMORY_CACHE_BYTES: u64 = 2048 * MIB;
 /// The target has no upper bound, so large machines can raise it freely.
 pub const MIN_MEMORY_CACHE_BYTES: u64 = 64 * MIB;
-pub const DEFAULT_THUMBNAIL_BYTES: u64 = DEFAULT_MEMORY_CACHE_BYTES / 4;
+/// The default earlier versions saved as a number before Automatic existed.
+const EARLIER_DEFAULT_MEMORY_CACHE_BYTES: u64 = 2048 * MIB;
+pub const DEFAULT_THUMBNAIL_BYTES: u64 = foveonic::render::DEFAULT_COMBINED_TARGET_BYTES / 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -162,7 +163,8 @@ pub struct Preferences {
     /// arrangement that shows them largest.
     pub equal_viewport_grid: bool,
     pub disk_cache: foveonic::disk_cache::Settings,
-    pub memory_cache_bytes: u64,
+    /// `None` leaves the target to the device (`MemoryTarget::for_device`).
+    pub memory_cache_bytes: Option<u64>,
     pub background_full_image_completion: bool,
     pub multi_edit_limit: usize,
     pub noise_profile: crate::noise_calibration::Slot,
@@ -194,7 +196,7 @@ impl Default for Preferences {
             white_viewport_background: false,
             equal_viewport_grid: false,
             disk_cache: Default::default(),
-            memory_cache_bytes: DEFAULT_MEMORY_CACHE_BYTES,
+            memory_cache_bytes: None,
             background_full_image_completion: true,
             multi_edit_limit: DEFAULT_MULTI_EDIT_LIMIT,
             noise_profile: Default::default(),
@@ -272,7 +274,13 @@ impl Preferences {
             self.adaptive_tone_tuning = Default::default();
         }
         self.direct_color.normalize();
-        self.memory_cache_bytes = self.memory_cache_bytes.max(MIN_MEMORY_CACHE_BYTES);
+        // An earlier default loads as Automatic, so it brings no GPU cap
+        // nobody chose. A number chosen now that equals it loads as
+        // Automatic too, which is the same on unified memory.
+        self.memory_cache_bytes = self
+            .memory_cache_bytes
+            .filter(|&bytes| bytes != EARLIER_DEFAULT_MEMORY_CACHE_BYTES)
+            .map(|bytes| bytes.max(MIN_MEMORY_CACHE_BYTES));
         crate::editor::normalize_sections(&mut self.editing_sections);
         let mut seen = BTreeSet::new();
         self.sections.retain(|s| seen.insert(*s));
@@ -285,7 +293,10 @@ impl Preferences {
     /// Browser thumbnails share the master cache target rather than introducing
     /// an independently growing memory allowance.
     pub fn thumbnail_cache_bytes(&self) -> u64 {
-        self.memory_cache_bytes.max(MIN_MEMORY_CACHE_BYTES) / 4
+        self.memory_cache_bytes
+            .map_or(DEFAULT_THUMBNAIL_BYTES, |bytes| {
+                bytes.max(MIN_MEMORY_CACHE_BYTES) / 4
+            })
     }
     /// Resolve startup intent without probing the filesystem on the UI thread.
     pub fn startup_request(
@@ -972,13 +983,28 @@ mod tests {
 #[cfg(test)]
 mod preview_tests {
     use super::*;
+    /// Earlier versions saved their 2 GiB default as a number. It loads as
+    /// Automatic, so nobody gets a GPU cap they never chose. Any other saved
+    /// number was chosen and stays.
+    #[test]
+    fn a_saved_earlier_default_loads_as_automatic() {
+        let load = |bytes: u64| {
+            let mut loaded: Preferences =
+                serde_json::from_value(serde_json::json!({ "memory_cache_bytes": bytes })).unwrap();
+            loaded.normalize();
+            loaded.memory_cache_bytes
+        };
+        assert_eq!(load(2048 * MIB), None);
+        assert_eq!(load(1024 * MIB), Some(1024 * MIB));
+        assert_eq!(load(6144 * MIB), Some(6144 * MIB));
+    }
     #[test]
     fn master_memory_defaults_round_trips_and_bounds_thumbnail_share() {
         let old: Preferences = serde_json::from_str("{}").unwrap();
-        assert_eq!(old.memory_cache_bytes, 2048 * MIB);
+        assert_eq!(old.memory_cache_bytes, None);
         assert_eq!(old.thumbnail_cache_bytes(), 512 * MIB);
         let prefs = Preferences {
-            memory_cache_bytes: 1024 * MIB,
+            memory_cache_bytes: Some(1024 * MIB),
             ..Default::default()
         };
         let bytes = serde_json::to_vec(&prefs).unwrap();
@@ -989,16 +1015,16 @@ mod preview_tests {
             .unwrap()
             .contains("thumbnail_cache_bytes"));
         let mut invalid = Preferences {
-            memory_cache_bytes: 0,
+            memory_cache_bytes: Some(0),
             ..Default::default()
         };
         invalid.normalize();
-        assert_eq!(invalid.memory_cache_bytes, MIN_MEMORY_CACHE_BYTES);
-        invalid.memory_cache_bytes = u64::MAX;
+        assert_eq!(invalid.memory_cache_bytes, Some(MIN_MEMORY_CACHE_BYTES));
+        invalid.memory_cache_bytes = Some(u64::MAX);
         invalid.normalize();
         assert_eq!(
             invalid.memory_cache_bytes,
-            u64::MAX,
+            Some(u64::MAX),
             "the target has no upper bound"
         );
     }

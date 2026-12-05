@@ -19,7 +19,7 @@ The device keeps work-done, mapping and device-lost callbacks until a poll runs 
 - **[attribution.rs](./attribution.rs)** Charges every GPU resource the engine creates to the owner that asked for it. Bytes an owner lets go stay counted to it until the GPU work that used them retires.
 - **[completion.rs](./completion.rs)** Paces polling for GPU completions and waits for buffer mappings while parking the caller outside wgpu's device locks.
 - **[context.rs](./context.rs)** What one owner's work may do on the GPU. Every resource created through a context is charged to its owner. The executor gives each node it runs a context of its own, so node code never names an owner; code outside the nodes takes one with its fixed owner.
-- **[device_memory.rs](./device_memory.rs)** Reads what the device reports about its memory. wgpu does not expose these numbers, so each backend has a small reader through wgpu's backend access, and nothing outside this module knows which backend it is on.
+- **[device_memory.rs](./device_memory.rs)** Reads what the device reports about its memory. wgpu does not expose these numbers, so each backend has a small reader through wgpu's backend access, and nothing outside this module knows which backend it is on. The engine's GPU limit is derived here from what the device reports.
 - **[diagnostics.rs](./diagnostics.rs)** Resolves bounded capture-only GPU timestamps asynchronously on the device's normal polling path.
 - **[field.rs](./field.rs)** Compiles optional color-field kernels lazily and reflects their exact guarded resource access.
 - **[kernels.rs](./kernels.rs)** Registers compute kernels and builds pipelines from the owning node shaders.
