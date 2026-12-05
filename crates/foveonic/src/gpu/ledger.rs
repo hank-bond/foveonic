@@ -4,7 +4,7 @@ use crate::priority::{Gate, Priority};
 use crate::source::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// GPU time Viewport work may keep queued ahead of the next frame. A declared
@@ -431,9 +431,13 @@ impl Drop for Reservation<'_> {
     }
 }
 
-/// Reports a retirement once, or a loss if wgpu drops the callback unrun.
+/// Reports a retirement once, or a loss if wgpu drops the callback unrun,
+/// while the ledger lives.
+/// The device holds the callback until a poll runs it, and the ledger holds
+/// the device, so the callback refers to the ledger weakly. Otherwise a
+/// callback no poll ran would keep the device alive after its executors.
 struct Retire {
-    ledger: Arc<Ledger>,
+    ledger: Weak<Ledger>,
     id: SubmissionId,
     ran: bool,
 }
@@ -441,17 +445,22 @@ struct Retire {
 impl Retire {
     fn run(mut self) {
         self.ran = true;
-        let device_failures = self.ledger.gate.failed_command_buffers();
-        self.ledger
-            .books()
-            .retired(self.id, Instant::now(), device_failures);
+        if let Some(ledger) = self.ledger.upgrade() {
+            let device_failures = ledger.gate.failed_command_buffers();
+            ledger
+                .books()
+                .retired(self.id, Instant::now(), device_failures);
+        }
     }
 }
 
 impl Drop for Retire {
     fn drop(&mut self) {
-        if !self.ran {
-            self.ledger.books().failed(self.id, Instant::now());
+        if self.ran {
+            return;
+        }
+        if let Some(ledger) = self.ledger.upgrade() {
+            ledger.books().failed(self.id, Instant::now());
         }
     }
 }
@@ -652,7 +661,7 @@ impl Ledger {
 
     fn register(self: &Arc<Self>, id: SubmissionId) {
         let retire = Retire {
-            ledger: self.clone(),
+            ledger: Arc::downgrade(self),
             id,
             ran: false,
         };

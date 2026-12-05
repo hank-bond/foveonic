@@ -1,4 +1,5 @@
-//! Checks admission, waits and cost learning against a fake clock and a fake GPU queue.
+//! Checks admission, waits and cost learning against a fake clock and a fake GPU
+//! queue, and the release of a real device's ledger.
 
 use super::*;
 use std::cell::RefCell;
@@ -518,4 +519,18 @@ fn a_lost_device_ends_admission_and_fails_waits() {
     assert_eq!(lock(&books).unfinished(), 3);
     assert!(wait_until(&books, second, "test", &mut lost()).is_err());
     assert_eq!(lock(&books).status(first), Status::Unfinished);
+}
+
+/// wgpu holds a work-done callback until a poll runs it, and the device
+/// holds the callback. A callback that kept its ledger, which holds the
+/// device, would keep the device alive once its executors were gone.
+#[test]
+#[ignore = "requires a GPU"]
+fn dropping_every_executor_releases_the_ledger_with_callbacks_pending() {
+    let gpu = super::super::Gpu::new().unwrap();
+    let pending = gpu.ledger.mark();
+    assert_eq!(gpu.ledger.books().status(pending), Status::Unfinished);
+    let ledger = Arc::downgrade(&gpu.ledger);
+    drop(gpu);
+    assert!(ledger.upgrade().is_none());
 }

@@ -1070,6 +1070,41 @@ pub(crate) mod tests {
             .engine_released
             .load(std::sync::atomic::Ordering::Acquire));
     }
+    /// Set once wgpu drops the engine's device. wgpu drops a device's lost
+    /// callback only with the device, so this replaces the engine's own
+    /// callback with one that owns the flag's guard. The engine then no
+    /// longer reports device loss.
+    fn device_released(
+        engine: &foveonic::render::Engine,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        struct Release(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let release = Release(released.clone());
+        engine.device().set_device_lost_callback(move |_, _| {
+            let _ = &release;
+        });
+        released
+    }
+    /// A device left behind by each worker exhausts GPU memory in a process
+    /// that runs many of them, as the GUI tests do.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn dropping_a_worker_that_rendered_releases_its_device() {
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let released = device_released(&engine);
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        worker.submit(whole_image(&path, 1));
+        drop(receive(&worker));
+        drop(worker);
+        assert!(released.load(std::sync::atomic::Ordering::Acquire));
+    }
     /// Wait for the render thread to bring kept storage to `expected`. A
     /// failure is a hang, never a missed time limit.
     fn kept_becomes(engine: &foveonic::render::Engine, expected: impl Fn(u64) -> bool) {

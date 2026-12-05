@@ -8,6 +8,8 @@ The [device facade](../gpu.rs) owns submissions, transfers, tracing, and readbac
 
 Keep raw buffers inside the GPU/storage layer. Reads borrow tracked ownership and writes require exclusive guards through submission. Released storage is recycled only after its last owner drops it, and only while a render job runs.
 
+The device keeps work-done, mapping and device-lost callbacks until a poll runs them. A callback must not own anything that owns the device, or the device outlives its engine. Refer to such owners weakly.
+
 <!-- INDEX:START -->
 
 <!-- Generated from source summaries and document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->
