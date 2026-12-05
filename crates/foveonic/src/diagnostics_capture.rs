@@ -1,29 +1,12 @@
-//! Owns Perfetto sessions on one control thread and saves bounded captures outside the frontend.
-//!
-//! Session configuration follows the Perfetto Rust SDK tracing_session example
-//! (Apache-2.0, Copyright 2025 Rivos Inc.).
+//! Runs capture control on one thread and saves bounded Perfetto captures outside the frontend.
 
+use super::perfetto::Session;
 use super::*;
 use crate::platform::sync::mpsc;
 use crate::platform::sync::mpsc::Receiver;
 use crate::platform::sync::mpsc::SyncSender;
 use crate::platform::sync::Mutex;
 use crate::source::Result;
-use perfetto_sdk::{
-    heap_buffer::HeapBuffer,
-    pb_msg::{PbMsg, PbMsgWriter},
-    producer::{Backends, Producer, ProducerInitArgsBuilder},
-    protos::config::{
-        data_source_config::DataSourceConfig,
-        trace_config::{
-            BufferConfigFillPolicy, TraceConfig, TraceConfigBufferConfig, TraceConfigDataSource,
-            TraceConfigIncrementalStateConfig,
-        },
-        track_event::track_event_config::TrackEventConfig,
-    },
-    tracing_session::TracingSession,
-    track_event::TrackEvent,
-};
 use std::fs;
 use std::fs::File;
 use std::io::Read;
@@ -32,7 +15,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CaptureConfig {
@@ -70,7 +52,6 @@ enum Command {
 #[derive(Clone)]
 pub struct Recorder(SyncSender<Command>);
 static CLAIMED: AtomicBool = AtomicBool::new(false);
-static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 impl Default for Recorder {
     fn default() -> Self {
         Self::new()
@@ -82,7 +63,7 @@ impl Recorder {
         crate::platform::thread::Builder::new()
             .name("diagnostics-control".into())
             .spawn(move || {
-                let mut active: Option<(TracingSession, CaptureConfig)> = None;
+                let mut active: Option<(Session, CaptureConfig)> = None;
                 while let Ok(command) = receive.recv() {
                     match command {
                         Command::Start(config, reply) => {
@@ -210,23 +191,7 @@ fn prune_captures(current: &Path, producer: &str, keep: usize) -> Result<()> {
     Ok(())
 }
 
-fn initialize() -> Result<()> {
-    INITIALIZED
-        .get_or_init(|| {
-            Producer::init(
-                ProducerInitArgsBuilder::new()
-                    .backends(Backends::IN_PROCESS)
-                    .shmem_size_hint_kb(1024)
-                    .build(),
-            );
-            TrackEvent::init();
-            categories::register().map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map(|_| ())
-        .map_err(|error| error.clone().into())
-}
-fn start(config: CaptureConfig) -> Result<TracingSession> {
+fn start(config: CaptureConfig) -> Result<Session> {
     if config.mode == Mode::Off || !(64..=256 * 1024).contains(&config.buffer_kib) {
         return Err("capture requires Wall/Gpu mode and 64..262144 KiB buffer".into());
     }
@@ -240,36 +205,7 @@ fn start(config: CaptureConfig) -> Result<TracingSession> {
         let transition = EMISSION
             .write()
             .map_err(|_| "capture emission gate poisoned")?;
-        initialize()?;
-        let writer = PbMsgWriter::new();
-        let heap = HeapBuffer::new(writer.stream_writer());
-        let mut message = PbMsg::new(&writer)?;
-        {
-            let mut trace = TraceConfig { msg: &mut message };
-            trace.set_buffers(|buffer: &mut TraceConfigBufferConfig| {
-                buffer.set_size_kb(config.buffer_kib);
-                buffer.set_fill_policy(BufferConfigFillPolicy::RingBuffer);
-            });
-            // Re-emit descriptors so the recent tail remains readable after the
-            // ring overwrites earlier string and thread metadata.
-            trace.set_incremental_state_config(|state: &mut TraceConfigIncrementalStateConfig| {
-                state.set_clear_period_ms(1000);
-            });
-            trace.set_data_sources(|source: &mut TraceConfigDataSource| {
-                source.set_config(|source: &mut DataSourceConfig| {
-                    source.set_name("track_event");
-                    source.set_track_event_config(|events: &mut TrackEventConfig| {
-                        events.set_enabled_categories("foveonic.*");
-                    });
-                });
-            });
-        }
-        message.finalize();
-        let mut bytes = vec![0; writer.stream_writer().get_written_size()];
-        heap.copy_into(&mut bytes);
-        let mut session = TracingSession::in_process()?;
-        session.setup(&bytes);
-        session.start_blocking();
+        let session = Session::start(config.buffer_kib)?;
         GENERATION.fetch_add(1, Ordering::AcqRel);
         TRANSITION_DROPS.store(0, Ordering::Relaxed);
         drop(transition);
@@ -290,15 +226,15 @@ fn start(config: CaptureConfig) -> Result<TracingSession> {
     result
 }
 
-fn stop(session: &mut TracingSession) {
+fn stop(session: &mut Session) {
     // Close admission before draining emitters already accepted by this capture.
     MODE.store(0, Ordering::Release);
     let _transition = EMISSION.write().expect("capture emission gate");
-    session.stop_blocking();
+    session.stop();
 }
 
 fn save(
-    session: &mut TracingSession,
+    session: &mut Session,
     config: CaptureConfig,
     directory: PathBuf,
     manifest: serde_json::Value,
@@ -310,7 +246,7 @@ fn save(
     let file = File::options().write(true).create_new(true).open(&trace)?;
     let output = Arc::new(Mutex::new((file, None::<std::io::Error>, 0_u64)));
     let sink = output.clone();
-    session.read_trace_blocking(move |bytes, _| {
+    session.read(move |bytes| {
         let mut output = sink.lock().unwrap();
         if output.1.is_none() {
             match output.0.write_all(bytes) {

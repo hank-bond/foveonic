@@ -34,8 +34,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[crop.rs](./crop.rs)** Composes saved oriented crop coordinates with camera framing and final output sizing.
 - **[decode_pool.rs](./decode_pool.rs)** Runs X3F decoding and other independent CPU work on one host-sized pool.
 - **[diagnostics.rs](./diagnostics.rs)** Records bounded application traces through Perfetto with shared clocks and scalar correlation.
-- **[diagnostics_capture.rs](./diagnostics_capture.rs)** Owns Perfetto sessions on one control thread and saves bounded captures outside the frontend.
-- **[diagnostics_disabled.rs](./diagnostics_disabled.rs)** Keeps diagnostic call sites compiling on browser builds, which record no traces.
+- **[diagnostics_capture.rs](./diagnostics_capture.rs)** Runs capture control on one thread and saves bounded Perfetto captures outside the frontend.
 - **[dng.rs](./dng.rs)** Exports original-derived linear DNG samples with explicit baked edits and separate camera appearance.
 - **[gpu.rs](./gpu.rs)** Owns the GPU device, compute kernels, buffer uploads, and export readback.
 - **[graph.rs](./graph.rs)** Builds typed dependency-ordered graphs and validates connections between operation ports.
