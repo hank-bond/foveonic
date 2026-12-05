@@ -419,13 +419,12 @@ class HostRun:
             result['seconds'] = round(time.monotonic() - started, 1)
 
     def run_job(self, session, job, result):
-        """Run the job's steps, set its outcome, then copy back its evidence. A passed job whose
-        evidence did not come back, or whose report does not say it passed, fails.
+        """Run the job's steps, copy back its evidence, then set its outcome. A job whose steps passed
+        fails when its evidence did not come back or its verdict does not show it passed. The outcome
+        is set once, at the end, so an unexpected error on the way cannot leave a pass.
         """
-        if self.steps(session, job.id, job.steps(self.host), result['steps']):
-            result['outcome'] = 'passed'
-        else:
-            result.update(outcome='failed', reason=f"step {result['steps'][-1]['name']} failed")
+        passed = self.steps(session, job.id, job.steps(self.host), result['steps'])
+        reason = None if passed else f"step {result['steps'][-1]['name']} failed"
         # Rex copies only while the server holds a session, so copy before closing this one.
         for relative in job.evidence:
             local = self.directory / job.id / Path(relative).name
@@ -435,11 +434,11 @@ class HostRun:
             except RexError as error:
                 # A job that failed early may have written no evidence.
                 self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
-                if result['outcome'] == 'passed':
-                    result.update(outcome='failed', reason=f'its evidence {relative} did not come back: {error}')
-        if result['outcome'] == 'passed' and job.report:
-            if not reported_passed(self.directory / job.id / Path(job.report).name):
-                result.update(outcome='failed', reason=f'its report {job.report} does not show it passed')
+                reason = reason or f'its evidence {relative} did not come back: {error}'
+            else:
+                if relative == job.verdict and not reported_passed(local):
+                    reason = reason or f'its verdict {relative} does not show it passed'
+        result.update(outcome='failed' if reason else 'passed', reason=reason)
 
     def restore(self, every_run=False):
         """Put the host back: kill this run's sessions, or with `every_run` every coordinator session on

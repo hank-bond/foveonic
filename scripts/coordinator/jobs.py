@@ -57,7 +57,7 @@ class Job:
     # The evidence file whose `jobs_passed` must be true for the job to pass. A host's GUI prefix,
     # such as kde-inhibit, can exit 0 whatever its command returned, so the exit status alone
     # cannot pass a GUI job.
-    report: str = None
+    verdict: str = None
     change_gate: bool = False
     # Jobs that together cover this one when it is split across hosts, and for a shard, the job it belongs to.
     shards: tuple = ()
@@ -168,7 +168,7 @@ def acceptance_jobs(catalog):
         needs = NATIVE_NEEDS | ({'trusted_timing'} if entry['driver'] == 'latency' else frozenset())
         report = f'acceptance/{job_id}/acceptance.json'
         return Job(job_id, DRIVER_PLATFORMS[entry['driver']], needs, steps, stages=('app-build', 'inputs'),
-                   evidence=(report,), report=report, **fields)
+                   evidence=(report,), verdict=report, **fields)
 
     for entry in catalog['jobs']:
         if entry['driver'] not in DRIVER_PLATFORMS:

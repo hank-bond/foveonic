@@ -591,7 +591,7 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual(result['outcome'], 'failed')
         self.assertRegex(result['reason'], '^its evidence out/missing.json did not come back')
 
-    def test_an_acceptance_job_passes_only_when_its_report_says_so(self):
+    def test_an_acceptance_job_passes_only_when_its_verdict_says_so(self):
         # Like kde-inhibit, the host's GUI prefix exits 0 whatever its command returns.
         inhibit = ('sh', '-c', '"$@"; exit 0', 'inhibit')
         catalog = {'jobs': [{'id': 'smoke-a', 'driver': 'smoke'}], 'change_gate': {'jobs': {}}}
@@ -606,7 +606,8 @@ class HostRunTests(unittest.TestCase):
             return result['outcome'], result['reason']
 
         self.assertEqual(outcome(True), ('passed', None))
-        self.assertEqual(outcome(False), ('failed', 'its report acceptance/smoke-a/acceptance.json does not show it passed'))
+        self.assertEqual(outcome('true'), ('failed', 'its verdict acceptance/smoke-a/acceptance.json does not show it passed'))
+        self.assertEqual(outcome(False), ('failed', 'its verdict acceptance/smoke-a/acceptance.json does not show it passed'))
 
     def test_a_failed_job_without_evidence_keeps_its_own_reason(self):
         evidence = Job('evidence', frozenset({'macos'}), frozenset(), evidence=('out/missing.json',),

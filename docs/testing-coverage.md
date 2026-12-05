@@ -116,7 +116,7 @@ The host registry is a JSON file that stays outside the repository, because it n
 - `setup`: commands, each a list of arguments, run in the checkout after the tools are copied and before the revision is shipped. A Windows host can use one to fail preparation when its Rex server runs in session 0. A Linux host can use one to set its display layout for GUI jobs.
 - `teardown`: commands run in the checkout when the host is put back, every time the coordinator took the lock, even when preparation or a job failed. Each runs even if an earlier one failed. Use them to put back what `setup` changed.
 - `trace_processor`: a Perfetto Trace Processor relative to the home directory, for acceptance jobs that record captures, or empty.
-- `gui_prefix`: arguments placed before every acceptance command, such as `caffeinate -u -d` to keep a Mac display awake or `kde-inhibit --power --screenSaver` on a Plasma desktop, or an empty list. `kde-inhibit` exits 0 whatever its command returns, so the job's `acceptance.json` decides whether it passed.
+- `gui_prefix`: arguments placed before every acceptance command, such as `caffeinate -u -d` to keep a Mac display awake or `kde-inhibit --power --screenSaver` on a Plasma desktop, or an empty list. `kde-inhibit` exits 0 whatever its command returns, so an acceptance job also needs its `acceptance.json` to show `jobs_passed`.
 
 Setup and teardown commands are host plumbing, so they run without `command_prefix`. A broken development environment then cannot stop teardown from putting the host back. A command that needs the development environment names it itself.
 
