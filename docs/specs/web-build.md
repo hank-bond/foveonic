@@ -87,7 +87,7 @@ After the catch-up with main, the same check measured these on 2026-12-05, so it
 | `dp3-quattro.x3f` | 0.20% | 7 of 255 |
 | `dp1.x3f` | 0.010% | 3 of 255 |
 
-Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not crash. On 2026-12-05 the heap reached 621 MiB on the first photo and peaked at 750 MiB.
+Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not crash. On 2026-12-05 the heap reached 611 MiB on the first photo and peaked at 740 MiB.
 
 ## Open questions
 
