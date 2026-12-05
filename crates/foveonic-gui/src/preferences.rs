@@ -1048,7 +1048,7 @@ mod preview_tests {
     #[test]
     fn processing_and_cache_configuration_roundtrip_without_changing_photo_settings() {
         let prefs = Preferences {
-            processing_quality: ProcessingQuality::Speed,
+            processing_quality: ProcessingQuality::Quality,
             disk_cache: foveonic::disk_cache::Settings {
                 enabled: false,
                 max_bytes: 5_000_000_000,
