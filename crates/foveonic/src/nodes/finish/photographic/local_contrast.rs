@@ -4,7 +4,7 @@ use super::{validate_geometry, Params};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -27,7 +27,7 @@ pub(crate) const LEVELS: u32 = 6;
 const STATE_BYTES: u64 = size_of::<[f32; 2]>() as u64;
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &ReadGuard,
     mut p: Params,
     extent: [u32; 2],
@@ -43,7 +43,7 @@ pub(crate) fn apply(
     let mut state = gpu.output_storage("Local contrast brightness", count * STATE_BYTES)?;
     let mut horizontal =
         gpu.output_storage("Local contrast horizontal", count * size_of::<f32>() as u64)?;
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
         Kernel::LocalContrastExtract,
         &mut [
@@ -63,7 +63,7 @@ pub(crate) fn apply(
         p.values[0] = (gain - 1.) * amount;
         for axis in 0..2 {
             p.shape[3] = axis;
-            let uniform = gpu.uniform(&p);
+            let uniform = gpu.uniform(&p)?;
             gpu.dispatch(
                 Kernel::LocalContrastBlur,
                 &mut [
@@ -76,7 +76,7 @@ pub(crate) fn apply(
             );
         }
     }
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
         Kernel::LocalContrastApply,
         &mut [

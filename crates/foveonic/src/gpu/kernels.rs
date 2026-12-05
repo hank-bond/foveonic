@@ -720,6 +720,10 @@ impl Gpu {
             queue.clone(),
             gate.clone(),
         ));
+        let attribution = std::sync::Arc::new(super::attribution::Attribution::new(
+            ledger.clone(),
+            device.clone(),
+        ));
         Self {
             device,
             queue,
@@ -736,6 +740,7 @@ impl Gpu {
             diagnostics: Default::default(),
             recycler: Default::default(),
             uploads: Default::default(),
+            attribution,
             gate,
             #[cfg(test)]
             observed: Default::default(),
@@ -743,6 +748,8 @@ impl Gpu {
             failing_allocations: Default::default(),
             #[cfg(test)]
             stalling_submission: Default::default(),
+            #[cfg(test)]
+            instance: None,
         }
     }
 

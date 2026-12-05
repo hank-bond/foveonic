@@ -6,7 +6,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -44,7 +44,7 @@ impl Params {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     rgb: &ReadGuard,
     blue: &ReadGuard,
     params: &Params,
@@ -56,7 +56,7 @@ pub(crate) fn apply(
         return Err("blue refresh inputs do not match their extents".into());
     }
     let mut output = gpu.storage("RGB with refreshed blue", rgb.size())?;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::BlueRefresh,

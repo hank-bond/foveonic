@@ -4,7 +4,7 @@ use super::noise_model;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -176,7 +176,7 @@ struct Measurement {
 }
 
 fn measure(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &ReadGuard,
     params: &Params,
     trace: &mut crate::gpu::GpuTrace,
@@ -184,7 +184,7 @@ fn measure(
     let maximum = params.source[2];
     let axes = if params.source[3] != 0 { AXES } else { 1 };
     let profile_groups = [maximum.div_ceil(LINE_WORKGROUP), axes as u32];
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut histogram = gpu.storage(
         "Shield sample histograms",
         AXES * LAYERS * HISTOGRAM_BINS * 4,
@@ -250,7 +250,7 @@ fn measure(
 }
 
 pub(crate) fn training_profiles(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &ReadGuard,
     extent: [u32; 2],
     regions: Regions,
@@ -282,7 +282,7 @@ pub(crate) fn training_profiles(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     original: &ReadGuard,
     black: &ReadGuard,

@@ -131,6 +131,14 @@ fn manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait() {
     );
     drop(legacy);
     assert_eq!(gpu.diagnostics.pending.load(Ordering::Acquire), 0);
+    // Timing is diagnostic: with GPU memory full the work goes untimed.
+    let mut full = gpu.trace(true, 1);
+    encode(&gpu, &mut full, &pipeline);
+    gpu.failing_allocations.store(1, Ordering::Relaxed);
+    let mut untimed = Profile::new(Mode::Gpu);
+    gpu.finish_trace(&full, &mut untimed).unwrap();
+    assert!(untimed.gpu.is_empty());
+    drop(full);
     let directory = std::env::var_os("FOVEONIC_GPU_DIAGNOSTIC_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| temporary.path().join("gpu"));

@@ -32,7 +32,7 @@ fn complete_fixed_radius_iterations_match_reference() {
     let directory = std::path::PathBuf::from(std::env::var_os("RGB_PREFILTER_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for fixture in manifest["cases"].as_array().unwrap() {
         let read =
             |name: &str| std::fs::read(directory.join(fixture[name].as_str().unwrap())).unwrap();
@@ -114,7 +114,7 @@ fn standalone_range_matches_native() {
         let bytes = std::fs::read(root.join(name)).unwrap();
         bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
     };
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in manifest["cases"].as_array().unwrap() {
         let extent = std::array::from_fn(|i| case["extent"][i].as_u64().unwrap() as u32);
         let model = std::array::from_fn(|i| case["model"][i].as_f64().unwrap());
@@ -155,7 +155,7 @@ fn standalone_range_matches_native() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let model = [40.0, 45.0, 50.0, 0.02, 0.015, 0.025, 0.0, 0.0, 0.0];
     let intensity: Vec<f32> = (0..14385).map(|i| 0.5 + (i % 97) as f32 * 0.01).collect();
     let adaptive: Vec<f32> = (0..16384).map(|i| 0.75 + (i % 64) as f32 * 0.005).collect();
@@ -302,7 +302,7 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     )
     .unwrap()
     .with_checkerboard_taps();
-    gpu.drop_spare();
+    gpu.executor().drop_spare();
     let fresh = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
     let fresh_rgb = gpu.readback(&fresh.rgb).unwrap();
 

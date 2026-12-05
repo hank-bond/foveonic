@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -32,7 +32,7 @@ impl Params {
 }
 /// Input and output contain one u32 per sample, with values restricted to0..255.
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &Params,
     profile: &mut Profile,
@@ -42,7 +42,7 @@ pub(crate) fn apply(
     if input.size() != size {
         return Err("byte mask geometry mismatch".into());
     }
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut output = gpu.storage("Doubled byte mask", size * 4)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

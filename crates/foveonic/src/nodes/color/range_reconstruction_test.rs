@@ -84,7 +84,7 @@ fn rejects_invalid_controls() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_reconstruction_toggle_preserves_flat_signal_color_and_gain() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut c = controls();
     // A bright constant field avoids the intentional dark neutralization and
     // black estimation branches. Filtering has no spatial signal to change.
@@ -117,7 +117,7 @@ fn gpu_reconstruction_toggle_preserves_flat_signal_color_and_gain() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_range_constant_and_deterministic_diffusion() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let input = vec![100_f32; 32 * 32 * 3];
     let src = gpu.upload("range constant fixture", &input).unwrap();
     for factor in [1, 2, 4] {
@@ -145,7 +145,7 @@ fn gpu_range_constant_and_deterministic_diffusion() {
 #[test]
 #[ignore = "requires a GPU"]
 fn gpu_finalizer_applies_matrix_before_nonlinear_correction() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut c = controls();
     c.channel_noise = [41., 63., 27.];
     c.matrix = [1.3, -0.2, 0.1, -0.15, 1.2, 0.05, 0.1, -0.25, 1.15];
@@ -196,7 +196,7 @@ fn gpu_finalizer_applies_matrix_before_nonlinear_correction() {
     }
     let input = gpu.upload("finalizer RGB", &input).unwrap();
     let ratios = gpu.upload("finalizer luminance", &ratios).unwrap();
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params).unwrap();
     let tables = gpu.upload("finalizer lookup", &p.tables).unwrap();
     let black = gpu.upload("finalizer black", &[0_f32; 4]).unwrap();
     let mut output = gpu.storage("finalizer result", 64 * 12).unwrap();
@@ -242,7 +242,7 @@ fn shader_contract_validates() {
 #[test]
 #[ignore = "requires a GPU"]
 fn disabled_filter_retains_spatial_samples_and_floating_color() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut c = controls();
     c.enabled = false;
     c.downsample = 4;
@@ -275,14 +275,14 @@ fn gpu_reduction_matches_recovered_finite_support() {
         .iter()
         .map(|v| v.as_f64().unwrap() as f32)
         .collect();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let src = gpu.upload("reduction signed fixture", &input).unwrap();
     for case in fixture["cases"].as_array().unwrap() {
         let mut c = controls();
         c.downsample = case["factor"].as_u64().unwrap() as u32;
         let factor = c.downsample;
         let p = Prepared::new([w, h], c).unwrap();
-        let uniform = gpu.uniform(&p.params);
+        let uniform = gpu.uniform(&p.params).unwrap();
         let rw = w / factor;
         let rh = h / factor;
         let mut output = gpu
@@ -318,7 +318,7 @@ fn gpu_reduction_matches_recovered_finite_support() {
 #[test]
 #[ignore = "requires a GPU"]
 fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let extent = [320_u32, 240_u32];
     let mut c = controls();
     c.downsample = 2;
@@ -344,7 +344,7 @@ fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
         .unwrap();
 
     // Fresh run with empty spare pool.
-    gpu.drop_spare();
+    gpu.executor().drop_spare();
     let fresh = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
     let fresh_bytes = gpu.readback(&fresh).unwrap();
 

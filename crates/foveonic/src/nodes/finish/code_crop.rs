@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -239,7 +239,7 @@ fn interpolation_kernel(sx: f64, sy: f64) -> Vec<f32> {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -249,7 +249,7 @@ pub(crate) fn apply(
         return Err("code crop input geometry mismatch".into());
     }
     let [ow, oh] = prepared.extent();
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let weights = gpu.upload("Code interpolation phases", &prepared.kernel)?;
     let mut output = gpu.output_storage(
         "Cropped integral RGB codes",

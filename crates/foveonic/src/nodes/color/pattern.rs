@@ -9,7 +9,7 @@ use crate::gpu::Binding::{Read, Write};
 mod tests;
 
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     profile::Profile,
     source::Result,
 };
@@ -67,7 +67,7 @@ pub(crate) struct Output {
     pub mask: Option<crate::gpu::ReadGuard>,
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &crate::gpu::ReadGuard,
     edges: &crate::gpu::ReadGuard,
     p: &Prepared,
@@ -78,7 +78,7 @@ pub(crate) fn apply(
     let [w, h, tiles, _] = p.params.shape;
     let n = u64::from(w) * u64::from(h) * u64::from(tiles);
     let mut masks = gpu.storage("Native pattern selection", n * 4)?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let groups = [w.div_ceil(8), (h * tiles).div_ceil(8)];
     let mut trace = gpu.trace(profile.mode.gpu(), 7);
     gpu.dispatch(

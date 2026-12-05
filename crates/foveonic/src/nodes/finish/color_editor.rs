@@ -4,7 +4,7 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -201,7 +201,7 @@ pub(super) fn guide_matrix(space: ColorSpace) -> [[f32; 4]; 3] {
 }
 
 fn pass(
-    gpu: &Gpu,
+    gpu: &Context,
     kernel: Kernel,
     input: &ReadGuard,
     auxiliary: Option<&ReadGuard>,
@@ -215,7 +215,7 @@ fn pass(
         kernel.label(),
         pixels * if rgb { 12 } else { params.adjustment_bytes() },
     )?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut bindings = vec![
         (0, Read(input)),
         (1, Read(&uniform)),
@@ -236,7 +236,7 @@ fn pass(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: &ReadGuard,
     mut p: Params,
@@ -320,8 +320,8 @@ impl From<[f32; 8]> for Sample {
 }
 
 /// Full photographic samples remain on the GPU.
-pub(crate) fn pick(gpu: &Gpu, guide: &ReadGuard, params: PickParams) -> Result<Sample> {
-    let uniform = gpu.uniform(&params);
+pub(crate) fn pick(gpu: &Context, guide: &ReadGuard, params: PickParams) -> Result<Sample> {
+    let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("Color Range pick", size_of::<Sample>() as u64)?;
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(

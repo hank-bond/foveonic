@@ -33,6 +33,12 @@ const TRANSFER_BYTES_PER_UNIT: u64 = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubmissionId(u64);
 
+impl SubmissionId {
+    pub(super) fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// One operation in a submission, which costs are learned by.
 #[derive(Clone, Copy)]
 pub(crate) enum Operation {
@@ -109,6 +115,21 @@ pub(super) enum Status {
     Unfinished,
     /// Finished, or failed: see [`Books::failures`].
     Done,
+}
+
+/// How far the device's submissions have got.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Progress {
+    /// The latest submission taken.
+    pub(super) latest: u64,
+    oldest_unfinished: Option<u64>,
+}
+
+impl Progress {
+    /// Whether submission `id` and everything before it have finished.
+    pub(super) fn retired(self, id: u64) -> bool {
+        id <= self.latest && self.oldest_unfinished.is_none_or(|oldest| id < oldest)
+    }
 }
 
 /// The ledger's books. Every method takes the time it acts at, so a test can
@@ -288,6 +309,13 @@ impl Books {
     /// Whether a submission from `first` to `last` failed.
     pub(super) fn failed_within(&self, first: SubmissionId, last: SubmissionId) -> bool {
         self.failed.range(first.0..=last.0).next().is_some()
+    }
+
+    fn progress(&self) -> Progress {
+        Progress {
+            latest: self.next,
+            oldest_unfinished: self.unfinished.keys().next().copied(),
+        }
     }
 
     pub(super) fn status(&self, id: SubmissionId) -> Status {
@@ -596,6 +624,10 @@ impl Ledger {
 
     pub(super) fn books(&self) -> MutexGuard<'_, Books> {
         lock(&self.books)
+    }
+
+    pub(super) fn progress(&self) -> Progress {
+        self.books().progress()
     }
 
     /// Wait until `work` fits its tier's allowance, then take its place.

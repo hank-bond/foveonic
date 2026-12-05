@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -58,7 +58,7 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -69,7 +69,7 @@ pub(crate) fn apply(
         return Err("column-gain input does not match its extent".into());
     }
     let mut output = gpu.storage("Column-corrected sensor cells", input.size())?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let gains = gpu.upload("Column gain coefficients", &p.gains)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

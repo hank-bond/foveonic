@@ -22,7 +22,7 @@ fn complete_native_wrappers_preserve_immutable_pass_ownership() {
     let directory = std::path::PathBuf::from(std::env::var_os("PURPLE_FRINGE_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in manifest["cases"].as_array().unwrap() {
         let ints = |name: &str| {
             case[name]

@@ -7,7 +7,7 @@ use super::{
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -142,7 +142,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -203,7 +203,7 @@ pub(crate) fn apply(
 }
 
 fn guided_mean(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     original: &ReadGuard,
     extent: [u32; 2],
@@ -215,7 +215,7 @@ fn guided_mean(
         shape: [extent[0], extent[1], 0, 0],
         controls: [0.9, 0., 0., 0.],
     };
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let model = gpu.upload("Edge-guide variance model", model)?;
     let mut guide = gpu.storage("Edge-guide weights", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
@@ -243,7 +243,7 @@ fn guided_mean(
 }
 
 fn recursive_mean(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     guide: &ReadGuard,
     extent: [u32; 2],
@@ -253,7 +253,7 @@ fn recursive_mean(
     let uniform = gpu.uniform(&AdaptiveParams {
         shape: [extent[0], extent[1], 0, 0],
         controls: [0.9, 0., 0., 0.],
-    });
+    })?;
     let mut output = gpu.storage("Transposed recursive RGB mean", bytes * 3)?;
     let mut transposed = gpu.storage("Transposed edge guide", bytes)?;
     let mut scratch = gpu.storage("Recursive forward RGB and weight", bytes * 4)?;
@@ -276,7 +276,7 @@ fn recursive_mean(
 }
 
 fn residual_blend(
-    gpu: &Gpu,
+    gpu: &Context,
     current: &ReadGuard,
     candidate: &ReadGuard,
     extent: [u32; 2],
@@ -287,7 +287,7 @@ fn residual_blend(
     let uniform = gpu.uniform(&AdaptiveParams {
         shape: [extent[0], extent[1], 0, 0],
         controls: [0., minimum, 0., 0.],
-    });
+    })?;
     let lookup = gpu.upload("Residual brightness and damping", lookup)?;
     let mut output = gpu.storage("Residual-damped RGB scales", current.size())?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
@@ -308,7 +308,7 @@ fn residual_blend(
 }
 
 fn protect(
-    gpu: &Gpu,
+    gpu: &Context,
     current: &ReadGuard,
     candidate: &ReadGuard,
     original: &ReadGuard,
@@ -324,7 +324,7 @@ fn protect(
     {
         return Err("RGB protection inputs have different extents".into());
     }
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut weights = gpu.storage("RGB filter protection weights", bytes / 3)?;
     let mut output = gpu.storage("Two-scale filtered RGB", bytes)?;
     let brightness = gpu.upload("Filter brightness protection", lookup)?;

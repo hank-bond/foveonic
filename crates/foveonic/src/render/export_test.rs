@@ -35,7 +35,11 @@ fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
         })
         .collect();
     let mut image = RenderedImage {
-        buffer: engine.gpu.upload("Rotation ramp", &pixels).unwrap(),
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("Rotation ramp", &pixels)
+            .unwrap(),
         description: Description {
             linear_white: 4095,
             view_baked: false,
@@ -148,7 +152,11 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
     let directory = Directory::new();
     let pixels: Vec<f32> = (0..8 * 6 * 3).map(|i| (i + 1) as f32 / 160.).collect();
     let mut image = RenderedImage {
-        buffer: engine.gpu.upload("Crop fixture", &pixels).unwrap(),
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("Crop fixture", &pixels)
+            .unwrap(),
         description: Description {
             linear_white: 4095,
             view_baked: false,
@@ -260,7 +268,11 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
         ColorSpace::ProPhotoRgb,
     ] {
         let mut image = RenderedImage {
-            buffer: engine.gpu.upload("Destination fixture", &pixels).unwrap(),
+            buffer: engine
+                .gpu
+                .test_context()
+                .upload("Destination fixture", &pixels)
+                .unwrap(),
             description: Description {
                 linear_white: 4095,
                 view_baked: false,
@@ -387,6 +399,7 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
     let image = RenderedImage {
         buffer: engine
             .gpu
+            .test_context()
             .upload("Zero sharpening fixture", &pixels)
             .unwrap(),
         description: Description {
@@ -584,6 +597,7 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
         let image = RenderedImage {
             buffer: engine
                 .gpu
+                .test_context()
                 .upload("ProPhoto shadow", &vec![linear; 64 * 64 * 3])
                 .unwrap(),
             description: Description {
@@ -666,7 +680,11 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
             [24, 32]
         };
         let mut whole = RenderedImage {
-            buffer: engine.gpu.upload("Rotation whole", &pixels).unwrap(),
+            buffer: engine
+                .gpu
+                .test_context()
+                .upload("Rotation whole", &pixels)
+                .unwrap(),
             description: Description::new([32, 24], Space::ToneMappedRgb(ColorSpace::Srgb)),
             view: crate::image::View {
                 sampling: None,
@@ -722,7 +740,11 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                     );
                 }
                 let mut detail = whole.clone();
-                detail.buffer = engine.gpu.upload("Rotation region", &data).unwrap();
+                detail.buffer = engine
+                    .gpu
+                    .test_context()
+                    .upload("Rotation region", &data)
+                    .unwrap();
                 detail.description =
                     Description::new(storage, Space::ToneMappedRgb(ColorSpace::Srgb));
                 detail.view = crate::image::View {

@@ -4,14 +4,14 @@ use super::{Prepared, Stage};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
 };
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     stage: Stage,
     inputs: &[&ReadGuard],
     prepared: &Prepared,
@@ -28,7 +28,7 @@ pub(crate) fn apply(
         let size = output.size();
         gpu.copy(inputs[1], output.write(), size);
     }
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let table = if matches!(stage, Stage::Directional | Stage::Histogram) {
         let (indexes, weights) = prepared.table(matches!(stage, Stage::Directional));
         Some((

@@ -21,7 +21,11 @@ fn camera_encoding_uses_one_linear_range_and_rejects_invalid_samples() {
     prepared.mapping = Matrix::diagonal([1. / 4095.; 3]);
     prepared.neutral = [0.5, 1., 0.25];
     let image = |values: &[f32]| RenderedImage {
-        buffer: engine.gpu.upload("DNG encoding fixture", values).unwrap(),
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("DNG encoding fixture", values)
+            .unwrap(),
         description: Description {
             linear_white: 4095,
             view_baked: false,
@@ -107,7 +111,11 @@ fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
         })
         .collect();
     let mut image = RenderedImage {
-        buffer: engine.gpu.upload("DNG rotation ramp", &pixels).unwrap(),
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("DNG rotation ramp", &pixels)
+            .unwrap(),
         description: Description {
             linear_white: 4095,
             view_baked: true,
@@ -188,7 +196,11 @@ fn dng_dense_camera_encoding_full_frame() {
     let samples: Vec<f32> = (0..extent[0] as usize * extent[1] as usize * 3)
         .map(|i| ((i.wrapping_mul(37) % 10001) as f32 * 0.5) - 300.)
         .collect();
-    let buffer = engine.gpu.upload("DNG dense fixture", &samples).unwrap();
+    let buffer = engine
+        .gpu
+        .test_context()
+        .upload("DNG dense fixture", &samples)
+        .unwrap();
     drop(samples);
     let image = RenderedImage {
         buffer,

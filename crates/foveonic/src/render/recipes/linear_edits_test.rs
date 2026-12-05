@@ -821,6 +821,7 @@ fn scope_normalization_follows_declared_linear_white() {
         let image = RenderedImage {
             buffer: engine
                 .gpu
+                .test_context()
                 .upload("Synthetic linear codes", &values)
                 .unwrap(),
             description,
@@ -840,8 +841,13 @@ fn scope_normalization_follows_declared_linear_white() {
             owner: engine.owner.clone(),
             regional: None,
         };
-        let scopes =
-            crate::scopes::analyze(&engine.gpu, &image, None, &mut Profile::default()).unwrap();
+        let scopes = crate::scopes::analyze(
+            &engine.gpu.test_context(),
+            &image,
+            None,
+            &mut Profile::default(),
+        )
+        .unwrap();
         assert_eq!(scopes.linear_white, white);
         if let Some(expected) = &expected {
             assert_eq!(&scopes.counts, expected);
@@ -1485,7 +1491,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                     let mask_cells = pack(mask);
                     let analysis_cells = pack(analysis_mask);
                     let fitted = fit_scene(
-                        gpu,
+                        &gpu,
                         Samples {
                             rgb: &analysis_rgb.buffer,
                             mask: &analysis_cells,
@@ -1496,7 +1502,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                     )
                     .unwrap();
                     let replay = apply_response(
-                        gpu,
+                        &gpu,
                         Samples {
                             rgb: &input.buffer,
                             mask: &mask_cells,

@@ -2,7 +2,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -63,7 +63,7 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -74,7 +74,7 @@ pub(crate) fn apply(
     }
     let mut output = gpu.storage("Blue mismatch repair", input.size())?;
     gpu.copy(input, output.write(), input.size());
-    let params = gpu.uniform(&prepared.params);
+    let params = gpu.uniform(&prepared.params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::BlueMismatch,

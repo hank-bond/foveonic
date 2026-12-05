@@ -2,7 +2,7 @@
 
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     image::{RenderedImage, Space},
     profile::Profile,
     source::Result,
@@ -53,7 +53,7 @@ impl Scopes {
 pub type Region = [u32; 4];
 
 pub(crate) fn analyze(
-    gpu: &Gpu,
+    gpu: &Context,
     image: &RenderedImage,
     region: Option<Region>,
     profile: &mut Profile,
@@ -79,8 +79,8 @@ pub(crate) fn analyze(
         (offset[1] + top) as f32 / whole[1] as f32,
         (offset[0] + right) as f32 / whole[0] as f32,
         (offset[1] + bottom) as f32 / whole[1] as f32,
-    ]);
-    let origin = gpu.uniform(&[origin[0], origin[1], 0, 0]);
+    ])?;
+    let origin = gpu.uniform(&[origin[0], origin[1], 0, 0])?;
     let factor = (512. / w as f32).min(512. / h as f32).min(1.);
     let samples = [
         (w as f32 * factor).round().max(1.) as u32,
@@ -112,7 +112,7 @@ pub(crate) fn analyze(
             _ => 0,
         },
     ];
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let white = gpu.uniform(&[
         if matches!(space, Space::LinearRgb(_)) {
             image.description().linear_white as f32
@@ -122,7 +122,7 @@ pub(crate) fn analyze(
         0.,
         0.,
         0.,
-    ]);
+    ])?;
     let mut counts = gpu.storage("Scope counts", COUNT as u64 * 4)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

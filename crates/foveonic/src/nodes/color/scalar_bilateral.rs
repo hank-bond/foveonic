@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -114,7 +114,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -124,7 +124,7 @@ pub(crate) fn apply(
     if input.size() != bytes {
         return Err("scalar bilateral input extent mismatch".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let intensity = gpu.upload("Scalar variance weights", &prepared.intensity)?;
     let range = gpu.upload("Scalar range weights", &prepared.range)?;
     let adaptive = gpu.upload("Scalar blend weights", &prepared.adaptive)?;

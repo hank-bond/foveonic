@@ -126,12 +126,15 @@ mod tests {
         };
         let blue = prepare_blue(&source.metadata).unwrap();
         let input = gpu
+            .test_context()
             .upload(
                 "Original blue mismatch input",
                 &read(c["blue-mismatch"]["input"]["file"].as_str().unwrap()),
             )
             .unwrap();
-        let output = blue_mismatch::apply(&gpu, &input, &blue, &mut Default::default()).unwrap();
+        let output =
+            blue_mismatch::apply(&gpu.test_context(), &input, &blue, &mut Default::default())
+                .unwrap();
         let actual = gpu.readback(&output).unwrap();
         assert_eq!(
             actual,
@@ -140,15 +143,21 @@ mod tests {
         );
         let prepared = prepare_restoration(&source.metadata).unwrap();
         let input = gpu
+            .test_context()
             .upload(
                 "Original highlight RGB",
                 &read(c["restoration"]["input"]["file"].as_str().unwrap()),
             )
             .unwrap();
         let start = std::time::Instant::now();
-        let output =
-            highlight_restoration::apply(&gpu, &input, None, &prepared, &mut Default::default())
-                .unwrap();
+        let output = highlight_restoration::apply(
+            &gpu.test_context(),
+            &input,
+            None,
+            &prepared,
+            &mut Default::default(),
+        )
+        .unwrap();
         let b = gpu.readback(&output.rgb).unwrap();
         eprintln!("Highlight GPU+readback {:?}", start.elapsed());
         let actual = bytemuck::cast_slice::<u8, f32>(&b);

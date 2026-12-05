@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -37,7 +37,7 @@ impl Params {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     params: &Params,
     profile: &mut Profile,
@@ -47,7 +47,7 @@ pub(crate) fn apply(
     if input.size() != bytes {
         return Err("mask image geometry mismatch".into());
     }
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     let mut output = gpu.storage("Binary mask image", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

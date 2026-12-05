@@ -1,7 +1,7 @@
 //! Copies a rectangular numerical signal on the GPU while preserving every component bit.
 
 use crate::{
-    gpu::{Gpu, ReadGuard},
+    gpu::{Context, ReadGuard},
     recipe::Key,
     source::Result,
 };
@@ -134,7 +134,7 @@ pub(crate) fn map_view(mut view: crate::image::View, bounds: [u32; 4]) -> crate:
     view
 }
 
-pub(crate) fn apply(gpu: &Gpu, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
     let pixel_bytes = u64::from(prepared.components) * std::mem::size_of::<f32>() as u64;
     if input.size() != u64::from(prepared.source[0]) * u64::from(prepared.source[1]) * pixel_bytes {
         return Err("numerical region input geometry mismatch".into());

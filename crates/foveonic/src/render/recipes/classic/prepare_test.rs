@@ -36,9 +36,16 @@ fn complete_original_correction_matches_reference() {
     .unwrap();
     let gpu = crate::gpu::Gpu::new().unwrap();
     let input = gpu
+        .test_context()
         .upload("Original Classic layers", source.samples().as_ref())
         .unwrap();
-    let output = apply_correction(&gpu, &input, &p.correction, &mut Default::default()).unwrap();
+    let output = apply_correction(
+        &gpu.test_context(),
+        &input,
+        &p.correction,
+        &mut Default::default(),
+    )
+    .unwrap();
     let bytes = gpu.readback(&output).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
     let expected = std::fs::read(std::env::var("CLASSIC_CORRECTION_REFERENCE").unwrap()).unwrap();
@@ -126,9 +133,17 @@ fn actual_color_rows_match_reference() {
             .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32)
             .collect();
-        let input = gpu.upload("Captured color row", &input).unwrap();
-        let (output, layers) =
-            apply_transform(&gpu, &input, &p.transform, &mut Default::default()).unwrap();
+        let input = gpu
+            .test_context()
+            .upload("Captured color row", &input)
+            .unwrap();
+        let (output, layers) = apply_transform(
+            &gpu.test_context(),
+            &input,
+            &p.transform,
+            &mut Default::default(),
+        )
+        .unwrap();
         let layer_bytes = gpu.readback(&layers).unwrap();
         let layer_values = bytemuck::cast_slice::<u8, f32>(&layer_bytes);
         let layer_expected = std::fs::read(directory.join(format!("row-{row:04}-x3.bin"))).unwrap();

@@ -781,3 +781,72 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
     );
     working.clear().unwrap();
 }
+
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_photographs_render_charges_every_allocation_and_profiles_its_peak_by_owner() {
+    // A fresh device, so its books hold only this test.
+    let engine = Engine::new().unwrap();
+    // wgpu's own count of live buffers checks the books independently.
+    let live = || {
+        engine.wait_for_submitted_work().unwrap();
+        let buffers = engine.gpu.live_buffers() as isize;
+        (buffers, engine.gpu.memory_totals().charges as isize)
+    };
+    let before = live();
+    let source = fixture();
+    let settings = settings();
+    let mut photo = session(&engine, &source, &settings);
+    let mut profile = Profile::new(crate::profile::Mode::Wall);
+    let output = image(
+        engine
+            .render_reduced_photo(&mut photo, &settings, &["final"], || false, &mut profile)
+            .unwrap(),
+    );
+    assert_eq!(output.buffer.owner().category(), "output");
+    let after = live();
+    assert_eq!(after.0 - before.0, after.1 - before.1);
+    let peak = profile
+        .gpu_memory
+        .iter()
+        .map(|graph| graph.report.peak_bytes)
+        .max();
+    assert!(peak >= Some(output.buffer.capacity()));
+    for graph in &profile.gpu_memory {
+        let report = &graph.report;
+        for owner in &report.owners {
+            assert!(
+                matches!(
+                    owner.category,
+                    "node" | "output" | "spare" | "upload-cache" | "upload-staging" | "readback"
+                ),
+                "a render allocation outside its nodes: {owner:?}"
+            );
+        }
+        assert_eq!(
+            report.owners.iter().map(|o| o.at_peak_bytes).sum::<u64>(),
+            report.peak_bytes
+        );
+    }
+    let totals = engine.gpu.memory_totals();
+    assert_eq!(totals.counted_by_owners, totals.held + totals.in_flight);
+    assert_eq!(totals.in_flight_by_owners, totals.in_flight);
+    assert_eq!(totals.counted_by_charges, totals.held + totals.in_flight);
+    assert_eq!(totals.in_flight_by_charges, totals.in_flight);
+    assert_eq!(
+        totals.created - totals.freed,
+        totals.held + totals.in_flight
+    );
+
+    drop((output, photo));
+    engine.release_reuse_storage();
+    engine.wait_for_submitted_work().unwrap();
+    let totals = engine.gpu.memory_totals();
+    assert_eq!((totals.held, totals.in_flight), (0, 0), "{totals:?}");
+    assert_eq!(totals.created, totals.freed);
+    assert_eq!(
+        live(),
+        (before.0, 0),
+        "every buffer the render made is gone"
+    );
+}

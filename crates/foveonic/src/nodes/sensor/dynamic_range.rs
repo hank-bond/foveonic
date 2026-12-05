@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -16,7 +16,7 @@ const COEFFICIENT_WORDS: u64 = 8;
 /// Populate the shared directional-restoration work planes without reading image data on the host.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     evidence: &ReadGuard,
     unfiltered: &ReadGuard,

@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -175,7 +175,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -187,7 +187,7 @@ pub(crate) fn apply(
     let size = u64::from(w) * u64::from(h) * 12;
     let mut horizontal = gpu.storage("Signed chroma horizontal", size)?;
     let mut output = gpu.storage("Signed chroma output", size)?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let tables = gpu.upload("Tapered signed chroma correction", &p.tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
@@ -217,7 +217,7 @@ pub(crate) fn apply(
 }
 
 fn apply_recursive(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -241,7 +241,7 @@ fn apply_recursive(
         "Recursive chroma output",
         u64::from(width) * u64::from(height) * 12,
     )?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let tables = gpu.upload("Recursive chroma lookup", &p.tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 3);
     gpu.dispatch(

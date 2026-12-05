@@ -4,7 +4,7 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -105,7 +105,7 @@ impl Params {
     }
 }
 fn dispatch_pass(
-    gpu: &Gpu,
+    gpu: &Context,
     kernel: Kernel,
     input: &ReadGuard,
     aux: Option<&ReadGuard>,
@@ -117,7 +117,7 @@ fn dispatch_pass(
         "Shadow neutrality",
         u64::from(params.extent[0]) * u64::from(params.extent[1]) * channels * COMPONENT_BYTES,
     )?;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut bindings = vec![
         (0, Read(input)),
         (1, Read(&uniform)),
@@ -137,7 +137,7 @@ fn dispatch_pass(
     Ok(output)
 }
 pub(crate) fn prepare_guide(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mut params: Params,
     extent: [u32; 2],
@@ -180,7 +180,7 @@ pub(crate) fn prepare_guide(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     regional: &ReadGuard,
     mut params: Params,

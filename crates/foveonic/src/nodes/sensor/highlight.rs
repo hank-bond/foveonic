@@ -5,7 +5,7 @@
 //! and preprocess.rs at e47af35, including the owner's existing highlight changes.
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
 };
@@ -400,7 +400,7 @@ pub(crate) fn materialize(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: Option<&crate::gpu::ReadGuard>,
     p: &Prepared,
     want_density: bool,
@@ -409,7 +409,7 @@ pub(crate) fn apply(
     let params = p.processing_params();
     let [width, height] = params.extent;
     let size = u64::from(width) * u64::from(height) * 4;
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let original = gpu.upload(
         "Original camera clipping flags",
         p.flags

@@ -104,7 +104,10 @@ fn run(
                     working_scale: Scale::NATIVE,
                     view: None,
                     view_baked: false,
-                    buffer: engine.gpu.upload("Reach noise", &slot.samples)?,
+                    buffer: engine
+                        .gpu
+                        .test_context()
+                        .upload("Reach noise", &slot.samples)?,
                     description: slot.layout.description,
                 },
             ))

@@ -118,7 +118,7 @@ impl PickParams {
 }
 
 pub(crate) fn pick(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     params: PickParams,
 ) -> Result<Controls> {
@@ -126,7 +126,7 @@ pub(crate) fn pick(
         Binding::{Read, Write},
         Kernel,
     };
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("White balance patch", 16)?;
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(

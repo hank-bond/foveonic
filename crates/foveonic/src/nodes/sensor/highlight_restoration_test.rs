@@ -8,7 +8,7 @@ fn singular_source_inverse_is_rejected() {
 #[test]
 #[ignore = "requires GPU"]
 fn full_quattro_extreme_evidence_keeps_original_peaks_and_halo() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [2944, 1836];
     let source: Vec<f32> = (0..extent[1])
         .flat_map(|y| {
@@ -64,7 +64,7 @@ fn full_quattro_extreme_evidence_keeps_original_peaks_and_halo() {
 #[ignore = "requires GPU"]
 fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
     use crate::nodes::sensor::pool::{Prepared as Grid, Signal};
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [517_u32, 519_u32];
     let mut source = [1000_f32, 2000., 3000.].repeat((extent[0] * extent[1]) as usize);
     for [x, y] in [[200, 200], [516, 518]] {
@@ -87,14 +87,14 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
             .with_extent(logical.map(|side| side + 6))
             .unwrap()
             .with_origin([3, 3]);
-        let before = gpu.activity();
+        let before = gpu.executor().activity();
         let actual = prepared
             .evidence(grid)
             .unwrap()
             .apply(&gpu, &input, &mut Profile::default())
             .unwrap();
         assert_eq!(
-            gpu.activity().since(before).dispatches,
+            gpu.executor().activity().since(before).dispatches,
             if divisor == 256 { 1 } else { 2 }
         );
 
@@ -104,11 +104,11 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
         let mut expected = gpu
             .storage("Single-pass evidence", u64::from(w) * u64::from(h) * 32)
             .unwrap();
-        let params = gpu.uniform(&prepared.params);
+        let params = gpu.uniform(&prepared.params).unwrap();
         let matrix = gpu
             .upload("Single-pass matrices", &prepared.matrix)
             .unwrap();
-        let uniform = gpu.uniform(&grid);
+        let uniform = gpu.uniform(&grid).unwrap();
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
             Kernel::HighlightEvidence,
@@ -144,7 +144,7 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
 #[test]
 #[ignore = "requires GPU"]
 fn repaired_speckles_do_not_regain_original_highlight_damage() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let grid = crate::render::WorkingGrid::new([64, 64], crate::render::Scale::new(4).unwrap(), 8)
         .unwrap()
         .with_halo(4)
@@ -201,7 +201,7 @@ fn repaired_speckles_do_not_regain_original_highlight_damage() {
 #[test]
 #[ignore = "requires GPU"]
 fn pooled_detector_coverage_matches_native_classification() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [33, 25];
     let cells = extent[0] * extent[1];
     let values: Vec<f32> = (0..cells * 3)
@@ -218,7 +218,7 @@ fn pooled_detector_coverage_matches_native_classification() {
         [1., 0., 0., 0., 1., 0., 0., 0., 1.],
     )
     .unwrap();
-    let params = gpu.uniform(&prepared.params);
+    let params = gpu.uniform(&prepared.params).unwrap();
     let matrix = gpu
         .upload("Native detector matrices", &prepared.matrix)
         .unwrap();
@@ -330,7 +330,7 @@ fn evidence_rejects_grid_origins_outside_output() {
 #[test]
 #[ignore = "requires GPU"]
 fn pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let extent = [17, 13];
     let mut pixels = [1000_f32, 2000., 3000.].repeat((extent[0] * extent[1]) as usize);
     pixels[..3].fill(14100.);
@@ -423,7 +423,7 @@ fn pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage() {
 #[test]
 #[ignore = "requires GPU"]
 fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let grid = crate::render::WorkingGrid::new([64, 64], crate::render::Scale::new(4).unwrap(), 8)
         .unwrap()
         .with_halo(4)
@@ -493,7 +493,7 @@ fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
 #[test]
 #[ignore = "requires GPU"]
 fn partial_color_cells_keep_edge_recovery_and_original_samples() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for [width, height] in [[35, 33], [50, 35]] {
         let mut source = [1000_f32, 2000., 3000.].repeat(width * height);
         for y in 0..height {
@@ -538,7 +538,7 @@ fn enabled_restoration_matches_independent_equations() {
     );
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let read = |name: String| -> Vec<f32> {
         let b = std::fs::read(directory.join(name)).unwrap();
         b.as_chunks::<4>()
@@ -610,7 +610,7 @@ fn channel_recovery_matches_independent_complete_highlight_equations() {
     );
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let n = case["n"].as_u64().unwrap();
         let extent = std::array::from_fn(|i| case["extent"][i].as_u64().unwrap() as u32);

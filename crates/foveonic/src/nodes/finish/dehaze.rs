@@ -4,7 +4,7 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Gpu, GpuTrace, Kernel, ReadGuard,
+        Context, GpuTrace, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -269,7 +269,7 @@ impl Params {
 }
 
 pub(crate) fn estimate(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: Estimate,
     profile: &mut Profile,
@@ -287,12 +287,12 @@ pub(crate) fn estimate(
 }
 
 fn estimate_brightness(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: Estimate,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut output = gpu.storage("Dehaze estimate", 32)?;
     let mut histogram = gpu.storage(
         "Dehaze brightness histogram",
@@ -327,7 +327,7 @@ fn estimate_brightness(
 }
 
 fn prepare_analysis_pixels(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: Estimate,
     uniform: &ReadGuard,
@@ -349,13 +349,13 @@ fn prepare_analysis_pixels(
 }
 
 fn estimate_color(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: Estimate,
     offsets: Option<&[u32]>,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut output = gpu.storage("Dehaze estimate", 32)?;
     let minimum_passes = offsets.map_or(2, |steps| steps.len() as u32);
     let mut trace = gpu.trace(profile.mode.gpu(), 3 + minimum_passes);
@@ -441,7 +441,7 @@ fn minimum_offsets(radius: u32) -> Vec<u32> {
 }
 
 fn neighborhood_minimum(
-    gpu: &Gpu,
+    gpu: &Context,
     pixels: &ReadGuard,
     p: Estimate,
     uniform: &ReadGuard,
@@ -453,7 +453,7 @@ fn neighborhood_minimum(
     let mut dark = gpu.storage("Dehaze neighborhood minimum", count * 4)?;
     let mut horizontal = gpu.storage("Dehaze horizontal minimum", count * 4)?;
     if let Some(offsets) = offsets {
-        let first = gpu.uniform(&[p.shape[2], p.shape[3], offsets[0], 0]);
+        let first = gpu.uniform(&[p.shape[2], p.shape[3], offsets[0], 0])?;
         gpu.dispatch(
             Kernel::DehazeMinimumPrepare,
             &mut [
@@ -465,7 +465,7 @@ fn neighborhood_minimum(
             trace,
         );
         for &offset in &offsets[1..] {
-            let step = gpu.uniform(&[p.shape[2], p.shape[3], offset, 0]);
+            let step = gpu.uniform(&[p.shape[2], p.shape[3], offset, 0])?;
             gpu.dispatch(
                 Kernel::DehazeMinimumExpand,
                 &mut [
@@ -504,7 +504,7 @@ fn neighborhood_minimum(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     analysis: &ReadGuard,
     p: Params,
@@ -515,7 +515,7 @@ pub(crate) fn apply(
     if p.shape[..2] != extent || input.size() != bytes || analysis.size() != 32 {
         return Err("Dehaze correction geometry mismatch".into());
     }
-    let uniform = gpu.uniform(&p);
+    let uniform = gpu.uniform(&p)?;
     let mut output = gpu.output_storage("Dehaze corrected RGB", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

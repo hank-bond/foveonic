@@ -4,7 +4,7 @@ use super::uv_repair;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -126,7 +126,7 @@ impl Prepared {
 }
 
 fn gain(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mut output: ReadGuard,
     prepared: &Prepared,
@@ -135,7 +135,7 @@ fn gain(
 ) -> Result<ReadGuard> {
     let mut params = prepared.params;
     params.shape[3] = u32::from(inverse);
-    let uniform = gpu.uniform(&params);
+    let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::RgbPrefilterGain,
@@ -152,7 +152,7 @@ fn gain(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -167,7 +167,7 @@ pub(crate) fn apply(
     let classified = uv_repair::apply(gpu, &balanced, &yuv, &prepared.uv, profile)?;
     let restored =
         uv_repair::convert(gpu, &classified.yuv, extent, uv_repair::YUV_TO_RGB, profile)?;
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let mut repaired = yuv;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     // The wrapper blends into the converted/repaired image; its separate
@@ -291,7 +291,7 @@ impl RangePrepared {
 }
 
 pub(crate) fn apply_range(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &RangePrepared,
     profile: &mut Profile,
@@ -301,7 +301,7 @@ pub(crate) fn apply_range(
     if input.size() != bytes {
         return Err("standalone RGB range input size does not match extent".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let model = gpu.upload("Standalone RGB range noise model", &prepared.model)?;
     let intensity = gpu.upload("Standalone RGB range conditioning", &prepared.intensity)?;
     let range = gpu.upload("Standalone RGB range weights", &prepared.range)?;

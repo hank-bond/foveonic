@@ -75,7 +75,7 @@ fn parallel_filter_measures_native_histogram_accumulation_error() {
     // The native library SHA256 is
     // a0f64d511d4b7fdfbcc11673b74dfdd61a85bd06128804e0f324214b64f21229.
     let fixture = include_bytes!("histogram_bilateral.fixture");
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let [w, h] = [17, 64];
     let count = (w * h) as usize;
     let mut case = 0;
@@ -148,7 +148,7 @@ fn full_size_quantized_filter_profile() {
         .map(|i| 1000. + (i % 180) as f32)
         .collect();
     let prepared = Prepared::new(extent, 11, VARIANCE, 0.1, 0.25, blend_table(2), 13000.).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu.upload("Full scalar codes", &source).unwrap();
     for iteration in 0..6 {
         let mut profile = Profile::new(crate::profile::Mode::Gpu);
@@ -223,7 +223,7 @@ fn acquired_blue_tile_measures_native_histogram_history() {
         std::fs::read(directory.join("blend-adaptive.bin")).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&prepared.adaptive)
     );
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let input = gpu.upload("Acquired repaired blue", &original).unwrap();
     let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
     let bytes = gpu.readback(&output).unwrap();

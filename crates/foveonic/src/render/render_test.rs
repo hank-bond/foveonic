@@ -315,6 +315,7 @@ fn scalar_fields_preserve_geometry_and_values_without_rgb_storage() {
     let mut scalar = image(&engine, &[0.; 18]);
     scalar.buffer = engine
         .gpu
+        .test_context()
         .upload("Scalar fixture", &[-10_f32, -0.25, 0.5, -0.1, 0.75, 1.5])
         .unwrap();
     scalar.description.layout = Layout::Scalar32Float;
@@ -443,6 +444,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     assert_eq!(scopes.counts, repeat.counts);
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Sensor scope fixture",
             &[
@@ -461,6 +463,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     assert_eq!(sensor.outside(0), [0, 0, 0]);
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload("RGB luminance fixture", &[1_f32, 0., 0.].repeat(6))
         .unwrap();
     for (space, bin) in [
@@ -476,6 +479,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     }
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Camera-code RGB scope fixture",
             &[4095_f32, 0., 0.].repeat(6),
@@ -496,6 +500,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     }
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Scalar scope fixture",
             &[-10_f32, -0.25, 0.5, -0.1, 0.75, 1.5],
@@ -510,6 +515,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     assert_eq!(scalar.outside(0), [1, 1, 0]);
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Signed detail scope fixture",
             &[-2000_f32, -1000., 0., 999., 1000., 2000.],
@@ -536,6 +542,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     ] {
         buffer.buffer = engine
             .gpu
+            .test_context()
             .upload("Signed scope endpoint fixture", &[value; 6])
             .unwrap();
         let endpoint = engine
@@ -556,6 +563,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     }
     buffer.buffer = engine
         .gpu
+        .test_context()
         .upload(
             "Luminance ratio scope fixture",
             &[0_f32, 0., 1., 0., 2., 3.],
@@ -658,6 +666,7 @@ fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_
     for width in [341, 490, 512] {
         buffer.buffer = engine
             .gpu
+            .test_context()
             .upload("Flat waveform fixture", &vec![0.5_f32; width as usize * 3])
             .unwrap();
         buffer.description.extent = [width, 1];
@@ -686,6 +695,7 @@ fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_
 
         buffer.buffer = engine
             .gpu
+            .test_context()
             .upload(
                 "Sub-bin waveform fixture",
                 &vec![0.5001_f32; width as usize * 3],
@@ -700,6 +710,7 @@ fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_
         for (value, outside) in [(-0.1_f32, [width, 0, 0]), (1.1, [0, width, 0])] {
             buffer.buffer = engine
                 .gpu
+                .test_context()
                 .upload(
                     "Waveform boundary fixture",
                     &vec![value; width as usize * 3],
@@ -716,7 +727,11 @@ fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_
 
 fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
     RenderedImage {
-        buffer: engine.gpu.upload("Retained fixture", pixels).unwrap(),
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("Retained fixture", pixels)
+            .unwrap(),
         description: Description {
             linear_white: 4095,
             view_baked: false,
@@ -766,7 +781,11 @@ fn retained_results_survive_storage_recycling() {
         .collect();
     let small = image(&engine, &[0.; 18]);
     let input = RenderedImage {
-        buffer: engine.gpu.upload("Retained fixture", &original).unwrap(),
+        buffer: engine
+            .gpu
+            .test_context()
+            .upload("Retained fixture", &original)
+            .unwrap(),
         description: Description {
             extent: EXTENT,
             ..small.description

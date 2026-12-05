@@ -4,7 +4,7 @@ use super::uv_repair;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -200,7 +200,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mask: Option<&ReadGuard>,
     prepared: &Prepared,
@@ -213,7 +213,7 @@ pub(crate) fn apply(
     if prepared.requires_highlight_mask() && mask.is_none_or(|m| m.size() != input.size() / 3) {
         return Err("mask-aware raw color requires a matching recovery mask".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let matrix = gpu.upload("Adaptive camera-color matrix", &prepared.matrix)?;
     let tables = gpu.upload("Adaptive raw-color response tables", &prepared.tables)?;
     let mut neutralized = gpu.storage("Highlight neutralized RGB", input.size())?;
@@ -256,7 +256,7 @@ pub(crate) fn apply(
 /// Clamps each chroma channel between its neighborhood's second-lowest and
 /// second-highest values, then converts the limited YUV back to camera RGB.
 fn limit_chroma(
-    gpu: &Gpu,
+    gpu: &Context,
     yuv: &ReadGuard,
     extent: [u32; 2],
     profile: &mut Profile,

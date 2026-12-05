@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -82,7 +82,7 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     mask: &ReadGuard,
     prepared: &Prepared,
@@ -94,7 +94,7 @@ pub(crate) fn apply(
         return Err("RGB despeckle input geometry mismatch".into());
     }
     let mut output = gpu.storage("RGB despeckle", input.size())?;
-    let params = gpu.uniform(&prepared.params);
+    let params = gpu.uniform(&prepared.params)?;
     let noise = gpu.upload("RGB despeckle noise", &prepared.noise)?;
     let matrix = gpu.upload("RGB despeckle projection", &prepared.projection)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

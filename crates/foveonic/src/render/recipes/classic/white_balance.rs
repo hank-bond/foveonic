@@ -58,10 +58,10 @@ pub(crate) fn estimate(
                 StatisticKind::Neutral,
                 neutral_key(p),
                 |original| {
-                    let pixels = engine
-                        .gpu
-                        .upload_sensor("Original layers for white balance", &original.pixels)?;
-                    weighted_white_balance::estimate(&engine.gpu, &pixels, p, profile)
+                    let gpu = engine.gpu.context(crate::gpu::Owner::Preparation);
+                    let pixels =
+                        gpu.upload_sensor("Original layers for white balance", &original.pixels)?;
+                    weighted_white_balance::estimate(&gpu, &pixels, p, profile)
                 },
             )?);
         }
@@ -120,11 +120,10 @@ fn gray_mean(
     prepared: &MeanPreparation,
     profile: &mut Profile,
 ) -> Result<[f64; 3]> {
-    let pixels = engine
-        .gpu
-        .upload_sensor("Original layers for gray-world statistics", &source.pixels)?;
+    let gpu = engine.gpu.context(crate::gpu::Owner::Preparation);
+    let pixels = gpu.upload_sensor("Original layers for gray-world statistics", &source.pixels)?;
     weighted_white_balance::mean(
-        &engine.gpu,
+        &gpu,
         &pixels,
         prepared.extent,
         prepared.shields,

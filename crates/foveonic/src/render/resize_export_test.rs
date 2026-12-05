@@ -60,6 +60,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
         let mut image = RenderedImage {
             buffer: engine
                 .gpu
+                .test_context()
                 .upload("TIFF reference resize fixture", &pixels)
                 .unwrap(),
             description: Description {
@@ -136,6 +137,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
         image.settings.rendering = Rendering::Monochrome;
         image.buffer = engine
             .gpu
+            .test_context()
             .upload("Neutral mono resize", &vec![0.25_f32; 12 * 10 * 3])
             .unwrap();
         for destination in TiffColorSpace::ALL {

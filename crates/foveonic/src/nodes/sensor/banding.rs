@@ -312,7 +312,7 @@ pub(crate) struct Output {
 }
 
 pub(crate) fn apply(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     p: &Prepared,
     want_image: bool,
@@ -340,7 +340,7 @@ pub(crate) fn apply(
             rows: offsets,
         });
     }
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let patches = gpu.upload("Row patch traversal", &p.patches)?;
     let tables = gpu.upload("Geometric fitting basis and inverse", &p.tables)?;
     let mut coefficients = gpu.storage(
@@ -377,7 +377,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     for batch in p.batches.iter() {
-        let batch_uniform = gpu.uniform(batch);
+        let batch_uniform = gpu.uniform(batch)?;
         gpu.dispatch(
             Kernel::BandingResidual,
             &mut [
@@ -443,7 +443,7 @@ pub(crate) fn apply(
 }
 
 fn apply_rows(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     offsets: &crate::gpu::ReadGuard,
     params: &Params,
@@ -458,7 +458,7 @@ fn apply_rows(
         "Row conditioned layers",
         u64::from(extent[0]) * u64::from(extent[1]) * 12,
     )?;
-    let uniform = gpu.uniform(params);
+    let uniform = gpu.uniform(params)?;
     gpu.dispatch(
         Kernel::BandingApply,
         &mut [

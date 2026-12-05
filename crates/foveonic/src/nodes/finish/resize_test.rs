@@ -88,7 +88,7 @@ fn photographic_gpu_resize_matches_frozen_reference_float_samples() {
             .map(|v| v.as_f64().unwrap() as f32)
             .collect()
     };
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let pixels = floats(&fixture["input"]);
     let input = gpu
         .upload("Frozen reference photographic RGB", &pixels)
@@ -228,7 +228,7 @@ fn expected(pixels: &[f32], params: &EncodeParams) -> Vec<f32> {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn photographic_gpu_resize_matches_scalar_crops_rotations_edges_and_singletons() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for (size, crop) in [
         ([12, 10], [3, 3, 9, 8]),
         ([4, 3], [0, 0, 4, 3]),
@@ -265,9 +265,9 @@ fn photographic_gpu_resize_matches_scalar_crops_rotations_edges_and_singletons()
                 ],
             ] {
                 let p = params(size, crop, rotation, target);
-                let before = gpu.activity();
+                let before = gpu.executor().activity();
                 let (output, remapped) = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-                let activity = gpu.activity().since(before);
+                let activity = gpu.executor().activity().since(before);
                 assert_eq!(activity.readbacks, 0);
                 assert_eq!(remapped.output, p.output);
                 let bytes = gpu.readback(&output).unwrap();
@@ -335,7 +335,7 @@ fn allocation_contract_covers_prepared_resize_branches_without_materializing_the
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let size = [53, 39];
     let pixels: Vec<f32> = (0..size[0] * size[1])
         .flat_map(|i| {
@@ -400,10 +400,10 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
         .iter()
         .all(|v| v.is_finite()));
 
-    // On a dedicated Gpu, a second call with identical scales reuses the cached phase table (0 upload bytes).
+    // On a dedicated Context, a second call with identical scales reuses the cached phase table (0 upload bytes).
     let p = params(size, [1, 2, 52, 37], 0, [48, 33]);
     let _ = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-    let before = gpu.activity();
+    let before = gpu.executor().activity();
     let _ = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-    assert_eq!(gpu.activity().since(before).upload_bytes, 0);
+    assert_eq!(gpu.executor().activity().since(before).upload_bytes, 0);
 }

@@ -11,7 +11,7 @@ fn continuous_variance_filter_matches_reference_workers() {
     let noise = std::array::from_fn(|i| manifest["noise"][i].as_f64().unwrap());
     let bytes = std::fs::read(root.join("intensity.f32")).unwrap();
     let intensity = bytemuck::cast_slice::<u8, f32>(&bytes).to_vec();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in manifest["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = std::array::from_fn(|i| case["extent"][i].as_u64().unwrap() as u32);

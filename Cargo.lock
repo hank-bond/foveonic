@@ -1259,6 +1259,7 @@ name = "foveonic"
 version = "0.10.0"
 dependencies = [
  "arrayvec",
+ "ash",
  "bytemuck",
  "crc32fast",
  "fs2",
@@ -1266,6 +1267,7 @@ dependencies = [
  "jxl-sys",
  "libc",
  "moxcms",
+ "objc2-metal 0.3.2",
  "perfetto-sdk",
  "png",
  "pollster 0.4.0",

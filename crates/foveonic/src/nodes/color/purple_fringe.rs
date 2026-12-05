@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -116,7 +116,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -132,7 +132,7 @@ pub(crate) fn apply(
         let mut output = gpu.storage("Spatial fringe pass", input.size())?;
         let mut params = prepared.params;
         params.shape[2] = pass;
-        let uniform = gpu.uniform(&params);
+        let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
             Kernel::PurpleFringe,
             &mut [

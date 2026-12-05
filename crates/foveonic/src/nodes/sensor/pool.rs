@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -171,7 +171,7 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -191,7 +191,7 @@ pub(crate) fn apply(
     {
         return Ok(input.clone());
     }
-    let uniform = gpu.uniform(prepared);
+    let uniform = gpu.uniform(prepared)?;
     let mut output = gpu.storage(
         "Pooled working signal",
         u64::from(out_width) * u64::from(out_height) * pixel_bytes,

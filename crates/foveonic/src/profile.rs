@@ -331,6 +331,17 @@ pub struct Profile {
     pub graphs: Vec<GraphObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<ForcedCopy>,
+    /// GPU memory by owner over each graph's execution.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gpu_memory: Vec<GraphMemory>,
+}
+
+/// GPU memory by owner while one graph ran. Every executor on the device is
+/// included, so work running beside the graph counts too.
+#[derive(Debug, serde::Serialize)]
+pub struct GraphMemory {
+    pub graph_id: u64,
+    pub report: crate::gpu_memory::MemoryReport,
 }
 
 impl Profile {
@@ -342,8 +353,14 @@ impl Profile {
                 + self.gpu.capacity() * size_of::<Timing>()
                 + self.nodes.capacity() * size_of::<NodeObservation>()
                 + self.graphs.capacity() * size_of::<GraphObservation>()
-                + self.copies.capacity() * size_of::<ForcedCopy>(),
+                + self.copies.capacity() * size_of::<ForcedCopy>()
+                + self.gpu_memory.capacity() * size_of::<GraphMemory>(),
         );
+        for graph in &self.gpu_memory {
+            retained.add_bytes(
+                graph.report.owners.capacity() * size_of::<crate::gpu_memory::OwnerBytes>(),
+            );
+        }
         for node in &self.nodes {
             retained.add_bytes(node.outputs.capacity() * size_of::<NodeOutput>());
             for output in &node.outputs {

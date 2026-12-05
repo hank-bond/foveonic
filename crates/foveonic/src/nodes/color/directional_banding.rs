@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     noise::Parameters,
     profile::Profile,
@@ -245,7 +245,7 @@ fn delta_bytes(p: Parameters, direction: usize, kind: Band, block_size: u32) -> 
 }
 
 fn measure_axis(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     direction: usize,
@@ -268,8 +268,8 @@ fn measure_axis(
         "Measured band offsets",
         delta_bytes(p, direction, kind, band.block_size),
     )?;
-    let noise = gpu.uniform(&p);
-    let uniform = gpu.uniform(&band);
+    let noise = gpu.uniform(&p)?;
+    let uniform = gpu.uniform(&band)?;
     let lookup = gpu.upload(
         "Directional range weights",
         &super::reconstruction::tables(p),
@@ -325,7 +325,7 @@ fn measure_axis(
 }
 
 fn correct_axis(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     estimates: &ReadGuard,
     prepared: &Prepared,
@@ -342,8 +342,8 @@ fn correct_axis(
         return Err("Band estimates do not match working tile geometry".into());
     }
     let mut output = gpu.storage("Corrected band tiles", p.atlas_pixels() * COMPONENT_BYTES)?;
-    let noise = gpu.uniform(&p);
-    let uniform = gpu.uniform(&band);
+    let noise = gpu.uniform(&p)?;
+    let uniform = gpu.uniform(&band)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::DirectionalBandingApply,
@@ -363,7 +363,7 @@ fn correct_axis(
 // Preserve every native tile's halo and phase when packing a regional atlas.
 // Re-projecting and re-tiling here would blend the overlap twice.
 
-fn select_window(gpu: &Gpu, input: &ReadGuard, p: Parameters) -> Result<ReadGuard> {
+fn select_window(gpu: &Context, input: &ReadGuard, p: Parameters) -> Result<ReadGuard> {
     let full = p.full_frame();
     if input.size() != full.atlas_pixels() * COMPONENT_BYTES {
         return Err("Native band tiles do not match the source geometry".into());
@@ -387,7 +387,7 @@ fn select_window(gpu: &Gpu, input: &ReadGuard, p: Parameters) -> Result<ReadGuar
 }
 
 pub(crate) fn apply_stage(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     estimates: Option<&ReadGuard>,
     prepared: &Prepared,

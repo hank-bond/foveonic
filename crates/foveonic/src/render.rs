@@ -187,8 +187,8 @@ enum ViewPrecision {
 
 #[cfg(test)]
 impl Engine {
-    pub(crate) fn test_gpu(&self) -> &Gpu {
-        &self.gpu
+    pub(crate) fn test_gpu(&self) -> crate::gpu::Context<'_> {
+        self.gpu.test_context()
     }
 
     // Selected artifact tests share device/kernel resources, with fresh
@@ -361,6 +361,11 @@ impl Engine {
     pub fn release_reuse_storage(&self) {
         self.gpu.trim_kept_for_reuse(0);
     }
+    /// Report the GPU memory the engine holds, by owner, from now until the
+    /// window is dropped. It covers every executor on the device.
+    pub fn gpu_memory_window(&self) -> crate::gpu_memory::MemoryWindow {
+        self.gpu.memory_window()
+    }
     /// Cumulative engine-owned submissions/transfers/allocations, excluding other queue users.
     pub fn gpu_activity(&self) -> crate::profile::GpuActivity {
         self.gpu.activity()
@@ -392,7 +397,7 @@ impl Engine {
         let pixel = guide.pixel_at_uv(uv)?;
         let white = guide.description().linear_white as f32;
         crate::nodes::finish::color_editor::pick(
-            &self.gpu,
+            &self.gpu.context(crate::gpu::Owner::Picks),
             guide.buffer(),
             crate::nodes::finish::color_editor::PickParams::new(
                 guide.description().extent,
@@ -418,7 +423,7 @@ impl Engine {
         };
         let view = image.view();
         white_balance::pick(
-            &self.gpu,
+            &self.gpu.context(crate::gpu::Owner::Picks),
             image.buffer(),
             PickParams::new(
                 image.description().extent,
@@ -454,7 +459,7 @@ impl Engine {
             view.pick_bounds(image.description().extent),
         );
         let result = crate::nodes::finish::dehaze::estimate(
-            &self.gpu,
+            &self.gpu.context(crate::gpu::Owner::Picks),
             image.buffer(),
             params,
             &mut Profile::default(),
@@ -484,7 +489,12 @@ impl Engine {
         ) {
             return Err("scope analysis requires floating image storage".into());
         }
-        crate::scopes::analyze(&self.gpu, image, region, profile)
+        crate::scopes::analyze(
+            &self.gpu.context(crate::gpu::Owner::Scopes),
+            image,
+            region,
+            profile,
+        )
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -877,8 +887,8 @@ impl Engine {
                     .block_copy_size(None)
                     .expect("view formats are uncompressed"),
             );
-        let texture = self.gpu.allocate("Floating image view", bytes, |device| {
-            device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.gpu.display_texture(
+            &wgpu::TextureDescriptor {
                 label: Some("Floating image view"),
                 size: wgpu::Extent3d {
                     width: size[0],
@@ -893,17 +903,20 @@ impl Engine {
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
-            })
-        })?;
+            },
+            bytes,
+        )?;
         let mut trace = self.gpu.trace(profile.mode.gpu(), 1);
         self.gpu.view(
             &image.buffer,
             &params,
             &view.sampling_uniform(),
-            &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            &texture
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default()),
             kernel,
             &mut trace,
-        );
+        )?;
         profile.record("submit view texture", start);
         self.gpu.finish_trace(&trace, profile)?;
         Ok(ImageTexture {

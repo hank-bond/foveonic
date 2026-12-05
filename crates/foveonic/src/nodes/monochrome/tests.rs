@@ -2,7 +2,7 @@
 
 use super::parameters::Parameters;
 use super::*;
-use crate::{gpu::Gpu, profile::Profile};
+use crate::{gpu::Context, profile::Profile};
 
 #[test]
 fn mixing_controls_validate_and_keep_pure_layers() {
@@ -145,7 +145,7 @@ fn dedicated_filters_match_reference_arithmetic_fixture() {
             .map(|v| v.as_f64().unwrap() as f32)
             .collect::<Vec<_>>()
     };
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut prepared = prepared(48, 48);
     prepared.params.filter[3] = (1_f32 / 32.).powi(3);
     let raw = gpu
@@ -203,10 +203,12 @@ fn dedicated_filters_match_reference_arithmetic_fixture() {
         source: [u32; 4],
         value: [f32; 4],
     }
-    let uniform = gpu.uniform(&SharpenParams {
-        source: [48, 48, 0, 0],
-        value: [0.75, 0., 0., 0.],
-    });
+    let uniform = gpu
+        .uniform(&SharpenParams {
+            source: [48, 48, 0, 0],
+            value: [0.75, 0., 0., 0.],
+        })
+        .unwrap();
     let mut result = gpu
         .storage("Reference mono sharpen result", 48 * 48 * 12)
         .unwrap();
@@ -303,7 +305,7 @@ fn rolling_histogram(source: &[f32], borders: &[f32], prepared: &Prepared) -> Ve
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut prepared = prepared(83, 344);
     prepared.params.source[3] = 8;
     let source: Vec<f32> = (0..83 * 344)
@@ -370,7 +372,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn pure_layer_mixing_precedes_noise_and_color_conversion() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut prepared = prepared(64, 80);
     let source: Vec<f32> = (0..64 * 80)
         .flat_map(|p| [10. + p as f32, 100., 700.])
@@ -402,7 +404,7 @@ fn pure_layer_mixing_precedes_noise_and_color_conversion() {
 #[test]
 #[ignore = "requires a GPU"]
 fn histogram_preserves_highlight_headroom_and_matches_bounded_neighborhood_means() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let prepared = prepared(64, 64);
     let samples: Vec<f32> = (0..64 * 64)
         .map(|i| {

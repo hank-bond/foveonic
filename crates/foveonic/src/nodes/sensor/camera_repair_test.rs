@@ -143,7 +143,7 @@ fn phases_preserve_neighbors_duplicates_anti_dependencies_and_skip_invalid_recor
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     for n in [1_u32, 255, 256, 257, 777] {
         for capacity in [0_u32, 7, 999] {
             let p = Params {
@@ -151,7 +151,7 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
                 selection: [0, capacity, n, 0],
                 ..Default::default()
             };
-            let uniform = gpu.uniform(&p);
+            let uniform = gpu.uniform(&p).unwrap();
             let masks: Vec<u32> = (0..n)
                 .map(|i| [0, 255, 0, 3, 1, 128, 15][i as usize % 7])
                 .collect();
@@ -288,7 +288,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let mut pixels = [10_f32, 20., 30.].repeat(96);
     pixels[13 * 3..13 * 3 + 3].copy_from_slice(&[111., 222., 333.]);
     pixels[14 * 3..14 * 3 + 3].copy_from_slice(&[999., 888., 777.]);
@@ -302,7 +302,7 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
         )
         .unwrap();
     let members = gpu.upload("Tie member", &[[69_u32, 69, 0, 0]]).unwrap();
-    let params = gpu.uniform(&[12_u32, 8, 0, 0]);
+    let params = gpu.uniform(&[12_u32, 8, 0, 0]).unwrap();
     for (known, expected) in [(256_u32, [111_f32, 222., 333.]), (0, [0., 0., 0.])] {
         let mut output = gpu.upload("Tie pixels", &pixels).unwrap();
         let mut masks = gpu.upload("Tie masks", &[known; 96]).unwrap();
@@ -332,7 +332,7 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
 fn gpu_complete_camera_matches_native_raw_detection_lists_and_clusters() {
     let (m, f) = fixture();
     let p = prepare(&m, Threshold::Manual(2)).unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let raw: Vec<_> = numbers(&f["original"])
         .into_iter()
         .map(|v| v as f32)
@@ -379,7 +379,7 @@ fn gpu_complete_camera_matches_native_raw_detection_lists_and_clusters() {
         )
         .unwrap();
     let mut records = gpu.upload("Detector records", &p.records).unwrap();
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params).unwrap();
     select_bad_reds(
         &gpu,
         &original,
@@ -425,7 +425,7 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
         vec![],
     );
     let p = prepare(&m, Threshold::Manual(2)).unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let original = gpu
         .upload("Capacity raw signal", &[10_f32, 0., 0.].repeat(32 * 32))
         .unwrap();
@@ -436,7 +436,7 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
         )
         .unwrap();
     let mut records = gpu.upload("Capacity records", &p.records).unwrap();
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params).unwrap();
     select_bad_reds(
         &gpu,
         &original,
@@ -486,7 +486,7 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
         .collect();
     let m = metadata(9, 9, vec![], jpeg, vec![0.; 9], vec![]);
     let p = prepare(&m, Threshold::Manual(2)).unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let original = gpu
         .upload(
             "Original independent detector backing",
@@ -526,11 +526,11 @@ fn flower_dark_defect_is_restored_by_complete_camera_repair() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("sunlit-red-flower.x3f");
     let source = Source::open(path).unwrap();
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let engine = Engine::from_device(
-        gpu.device.clone(),
-        gpu.queue.clone(),
-        gpu.adapter_name.clone(),
+        gpu.executor().device.clone(),
+        gpu.executor().queue.clone(),
+        gpu.executor().adapter_name.clone(),
     )
     .unwrap();
     let settings = Settings::new("Sunlight", "Standard");
@@ -618,7 +618,7 @@ fn independent_cluster_batches_keep_overlapping_searches_in_order() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn independent_cluster_batches_match_ordered_dispatches() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let width = 160usize;
     let height = 96usize;
     let mut p = Prepared {
@@ -667,7 +667,9 @@ fn independent_cluster_batches_match_ordered_dispatches() {
             .unwrap();
         let mut masks = gpu.upload("Cluster scheduling masks", &p.masks).unwrap();
         for &[first, count] in batches {
-            let uniform = gpu.uniform(&[width as u32, height as u32, first, 0]);
+            let uniform = gpu
+                .uniform(&[width as u32, height as u32, first, 0])
+                .unwrap();
             gpu.dispatch(
                 Kernel::ClusterRepair,
                 &mut [

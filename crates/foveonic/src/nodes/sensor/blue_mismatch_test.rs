@@ -5,7 +5,7 @@ fn rejects_missing_halo() {
     assert!(Prepared::new([20, 20], [1, 1, 18, 18], 13995.).is_err());
 }
 /// Marks column 5 eligible on `rows` and returns the input and the repair.
-fn repair(gpu: &Gpu, rows: &[usize]) -> (Vec<f32>, Vec<f32>) {
+fn repair(gpu: &Context, rows: &[usize]) -> (Vec<f32>, Vec<f32>) {
     let prepared = Prepared::new([20, 20], [3, 1, 16, 18], 13995.).unwrap();
     let mut input = vec![500_f32; 400];
     for y in rows {
@@ -27,7 +27,7 @@ fn restored(mut input: Vec<f32>, rows: &[usize]) -> Vec<f32> {
 #[test]
 #[ignore = "requires GPU"]
 fn consecutive_runs_are_repaired() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let rows = [3, 5, 7, 9];
     let (input, repaired) = repair(&gpu, &rows);
     assert_eq!(repaired, restored(input, &rows));
@@ -35,7 +35,7 @@ fn consecutive_runs_are_repaired() {
 #[test]
 #[ignore = "requires GPU"]
 fn an_eligible_first_row_starts_a_run() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let rows = [1, 3, 5];
     let (input, repaired) = repair(&gpu, &rows);
     assert_eq!(repaired, restored(input, &rows));

@@ -600,13 +600,13 @@ impl RenderedImage {
 /// Keep this preview in the working color space so display conversion happens
 /// in the presentation shader, not in the stored photo.
 pub struct ImageTexture {
-    pub(crate) texture: wgpu::Texture,
+    pub(crate) texture: crate::gpu::DisplayTexture,
     pub(crate) description: Description,
 }
 
 impl ImageTexture {
     pub fn texture(&self) -> &wgpu::Texture {
-        &self.texture
+        &self.texture.texture
     }
     pub fn description(&self) -> Description {
         self.description

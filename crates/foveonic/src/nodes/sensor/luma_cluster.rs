@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -212,7 +212,7 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -228,7 +228,7 @@ pub(crate) fn apply(
     let points = gpu.upload("Luma cluster points", &prepared.points)?;
     let candidates = gpu.upload("Luma cluster candidates", &prepared.candidates)?;
     let jobs = gpu.upload("Luma cluster jobs", &prepared.jobs)?;
-    let maximum_groups = gpu.device.limits().max_compute_workgroups_per_dimension;
+    let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
     let dispatch_count = prepared
         .batches
         .iter()
@@ -241,7 +241,7 @@ pub(crate) fn apply(
                 width,
                 first_job: start + offset,
                 _padding: [0; 2],
-            });
+            })?;
             gpu.dispatch(
                 Kernel::LumaCluster,
                 &mut [

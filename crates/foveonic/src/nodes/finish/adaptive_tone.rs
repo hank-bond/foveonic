@@ -8,7 +8,7 @@ use crate::{
     color_space::ColorSpace,
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -228,7 +228,7 @@ impl Samples<'_> {
 /// Fit the scene response from whole-photo samples. The result does not
 /// depend on where the response is later applied.
 pub(crate) fn fit_scene(
-    gpu: &Gpu,
+    gpu: &Context,
     analysis: Samples<'_>,
     curve: &crate::recipe::Shared<f32>,
     params: Params,
@@ -246,7 +246,7 @@ pub(crate) fn fit_scene(
         regions: gpu.storage("adaptive region summaries", REGION_BYTES)?,
     };
     let mut samples = gpu.storage("adaptive regional samples", SAMPLE_BYTES)?;
-    let context = gpu.uniform(&params);
+    let context = gpu.uniform(&params)?;
     let groups = [ANALYSIS_LATTICE.div_ceil(8); 2];
     let mut trace = gpu.trace(profile.mode.gpu(), 32);
     gpu.dispatch(
@@ -288,17 +288,17 @@ pub(crate) fn fit_scene(
         limits: params.natural_limits,
         ..params
     };
-    search(gpu, &mut buffers, natural, false, &mut trace);
+    search(gpu, &mut buffers, natural, false, &mut trace)?;
     gpu.copy(
         &buffers.chosen,
         buffers.global_reference.write(),
         RESPONSE_BYTES,
     );
     checkpoint(gpu, &mut buffers);
-    search(gpu, &mut buffers, natural, true, &mut trace);
+    search(gpu, &mut buffers, natural, true, &mut trace)?;
     if params.values[2] > 0. {
         checkpoint(gpu, &mut buffers);
-        search(gpu, &mut buffers, params, true, &mut trace);
+        search(gpu, &mut buffers, params, true, &mut trace)?;
     }
     gpu.finish_trace(&trace, profile)?;
     let mut fitted = gpu.storage("adaptive scene fit", FIT_BYTES)?;
@@ -322,7 +322,7 @@ pub(crate) fn fit_scene(
 
 /// Apply a fitted scene response as one spatial RGB gain.
 pub(crate) fn apply_response(
-    gpu: &Gpu,
+    gpu: &Context,
     input: Samples<'_>,
     fitted: &ReadGuard,
     curve: &crate::recipe::Shared<f32>,
@@ -346,7 +346,7 @@ pub(crate) fn apply_response(
         "adaptive visible RGB",
         u64::from(width) * u64::from(height) * 12,
     )?;
-    let context = gpu.uniform(&params);
+    let context = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         if params.sampling[3] != 0 {
@@ -378,7 +378,7 @@ pub(crate) fn apply_response(
         amounts: [0.; 4],
         luma: [0.; 4],
         pivot: [params.values[1], step as f32, 0., 0.],
-    });
+    })?;
     gpu.dispatch(
         Kernel::ToneEqualizerApply,
         &mut [
@@ -403,22 +403,22 @@ struct FitBuffers {
     global_reference: ReadGuard,
     regions: ReadGuard,
 }
-fn checkpoint(gpu: &Gpu, buffers: &mut FitBuffers) {
+fn checkpoint(gpu: &Context, buffers: &mut FitBuffers) {
     gpu.copy(&buffers.chosen, buffers.reference.write(), RESPONSE_BYTES);
 }
 
 /// One coarse lattice pass and two refinements, each followed by selection.
 fn search(
-    gpu: &Gpu,
+    gpu: &Context,
     buffers: &mut FitBuffers,
     mut params: Params,
     regional: bool,
     trace: &mut crate::gpu::GpuTrace,
-) {
+) -> Result<()> {
     params.analysis[3] = f32::from(regional);
     for step in [0., 0.16, 0.06] {
         params.analysis[2] = step;
-        let context = gpu.uniform(&params);
+        let context = gpu.uniform(&params)?;
         let mut bindings = vec![
             (2, Read(&buffers.curve)),
             (3, Read(&context)),
@@ -453,6 +453,7 @@ fn search(
             trace,
         );
     }
+    Ok(())
 }
 
 #[cfg(test)]

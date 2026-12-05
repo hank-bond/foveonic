@@ -4,7 +4,7 @@ use super::*;
 #[test]
 #[ignore = "requires GPU"]
 fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let extent = [17, 13];
     let samples: Vec<[f32; 3]> = (0..221)
         .map(|i| [i as f32 * 17., 65500. - i as f32, 2.])
@@ -30,7 +30,7 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
 }
 
 pub(crate) fn both(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     residual: &ReadGuard,
     mask: &ReadGuard,
@@ -55,7 +55,7 @@ fn independent_sharp_and_gain_fixtures_match() {
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("finish-cases.json")).unwrap())
             .unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let mode = case["mode"].as_u64().unwrap() as u32;
@@ -135,7 +135,7 @@ fn full_actual_residual_inputs_match_rgb_and_detail() {
     let field = |o| f32::from_le_bytes(data[o..o + 4].try_into().unwrap());
     let parameters = raw("parameters-entry.bin");
     let sharp_threshold = f32::from_le_bytes(parameters[0xf0..0xf4].try_into().unwrap());
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     let (rgb_output, detail_output) = both(
         &gpu,

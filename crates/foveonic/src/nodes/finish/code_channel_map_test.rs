@@ -8,7 +8,7 @@ fn normalized_channel_mixing_stays_within_one_native_code() {
     let root = std::path::PathBuf::from(std::env::var_os("CODE_MIX_REFERENCE").unwrap());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in manifest["cases"].as_array().unwrap() {
         let extent = std::array::from_fn(|i| case["extent"][i].as_u64().unwrap() as u32);
         let weights = std::array::from_fn(|i| case["weights"][i].as_f64().unwrap());

@@ -1,7 +1,7 @@
 //! Checks original-sample reliability quantization separately from the floating field equations.
 use super::*;
 
-pub(super) fn masks(gpu: &Gpu, params: &Params, original: &[f32], black: &[f32]) -> Vec<u32> {
+pub(super) fn masks(gpu: &Context, params: &Params, original: &[f32], black: &[f32]) -> Vec<u32> {
     let n = (original.len() / 3) as u32;
     let mut params = *params;
     params.size = [n, 1, n, 0];
@@ -15,7 +15,7 @@ pub(super) fn masks(gpu: &Gpu, params: &Params, original: &[f32], black: &[f32])
 }
 
 pub(super) fn original_masks(
-    gpu: &Gpu,
+    gpu: &Context,
     params: &Params,
     original: &ReadGuard,
     black: &ReadGuard,
@@ -30,7 +30,7 @@ pub(super) fn original_masks(
 }
 
 pub(super) fn field_masks(
-    gpu: &Gpu,
+    gpu: &Context,
     params: &Params,
     original: &ReadGuard,
     black: &ReadGuard,
@@ -40,7 +40,7 @@ pub(super) fn field_masks(
 }
 
 fn field_masks_with_clipping(
-    gpu: &Gpu,
+    gpu: &Context,
     params: &Params,
     original: &ReadGuard,
     black: &ReadGuard,
@@ -55,7 +55,7 @@ fn field_masks_with_clipping(
     let n = params.size[2];
     gpu.prepare_color_field().unwrap();
     let mut resources = vec![
-        (0, gpu.uniform(&params)),
+        (0, gpu.uniform(&params).unwrap()),
         (1, input.clone()),
         (2, original.clone()),
         (3, black.clone()),
@@ -137,7 +137,7 @@ fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
     )
     .unwrap();
     let original = (0..4096).flat_map(|i| [i as f32; 3]).collect::<Vec<_>>();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let actual = masks(&gpu, &prepared.params, &original, black);
     let mut differences = 0;
     let mut maximum = 0_u8;
@@ -182,7 +182,7 @@ fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn pooled_original_clipping_overrides_below_threshold_means() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let n = 8u32;
     let params = Params {
         size: [n, 1, n, 0],
@@ -231,7 +231,7 @@ fn pooled_original_clipping_overrides_below_threshold_means() {
 #[test]
 #[ignore = "requires a GPU"]
 fn filtered_numerical_input_does_not_become_repair_evidence() {
-    let gpu = Gpu::test_executor();
+    let gpu = Context::test();
     let n = 128;
     let params = Params {
         size: [16, 8, n, 0],

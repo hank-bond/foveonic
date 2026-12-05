@@ -2,14 +2,14 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     source::Result,
 };
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     rows: [[f32; 4]; 3],
     extent: [u32; 2],
@@ -37,7 +37,7 @@ pub(crate) fn apply(
         shape: [extent[0], extent[1], 0, 0],
         rows,
         scale: [1. / white as f32, 0., 0., 0.],
-    });
+    })?;
     let mut output = gpu.storage("Mapped linear RGB basis", bytes)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(

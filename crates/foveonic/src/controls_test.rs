@@ -22,15 +22,21 @@ fn shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing(
     };
     let gpu = Gpu::test_executor();
     let pixels = array(&fixture["input"]);
-    let input = gpu.upload("Native sharpen source", &pixels).unwrap();
+    let input = gpu
+        .test_context()
+        .upload("Native sharpen source", &pixels)
+        .unwrap();
     let uniform = |amount: f32| {
         let mut bytes = Vec::new();
         bytes.extend(bytemuck::bytes_of(&[24_u32, 20, 0, 0]));
         let margin = crate::nodes::finish::sharpen::signal_margin(amount) as f32;
         bytes.extend(bytemuck::bytes_of(&[amount, margin, 0., 0.]));
-        gpu.uniform(&<[u8; 32]>::try_from(bytes).unwrap())
+        gpu.test_context()
+            .uniform(&<[u8; 32]>::try_from(bytes).unwrap())
+            .unwrap()
     };
     let mut signal = gpu
+        .test_context()
         .storage("Native high-pass fixture", 24 * 20 * 4)
         .unwrap();
     let p = uniform(1.);
@@ -45,6 +51,7 @@ fn shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing(
         assert!((a - b).abs() < 0.004, "signal component {i}: {a} vs {b}");
     }
     let raw = gpu
+        .test_context()
         .upload(
             "Native quarter-code packing cases",
             &array(&fixture["application_signal"]),
@@ -52,7 +59,10 @@ fn shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing(
         .unwrap();
     for output in fixture["outputs"].as_array().unwrap() {
         let p = uniform(output["amount"].as_f64().unwrap() as f32);
-        let mut target = gpu.storage("Native sharpen output", 24 * 20 * 12).unwrap();
+        let mut target = gpu
+            .test_context()
+            .storage("Native sharpen output", 24 * 20 * 12)
+            .unwrap();
         gpu.dispatch(
             Kernel::Sharpen,
             &mut [
@@ -104,9 +114,11 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
             } // Must not bleed into the active crop.
         })
         .collect();
-    let input = gpu.upload("Resize input", &pixels).unwrap();
-    let transform =
-        gpu.uniform(&crate::render::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::Srgb));
+    let input = gpu.test_context().upload("Resize input", &pixels).unwrap();
+    let transform = gpu
+        .test_context()
+        .uniform(&crate::render::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::Srgb))
+        .unwrap();
     for rotation in [0, 90, 180, 270] {
         let natural = if rotation == 90 || rotation == 270 {
             [2_u32, 3]
@@ -121,8 +133,9 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
                     crop: [1, 1, 4, 3],
                     output: [size[0], size[1], route, 0],
                 };
-                let uniform = gpu.uniform(&params);
+                let uniform = gpu.test_context().uniform(&params).unwrap();
                 let mut output = gpu
+                    .test_context()
                     .storage("Resized output", u64::from(size[0] * size[1]) * 8)
                     .unwrap();
                 gpu.dispatch(
@@ -190,10 +203,17 @@ fn shader_color_dq_matches_signed_lookup_math() {
         [-0.5, 0.5, 10.5],
     ]
     .concat();
-    let input = gpu.upload("ColorDQ input", &pixels).unwrap();
-    let lookup = gpu.upload("ColorDQ lookup", &table.values).unwrap();
-    let uniform = gpu.uniform(&[6_u32, 1, table.period, 0]);
+    let input = gpu.test_context().upload("ColorDQ input", &pixels).unwrap();
+    let lookup = gpu
+        .test_context()
+        .upload("ColorDQ lookup", &table.values)
+        .unwrap();
+    let uniform = gpu
+        .test_context()
+        .uniform(&[6_u32, 1, table.period, 0])
+        .unwrap();
     let mut output = gpu
+        .test_context()
         .storage("ColorDQ output", pixels.len() as u64 * 4)
         .unwrap();
     gpu.dispatch(
@@ -249,8 +269,12 @@ fn small_high_pass_preserves_native_quadratic_support_and_scaled_borders() {
                     })
                 })
                 .collect();
-            let input = gpu.upload("Physical quadratic high-pass", &pixels).unwrap();
+            let input = gpu
+                .test_context()
+                .upload("Physical quadratic high-pass", &pixels)
+                .unwrap();
             let mut output = gpu
+                .test_context()
                 .storage(
                     "Physical quadratic signal",
                     u64::from(extent[0] * extent[1]) * 4,
@@ -260,7 +284,10 @@ fn small_high_pass_preserves_native_quadratic_support_and_scaled_borders() {
             bytes.extend(bytemuck::bytes_of(&[extent[0], extent[1], 0, 0]));
             let margin = crate::nodes::finish::sharpen::signal_margin(scale) as f32;
             bytes.extend(bytemuck::bytes_of(&[scale, margin, 0., 0.]));
-            let uniform = gpu.uniform(&<[u8; 32]>::try_from(bytes).unwrap());
+            let uniform = gpu
+                .test_context()
+                .uniform(&<[u8; 32]>::try_from(bytes).unwrap())
+                .unwrap();
             gpu.dispatch(
                 Kernel::SharpSignal,
                 &mut [

@@ -5,7 +5,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -80,7 +80,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -90,7 +90,7 @@ pub(crate) fn apply(
     if input.size() != bytes {
         return Err("chromatic ratio input size does not match its extent".into());
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let coefficients = gpu.upload("Chromatic ratio coefficients", &prepared.coefficients)?;
     let intensity = gpu.upload("Chromatic ratio intensity strengths", &prepared.intensity)?;
     let mut output = gpu.storage("Chromatic ratio noise suppression", bytes)?;

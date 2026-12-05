@@ -117,13 +117,20 @@ fn complete_native_stage1_return_from_calibrated_input() {
     };
     let gpu = Gpu::new().unwrap();
     let input = gpu
+        .test_context()
         .upload(
             "Immutable complete native PREPROCESS return",
             &floats("input-rgb.f32"),
         )
         .unwrap();
     let started = std::time::Instant::now();
-    let output = two_scale_noise::apply(&gpu, &input, &prepared, &mut Default::default()).unwrap();
+    let output = two_scale_noise::apply(
+        &gpu.test_context(),
+        &input,
+        &prepared,
+        &mut Default::default(),
+    )
+    .unwrap();
     let bytes = gpu.readback(&output.rgb).unwrap();
     let actual: &[f32] = bytemuck::cast_slice(&bytes);
     let expected = floats("output-rgb.f32");

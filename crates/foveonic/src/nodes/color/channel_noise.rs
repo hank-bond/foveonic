@@ -4,7 +4,7 @@ use super::{chromatic_ratio, neighborhood_decorrelate, rgb_prefilter};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     nodes::sensor::blue_despeckle,
     profile::Profile,
@@ -67,7 +67,7 @@ pub(crate) struct Output {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
@@ -77,7 +77,7 @@ pub(crate) fn apply(
     if input.size() != bytes * 3 {
         return Err("channel noise input geometry mismatch".into());
     }
-    let uniform = gpu.uniform(&[w, h, 0, 0]);
+    let uniform = gpu.uniform(&[w, h, 0, 0])?;
     let blue = super::extract_blue::apply(gpu, input, [w, h], profile)?;
     let blue = blue_despeckle::apply(gpu, &blue, &p.despeckle, profile)?;
     let mut replaced = gpu.storage("Nonnegative repaired channels", bytes * 3)?;

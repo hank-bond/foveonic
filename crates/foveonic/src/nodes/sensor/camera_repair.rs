@@ -5,7 +5,7 @@
 //! and clusters.rs at e47af35. Original sensor data and metadata remain immutable.
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Gpu, Kernel},
+    gpu::{Context, Kernel},
     nodes::sensor::repair::Threshold,
     profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
@@ -360,7 +360,7 @@ fn prepare_clusters(
 }
 
 fn select_bad_reds(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &crate::gpu::ReadGuard,
     records: &mut crate::gpu::ReadGuard,
     uniform: &crate::gpu::ReadGuard,
@@ -426,7 +426,7 @@ fn select_bad_reds(
 }
 
 fn correct_lists(
-    gpu: &Gpu,
+    gpu: &Context,
     records: &crate::gpu::ReadGuard,
     output: &mut crate::gpu::ReadGuard,
     uniform: &crate::gpu::ReadGuard,
@@ -436,7 +436,7 @@ fn correct_lists(
     if !p.repair_order.is_empty() {
         let order = gpu.upload("Dependency-safe camera repair phases", &p.repair_order)?;
         for phase in &p.phases {
-            let batch = gpu.uniform(&[phase[0], phase[1], 0, 0]);
+            let batch = gpu.uniform(&[phase[0], phase[1], 0, 0])?;
             gpu.dispatch(
                 Kernel::CameraRepair,
                 &mut [
@@ -466,7 +466,7 @@ fn correct_lists(
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     original: &crate::gpu::ReadGuard,
     input: crate::gpu::ReadGuard,
     p: &Prepared,
@@ -475,7 +475,7 @@ pub(crate) fn apply(
     // The repairs are sparse, so the rest of the image is the input unchanged.
     let mut output = gpu.own_or_copy(input, "Complete camera repaired layers")?;
     let mut records = gpu.upload("Main JPEG and detected repair records", &p.records)?;
-    let uniform = gpu.uniform(&p.params);
+    let uniform = gpu.uniform(&p.params)?;
     let mut trace = gpu.trace(
         profile.mode.gpu(),
         (p.phases.len() + p.cluster_batches.len()) as u32 + 6,
@@ -487,7 +487,7 @@ pub(crate) fn apply(
         let members = gpu.upload("Stable quality ordered cluster members", &p.members)?;
         let mut masks = gpu.upload("Cluster known and channel masks", &p.masks)?;
         for &[first, count] in &p.cluster_batches {
-            let uniform = gpu.uniform(&[p.params.source[0], p.params.source[1], first, 0]);
+            let uniform = gpu.uniform(&[p.params.source[0], p.params.source[1], first, 0])?;
             gpu.dispatch(
                 Kernel::ClusterRepair,
                 &mut [

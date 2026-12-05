@@ -294,13 +294,14 @@ fn original_tiger_stage1_preparation_and_two_pass_boundary_match() {
     assert_eq!(bytes.len(), 160 * 160 * 3 * 4);
     let gpu = crate::gpu::Gpu::new().unwrap();
     let input = gpu
+        .test_context()
         .upload(
             "Native Tiger Stage1 original-data crop",
             bytemuck::cast_slice::<u8, f32>(&bytes),
         )
         .unwrap();
     let output = crate::nodes::color::two_scale_noise::apply(
-        &gpu,
+        &gpu.test_context(),
         &input,
         &numerical_scaled(&controls, 1, 1., ProcessingQuality::Quality).unwrap(),
         &mut Default::default(),

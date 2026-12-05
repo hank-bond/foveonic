@@ -89,7 +89,7 @@ impl Transform {
 }
 
 pub(crate) fn apply_correction(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     prepared: &Correction,
     profile: &mut crate::profile::Profile,
@@ -111,7 +111,7 @@ pub(crate) fn apply_correction(
             "fixed-point correction input or gain-knot geometry does not match its contract".into(),
         );
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let knots = gpu.upload("Correction gain knots", &prepared.knots)?;
     let scaling = prepared.params.source[3] != 0;
     let extra = prepared.params.controls[1] & EXTRA_DRIFT != 0;
@@ -136,7 +136,7 @@ pub(crate) fn apply_correction(
     if extra {
         let mut measuring = prepared.params;
         measuring.controls[3] = 1;
-        let measuring = gpu.uniform(&measuring);
+        let measuring = gpu.uniform(&measuring)?;
         gpu.dispatch(
             Kernel::FixedPointStatistics,
             &mut [
@@ -180,7 +180,7 @@ pub(crate) fn apply_correction(
     if row_estimation {
         let mut measuring = prepared.params;
         measuring.controls[3] = 2;
-        let measuring = gpu.uniform(&measuring);
+        let measuring = gpu.uniform(&measuring)?;
         gpu.dispatch(
             Kernel::FixedPointStatistics,
             &mut [
@@ -217,7 +217,7 @@ pub(crate) fn apply_correction(
 }
 
 pub(crate) fn apply_transform(
-    gpu: &crate::gpu::Gpu,
+    gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     prepared: &Transform,
     profile: &mut crate::profile::Profile,
@@ -240,7 +240,7 @@ pub(crate) fn apply_transform(
             "fixed-point color input or lookup geometry does not match its contract".into(),
         );
     }
-    let uniform = gpu.uniform(&prepared.params);
+    let uniform = gpu.uniform(&prepared.params)?;
     let tables = gpu.upload("Signed nonlinear channel tables", &prepared.tables)?;
     let mut output = gpu.storage(
         "Fixed-point working color",

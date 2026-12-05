@@ -27,7 +27,7 @@ fn native_crop_resize_and_rotations_match() {
     let dir = std::path::PathBuf::from(std::env::var_os("CODE_CROP_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let pair = |key: &str| {
@@ -90,7 +90,7 @@ fn actual_fullsize_mapping_and_patch_samples_match() {
     let prepared =
         Prepared::new([5888, 3672], [216, 28, 5639, 3643], [5424, 3616], 0, true).unwrap();
     assert_eq!(prepared.params.column[2], 65523);
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for sample in case["samples"].as_array().unwrap() {
         let x = sample["xy"][0].as_u64().unwrap() as u32;
         let y = sample["xy"][1].as_u64().unwrap() as u32;

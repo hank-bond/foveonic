@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -77,7 +77,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
@@ -97,8 +97,8 @@ pub(crate) fn apply(
     )?;
     let mut vertical_params = *prepared;
     vertical_params.controls[1] = 1;
-    let horizontal_params = gpu.uniform(prepared);
-    let vertical_params = gpu.uniform(&vertical_params);
+    let horizontal_params = gpu.uniform(prepared)?;
+    let vertical_params = gpu.uniform(&vertical_params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         Kernel::PyramidResample,

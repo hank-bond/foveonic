@@ -72,7 +72,7 @@ Each is settled with the owner before the step that needs it.
 
 - [ ] Owner accepts the specification and the open questions are settled.
 - [x] Fix the Quattro blue extents first, with a test, since admission underestimates them today.
-- [ ] Route every GPU resource creation through one allocator path that attributes bytes to node and output. Measure learned against estimated memory on the failing render-worker tests on a 6 GB card.
+- [ ] Route every GPU resource creation through one allocator path that attributes bytes to node and output. Measure learned against estimated memory on the failing render-worker tests on a 6 GB card. Attribution has landed (see [one memory ledger](./one-memory-ledger.md#progress)): each executed node gets a context bound to its owner, node modules see only that context, and outputs are retagged to their declared names when they return. The node contract itself has not started. The measurement on a 6 GB card remains.
 - [ ] Pilot the contract on Tone, a halo filter and a node with scratch buffers. Review it before migrating more.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.

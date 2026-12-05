@@ -16,7 +16,7 @@ fn original_and_bounded_refresh_match_native_logical_pixels() {
     let directory = std::path::PathBuf::from(std::env::var("BLUE_REFRESH_REFERENCE").unwrap());
     let cases: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
-    let gpu = Gpu::new().unwrap();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for case in cases.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let extent = [

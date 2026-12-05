@@ -3,7 +3,7 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Gpu, Kernel, ReadGuard,
+        Context, Kernel, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -50,7 +50,7 @@ impl Prepared {
 }
 
 pub(crate) fn apply(
-    gpu: &Gpu,
+    gpu: &Context,
     source: &ReadGuard,
     extent: [u32; 2],
     prepared: &Prepared,
@@ -61,7 +61,7 @@ pub(crate) fn apply(
         return Err("unsigned code response input does not match its extent".into());
     }
     let tables = gpu.upload_shared("linear code response tables", &prepared.tables)?;
-    let uniform = gpu.uniform(&[width, height, 0, 0]);
+    let uniform = gpu.uniform(&[width, height, 0, 0])?;
     let mut output = gpu.output_storage("linear photographic response", source.size())?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
@@ -94,7 +94,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn all_codes_select_their_channel_table_without_mutating_input() {
-        let gpu = Gpu::test_executor();
+        let gpu = Context::test();
         let tables: Vec<f32> = (0..3 * TABLE_LENGTH).map(|v| v as f32 / 65536.).collect();
         let prepared = Prepared::new(tables.into()).unwrap();
         let values: Vec<f32> = (0..TABLE_LENGTH).flat_map(|v| [v as f32; 3]).collect();
