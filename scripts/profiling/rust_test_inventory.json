@@ -904,6 +904,7 @@
         "render::export_tests::saved_rotation_agrees_between_preview_export_and_picker_coordinates",
         "render::export_tests::tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image",
         "render::export_tests::zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged",
+        "render::quattro_tests::blue_plane_outputs_are_planned_at_their_rendered_size",
         "render::quattro_tests::planes_keep_their_extents_and_retained_siblings",
         "render::quattro_tests::preparation_can_stop_before_later_calibration",
         "render::recipes::linear_edits::tests::scope_normalization_follows_declared_linear_white",
