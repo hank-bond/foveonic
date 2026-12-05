@@ -43,8 +43,8 @@ All 115 operation variants and every engine site that singles out a variant were
 
 ## Defects found
 
-- **Quattro blue memory is planned at a quarter of its size.** PhaseExtraction's `sensor.blue`, the blue side outputs of HlpCalibration and SparseRepair, and about ten blue-chain nodes after them are planned at the main output's extent. The scheduler can admit concurrent Quattro jobs on that underestimate today. [Interactive rendering follow-ups](./interactive-rendering-follow-ups.md) already lists per-output extents for Quattro's two grids.
-- **Declared extents disagree with real ones** for ByteMaskDouble, PhaseExtraction, HlpCalibration, SparseRepair, DirectionalBanding and the NoiseBase, Column, Ratio and Pattern side outputs. Regional demand is safe today only because each sits behind a whole-image node or is requested whole. The inherited extent is computed three ways, and only execution's is checked.
+- **Quattro blue memory was planned at a quarter of its size.** Fixed. PhaseExtraction's `sensor.blue` and `extraction.blue`, the blue side outputs of HlpCalibration and SparseRepair, and about ten blue-chain nodes after them were planned at the main output's extent, so the scheduler could admit concurrent Quattro jobs on that underestimate. `Operation::output_extent` now declares each side output's extent, and region resolution, memory planning and execution read it. On the synthetic 5888×3672 Quattro, `sensor.blue`, `extraction.blue` and `phase-gain.blue` were each planned at 21,620,736 bytes and rendered at 86,482,944 (`blue_plane_outputs_are_planned_at_their_rendered_size`).
+- **Declared extents disagreed with real ones.** Regional demand was safe only because each sits behind a whole-image node or is requested whole. The same declaration fixed PhaseExtraction, HlpCalibration (`hlp.blue` and `hlp.scratch`), SparseRepair, DirectionalBanding and the NoiseBase, Column, Ratio, Pattern and Texture side outputs. Still open: ByteMaskDouble's main output reports its input's extent but writes twice its width and height. Its undescribed size happens to match today, so correcting its extent needs its byte size declared with it. The inherited extent is still computed three ways (region resolution, memory planning and execution), and only execution's is checked. Side output names and types (`Operation::side_outputs`) and their extents (`Operation::output_extent`) are two matches that must agree on output order until each output is declared once with its name, type and size.
 - **Cache keys.** Several keys leave out the colour space. TransferLinearGain's key is empty. Some parameter keys hold a build-time extent that execution overwrites.
 - **Retained accounting.** 64 variants report nothing to `Operation::account`. Most of their prepared data is counted through the preparation store, so the undercount is small. The completeness flag has been discarded since `96c326b`.
 
@@ -71,7 +71,7 @@ Each is settled with the owner before the step that needs it.
 ## Steps
 
 - [ ] Owner accepts the specification and the open questions are settled.
-- [ ] Fix the Quattro blue extents first, with a test, since admission underestimates them today.
+- [x] Fix the Quattro blue extents first, with a test, since admission underestimates them today.
 - [ ] Route every GPU resource creation through one allocator path that attributes bytes to node and output. Measure learned against estimated memory on the failing render-worker tests on a 6 GB card.
 - [ ] Pilot the contract on Tone, a halo filter and a node with scratch buffers. Review it before migrating more.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.

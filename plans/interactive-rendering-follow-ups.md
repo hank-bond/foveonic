@@ -8,7 +8,7 @@ Leftovers from the [interactive rendering foundation](./archived/interactive-ren
 
 ## Foundation
 
-- [ ] Unified regions for Quattro's sensor stages (per-output extents for its two grids and two-grid patch planning, while Quattro's own patch margins remain) and for Classic, which has no patches.
+- [ ] Unified regions for Quattro's sensor stages (two-grid patch planning, while Quattro's own patch margins remain) and for Classic, which has no patches.
 - [ ] Reduced-scale patches. Patches are native only.
 - [ ] One recipe build per patch. A patch builds once over the whole frame, then again on its rectangle.
 - [ ] Decoding straight into the GPU staging buffer. It needs `Source` to stop owning sensor planes and a Huffman decode into caller slices.
