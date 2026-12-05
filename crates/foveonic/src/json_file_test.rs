@@ -1,4 +1,4 @@
-//! Checks missing files, the size limit and that a failed save keeps the old file.
+//! Checks missing files, the size limit, permissions and that a failed save keeps the old file.
 
 use super::*;
 
@@ -44,14 +44,30 @@ fn a_missing_parent_directory_is_an_error() {
 }
 
 #[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
 #[test]
-fn a_replaced_file_is_readable_only_by_the_user() {
+fn a_new_file_gets_the_permissions_of_an_ordinary_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let ordinary = directory.path().join("ordinary.json");
+    std::fs::write(&ordinary, b"1").unwrap();
+    let path = directory.path().join("value.json");
+    replace(&path, b"1").unwrap();
+    assert_eq!(mode(&path), mode(&ordinary));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_keeps_its_permissions() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("value.json");
-    replace(&path, b"1").unwrap();
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    std::fs::write(&path, b"1").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    replace(&path, b"2").unwrap();
+    assert_eq!(mode(&path), 0o640);
 }
