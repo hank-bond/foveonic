@@ -390,7 +390,7 @@
       "driver": "latency",
       "scenario": "initial",
       "count": 1,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware.",
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
@@ -399,7 +399,7 @@
       "driver": "latency",
       "scenario": "warm-disk",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware.",
       "disk_cache_bytes": 1073741824,
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
@@ -409,7 +409,7 @@
       "driver": "latency",
       "scenario": "warm-edit",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware.",
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
@@ -418,7 +418,7 @@
       "driver": "latency",
       "scenario": "cached-switch",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware.",
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
@@ -427,7 +427,7 @@
       "driver": "latency",
       "scenario": "rapid-supersession",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware.",
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
@@ -436,7 +436,7 @@
       "driver": "latency",
       "scenario": "memory-pressure",
       "count": 8,
-      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
+      "evidence": "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware.",
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
@@ -467,7 +467,7 @@
       "scenario": "warm-edit",
       "count": 8,
       "folder_mode": "browse",
-      "evidence": "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared to a matching explicit baseline.",
+      "evidence": "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner.",
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
@@ -485,7 +485,7 @@
       "scenario": "warm-edit",
       "quality": "quality",
       "count": 1,
-      "evidence": "Repeated natural single-photo Quality editing timings, compared only with the same quality and workload.",
+      "evidence": "Repeated natural single-photo Quality editing timings.",
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
@@ -495,7 +495,7 @@
       "scenario": "warm-edit",
       "quality": "speed",
       "count": 1,
-      "evidence": "Repeated natural single-photo Speed editing timings, compared only with the same quality and workload.",
+      "evidence": "Repeated natural single-photo Speed editing timings.",
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     },
     {
@@ -504,7 +504,25 @@
       "driver": "latency",
       "scenario": "initial",
       "count": 8,
-      "evidence": "Repeated natural group selection with disk caching disabled, after application setup; compares the same eight sources and workload.",
+      "evidence": "Repeated natural group selection with disk caching disabled, after application setup.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
+    },
+    {
+      "id": "latency-cache-workflow-2",
+      "domain": "latency",
+      "driver": "latency",
+      "scenario": "cache-workflow",
+      "count": 2,
+      "evidence": "Repeated natural two-photo Fit, native zoom, warm edits and return to Fit, compared by per-photo and group milestones.",
+      "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
+    },
+    {
+      "id": "latency-slider-drag-2",
+      "domain": "latency",
+      "driver": "latency",
+      "scenario": "slider-drag",
+      "count": 2,
+      "evidence": "Repeated natural two-photo Exposure drags through the real slider, compared by the time to the final edited photographs.",
       "clean_start": "Times work in a new app process, from empty app caches and first GPU allocations."
     }
   ],
@@ -747,18 +765,21 @@
         "latency-browse-warm-edit-8",
         "latency-warm-edit-quality-1",
         "latency-warm-edit-speed-1",
-        "latency-initial-8"
+        "latency-initial-8",
+        "latency-cache-workflow-2",
+        "latency-slider-drag-2"
       ],
       "checks": [
-        "Three or more natural Off trials compared with an explicit matched Off baseline. A budget is optional.",
-        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compares against an explicit baseline.",
-        "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared to a matching explicit baseline.",
-        "Single-photo editing at both processing modes, and eight-photo initial selection with disk caching disabled."
+        "Two builds measured in alternating natural Off trials on one host, each action's change judged against the noise of its trials.",
+        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compared with another build in alternating trials.",
+        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compared with another build in alternating trials.",
+        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compared with another build in alternating trials.",
+        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compared with another build in alternating trials.",
+        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compared with another build in alternating trials.",
+        "Repeated natural Off application timings with matched inputs, cache policy, geometry and hardware; compared with another build in alternating trials.",
+        "Repeated natural eight-photo Browse edit timings including the asynchronous sidecar owner, compared with another build in alternating trials.",
+        "Single-photo editing at both processing modes, and eight-photo initial selection with disk caching disabled.",
+        "Two-photo cache workflow milestones and two-photo slider drags."
       ]
     },
     {
@@ -850,5 +871,13 @@
         ]
       }
     }
+  },
+  "build_comparison": {
+    "driver": "latency",
+    "default": [
+      "latency-warm-edit-quality-1",
+      "latency-cached-switch-8"
+    ],
+    "reason": "Jobs of this driver time two builds against each other: perf_compare.py runs them as its workflows, and acceptance runs and coordinator jobs leave them out. The default covers editing, opening and switching photos."
   }
 }

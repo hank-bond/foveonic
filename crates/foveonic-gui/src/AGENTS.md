@@ -80,8 +80,8 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[sections.rs](./sections.rs)** Draws shared disclosure triangles and tool-section headers, accepting section drops only inside the tools pane.
 - **[shortcuts.rs](./shortcuts.rs)** Defines workspace actions and routes their keys before widgets, preserving text and modal input.
 - **[sidecars.rs](./sidecars.rs)** Keeps each photo's latest edits saved without making rendering wait for disk access.
-- **[startup.rs](./startup.rs)** Presents a responsive loading window while one worker prepares the photographic application.
-- **[support.rs](./support.rs)** Starts support reporting before graphics and forwards dependency warnings into the same history.
+- **[startup.rs](./startup.rs)** Presents a responsive loading window while one worker prepares the photographic application, and fails a launch that is not ready in time.
+- **[support.rs](./support.rs)** Starts support reporting before graphics, forwards dependency warnings into the same history and saves it once at exit.
 - **[timing.rs](./timing.rs)** Connects GUI tasks, native drawing and existing measurements to the shared Perfetto capture.
 - **[toolbar.rs](./toolbar.rs)** Shares padded processing rows and a responsive right-aligned image-tool region.
 - **[viewport.rs](./viewport.rs)** Shares viewport geometry between embedded previews and GPU images, with diagnostic mapping and manual filtering.

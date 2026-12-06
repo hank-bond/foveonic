@@ -116,43 +116,19 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(done['jobs_passed'])
         self.assertTrue(done['coverage_complete'])
 
-    def test_optional_latency_excluded_from_full(self):
+    def test_latency_jobs_are_left_to_the_build_comparison(self):
         jobs, paths = acceptance.select(self.catalog, [], [], True)
         self.assertFalse(any(job['driver'] == 'latency' for job in jobs))
-        selected, _ = acceptance.select(self.catalog, [], ['latency-warm-edit-quality-1'], False)
-        self.assertEqual(len(selected), 1)
         self.assertFalse(any(p['domain'] == 'latency' for p in paths))
-
-    def test_latency_commands_cover_unique_workloads_with_explicit_single_photo_modes(self):
-        class Args:
-            foreground = False
-            latency_trials = 3
-            record_latency_baseline = True
-        with tempfile.TemporaryDirectory() as tmp:
-            args = Args()
-            args.binary = args.cases = Path(tmp) / 'input'
-            args.binary.touch()
-            jobs, _ = acceptance.select(self.catalog, ['latency'], [], False)
-            self.assertEqual(len(jobs), 10)
-            commands = []
-            for job in jobs:
-                cmd, _, _ = acceptance.command(job, args, Path(tmp) / job['id'])
-                index = cmd.index('--directory')
-                commands.append(tuple(cmd[:index] + cmd[index + 2:]))
-                self.assertEqual(cmd[cmd.index('--trials') + 1], '3')
-            self.assertEqual(len(commands), len(set(commands)))
-            for quality in ('quality', 'speed'):
-                job = next(j for j in jobs if j['id'] == 'latency-warm-edit-' + quality + '-1')
-                self.assertEqual((job['scenario'], job['count'], job['quality']), ('warm-edit', 1, quality))
-            with patch.object(sys, 'argv', ['acceptance.py', '--domain', 'latency',
-                                           '--latency-trials', '2', '--directory', str(Path(tmp) / 'out')]), \
-                    patch('acceptance.execute') as execute, self.assertRaises(SystemExit):
-                acceptance.main()
-            execute.assert_not_called()
-            for old in ('latency-warm-edit', 'latency-warm-edit-full-1',
-                        'latency-warm-edit-fast-1', 'latency-warm-edit-draft-1'):
-                with self.subTest(old=old), self.assertRaises(ValueError):
-                    acceptance.select(self.catalog, [], [old], False)
+        # Only latency jobs are left out: every other path stays, including one with no jobs yet.
+        self.assertEqual(len(paths), len([p for p in self.catalog['paths'] if p['domain'] != 'latency']))
+        self.assertTrue(any(not p['jobs'] for p in paths))
+        startup, startup_paths = acceptance.select(self.catalog, ['startup'], [], False)
+        self.assertEqual({p['domain'] for p in startup_paths}, {'startup'})
+        self.assertTrue(startup)
+        for domains, jobs in ((['latency'], []), ([], ['latency-warm-edit-quality-1'])):
+            with self.subTest(domains=domains, jobs=jobs), self.assertRaisesRegex(ValueError, 'perf_compare.py'):
+                acceptance.select(self.catalog, domains, jobs, False)
 
     def test_transition_forwards_seed_and_action_count(self):
         class Args:
@@ -177,28 +153,23 @@ class AcceptanceTests(unittest.TestCase):
             batch_image_verification = True
             seed = 1
             action_count = 12
-            latency_trials = 3
-            record_latency_baseline = True
         with tempfile.TemporaryDirectory() as tmp:
             args = Args()
             args.binary = args.cases = args.choice_cases = args.renderer = args.trace_processor = Path(tmp) / 'input'
             args.binary.touch()
             for job in self.catalog['jobs']:
-                if job['driver'] not in ('scenario', 'latency'):
+                if job['driver'] != 'scenario':
                     continue
                 with self.subTest(job=job['id']):
                     cmd, _, _ = acceptance.command(job, args, Path(tmp) / job['id'])
-                    expected = (job['driver'] == 'scenario' and job.get('mode', 'off') == 'off'
-                                and '--compare-images' in cmd)
+                    expected = job.get('mode', 'off') == 'off' and '--compare-images' in cmd
                     self.assertEqual('--batch-image-verification' in cmd, expected)
                     if '--compare-images' in cmd:
                         self.assertEqual(cmd[cmd.index('--compare-images') + 1], str(args.renderer.resolve()))
 
-    def test_cache_budgets_are_forwarded_for_scenarios_and_latency(self):
+    def test_cache_budgets_are_forwarded_for_scenarios(self):
         class Args:
             foreground = False
-            latency_trials = 3
-            record_latency_baseline = True
         with tempfile.TemporaryDirectory() as tmp:
             args=Args(); args.binary=args.cases=Path(tmp)/'input';args.binary.touch()
             args.trace_processor=args.binary
@@ -210,19 +181,9 @@ class AcceptanceTests(unittest.TestCase):
                 self.assertGreaterEqual(budget, 0)
                 if job['scenario'] == 'warm-disk':
                     self.assertGreater(budget, 0)
-            for name in ('scenario-warm-disk','latency-warm-disk-8','latency-initial-1'):
-                job=next(j for j in self.catalog['jobs'] if j['id']==name)
-                baseline,_,_=acceptance.command(job,args,Path(tmp)/'baseline')
-                args.record_latency_baseline=False; args.latency_before=args.binary
-                candidate,_,_=acceptance.command(job,args,Path(tmp)/'candidate')
-                self.assertEqual(baseline[baseline.index('--disk-cache-bytes')+1],str(job.get('disk_cache_bytes',0)))
-                self.assertEqual(baseline[baseline.index('--disk-cache-bytes')+1],candidate[candidate.index('--disk-cache-bytes')+1])
-                self.assertEqual(baseline[baseline.index('--scenario')+1],candidate[candidate.index('--scenario')+1])
-                args.record_latency_baseline=True
-            for quality in ('quality', 'speed'):
-                job=next(j for j in self.catalog['jobs'] if j['id']=='latency-warm-edit-'+quality+'-1')
-                cmd,_,_=acceptance.command(job,args,Path(tmp)/quality)
-                self.assertEqual(cmd[cmd.index('--quality')+1],job['quality'])
+            job=next(j for j in self.catalog['jobs'] if j['id']=='scenario-warm-disk')
+            cmd,_,_=acceptance.command(job,args,Path(tmp)/'out')
+            self.assertEqual(cmd[cmd.index('--disk-cache-bytes')+1],str(job['disk_cache_bytes']))
 
     def test_smart_normal_and_low_memory_jobs_keep_explicit_budgets(self):
         class Args:

@@ -45,13 +45,13 @@ fn dialog(title: &str, start: Option<&Path>) -> rfd::FileDialog {
 }
 
 pub fn main() -> std::process::ExitCode {
-    let guard = support::initialize();
+    support::initialize();
     let result = run();
     if let Err(error) = &result {
         foveonic::support::report_error("application.run", error, Default::default());
         let message = format!(
             "{error}\n\nSupport logs: {}",
-            guard.log_directory().display()
+            support::log_directory().display()
         );
         #[cfg(target_os = "windows")]
         show_startup_error(&message);
@@ -59,7 +59,7 @@ pub fn main() -> std::process::ExitCode {
         eprintln!("{message}");
     }
     let success = result.is_ok() && !support::startup_failed();
-    support::shutdown(guard, success);
+    support::shutdown(success);
     if success {
         std::process::ExitCode::SUCCESS
     } else {
@@ -105,6 +105,7 @@ fn run() -> eframe::Result {
         }
     }
     let startup_observations = startup::Observations::new(startup_began);
+    let _watch = startup::watch(startup_observations.clone());
     foveonic::support::update_context(
         "startup_request",
         serde_json::json!({"source":path.as_deref().map(|path|path.to_string_lossy())}),
@@ -188,9 +189,7 @@ fn run() -> eframe::Result {
                     let observations = startup_observations.clone();
                     let upstream = egui_wgpu::WgpuConfiguration::default().on_surface_status;
                     Arc::new(move |status| {
-                        if matches!(status, wgpu::CurrentSurfaceTexture::Occluded) {
-                            observations.occluded();
-                        }
+                        observations.surface_status(status);
                         upstream(status)
                     })
                 },

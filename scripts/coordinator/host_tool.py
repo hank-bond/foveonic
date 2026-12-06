@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import layout
 
@@ -30,6 +31,27 @@ MINIMUM_PYTHON = (3, 10)
 STATUS_APP = 'foveonic'
 STATUS_SEGMENT = re.compile(r'[A-Za-z0-9_.+-]{1,32}')
 STATUS_POLL_SECONDS = 5
+GUI = f'foveonic-gui{EXECUTABLE_SUFFIX}'
+# A file the host just wrote may carry a time rounded up to its filesystem's resolution, at most two
+# seconds on FAT and a second elsewhere, so only later times count as written by a clock that ran ahead.
+FUTURE_SLACK_SECONDS = 2
+# A base build's folder is named by its full commit.
+COMMIT = re.compile(r'[0-9a-f]{40}')
+# Caches are bounded by a count and a size, and the least recently used entries go first, but never the
+# most recently used, such as a build just made.
+# Base builds by commit: a base build takes minutes, and work compares against main and at most a
+# release or two. Each holds one release app, with line tables for symbolized traces: about 115 MB on
+# Linux and 40 MB on macOS and Windows, whose debug information stays beside the build. Three of the
+# largest fill a third of the size bound, which leaves room for the app to grow twofold.
+BUILDS_KEPT = 3
+BUILDS_MAX_BYTES = layout.GIB
+# Measured before-sets, each a JSON report of some hundred kilobytes; a day's comparisons need a few dozen.
+BEFORE_SETS_KEPT = 50
+BEFORE_SETS_MAX_BYTES = 64 << 20
+# A Cargo target keeps the output of every revision built in it, and Cargo never removes any. A release
+# build of the workspace with its tests is about 10 GB, so past this most of a target is stale, and it
+# is deleted whole: the next build starts afresh, which takes minutes.
+TARGET_MAX_BYTES = 25 * layout.GIB
 # A libtest outcome ends a line, after the test's name, or alone when the test printed output
 # between its name and its outcome (`--nocapture`).
 TEST_OUTCOME = re.compile(rb'^(?:test .* \.\.\. )?(ok|FAILED|ignored)\r?$')
@@ -184,16 +206,21 @@ def passing_through(argv, environment, read_line):
     return process.returncode
 
 
+def release_folder():
+    """Where the app-build stage put the tested revision's release build."""
+    return Path(os.environ.get('CARGO_TARGET_DIR', 'target')).resolve() / 'release'
+
+
 def acceptance(args):
     """Run one acceptance job against the built app with the prepared inputs."""
-    release = Path(os.environ.get('CARGO_TARGET_DIR', 'target')).resolve() / 'release'
+    release = release_folder()
     prepared = RUN / layout.INPUTS
     cases = prepared / 'scenario-cases.json'
     sources = [argument for case in json.loads(cases.read_text()) for argument in ('--source', case['source'])]
     argv = [sys.executable, 'scripts/profiling/acceptance.py', '--job', args.job,
             *(['--change-gate'] if args.change_gate else []),
             *(['--slider-stripe', args.slider_stripe] if args.slider_stripe else []),
-            '--binary', str(release / f'foveonic-gui{EXECUTABLE_SUFFIX}'), *sources,
+            '--binary', str(release / GUI), *sources,
             '--cases', str(cases), '--choice-cases', str(prepared / 'choice-cases.json'),
             '--fixtures', str(prepared / 'fixtures.json'), '--slider-cases', 'scripts/profiling/slider_cases.json',
             '--renderer', str(release / f'examples/profile_pipeline{EXECUTABLE_SUFFIX}'),
@@ -210,6 +237,159 @@ def acceptance(args):
         except subprocess.TimeoutExpired:
             pass
     return process.returncode, acceptance_progress(directory)[0]
+
+
+def state(args):
+    """Print this host's clock, its free disk, what the work folder holds and how many files of build
+    output are dated after the clock, which the coordinator checks. One walk of the work folder finds both."""
+    now = time.time()
+    used, future = survey(WORK, (WORK / layout.TARGET, WORK / layout.BUILDS / layout.BUILD_TARGET), now)
+    print('\n'.join(layout.state_lines(now, shutil.disk_usage(WORK).free, used, future)))
+    return 0
+
+
+def file_stat(path):
+    """A file's own status, not its link's target's, or None when it vanished, as a build running
+    beside the walk may delete it."""
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def survey(path, watched, now):
+    """The bytes of everything in a folder, not following links, and how many files in the `watched`
+    folders in it are dated after `now`, past FUTURE_SLACK_SECONDS."""
+    used = future = 0
+    for folder, _, names in os.walk(path):
+        under_watch = any(Path(folder).is_relative_to(root) for root in watched)
+        for name in names:
+            if found := file_stat(Path(folder) / name):
+                used += found.st_size
+                future += under_watch and found.st_mtime > now + FUTURE_SLACK_SECONDS
+    return used, future
+
+
+def size(path):
+    """The bytes of a file, or of everything in a folder, not following links."""
+    if not path.is_dir() or path.is_symlink():
+        found = file_stat(path)
+        return found.st_size if found else 0
+    return survey(path, (), 0)[0]
+
+
+def delete(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def prune_least_recent(entries, kept, max_bytes):
+    """Delete all but the most recently used of `entries`, at most `kept` of them and `max_bytes` together,
+    though always the most recent one, and return the deleted ones, least recent first."""
+    total, deleted = 0, []
+    for index, path in enumerate(sorted(entries, key=lambda path: path.lstat().st_mtime, reverse=True)):
+        total += size(path)
+        if index >= kept or (index > 0 and total > max_bytes):
+            deleted.append(path)
+    for path in reversed(deleted):
+        delete(path)
+    return deleted[::-1]
+
+
+def prune_builds():
+    builds = WORK / layout.BUILDS
+    if not builds.is_dir():
+        return []
+    unfinished = list(builds.glob('*.partial'))
+    for path in unfinished:
+        shutil.rmtree(path)
+    return unfinished + prune_least_recent([path for path in builds.iterdir() if COMMIT.fullmatch(path.name)],
+                                           BUILDS_KEPT, BUILDS_MAX_BYTES)
+
+
+def prune(args):
+    """Bound the work folder's caches: base builds and before-sets by use and size, Cargo targets by size."""
+    before_sets = WORK / layout.BEFORE_SETS
+    # A set whose writing was stopped is never read.
+    interrupted = list(before_sets.glob('*.partial')) if before_sets.is_dir() else []
+    for path in interrupted:
+        path.unlink()
+    deleted = [*prune_builds(), *interrupted, *prune_least_recent(list(before_sets.glob('*.json')) if before_sets.is_dir() else [],
+                                                    BEFORE_SETS_KEPT, BEFORE_SETS_MAX_BYTES)]
+    for target in (WORK / layout.TARGET, WORK / layout.BUILDS / layout.BUILD_TARGET):
+        if target.is_dir() and size(target) > TARGET_MAX_BYTES:
+            deleted.append(target)
+            shutil.rmtree(target)
+    for path in deleted:
+        print(f'deleted {path}')
+    return 0
+
+
+def clean(args):
+    """Delete every cache in the work folder: the Cargo targets, base builds, before-sets and the run folder.
+    The checkout, its test interpreter and the example originals stay, and so does the temporary folder,
+    which this step's own wrapper may be using; putting the host back deletes it."""
+    for name in (layout.TARGET, layout.BUILDS, layout.BEFORE_SETS, layout.RUN):
+        path = WORK / name
+        if path.exists():
+            delete(path)
+            print(f'deleted {path}')
+    # The checkout registers the base builds' worktree, which went with its folder.
+    if (WORK / layout.CHECKOUT / '.git').is_dir():
+        subprocess.run(['git', 'worktree', 'prune'], cwd=WORK / layout.CHECKOUT)
+    return 0
+
+
+def base_build(args):
+    """Build the app at a commit into the host's base builds with the tested app's build command,
+    unless it is there, then bound them as `prune` does.
+
+    Base builds have their own worktree and Cargo target, so building one leaves the tested checkout and
+    its target as they were.
+    """
+    builds = WORK / layout.BUILDS
+    kept = builds / args.commit
+    if (kept / GUI).is_file():
+        print(f'{args.commit} is already built')
+        os.utime(kept)
+    else:
+        source = builds / layout.BUILD_SOURCE
+        # Updating the worktree in place keeps unchanged sources' times, so Cargo rebuilds only what
+        # changed. A worktree the tested checkout no longer knows, after it was made again, is replaced.
+        updated = source.is_dir() and all(
+            subprocess.run(['git', '-C', str(source), *argv]).returncode == 0
+            for argv in (['checkout', '--quiet', '--force', '--detach', args.commit], ['clean', '-d', '--force', '--quiet']))
+        if not updated:
+            shutil.rmtree(source, ignore_errors=True)
+            for argv in (['git', 'worktree', 'prune'], ['git', 'worktree', 'add', '--quiet', '--detach', str(source), args.commit]):
+                if code := subprocess.run(argv).returncode:
+                    return code
+        environment = {**os.environ, 'CARGO_TARGET_DIR': str(builds / layout.BUILD_TARGET)}
+        if code := subprocess.run(args.build, cwd=source, env=environment).returncode:
+            return code
+        partial = builds / f'{args.commit}.partial'
+        shutil.rmtree(partial, ignore_errors=True)
+        partial.mkdir()
+        shutil.copy2(builds / layout.BUILD_TARGET / 'release' / GUI, partial / GUI)
+        partial.rename(kept)
+    for path in prune_builds():
+        print(f'deleted {path}')
+    return 0
+
+
+def compare(args):
+    """Compare the base build with the tested revision's app on the prepared inputs, through the tested
+    revision's perf_compare.py with the coordinator's options."""
+    after = release_folder() / GUI
+    directory = RUN / layout.COMPARISON
+    code = subprocess.run([sys.executable, 'scripts/profiling/perf_compare.py',
+                           '--before', str(WORK / layout.BUILDS / args.base / GUI), '--after', str(after),
+                           '--cases', str(RUN / layout.INPUTS / 'scenario-cases.json'), '--directory', str(directory),
+                           '--cache', str(WORK / layout.BEFORE_SETS), *args.options]).returncode
+    result = directory / 'comparison.json'
+    return code, json.loads(result.read_text())['verdict'] if result.is_file() else f'exit code {code}'
 
 
 def acceptance_progress(directory):
@@ -238,11 +418,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     handlers = {'check-tools': check_tools, 'init': init, 'checkout': checkout, 'reset': reset,
-                'test-build': test_build, 'photographs': photographs, 'inputs': inputs, 'plan': plan, 'group': group, 'acceptance': acceptance}
+                'test-build': test_build, 'photographs': photographs, 'inputs': inputs, 'plan': plan, 'group': group,
+                'acceptance': acceptance, 'state': state, 'prune': prune, 'clean': clean, 'base-build': base_build,
+                'compare': compare}
     parsers = {name: commands.add_parser(name) for name in handlers}
     parsers['checkout'].add_argument('revision')
     parsers['group'].add_argument('group')
     parsers['group'].add_argument('--stripe', metavar='INDEX/COUNT', help='run every COUNTth test from the INDEXth')
+    parsers['base-build'].add_argument('commit')
+    parsers['base-build'].add_argument('build', nargs=argparse.REMAINDER, help="the tested app's build command")
+    parsers['compare'].add_argument('base', help='the commit whose base build is compared against')
+    parsers['compare'].add_argument('options', nargs=argparse.REMAINDER, help="perf_compare.py's selection options")
     command = parsers['acceptance']
     command.add_argument('job', help='the acceptance catalog job')
     command.add_argument('name', help='the output folder under acceptance/ in the run folder')

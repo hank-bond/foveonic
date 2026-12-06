@@ -84,8 +84,7 @@ def merge_reports(reports, catalog, jobs, paths):
                 raise ValueError('merged jobs differ from their declared selection')
             if job_id not in expected or job_id in combined:
                 raise ValueError('merge has an unknown, unselected or duplicate job: ' + job_id)
-            if (result.get('outcome') not in ('passed', 'observed')
-                    or result['outcome'] == 'observed' and result.get('driver') != 'latency'
+            if (result.get('outcome') != 'passed'
                     or type(result.get('returncode')) is not int or result['returncode'] != 0
                     or result.get('driver') != known[job_id]['driver']
                     or not isinstance(result.get('command'), list) or not result['command']
@@ -123,6 +122,12 @@ def load_catalog(path=None):
     return catalog
 
 
+def build_comparisons(catalog):
+    """The catalog's jobs that time two builds against each other, by ID: its `build_comparison` driver's.
+    perf_compare.py runs them as its workflows, and acceptance runs do not."""
+    return {job['id']: job for job in catalog['jobs'] if job['driver'] == catalog['build_comparison']['driver']}
+
+
 def select(catalog, domains, jobs, full, change_gate=False):
     known_domains = {p['domain'] for p in catalog['paths']}
     known_jobs = {j['id'] for j in catalog['jobs']}
@@ -135,6 +140,7 @@ def select(catalog, domains, jobs, full, change_gate=False):
         raise ValueError('select --domain or --job, or explicitly request --full or --change-gate')
     if set(domains) - known_domains or set(jobs) - known_jobs:
         raise ValueError('unknown domain or job selector')
+    latency = set(build_comparisons(catalog))
     if change_gate:
         # A gate job may narrow its release selection, such as a few slider cases.
         gate = catalog['change_gate']['jobs']
@@ -145,9 +151,13 @@ def select(catalog, domains, jobs, full, change_gate=False):
         chosen = set(jobs) or set(gate)
         paths = [p for p in catalog['paths'] if set(p['jobs']) & chosen]
         return [{**j, **gate[j['id']]} for j in catalog['jobs'] if j['id'] in chosen], paths
-    paths = [p for p in catalog['paths'] if (full and p['domain'] != 'latency') or p['domain'] in domains or set(p['jobs']) & set(jobs)]
-    domain_jobs = {job for path in paths if path['domain'] in domains for job in path['jobs']}
-    selected = [j for j in catalog['jobs'] if (full and j['driver'] != 'latency') or j['id'] in domain_jobs or j['id'] in jobs]
+    domain_jobs = {job for path in catalog['paths'] if path['domain'] in domains for job in path['jobs']}
+    if (domain_jobs | set(jobs)) & latency:
+        raise ValueError('latency jobs compare two builds: run them with perf_compare.py')
+    # A full run leaves out the latency jobs, and the paths that only they cover.
+    paths = [p for p in catalog['paths'] if (full and not (p['jobs'] and set(p['jobs']) <= latency))
+             or p['domain'] in domains or set(p['jobs']) & set(jobs)]
+    selected = [j for j in catalog['jobs'] if (full and j['id'] not in latency) or j['id'] in domain_jobs or j['id'] in jobs]
     return selected, paths
 
 
@@ -245,23 +255,6 @@ def command(job, args, out):
         if job['scenario'] == 'transition-journey':
             cmd += ['--seed', str(args.seed), '--action-count', str(args.action_count)]
         return cmd, None, out / 'regression.json'
-    if driver == 'latency':
-        require('binary', 'cases')
-        if not getattr(args, 'record_latency_baseline', False):
-            require('latency_before')
-        cmd = [sys.executable, str(HERE / 'scenarios.py'), '--binary', str(Path(args.binary).resolve()),
-               '--cases', str(Path(args.cases).resolve()), '--directory', str(out), '--scenario', job['scenario'],
-               '--count', str(job.get('count', 1)), '--mode', 'off', '--trials', str(args.latency_trials),
-               '--disk-cache-bytes', str(job.get('disk_cache_bytes', 0))]
-        cmd += ['--quality', job.get('quality', 'quality')]
-        if 'memory_cache_bytes' in job:
-            cmd += ['--memory-cache-bytes', str(job['memory_cache_bytes'])]
-        if 'step_timeout' in job:
-            cmd += ['--step-timeout', str(job['step_timeout'])]
-        cmd += ['--folder-mode', job.get('folder_mode', 'import')]
-        if not args.foreground:
-            cmd.append('--background')
-        return cmd, None, out / 'regression.json'
     if driver == 'behavioral':
         require('binary', 'fixtures', 'slider_cases', 'renderer')
         cmd = [sys.executable, str(HERE / 'behavioral.py'), '--binary', str(Path(args.binary).resolve()),
@@ -336,35 +329,7 @@ def execute(job, args, root):
         elif required.suffix == '.json' and not json.loads(required.read_text()).get('passed', False):
             result.update(outcome='failed', reason='completion report did not pass')
         else:
-            result['completion_sha256'] = digest(required)
-        if code == 0 and 'completion_sha256' in result and job['driver'] == 'latency':
-            if json.loads(required.read_text()).get('timing_valid') is not True:
-                result.update(outcome='unverified', reason='latency observations are incomplete or contaminated')
-                return result
-            if getattr(args, 'record_latency_baseline', False):
-                result.update(outcome='observed', baseline_recorded=True)
-                return result
-            comparison = root / (job['id'] + '-comparison.json')
-            before = Path(args.latency_before).resolve()
-            if before.is_dir():
-                before = before/job['id']/'regression.json'
-            compare = [sys.executable, str(HERE / 'compare.py'), str(before),
-                       str(required), '--output', str(comparison)]
-            if args.latency_budget is not None:
-                compare += ['--max-regression-percent', str(args.latency_budget)]
-            with log.open('a') as stream:
-                compared = subprocess.run(compare, stdout=stream, stderr=subprocess.STDOUT)
-            result['comparison'] = str(comparison)
-            if compared.returncode or not comparison.is_file():
-                result.update(outcome='failed', reason='latency comparison failed')
-            else:
-                decision = json.loads(comparison.read_text()).get('passed')
-                if decision is False or (args.latency_budget is not None and decision is not True):
-                    result.update(outcome='failed', reason='latency budget was not met or verified')
-                else:
-                    result['outcome'] = 'passed' if decision is True else 'observed'
-        elif 'completion_sha256' in result:
-            result['outcome'] = 'passed'
+            result.update(completion_sha256=digest(required), outcome='passed')
         if result['outcome'] == 'passed' and drew_freed_texture(out):
             result.update(outcome='failed', reason='a frame drew a texture that was already freed')
         if job['driver'] == 'behavioral' and required.is_file():
@@ -389,7 +354,7 @@ def inventory(paths, results):
     rows = []
     for path in paths:
         applicable = [by_id[j] for j in path['jobs'] if j in by_id]
-        success = any(x in ('passed', 'observed') for x in applicable)
+        success = 'passed' in applicable
         complete = (bool(path.get('checks')) and bool(path['jobs']) and not path.get('gaps')
                     and all(by_id.get(job) == 'passed' and job not in incomplete for job in path['jobs']))
         status = 'covered' if complete else 'partial' if success else 'missing'
@@ -402,7 +367,7 @@ def build_report(paths, results, selected_count):
     complete = len(results) == selected_count
     return {'schema_version':1, 'jobs':results, 'paths':rows,
             'counts':{s:sum(row['status'] == s for row in rows) for s in ('covered', 'partial', 'missing')},
-            'jobs_passed':bool(results) and complete and all(r['outcome'] in ('passed', 'observed') for r in results),
+            'jobs_passed':bool(results) and complete and all(r['outcome'] == 'passed' for r in results),
             'coverage_complete':complete and bool(rows) and all(row['status'] == 'covered' for row in rows),
             'limits':['Partial paths do not establish complete user-path coverage.', 'Smoke screenshot durations are not latency measurements.', 'Synthetic input does not establish physical presentation.']}
 
@@ -424,10 +389,6 @@ def main():
     p.add_argument('--tiger-source', type=Path, help='Tiger source for the Tiger smoke suite')
     p.add_argument('--dehaze-source', type=Path, help='source with an automatic haze estimate for the Dehaze suite')
     p.add_argument('--trace-processor', type=Path, help='local Perfetto Trace Processor for capture checks')
-    p.add_argument('--latency-before', type=Path, help='matched natural Off regression.json baseline')
-    p.add_argument('--record-latency-baseline', action='store_true', help='record explicit latency jobs without approving or comparing a baseline')
-    p.add_argument('--latency-budget', type=float, help='optional maximum regression percent')
-    p.add_argument('--latency-trials', type=int, default=3)
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--action-count', type=int, default=12)
     p.add_argument('--foreground', action='store_true')
@@ -447,8 +408,6 @@ def main():
             return
         if args.max_memory_mb is not None and args.max_memory_mb <= 0:
             raise ValueError('physical-footprint limit must be positive')
-        if args.record_latency_baseline and args.latency_before is not None:
-            raise ValueError('choose latency baseline recording or comparison')
         catalog = load_catalog()
         jobs, paths = select(catalog, args.domain, args.job, args.full, args.change_gate)
         if args.merge and args.list:
@@ -465,7 +424,7 @@ def main():
         if args.list:
             print(json.dumps({'jobs':jobs, 'paths':paths}, indent=2))
             return
-        if args.directory is None or args.timeout < 1 or args.latency_trials < 3 or args.action_count < 1:
+        if args.directory is None or args.timeout < 1 or args.action_count < 1:
             raise ValueError('a run needs a new --directory and a positive timeout')
         if args.merge:
             report = merge_reports(args.merge, catalog, jobs, paths)

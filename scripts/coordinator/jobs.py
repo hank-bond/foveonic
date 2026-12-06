@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import json
 from typing import Callable
 
-from coordinator.layout import HOST_TOOL, TOOLS, from_checkout
+from coordinator.layout import COMPARISON, HOST_TOOL, TOOLS, from_checkout
 
 ACCEPTANCE_CATALOG = 'scripts/profiling/acceptance_cases.json'
 RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
@@ -19,9 +19,12 @@ SHARDED_GROUPS = frozenset({'core_public_original-standard', 'core_synthetic-non
 GROUP_STRIPES = 6
 ALL_PLATFORMS = frozenset({'macos', 'windows', 'linux'})
 UNIX = frozenset({'macos', 'linux'})
-# Scenario, slider and latency runners still need Unix process groups, so Windows runs only smoke jobs.
-DRIVER_PLATFORMS = {'smoke': ALL_PLATFORMS, 'scenario': UNIX, 'behavioral': UNIX, 'latency': UNIX}
+# Scenario and slider runners still need Unix process groups, so Windows runs only smoke jobs.
+DRIVER_PLATFORMS = {'smoke': ALL_PLATFORMS, 'scenario': UNIX, 'behavioral': UNIX}
 NATIVE_NEEDS = frozenset({'gpu', 'display', 'interactive_desktop'})
+# A comparison times the app, so its host must be trusted for timing.
+COMPARE = 'compare'
+COMPARE_NEEDS = NATIVE_NEEDS | {'trusted_timing'}
 # Every GPU resource in the Rust inventory needs a working adapter.
 RESOURCE_NEEDS = {'gpu': frozenset({'gpu'}), 'gpu_sdk': frozenset({'gpu'}), 'gpu_exiftool': frozenset({'gpu'}),
                   'exiftool': frozenset()}
@@ -54,6 +57,10 @@ class Job:
     stages: tuple = ()
     # Files under the host run folder copied back after the job.
     evidence: tuple = ()
+    # The evidence file whose `jobs_passed` must be true for the job to pass. A host's GUI prefix,
+    # such as kde-inhibit, can exit 0 whatever its command returned, so the exit status alone
+    # cannot pass a GUI job.
+    verdict: str = None
     change_gate: bool = False
     # Jobs that together cover this one when it is split across hosts, and for a shard, the job it belongs to.
     shards: tuple = ()
@@ -80,13 +87,16 @@ def _cargo(command, *arguments):
     return ('cargo', command, '--locked', '--release', *arguments)
 
 
+# The app's build, by the app-build stage and for the base of a comparison, so both are built alike.
+APP_BUILD = _cargo('build', '--workspace', '--bin', 'foveonic-gui')
+
 STAGES = {
     'test-build': Stage((), lambda host: [Step('test-build', host_tool(host, 'test-build'))]),
     'inputs': Stage((), lambda host: [Step('inputs', host_tool(host, 'inputs'))]),
     'plan': Stage(('test-build', 'inputs'), lambda host: [Step('plan', host_tool(host, 'plan'))]),
     # Two builds: one combined call with --example failed on Windows.
     'app-build': Stage((), lambda host: [
-        Step('build-app', _cargo('build', '--workspace', '--bin', 'foveonic-gui')),
+        Step('build-app', APP_BUILD),
         Step('build-renderer', _cargo('build', '--workspace', '--example', 'profile_pipeline'))]),
 }
 
@@ -155,17 +165,21 @@ def acceptance_jobs(catalog):
     SLIDER_STRIPES shards, each one stripe of its declared selection.
     """
     gate = catalog['change_gate']['jobs']
+    # Jobs that compare two builds are the comparison's workflows rather than jobs.
+    compared = catalog['build_comparison']['driver']
     jobs = []
 
     def acceptance_job(entry, job_id, *selection, **fields):
         def steps(host):
             options = [*selection, *(['--trace-processor', host.trace_processor] if host.trace_processor else [])]
             return [Step(job_id, (*host.gui_prefix, *host_tool(host, 'acceptance', entry['id'], job_id, *options)))]
-        needs = NATIVE_NEEDS | ({'trusted_timing'} if entry['driver'] == 'latency' else frozenset())
-        return Job(job_id, DRIVER_PLATFORMS[entry['driver']], needs, steps, stages=('app-build', 'inputs'),
-                   evidence=(f'acceptance/{job_id}/acceptance.json',), **fields)
+        report = f'acceptance/{job_id}/acceptance.json'
+        return Job(job_id, DRIVER_PLATFORMS[entry['driver']], NATIVE_NEEDS, steps, stages=('app-build', 'inputs'),
+                   evidence=(report,), verdict=report, **fields)
 
     for entry in catalog['jobs']:
+        if entry['driver'] == compared:
+            continue
         if entry['driver'] not in DRIVER_PLATFORMS:
             raise ValueError(f"acceptance job {entry['id']}: unknown driver {entry['driver']}")
         shards = tuple(acceptance_job(entry, f"{entry['id']}.{index + 1}-of-{SLIDER_STRIPES}", '--slider-stripe',
@@ -177,6 +191,20 @@ def acceptance_jobs(catalog):
         if gate.get(entry['id']):
             jobs.append(acceptance_job(entry, entry['id'] + '-change-gate', '--change-gate', change_gate=True))
     return jobs
+
+
+def compare_job(base, options, memory=False):
+    """The comparison of the tested revision's app with the base commit's on one host: build the base
+    unless the host has it, then run perf_compare.py with `options`, its workflow and trial selection.
+    It runs where the scenario driver does, and with `memory` only on macOS, the one platform whose
+    peak memory the driver samples.
+    """
+    def steps(host):
+        return [Step('base-build', host_tool(host, 'base-build', base, *APP_BUILD)),
+                Step(COMPARE, (*host.gui_prefix, *host_tool(host, COMPARE, base, *options)))]
+    platforms = frozenset({'macos'}) if memory else DRIVER_PLATFORMS['scenario']
+    return Job(COMPARE, platforms, COMPARE_NEEDS, steps, stages=('app-build', 'inputs'),
+               evidence=(f'{COMPARISON}/comparison.json', f'{COMPARISON}/summary.txt'))
 
 
 def load_jobs(read):

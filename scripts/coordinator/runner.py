@@ -1,14 +1,16 @@
 """Run one host's work at a revision: take it, ship the revision, prepare stages, test, then put it back."""
 import json
+import os
 from pathlib import Path
 import shlex
+import socket
 import threading
 import time
 
 from coordinator.jobs import STAGES, Step, bootstrap_python, host_tool, stage_order
-from coordinator.layout import (BUNDLE, CHECKOUT, FIXTURES, HOST_TOOL, INPUTS, LOCK, LOCK_OWNER, PHOTOGRAPH_LIST,
-                                PHOTOGRAPHS, RUN, STATUS_RUN, STATUS_TASK, TARGET, TOOLS, WORK_FOLDER, from_checkout,
-                                in_work_folder)
+from coordinator.layout import (BUILDS, BUNDLE, CHECKOUT, FIXTURES, GIB, HOST_TOOL, INPUTS, LOCK, LOCK_OWNER, PHOTOGRAPH_LIST,
+                                PHOTOGRAPHS, RUN, STATUS_RUN, STATUS_TASK, TARGET, TEMPORARY, TOOLS, WORK_FOLDER,
+                                from_checkout, in_work_folder, parse_state)
 from coordinator.rex import RexError, StepTimeout
 
 # A step that runs longer is stopped with its session. Full workspace builds take minutes.
@@ -36,6 +38,17 @@ TOOL_FILES = ((HOST_TOOL, Path(__file__).with_name('host_tool.py')), ('layout.py
 FINDER_METADATA = '.DS_Store'
 # The host lock: not taken, held by this run, or possibly taken by a lock step that lost contact.
 FREE, HELD, UNKNOWN = 'free', 'held', 'unknown'
+# A host whose clock is further than this from the coordinating machine's is not used. Cargo rebuilds
+# what is older than its sources, so output dated in the future by a fast clock is never rebuilt and the
+# host tests stale code. A minute is far beyond network delay and drift between synchronized clocks.
+CLOCK_TOLERANCE_SECONDS = 60
+# A host with less free disk than this, after its caches are bounded, runs nothing, rather than filling
+# its disk. A run writes up to about 10 GB: a workspace build with its tests, a base build and the test
+# inputs. Twice that leaves the host room for its own use.
+DISK_FLOOR_BYTES = 20 * GIB
+# What a run writes for itself alone, deleted when the host is put back: the test plan's full-size copies
+# of the originals, and every step's temporary folder.
+RUN_FILES = (in_work_folder(RUN, INPUTS, FIXTURES), in_work_folder(TEMPORARY))
 # The bootstrap's exit status when another run holds the lock, which may not have recorded its owner yet.
 LOCK_HELD_ELSEWHERE = 3
 
@@ -45,7 +58,8 @@ def bootstrap(platform, lock):
     the tools and checkout folders, and take the lock if asked. Creating the lock folder fails when it
     exists, so only one run takes it. A lock that is already there exits with LOCK_HELD_ELSEWHERE.
     """
-    folders, lock_folder = [in_work_folder(TOOLS), in_work_folder(CHECKOUT)], in_work_folder(LOCK)
+    folders = [in_work_folder(TOOLS), in_work_folder(CHECKOUT), in_work_folder(TEMPORARY)]
+    lock_folder = in_work_folder(LOCK)
     if platform == 'windows':
         return ['powershell', '-NoProfile', '-NonInteractive', '-Command',
                 f"New-Item -ItemType Directory -Force {', '.join(folders)} | Out-Null"
@@ -59,14 +73,52 @@ def bootstrap(platform, lock):
     return ['sh', '-c', ' && '.join([shlex.join(['mkdir', '-p', *folders]), *([taking] if lock else [])])]
 
 
-def remove(platform, path):
-    """Delete a folder relative to home, if it exists, with the host's own shell, so putting a host back
+def remove(platform, *paths):
+    """Delete folders relative to home, if they exist, with the host's own shell, so putting a host back
     needs neither its wrapper nor Python.
     """
     if platform == 'windows':
         return ['powershell', '-NoProfile', '-NonInteractive', '-Command',
-                f'Remove-Item -Recurse -Force -ErrorAction SilentlyContinue {path}; exit 0']
-    return ['rm', '-rf', path]
+                f"Remove-Item -Recurse -Force -ErrorAction SilentlyContinue {', '.join(paths)}; exit 0"]
+    return ['rm', '-rf', *paths]
+
+
+def abandoned_run(holder):
+    """The run that holds a lock, from its owner file's text, when its coordinator ran on this machine and
+    has ended; otherwise None.
+    """
+    try:
+        owner = json.loads(holder)
+        run, coordinator, pid = owner['run'], owner['coordinator'], int(owner['pid'])
+    except (TypeError, ValueError, KeyError):
+        return None
+    if not (isinstance(run, str) and run) or coordinator != socket.gethostname():
+        return None
+    try:
+        # Signal 0 only asks whether the process exists, on POSIX, where the coordinator runs. A pid reused
+        # since then counts as alive, which leaves the host busy rather than taking a lock that may be in use.
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return run
+    except (OSError, OverflowError):
+        pass
+    return None
+
+
+def move(platform, source, target):
+    """Rename a file relative to home with the host's own shell, failing when `source` is gone."""
+    if platform == 'windows':
+        return ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                f'Move-Item -ErrorAction Stop {source} {target}']
+    return ['mv', source, target]
+
+
+def reported_passed(report):
+    """Whether a copied-back acceptance report says all its jobs passed."""
+    try:
+        return json.loads(report.read_text()).get('jobs_passed') is True
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 class Stopped(Exception):
@@ -86,12 +138,14 @@ class HostRun:
     """
 
     def __init__(self, host, rex, directory, run_id, photographs=None, stopping=None, log=print, sleep=time.sleep,
-                 clock=time.monotonic):
+                 clock=time.monotonic, wall_clock=time.time):
         """`photographs`: the coordinating machine's example originals, which a run copies to the host.
-        `stopping`: the run's stop flag, read before every step.
+        `stopping`: the run's stop flag, read before every step. `wall_clock`: this machine's time, which
+        the host's must match.
         """
         self.host, self.rex, self.directory, self.run_id, self.photographs, self.log, self.sleep, self.clock = (
             host, rex, Path(directory), run_id, photographs, log, sleep, clock)
+        self.wall_clock = wall_clock
         self.stopping = stopping or threading.Event()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lock = FREE
@@ -100,8 +154,8 @@ class HostRun:
         # Sessions opened and not yet killed: ID to label.
         self.open = {}
         self.report = {'host': host.name, 'platform': host.platform, 'gpu': host.gpu, 'status': 'ran',
-                       'reason': None, 'shipped': None, 'prepare': [], 'stages': [], 'jobs': [], 'restore': None,
-                       'left_behind': None, 'seconds': None}
+                       'reason': None, 'disk': None, 'future_build_files': None, 'shipped': None, 'prepare': [], 'stages': [], 'jobs': [], 'restore': None,
+                       'left_behind': None, 'reclaimed': None, 'seconds': None}
 
     def session(self, label):
         label = f'{SESSION_PREFIX}{self.run_id}-{label}'
@@ -163,10 +217,19 @@ class HostRun:
     def checkout(self):
         return f'{self.home}/{WORK_FOLDER}/{CHECKOUT}'
 
+    @property
+    def temporary_folder(self):
+        """Every step's temporary folder, an environment value, so in the host's own path form."""
+        separator = '\\' if self.host.platform == 'windows' else '/'
+        return separator.join((self.home, WORK_FOLDER, TEMPORARY))
+
     def command(self, session, folder, step):
         """Run a step in the checkout through the host's command prefix."""
         status = {} if folder == PREPARE else {STATUS_RUN: self.run_id, STATUS_TASK: step.name}
-        environment = {'CARGO_TARGET_DIR': from_checkout(TARGET), **status, **step.environment}
+        # Temporary files stay in the work folder, so putting the host back deletes them.
+        temporary = self.temporary_folder
+        environment = {'CARGO_TARGET_DIR': from_checkout(TARGET), 'TMPDIR': temporary, 'TMP': temporary,
+                       'TEMP': temporary, **status, **step.environment}
         return {**self.step(session, folder, step.name, [*self.host.command_prefix, *step.argv], self.checkout,
                             environment), 'argv': list(step.argv)}
 
@@ -209,11 +272,11 @@ class HostRun:
         for name, source in (*TOOL_FILES, *self.host.files):
             self.rex.copy_to(in_work_folder(TOOLS, name), source)
 
-    def lock_holder(self):
-        """The held lock's owner, or None when it cannot be read."""
+    def lock_holder(self, name=LOCK_OWNER):
+        """The held lock's owner file, or another file `name` in the lock, as text, or None when it cannot be read."""
         local = self.directory / 'lock-owner.json'
         try:
-            self.rex.copy_from(in_work_folder(LOCK, LOCK_OWNER), local)
+            self.rex.copy_from(in_work_folder(LOCK, name), local)
         except RexError:
             return None
         return local.read_text().strip()
@@ -222,8 +285,7 @@ class HostRun:
         """Run the host's whole jobs, then take shards from `pool` until none is left for this host,
         and put the host back whenever the lock was taken.
         """
-        started = time.monotonic()
-        try:
+        def work():
             shardable = pool.jobs_for(self.host.name)
             stages = stage_order([*jobs, *shardable])
             # Only the inputs stage reads the example originals.
@@ -235,6 +297,29 @@ class HostRun:
                 self.close(session)
             if prepared:
                 self.test(jobs, shardable, stages, pool)
+        return self.holding(work)
+
+    def empty_caches(self, owner):
+        """Take the host, delete every cache in its work folder (the host tool's `clean`), record its free
+        disk, then put it back."""
+        def work():
+            session = self.session(PREPARE)
+            try:
+                if self.take_lock(session, owner):
+                    self.ship_tools()
+                    if self.steps(session, PREPARE, [Step('clean', self.tool('clean'))], self.report['prepare']):
+                        self.read_state(session)
+                    else:
+                        self.stop('error', 'emptying the caches failed; see the clean step')
+            finally:
+                self.close(session)
+        return self.holding(work)
+
+    def holding(self, work):
+        """Run `work`, then put the host back whenever the lock was taken, and report how that went."""
+        started = time.monotonic()
+        try:
+            work()
         except Exception as error:
             # A stop, lost contact or anything else, such as a local log write, stops this host only.
             self.log(f'[{self.host.name}] {describe(error)}')
@@ -259,20 +344,11 @@ class HostRun:
         return self.take_host(session, owner) and self.update_checkout(session, shipment, photographs)
 
     def take_host(self, session, owner):
-        """Take the lock, ship the tools, run setup and check the host's tools."""
+        """Take the lock, ship the tools, run setup, check the host's tools, bound its caches and check its
+        disk and clock."""
+        if not self.take_lock(session, owner):
+            return False
         results = self.report['prepare']
-        self.lock = UNKNOWN
-        results.append(self.find_home(session, PREPARE, lock=True))
-        if self.lock == UNKNOWN:
-            return self.stop('error', 'the lock step ran too long, so the lock may be held')
-        if self.lock == FREE:
-            if results[-1]['returncode'] != LOCK_HELD_ELSEWHERE:
-                return self.stop('error', Path(results[-1]['log']).read_text().strip())
-            holder = self.lock_holder() or 'its owner is not recorded yet'
-            return self.stop('busy', f'the host lock is held: {holder}')
-        owner_file = self.directory / LOCK_OWNER
-        owner_file.write_text(json.dumps(owner) + '\n')
-        self.rex.copy_to(in_work_folder(LOCK, LOCK_OWNER), owner_file)
         self.ship_tools()
         # Setup runs before the revision is shipped, so a host that cannot run tests fails early.
         for index, argv in enumerate(self.host.setup):
@@ -281,6 +357,105 @@ class HostRun:
                 return self.stop('error', f'setup command {index} failed')
         if not self.steps(session, PREPARE, [Step('tools', self.tool('check-tools'))], results):
             return self.stop('error', 'the host lacks a build or test tool; see the tools step')
+        if not self.steps(session, PREPARE, [Step('prune', self.tool('prune'))], results):
+            return self.stop('error', "the host's caches could not be bounded; see the prune step")
+        return self.check_state(session)
+
+    def take_lock(self, session, owner):
+        """Take the host lock and record its owner, or stop saying who holds it."""
+        results = self.report['prepare']
+        self.lock = UNKNOWN
+        results.append(self.find_home(session, PREPARE, lock=True))
+        if self.lock == UNKNOWN:
+            return self.stop('error', 'the lock step ran too long, so the lock may be held')
+        if self.lock == FREE:
+            if results[-1]['returncode'] != LOCK_HELD_ELSEWHERE:
+                return self.stop('error', Path(results[-1]['log']).read_text().strip())
+            holder = self.lock_holder()
+            abandoned = abandoned_run(holder)
+            if abandoned is None:
+                return self.stop('busy', f"the host lock is held: {holder or 'its owner is not recorded yet'}")
+            return self.reclaim(session, owner, abandoned)
+        owner_file = self.directory / LOCK_OWNER
+        owner_file.write_text(json.dumps(owner) + '\n')
+        self.rex.copy_to(in_work_folder(LOCK, LOCK_OWNER), owner_file)
+        return True
+
+    def reclaim(self, session, owner, abandoned):
+        """Put the host back for a run whose coordinator ended without doing so, as that run would have, then
+        take the lock.
+        """
+        # Renaming the owner file claims the lock: only one run's rename succeeds, and the lock stays held.
+        # The owner read before may be out of date, so the claimed file must still name the abandoned run.
+        results, platform = self.report['prepare'], self.host.platform
+        claim = f'reclaiming-{self.run_id}.json'
+        owner_file, claimed = in_work_folder(LOCK, LOCK_OWNER), in_work_folder(LOCK, claim)
+        results.append(self.step(session, PREPARE, 'claim', move(platform, owner_file, claimed)))
+        if results[-1]['returncode']:
+            return self.stop('busy', f'another run claimed the lock abandoned by run {abandoned}')
+        if abandoned_run(self.lock_holder(claim)) != abandoned:
+            results.append(self.step(session, PREPARE, 'unclaim', move(platform, claimed, owner_file)))
+            return self.stop('busy', f'another run reclaimed the lock abandoned by run {abandoned}')
+        self.log(f'[{self.host.name}] reclaiming the lock abandoned by run {abandoned}, whose coordinator on this '
+                 f'machine has ended')
+        # A run of its own, so the abandoned run's sessions are the ones killed and its logs stay apart.
+        previous = HostRun(self.host, self.rex, self.directory / 'reclaimed', abandoned, log=self.log,
+                           sleep=self.sleep, clock=self.clock)
+        previous.lock = HELD
+        restored = previous.holding(lambda: None)
+        self.report['reclaimed'] = {'run': abandoned, 'restore': restored['restore'],
+                                    'left_behind': restored['left_behind']}
+        if restored['left_behind']:
+            return self.stop('error', f'putting the host back for the abandoned run {abandoned} left things behind; '
+                                      'see reclaimed')
+        self.log(f'[{self.host.name}] reclaimed the lock abandoned by run {abandoned}')
+        return self.take_lock(session, owner)
+
+    def read_state(self, session):
+        """Read the host's clock, and record its free disk and the work folder's size, logging them. Return
+        the clock with this machine's before and after the read, or None after stopping."""
+        results = self.report['prepare']
+        before = self.wall_clock()
+        if not self.steps(session, PREPARE, [Step('state', self.tool('state'))], results):
+            self.stop('error', "the host's clock and disk could not be read; see the state step")
+            return None
+        after = self.wall_clock()
+        state = parse_state(Path(results[-1]['log']).read_text())
+        if state is None:
+            self.stop('error', 'the state step printed no complete state: clock, disk and future-dated files')
+            return None
+        host, free, used, future = state
+        self.report['disk'] = {'free_bytes': free, 'work_folder_bytes': used}
+        self.report['future_build_files'] = future
+        self.log(f'[{self.host.name}] {free / GIB:.1f} GiB free, {used / GIB:.1f} GiB in {WORK_FOLDER}')
+        return before, host, after
+
+    def check_state(self, session):
+        """Stop unless the host has DISK_FLOOR_BYTES free, its clock is within CLOCK_TOLERANCE_SECONDS of
+        this machine's while it reads it, and no build output is dated after it: a clock that ran ahead
+        before leaves such output, which Cargo would never rebuild."""
+        read = self.read_state(session)
+        if read is None:
+            return False
+        (before, host, after), disk = read, self.report['disk']
+        if disk['free_bytes'] < DISK_FLOOR_BYTES:
+            return self.stop('error', (
+                f"the host has {disk['free_bytes'] / GIB:.1f} GiB free, below the {DISK_FLOOR_BYTES / GIB:.0f} GiB "
+                f"a run needs; {WORK_FOLDER} holds {disk['work_folder_bytes'] / GIB:.1f} GiB. Free space there, "
+                'or empty its caches with the clean command.'))
+        recovery = (f'empty its caches, {in_work_folder(TARGET)} and {in_work_folder(BUILDS)} among them, with '
+                    f'coordinate.py clean --host {self.host.name}')
+        offset = host - (before + after) / 2
+        if not before - CLOCK_TOLERANCE_SECONDS <= host <= after + CLOCK_TOLERANCE_SECONDS:
+            return self.stop('error', (
+                f"the host's clock is {abs(offset):.0f} s {'ahead of' if offset > 0 else 'behind'} this machine's, "
+                f"more than {CLOCK_TOLERANCE_SECONDS} s. Cargo would not rebuild output dated in the future, so the "
+                f"host could test stale code. Set its clock, then, if it was ahead, {recovery}."))
+        if future := self.report['future_build_files']:
+            return self.stop('error', (
+                f"the host has {future} file{'s' if future > 1 else ''} of build output dated after the host's clock, "
+                f"left by a clock that ran ahead. Cargo would never rebuild {'them' if future > 1 else 'it'}, so the "
+                f"host could test stale code: {recovery}."))
         return True
 
     def update_checkout(self, session, shipment, photographs):
@@ -301,7 +476,8 @@ class HostRun:
         finally:
             bundle.unlink(missing_ok=True)
         fetch = self.report['shipped']['kind'] != 'present'
-        steps = [*([Step('fetch', ('git', 'fetch', '--quiet', from_checkout(BUNDLE), shipment.ref))] if fetch else []),
+        steps = [*([Step('fetch', ('git', 'fetch', '--quiet', from_checkout(BUNDLE), *self.report['shipped']['refs']))]
+                   if fetch else []),
                  Step('checkout', self.tool('checkout', shipment.revision)),
                  # Ignored folders, such as .local with the test interpreter, stay.
                  Step('clean', ('git', 'clean', '--quiet', '-d', '--force')),
@@ -411,13 +587,12 @@ class HostRun:
             result['seconds'] = round(time.monotonic() - started, 1)
 
     def run_job(self, session, job, result):
-        """Run the job's steps, set its outcome, then copy back its evidence. A passed job whose
-        evidence did not come back fails, since nothing can show what it passed.
+        """Run the job's steps, copy back its evidence, then set its outcome. A job whose steps passed
+        fails when its evidence did not come back or its verdict does not show it passed. The outcome
+        is set once, at the end, so an unexpected error on the way cannot leave a pass.
         """
-        if self.steps(session, job.id, job.steps(self.host), result['steps']):
-            result['outcome'] = 'passed'
-        else:
-            result.update(outcome='failed', reason=f"step {result['steps'][-1]['name']} failed")
+        passed = self.steps(session, job.id, job.steps(self.host), result['steps'])
+        reason = None if passed else f"step {result['steps'][-1]['name']} failed"
         # Rex copies only while the server holds a session, so copy before closing this one.
         for relative in job.evidence:
             local = self.directory / job.id / Path(relative).name
@@ -427,19 +602,22 @@ class HostRun:
             except RexError as error:
                 # A job that failed early may have written no evidence.
                 self.log(f'[{self.host.name}] {job.id}: no evidence {relative}: {error}')
-                if result['outcome'] == 'passed':
-                    result.update(outcome='failed', reason=f'its evidence {relative} did not come back: {error}')
+                reason = reason or f'its evidence {relative} did not come back: {error}'
+            else:
+                if relative == job.verdict and not reported_passed(local):
+                    reason = reason or f'its verdict {relative} does not show it passed'
+        result.update(outcome='failed' if reason else 'passed', reason=reason)
 
     def restore(self, every_run=False):
         """Put the host back: kill this run's sessions, or with `every_run` every coordinator session on
-        the host, run its teardown commands, delete the run's fixture copies, then release the lock. A
+        the host, run its teardown commands, delete the run's own files (RUN_FILES), then release the lock. A
         run and the cleanup command share this.
 
         Each teardown command runs even if an earlier one failed. When Rex fails, the whole sequence
         is tried again, up to RESTORE_ATTEMPTS times, because it is safe to repeat.
         """
         for attempt in range(1, RESTORE_ATTEMPTS + 1):
-            restored = {'killed': [], 'teardown': [], 'drop_fixtures': None, 'unlock': None, 'error': None}
+            restored = {'killed': [], 'teardown': [], 'drop_run_files': None, 'unlock': None, 'error': None}
             try:
                 listed = dict(self.rex.sessions())
                 prefix = SESSION_PREFIX if every_run else f'{SESSION_PREFIX}{self.run_id}-'
@@ -467,8 +645,8 @@ class HostRun:
                         finally:
                             self.close(own)
                     platform = self.host.platform
-                    restored['drop_fixtures'] = self.step(session, 'restore', 'drop-fixtures',
-                                                         remove(platform, in_work_folder(RUN, INPUTS, FIXTURES)))
+                    restored['drop_run_files'] = self.step(session, 'restore', 'drop-run-files',
+                                                           remove(platform, *RUN_FILES))
                     restored['unlock'] = self.step(session, 'restore', 'unlock', remove(platform, in_work_folder(LOCK)))
                     if restored['unlock']['returncode'] == 0:
                         self.lock = FREE
@@ -496,8 +674,8 @@ class HostRun:
         if restored and hooks and not (len(restored['teardown']) == len(hooks)
                                        and all(step['returncode'] == 0 for step in restored['teardown'])):
             left['teardown'] = [list(argv) for argv in hooks]
-        if restored and not (restored['drop_fixtures'] and restored['drop_fixtures']['returncode'] == 0):
-            left['fixtures'] = in_work_folder(RUN, INPUTS, FIXTURES)
+        if restored and not (restored['drop_run_files'] and restored['drop_run_files']['returncode'] == 0):
+            left['run_files'] = list(RUN_FILES)
         if self.open:
             left['sessions'] = sorted(self.open.values())
         return left or None
