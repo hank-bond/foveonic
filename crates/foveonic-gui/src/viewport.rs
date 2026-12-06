@@ -9,6 +9,9 @@ use eframe::{
 use foveonic::image::{ColorSpace, ImageTexture, Space};
 use std::{collections::HashMap, sync::Arc};
 
+/// The navigator's zoom readout reserves room for this many digits, enough for the 6400% zoom limit.
+const ZOOM_READOUT_DIGITS: usize = 4;
+
 /// Display-only side, component, and difference amplification. Zero gain shows the selected side normally.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mapping {
@@ -1059,12 +1062,28 @@ impl Viewport {
 
     fn navigator_zoom_controls(&mut self, ui: &mut egui::Ui) {
         let pixels_per_point = ui.ctx().pixels_per_point();
-        crate::widgets::control_row(ui, |ui| {
-            let zoom = self
+        crate::widgets::horizontally_centered_control_row(ui, "navigator zoom", |ui| {
+            ui.label("Zoom");
+            // A fixed slot keeps the buttons still as the percentage changes.
+            // Right alignment keeps the percent sign beside the buttons.
+            let slot = egui::WidgetText::from(format!("{}%", "0".repeat(ZOOM_READOUT_DIGITS)))
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                )
+                .size()
+                .x;
+            let value = self
                 .zoom_percent(pixels_per_point)
-                .map(|percent| format!("Zoom {percent:.0}%"))
-                .unwrap_or_else(|| "Zoom —".into());
-            ui.label(zoom);
+                .map(|percent| format!("{percent:.0}%"))
+                .unwrap_or_else(|| "—".into());
+            ui.allocate_ui_with_layout(
+                egui::vec2(slot, ui.available_height()),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| ui.label(value),
+            );
             for preset in ZoomPreset::ALL {
                 let response = crate::help::attach(
                     crate::widgets::button(ui, preset.label(), false, egui::Vec2::ZERO),
@@ -2161,6 +2180,98 @@ mod tests {
     }
 
     #[test]
+    fn navigator_zoom_row_stays_still_and_centered_under_the_thumbnail() {
+        for extent in [[900, 600], [600, 900]] {
+            for width in [260., 400.] {
+                let mut button_rects = Vec::new();
+                for percent in [5., 6400.] {
+                    let ctx = egui::Context::default();
+                    crate::widgets::install_style(&ctx);
+                    let mut viewport = Viewport {
+                        scale: Some(percent / 100.),
+                        last_canvas: Some((egui::vec2(600., 400.), extent)),
+                        ..Default::default()
+                    };
+                    let output = ctx
+                        .run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(width, 240.),
+                                )),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                egui::CentralPanel::default().show(ui, |ui| {
+                                    viewport.navigator(
+                                        ui,
+                                        Some(crate::navigator::Image {
+                                            id: Some(egui::TextureId::User(7)),
+                                            extent,
+                                        }),
+                                        None,
+                                        None,
+                                    );
+                                });
+                            },
+                        )
+                        .discard_textures();
+                    let text_rect = |label: &str| {
+                        output
+                            .shapes
+                            .iter()
+                            .find_map(|shape| match &shape.shape {
+                                egui::Shape::Text(text) if text.galley.text() == label => {
+                                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                                }
+                                _ => None,
+                            })
+                            .unwrap()
+                    };
+                    // Each button's frame is the smallest painted rectangle around its label.
+                    let frame = |label: &str| {
+                        let center = text_rect(label).center();
+                        output
+                            .shapes
+                            .iter()
+                            .filter_map(|shape| match &shape.shape {
+                                egui::Shape::Rect(rect) if rect.rect.contains(center) => {
+                                    Some(rect.rect)
+                                }
+                                _ => None,
+                            })
+                            .min_by(|a, b| a.area().total_cmp(&b.area()))
+                            .unwrap()
+                    };
+                    let thumbnail = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Mesh(mesh)
+                                if mesh.texture_id == egui::TextureId::User(7) =>
+                            {
+                                Some(mesh.calc_bounds())
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    let buttons: Vec<_> = ["100%", "200%", "400%"].map(frame).into();
+                    let row_center = (text_rect("Zoom").left() + buttons[2].right()) * 0.5;
+                    assert!(
+                        (row_center - thumbnail.center().x).abs() <= 1.,
+                        "{extent:?} at {width} points: row center {row_center}, thumbnail {thumbnail:?}"
+                    );
+                    button_rects.push(buttons);
+                }
+                assert_eq!(
+                    button_rects[0], button_rects[1],
+                    "{extent:?} at {width} points"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn navigator_zoom_buttons_and_readout_use_physical_pixels() {
         for pixels_per_point in [1., 2.] {
             let ctx = egui::Context::default();
@@ -2238,9 +2349,15 @@ mod tests {
                 assert_eq!(viewport.zoom_percent(pixels_per_point), Some(percent));
                 assert_eq!(viewport.zoom_snap, ZoomPreset::Percent200);
                 output = run(&mut viewport, time + 0.1, vec![]);
-                assert!(output.shapes.iter().any(|shape| {
-                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == format!("Zoom {percent:.0}%"))
-                }));
+                // The readout repeats the clicked button's label.
+                let readouts = output
+                    .shapes
+                    .iter()
+                    .filter(|shape| {
+                        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+                    })
+                    .count();
+                assert_eq!(readouts, 2);
             }
         }
     }
