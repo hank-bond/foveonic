@@ -1007,6 +1007,7 @@
         "navigator::gpu_tests::cached_current_sources_restore_after_newer_views_and_photo_switches",
         "navigator::gpu_tests::dropping_the_navigator_waits_for_its_thread_to_release_the_renderer",
         "navigator::gpu_tests::gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channels",
+        "navigator::gpu_tests::navigator_keeps_its_tile_while_finer_renders_of_the_first_load_arrive",
         "navigator::gpu_tests::navigator_keeps_the_photograph_shape_of_merrill_medium",
         "previews::tests::cached_preview_keeps_wide_colors_while_srgb_viewing_is_selected",
         "previews::tests::display_readback_preserves_color_and_removes_row_padding",

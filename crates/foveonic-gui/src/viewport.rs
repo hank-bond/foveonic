@@ -1456,10 +1456,13 @@ impl Viewport {
         // Shown in the empty canvas when there is no photo to navigate.
         empty: Option<&str>,
     ) {
-        let extent = texture
-            .as_ref()
-            .map(|t| t.extent)
-            .or_else(|| preview.map(|p| p.native_extent));
+        // Show the preview until the rendered tile is ready.
+        let shown = texture
+            .and_then(|t| t.id.map(|id| (id, t.extent)))
+            .or_else(|| preview.map(|p| (p.texture.id(), p.native_extent)));
+        let extent = shown
+            .map(|(_, extent)| extent)
+            .or(texture.map(|t| t.extent));
         let (canvas, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), 150.),
             egui::Sense::click_and_drag(),
@@ -1482,18 +1485,9 @@ impl Viewport {
         let size = egui::vec2(extent[0] as f32, extent[1] as f32);
         let fit = (canvas.width() / size.x).min(canvas.height() / size.y);
         let image = egui::Rect::from_center_size(canvas.center(), size * fit);
-        if let Some(texture) = texture {
-            if let Some(id) = texture.id {
-                ui.painter().image(
-                    id,
-                    image,
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                    egui::Color32::WHITE,
-                );
-            }
-        } else if let Some(preview) = preview {
+        if let Some((id, _)) = shown {
             ui.painter().image(
-                preview.texture.id(),
+                id,
                 image,
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 egui::Color32::WHITE,
@@ -1891,6 +1885,54 @@ mod tests {
             let canvas = egui::Rect::from_min_size(egui::pos2(8., top), egui::vec2(384., 150.));
             assert!(Params::clipped(canvas, canvas, clip, Space::ScalarField, -1, false).is_none());
         }
+    }
+
+    /// On first load the embedded preview gives way to the rendered photograph.
+    /// The navigator must show an image in the same place on every frame.
+    #[test]
+    fn navigator_keeps_an_image_while_the_first_render_prepares_its_tile() {
+        let ctx = egui::Context::default();
+        let preview = crate::browser::Thumbnail {
+            texture: ctx
+                .load_texture(
+                    "embedded preview",
+                    egui::ColorImage::filled([3, 2], egui::Color32::WHITE),
+                    Default::default(),
+                )
+                .into(),
+            native_extent: [900, 600],
+        };
+        let rendered = |id| crate::navigator::Image {
+            id,
+            extent: [900, 600],
+        };
+        let mut drawn = Vec::new();
+        for (stage, texture) in [
+            ("embedded preview", None),
+            ("render delivered", Some(rendered(None))),
+            ("tile ready", Some(rendered(Some(egui::TextureId::User(7))))),
+        ] {
+            let output = ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        Viewport::default().navigator(ui, texture, Some(&preview), None);
+                    });
+                })
+                .discard_textures();
+            let image = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                    Some(mesh.calc_bounds())
+                }
+                _ => None,
+            });
+            drawn.push((stage, image));
+        }
+        assert!(
+            drawn
+                .iter()
+                .all(|(_, image)| *image == drawn[0].1 && image.is_some()),
+            "{drawn:?}"
+        );
     }
 
     #[test]

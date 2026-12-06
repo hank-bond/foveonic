@@ -495,3 +495,49 @@ fn navigator_keeps_the_photograph_shape_of_merrill_medium() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     drop(rs);
 }
+
+/// The first Speed image is followed by finer renders of the same photograph.
+/// The navigator keeps showing its tile until the finer one is ready, even
+/// while processing holds navigator work back.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
+fn navigator_keeps_its_tile_while_finer_renders_of_the_first_load_arrive() {
+    let rs = state();
+    let context = egui::Context::default();
+    let worker = test_worker(&rs, &context);
+    let path = pinned("merrill-hazy-coast.x3f");
+    let request = |revision, scale, processing_quality| RenderRequest {
+        detail: false,
+        framing_preview: false,
+        calibration: None,
+        rendition: Rendition::Current,
+        id: RequestId(revision),
+        path: path.clone(),
+        settings: Settings::default(),
+        preview_scale: Scale::new(scale).unwrap(),
+        processing_quality,
+        output: "final".into(),
+        comparison: false,
+    };
+    let mapping = viewport::Mapping::normal(-1);
+    let first = deliver(&worker, request(1, 8, ProcessingQuality::Speed));
+    let mut navigator = Navigator::new(rs.clone(), context.clone(), worker.cache.clone());
+    assert!(settle(&mut navigator, &first, &context));
+    let mut blank = Vec::new();
+    for (revision, scale, quality) in [
+        (2, 4, ProcessingQuality::Speed),
+        (3, 1, ProcessingQuality::Quality),
+    ] {
+        let finer = deliver(&worker, request(revision, scale, quality));
+        navigator.update(Some(&finer), mapping, true, &context);
+        if navigator.image(&finer, mapping).id.is_none() {
+            blank.push(format!(
+                "revision {revision}: {}",
+                navigator.smoke_state(Some(&finer), mapping)
+            ));
+        }
+    }
+    assert!(blank.is_empty(), "{}", blank.join("\n"));
+    drop(navigator);
+    drop(rs);
+}

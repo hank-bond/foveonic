@@ -13,14 +13,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
-#[derive(Clone)]
-struct SourceId(Arc<foveonic::source::Metadata>);
-impl PartialEq for SourceId {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-impl Eq for SourceId {}
 
 // Let the main image reach the screen before preparing another display texture.
 const PRESENT_FIRST: Duration = Duration::from_millis(16);
@@ -35,7 +27,9 @@ pub struct Image {
 #[derive(Clone, PartialEq)]
 struct Key {
     revision: u64,
-    source: SourceId,
+    // Reduced and native renders of one file carry separate metadata, so the
+    // file's identity, not its metadata, says whether a tile still applies.
+    origin: foveonic::source::SourceOrigin,
     path: PathBuf,
     root: String,
     mapping: viewport::Mapping,
@@ -54,7 +48,7 @@ impl Key {
                     native_extent: frame.camera_extent(),
                 }),
             revision: frame.request.id.0,
-            source: SourceId(frame.artifact.metadata.clone()),
+            origin: frame.origin.clone(),
             path: frame.request.path.clone(),
             root: frame.request.output.clone(),
             mapping,
@@ -65,7 +59,7 @@ impl Key {
         }
     }
     fn compatible(&self, new: &Self) -> bool {
-        self.source == new.source
+        self.origin == new.origin
             && self.path == new.path
             && self.root == new.root
             && self.mapping == new.mapping
@@ -389,13 +383,9 @@ impl Navigator {
             if let Some(input) = &job.input {
                 inventory.image_texture(input);
             }
-            inventory.metadata(&job.key.source.0);
         };
         if let Some((job, _)) = &self.wanted {
             account(job, inventory);
-        }
-        if let Some(key) = &self.sent {
-            inventory.metadata(&key.source.0);
         }
         let state = self.pending.0.lock().unwrap();
         if let Some(job) = &state.job {
@@ -404,13 +394,9 @@ impl Navigator {
         if let Some(job) = &state.active {
             account(job, inventory);
         }
-        for key in &state.ready {
-            inventory.metadata(&key.source.0);
-        }
         // Unregistered in-flight and completed navigator textures form one display pool.
         inventory.cpu(self.staging.bytes());
         if let Some((tile, id)) = &self.displayed {
-            inventory.metadata(&tile.key.source.0);
             inventory.texture(*id, crate::memory::texture_bytes(&tile.texture));
         }
     }
@@ -509,11 +495,7 @@ mod tests {
         let a = Key {
             revision: 1,
             framing: None,
-            source: SourceId(Arc::new(foveonic::source::Metadata::synthetic(
-                foveonic::source::ProcessingFamily::Merrill,
-                [3136, 4704],
-                Default::default(),
-            ))),
+            origin: Default::default(),
             path: "one.x3f".into(),
             root: "final".into(),
             mapping: viewport::Mapping::normal(-1),
@@ -538,6 +520,9 @@ mod tests {
         b = a.clone();
         b.path = "two.x3f".into();
         assert!(!a.compatible(&b));
+        b = a.clone();
+        b.origin = Default::default();
+        assert!(!a.compatible(&b), "a replaced file at the same path");
         b = a.clone();
         b.extent.reverse();
         assert!(!a.compatible(&b));
