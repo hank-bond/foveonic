@@ -51,6 +51,26 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - Clippy `disallowed_methods` and `disallowed_types` lists that send `std::thread`, `std::sync` locks and channels, and file opens to `platform`.
 - The interface crate allows dead code in the browser build for its native window, icon, support-log and paint-timing helpers.
 
+## Where a photo open spends its time
+
+Measured on 2026-12-05 on an Apple M1 Pro in headless Chrome for Testing 1248, with the build at 089c9f7.
+
+Method. A temporary patch, not committed, logged marks to the console with `performance.now()`: selection, the start and end of the original's read, the end of decoding and the arrival of the shown image. The cooperative scheduler summed, per task, its running time and its time suspended by kind: time-slice yields, reads, GPU allocation turns and parks by call site. `web_browser.mjs` opened a folder of `dp3-quattro.x3f` and `merrill-hazy-coast.x3f`, waited 15 s, stepped to the Merrill and waited again. The first open is the Quattro at preview scale 8; the second is the Merrill at scale 4, as the interface chose for its 1500 by 1000 window. Native numbers come from `profile_pipeline --working-scale 4` and `--working-scale 8` with one warm render, which read, decode and render the same photographs without the interface.
+
+| Stage | Merrill, browser | Merrill, native | Quattro, browser | Quattro, native |
+|---|---|---|---|---|
+| Selection to read start | 15 ms | | 120 ms | |
+| File read | 155 ms, 416 page reads | 9 ms | 183 ms | 14 ms |
+| Decode | 202 ms | 38 ms on 3 threads | 301 ms | 66 ms |
+| Render, first | 728 ms | 178 ms | 790 to 822 ms | 185 ms |
+| Of which running on the task | 132 to 146 ms | | 172 ms | |
+| Of which GPU ledger sleeps | 570 ms, about 500 sleeps | | 567 ms | |
+| Of which allocation waits | 55 ms, 114 allocations, 10 000 turns | | 50 ms, 207 allocations | |
+| Of which time-slice yields | 4 ms | | 13 ms | |
+| Selection to shown image | 1.10 s | about 0.23 s | 1.29 s | about 0.27 s |
+
+The GPU ledger dominates. Between polls it sleeps for 0.1 to 1 ms, and a browser timer cannot wake sooner than about a millisecond, or 4 ms once timers nest, so each of about 500 sleeps waits past the work it polls for. With the sleep replaced by one event-loop turn, as an experiment, the Merrill render took 295 ms and the open 662 ms; the Quattro render took 353 ms. Reading the 54 MB Merrill through the page took 416 reads of about 130 KB, about 0.4 ms each, and single-threaded WebAssembly decodes about five times slower than three native threads. GPU allocation waits are about 7% of a render.
+
 ## Discoveries
 
 - Rayon's pool deque assumes its workers do not interleave. A cooperative task that gave way inside pool work left its jobs for the next task, which then waited on a condition variable that a single-threaded browser cannot provide.
