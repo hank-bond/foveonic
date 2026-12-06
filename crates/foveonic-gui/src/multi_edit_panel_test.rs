@@ -349,6 +349,29 @@ fn auto_exposure_turns_on_and_off_for_every_photo_with_its_own_value() {
 }
 
 #[test]
+fn a_modifier_click_on_the_slider_toggles_auto_for_every_photo() {
+    let mut panel = Panel::new(photos());
+    let row = panel.texts("Exposure")[0].y;
+    let field = exposure_value(&panel);
+    // On the track, well left of both photos' values.
+    let track = egui::pos2(field.x - 150., row);
+    panel.command_click(track);
+    for index in 0..2 {
+        assert!(panel.settings(index).exposure_auto, "photo {index}");
+    }
+    panel.frame(vec![]);
+    panel.command_click(track);
+    for (index, calculated) in [1., 2.].into_iter().enumerate() {
+        let settings = panel.settings(index);
+        assert!(!settings.exposure_auto, "photo {index}");
+        assert_eq!(
+            settings.exposure, calculated,
+            "photo {index} keeps its own value"
+        );
+    }
+}
+
+#[test]
 fn a_selection_partly_in_auto_turns_auto_on_for_every_photo() {
     let type_auto = |panel: &mut Panel| {
         panel.click(exposure_value(panel));

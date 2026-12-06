@@ -423,34 +423,32 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                 let value_width = crate::widgets::numeric_field_width(ui, &range);
                 ui.spacing_mut().slider_width =
                     (ui.available_width() - value_width - ui.spacing().item_spacing.x).max(35.);
-                let slider_response = ui
+                let (slider_response, slider_command) = ui
                     .add_enabled_ui(crate::multi_edit_controls::numeric_ready(ui.ctx()), |ui| {
                         // Apply to every editing slider while leaving adjacent
                         // value fields, buttons and group backgrounds unchanged.
                         ui.visuals_mut().widgets.inactive.bg_fill =
                             crate::widgets::slider_track_fill(ui.visuals());
                         let before_slider = value.to_f64();
-                        let response = crate::multi_edit_controls::slider(
+                        let (response, command_pressed) = crate::multi_edit_controls::slider(
                             ui,
                             value,
                             range.clone(),
                             default,
                             step,
-                            automatic_state
-                                .as_ref()
-                                .map_or_else(Default::default, |state| {
-                                    crate::multi_edit_controls::AutomaticMark {
-                                        on: state.on,
-                                        value: state.mark,
-                                    }
-                                }),
+                            automatic_state.as_ref().map(|state| {
+                                crate::multi_edit_controls::AutomaticMark {
+                                    on: state.on,
+                                    value: state.mark,
+                                }
+                            }),
                         );
                         if any_on && (response.changed() || before_slider != value.to_f64()) {
                             if let Some(request) = automatic.as_mut() {
                                 **request = Some(false);
                             }
                         }
-                        help::control(response, label)
+                        (help::control(response, label), command_pressed)
                     })
                     .inner;
                 let auto_on = automatic_state.as_ref().is_some_and(|state| state.on);
@@ -549,12 +547,13 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                     })
                     .inner;
                 if let (Some(request), Some(state)) = (automatic.as_mut(), &automatic_state) {
-                    let command_click =
+                    let box_command_click =
                         response.clicked() && ui.input(|input| input.modifiers.command);
-                    if command_click {
+                    if box_command_click {
                         // The click toggles Auto instead of starting text entry.
                         ui.memory_mut(|memory| memory.surrender_focus(response.id));
                     }
+                    let command_click = box_command_click || slider_command;
                     // Typed text applies when entry ends, as numbers do. Whether
                     // it asked for Auto is kept until then.
                     let typed_id = response.id.with("typed auto");

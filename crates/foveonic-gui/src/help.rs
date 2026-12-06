@@ -51,7 +51,7 @@ fn automatic_section(ui: &mut egui::Ui, line: &str) {
 fn automatic_mechanics(os: OperatingSystem) -> String {
     let modifier = click_modifier(os);
     format!(
-        "Auto follows this photo's automatic value, shown as the blue mark on the slider. {modifier}-click the value or type \"auto\" to turn it on. Drag or type a number to set your own. {modifier}-click again in Auto to keep the automatic value as your own."
+        "Auto follows this photo's automatic value, shown as the blue mark on the slider. {modifier}-click the slider or value, or type \"auto\" in the value, to turn it on. Drag or type a number to set your own. {modifier}-click again in Auto to keep the automatic value as your own."
     )
 }
 

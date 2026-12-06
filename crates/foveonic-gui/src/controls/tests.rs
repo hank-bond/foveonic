@@ -1759,6 +1759,37 @@ fn automatic_rows_enter_and_leave_auto_by_each_route() {
 }
 
 #[test]
+fn a_modifier_click_on_the_slider_toggles_auto_without_moving_the_value() {
+    let calculated = 1.4;
+    let mut row = AutomaticRow::new("Sharpen", None, Some(calculated));
+    let handle = row.shown().1[0];
+    let track = egui::pos2(handle.x - 60., handle.y);
+    for (name, pos) in [("track", track), ("handle", handle)] {
+        // In Auto, the click keeps the automatic value, wherever it lands.
+        assert!(row.click(pos, true), "{name}");
+        assert_eq!(row.manual, Some(calculated), "{name}: keeps the value");
+        // From manual, it turns Auto on again without a drag.
+        assert!(row.click(pos, true), "{name}");
+        assert_eq!(row.manual, None, "{name}: Auto is on again");
+    }
+    // Moving with the button and modifier held does not drag the value.
+    row.click(track, true);
+    let held_drag = |row: &mut AutomaticRow, end: egui::Pos2| {
+        row.frame(vec![
+            egui::Event::PointerMoved(handle),
+            command_button(handle, true),
+        ]);
+        row.frame(vec![egui::Event::PointerMoved(end)]);
+        row.frame(vec![command_button(end, false)]);
+    };
+    held_drag(&mut row, track);
+    assert_eq!(row.manual, None, "the modifier press only toggled");
+    // A plain press on the track still sets a manual value there.
+    row.click(track, false);
+    assert!(row.manual.is_some_and(|value| value < calculated));
+}
+
+#[test]
 fn automatic_mark_follows_the_value_on_the_slider_track() {
     let mut low = AutomaticRow::new("Sharpen", Some(1.), Some(0.5));
     let mut high = AutomaticRow::new("Sharpen", Some(1.), Some(1.5));

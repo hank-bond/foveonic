@@ -624,7 +624,8 @@ pub fn number(ctx: &egui::Context, change: NumberChange, range: [f64; 2]) {
 }
 
 /// How an automatic row's slider shows Auto: blue handles while every photo
-/// is in Auto, and a mark at the automatic value they share.
+/// is in Auto, and a mark at the automatic value they share. Its sliders
+/// leave a modifier press to toggle Auto instead of moving the value.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AutomaticMark {
     pub on: bool,
@@ -632,27 +633,29 @@ pub struct AutomaticMark {
 }
 
 /// The editing slider for one photo or several. The change is recorded as an
-/// edit for each editing photo; saturated photos stay at their bound.
+/// edit for each editing photo; saturated photos stay at their bound. Also
+/// returns whether an automatic row's slider was pressed with Command, or
+/// Ctrl elsewhere, which asks to toggle Auto.
 pub fn slider<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
     range: RangeInclusive<T>,
     default: T,
     step: Option<f64>,
-    automatic: AutomaticMark,
-) -> egui::Response {
+    automatic: Option<AutomaticMark>,
+) -> (egui::Response, bool) {
     let values =
         numeric_values(ui.ctx()).map_or_else(|| vec![value.to_f64()], |(_, numbers)| numbers);
     let bounds = [range.start().to_f64(), range.end().to_f64()];
     let step = step.or(T::INTEGRAL.then_some(1.));
-    let (mut response, change) =
+    let (mut response, change, command_pressed) =
         selection_slider(ui, &values, bounds, step, default.to_f64(), automatic);
     if let Some(change) = change {
         *value = T::from_f64(change.applied(value.to_f64(), bounds));
         number(ui.ctx(), change, bounds);
         response.mark_changed();
     }
-    response
+    (response, command_pressed)
 }
 
 impl NumberChange {
@@ -693,8 +696,9 @@ fn selection_slider(
     bounds: [f64; 2],
     step: Option<f64>,
     default: f64,
-    automatic: AutomaticMark,
-) -> (egui::Response, Option<NumberChange>) {
+    automatic: Option<AutomaticMark>,
+) -> (egui::Response, Option<NumberChange>, bool) {
+    let mark = automatic.unwrap_or_default();
     let span = bounds[1] - bounds[0];
     let low = values
         .iter()
@@ -740,7 +744,7 @@ fn selection_slider(
         ui.visuals().selection.bg_fill,
     );
     let selected = ui.visuals().selection;
-    if let Some(v) = automatic.value {
+    if let Some(v) = mark.value {
         let x = x(v.clamp(bounds[0], bounds[1]));
         ui.painter().vline(
             x,
@@ -748,7 +752,7 @@ fn selection_slider(
             egui::Stroke::new(AUTOMATIC_MARK_WIDTH, selected.stroke.color),
         );
     }
-    let (fill, color) = if automatic.on {
+    let (fill, color) = if mark.on {
         (selected.bg_fill, selected.stroke.color)
     } else {
         (ui.visuals().widgets.inactive.bg_fill, color)
@@ -768,7 +772,14 @@ fn selection_slider(
             i.pointer
                 .button_double_clicked(egui::PointerButton::Primary)
         });
-    let change = if double_clicked {
+    // Modifier presses on an automatic row only toggle Auto, so quick ones
+    // never reset. Without a recorded drag, moving on with the button down
+    // changes nothing.
+    let command = automatic.is_some() && ui.input(|input| input.modifiers.command);
+    let command_pressed = command && response.drag_started();
+    let change = if command_pressed {
+        None
+    } else if double_clicked && !command {
         Some(NumberChange::Reset(default))
     } else if response.drag_started() {
         let pos = response.interact_pointer_pos();
@@ -814,7 +825,7 @@ fn selection_slider(
         ui.data_mut(|d| d.remove::<Drag>(drag_id));
     }
     let change = change.filter(|change| !matches!(change, NumberChange::Relative(0.)));
-    (response, change)
+    (response, change, command_pressed)
 }
 
 #[cfg(test)]
@@ -919,14 +930,8 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        let (response, change) = selection_slider(
-                            ui,
-                            values,
-                            [0., 1.],
-                            step,
-                            0.5,
-                            AutomaticMark::default(),
-                        );
+                        let (response, change, _) =
+                            selection_slider(ui, values, [0., 1.], step, 0.5, None);
                         out = (response.rect, change);
                     });
                 },
@@ -1118,14 +1123,7 @@ mod tests {
                         egui::CentralPanel::default().show(ui, |ui| {
                             ui.spacing_mut().slider_width = 300.;
                             field(ui, "/exposure", |ui| {
-                                slider(
-                                    ui,
-                                    &mut value,
-                                    -4. ..=4.,
-                                    0.,
-                                    None,
-                                    AutomaticMark::default(),
-                                );
+                                slider(ui, &mut value, -4. ..=4., 0., None, None);
                             });
                         });
                         edits = finish(&ctx);
@@ -1218,14 +1216,7 @@ mod tests {
                         egui::CentralPanel::default().show(ui, |ui| {
                             ui.spacing_mut().slider_width = 300.;
                             field(ui, "/exposure", |ui| {
-                                slider(
-                                    ui,
-                                    &mut value,
-                                    -4. ..=4.,
-                                    0.,
-                                    Some(1.),
-                                    AutomaticMark::default(),
-                                );
+                                slider(ui, &mut value, -4. ..=4., 0., Some(1.), None);
                             });
                         });
                         edits = finish(&ctx);
