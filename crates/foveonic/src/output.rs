@@ -32,15 +32,19 @@ mod tests;
 #[cfg(test)]
 pub(crate) use tests::decode_jxl;
 
-/// DNG, the default, keeps the most of the capture.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Format {
-    #[default]
     Dng,
     Tiff,
     Jpeg,
     Png,
     Jxl,
+}
+/// Exports start in the format the build names.
+impl Default for Format {
+    fn default() -> Self {
+        crate::platform::CAPABILITIES.export_format
+    }
 }
 impl Format {
     pub const ALL: [Self; 5] = [Self::Dng, Self::Tiff, Self::Jpeg, Self::Png, Self::Jxl];

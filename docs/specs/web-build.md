@@ -33,6 +33,7 @@ The browser build runs the desktop interface and the shared engine in a browser 
 |---|---|---|
 | Threads | Operating-system threads | Cooperative tasks on the page's one thread. The build has no worker threads. |
 | GPU memory limit where the device reports none | none | 2 GiB |
+| Starting export format | DNG | JPEG, which any device opens |
 | System-memory target | Automatic default | 3 GiB at most: the 4 GiB module heap less 1 GiB for what the ledger does not count, such as code, stacks, the interface and decoded originals |
 
 Other differences belong to the module they concern:
@@ -64,7 +65,7 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 - The person chooses a folder or files. The page registers each chosen X3F file under a path, and the engine reads byte ranges of it through `platform::files`. A chosen folder includes its subfolders, so a memory card's root opens with the photos in `DCIM`. A chosen folder opens even when it holds no photos.
 - Editing recipes, ratings, settings and import history are kept in the page's local storage under their native paths, through `json_file`.
-- Process offers each export as a download, in any format but JPEG XL. As natively, DNG is the default. The destination reads "downloads".
+- Process offers each export as a download, in any format but JPEG XL. Exports start in JPEG. The destination reads "downloads".
 - The disk cache is off. Previews and decoded originals are not kept between sessions.
 
 ## Reduced on the web
@@ -77,17 +78,19 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 `scripts/web_check.py` builds the browser interface, runs it in headless Chrome for Testing, opens one Merrill, one Quattro and one Classic file, processes them to JPEG downloads and compares each with a native CLI export of the same file. It also opens a memory card's folder tree and measures frame pacing and the heap, described below. It finds the newest Chrome for Testing that Playwright installed, unless `--browser` or `FOVEONIC_CHROME` names one.
 
-The check drives the page through the interface's automation snapshot rather than screen positions. It presses buttons by their label and waits for conditions, such as the photo it opened being shown with its view no longer loading, instead of fixed delays. The page exposes the snapshot, the heap size and the build's system-memory limit to the check. Since exports default to DNG, the check chooses JPEG in the page's stored settings and reloads it.
+The check drives the page through the interface's automation snapshot rather than screen positions. It presses buttons by their label and waits for conditions, such as the photo it opened being shown with its view no longer loading, instead of fixed delays. The page exposes the snapshot, the heap size and the build's system-memory limit to the check.
 
 The comparison decodes both JPEGs without color conversion and compares every fifth pixel byte, skipping alpha. Browser and native shader compilers round differently, so the check allows these levels. They are measured baselines for the owner to confirm.
 
 | Photo | Family | Bytes that differ, at most | Largest difference |
 |---|---|---|---|
-| `merrill-hazy-coast.x3f` | Merrill | 0.02% | 14 of 255 |
+| `merrill-hazy-coast.x3f` | Merrill | 0.03% | 7 of 255 |
 | `dp3-quattro.x3f` | Quattro | 0.25% | 9 of 255 |
-| `dp1.x3f` | Classic | none | 0 |
+| `dp1.x3f` | Classic | 0.011% | 3 of 255 |
 
-Settings: each photo's defaults with As Shot white balance and color mode, JPEG at the default quality. The levels were measured on an Apple M1 Pro across four Merrill, five Quattro and six Classic examples in the spike. The current engine exceeds them for the Classic and Merrill files; see the open questions.
+Settings: each photo's defaults with As Shot white balance and color mode, JPEG at the default quality. The Quattro level was measured on an Apple M1 Pro across five Quattro examples in the spike. The Classic and Merrill levels are this engine's measured differences on the same machine, pinned by the owner on 2026-12-06.
+
+The differences come from noise reduction. With every other stage turned off in turn the differences stay, and with noise reduction off both exports match native byte for byte. The likely mechanism is that the noise filters turn a floating-point distance into a weight-table index, so a last-bit rounding difference between the browser's and the native shader compilers picks a neighbouring weight for a few pixels.
 
 The check fails on any page error, a missing download, a different image size or a difference above these levels.
 
@@ -99,7 +102,6 @@ Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not cr
 
 ## Open questions
 
-- Confirm the comparison tolerances above. Classic exports are no longer byte-identical, and Merrill differs in slightly more bytes. Both differences come from noise reduction: with it off, both match native exactly. The [plan](../../plans/web-build.md) records the measurements.
 - Revisit the 2 GiB GPU memory default with measurements.
 - Confirm the 1 GiB heap margin with measurements of what the ledger does not count.
 - Add the check to the test coordinator. Hosts need a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.

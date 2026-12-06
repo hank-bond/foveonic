@@ -144,6 +144,7 @@ fn memory_help_states_a_build_ceiling_where_there_is_one() {
         threads: Threads::Cooperative,
         gpu_memory_bytes: Some(2 << 30),
         cpu_memory_bytes: Some(3 << 30),
+        export_format: foveonic::output::Format::Jpeg,
     };
     assert!(memory_help(&browser)
         .contains("Automatic uses 3.2 GB of system memory and 2.1 GB of graphics memory"));
@@ -151,6 +152,7 @@ fn memory_help_states_a_build_ceiling_where_there_is_one() {
         threads: Threads::Native,
         gpu_memory_bytes: None,
         cpu_memory_bytes: None,
+        export_format: foveonic::output::Format::Dng,
     };
     assert!(memory_help(&native).contains("Automatic keeps 4 GB of system memory"));
 }
