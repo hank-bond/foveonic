@@ -56,9 +56,9 @@ pub mod files {
             is_folder: metadata.is_dir(),
             length: metadata.len(),
             modified: metadata
-                .modified()?
-                .duration_since(UNIX_EPOCH)
-                .map_err(io::Error::other)?,
+                .modified()
+                .ok()
+                .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok()),
         })
     }
     pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {

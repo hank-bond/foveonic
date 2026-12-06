@@ -37,7 +37,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 ## Follow-ups
 
 - Decide the Classic and Merrill tolerance or find why they differ.
-- Review findings left open: restoring the stack pointer from Rust after a suspension relies on `resumed` not touching the stack; `files::metadata` needs a readable modification time.
+- Review findings left open: restoring the stack pointer from Rust after a suspension relies on `resumed` not touching the stack.
 - The memory preference's hover text describes native Automatic only; in a browser Automatic is 3 GB of system memory and 2 GB of GPU memory.
 - The combination from the browser capabilities through `Gpu::memory_now` to the scheduler is tested in two halves; `Gpu::report_memory` bypasses the build step.
 - Remaining long frame gaps: the shown photo's first render runs 70 to 90 ms before its first checkpoint, and each capture summary decodes camera metadata in one 20 to 26 ms piece. A card of several hundred photos gives one such gap per photo while its summaries load.

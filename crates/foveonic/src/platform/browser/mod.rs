@@ -675,7 +675,7 @@ pub mod files {
                 is_file: true,
                 is_folder: false,
                 length: file.length,
-                modified: Duration::from_millis(file.modified_milliseconds),
+                modified: Some(Duration::from_millis(file.modified_milliseconds)),
             });
         }
         if path == Path::new(DOWNLOADS) || page::is_folder(path) {
@@ -683,7 +683,7 @@ pub mod files {
                 is_file: false,
                 is_folder: true,
                 length: 0,
-                modified: Duration::ZERO,
+                modified: None,
             });
         }
         Err(page::missing(path))

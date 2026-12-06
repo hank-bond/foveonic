@@ -254,6 +254,18 @@ mod tests {
         }
     }
     #[test]
+    fn a_folder_modified_before_1970_opens() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("image.x3f"), b"").unwrap();
+        let before_1970 = std::time::UNIX_EPOCH - Duration::from_secs(1);
+        std::fs::File::open(folder.path())
+            .unwrap()
+            .set_modified(before_1970)
+            .unwrap();
+        let discovery = discover(folder.path()).unwrap();
+        assert_eq!(discovery.files, [folder.path().join("image.x3f")]);
+    }
+    #[test]
     fn latest_request_replaces_pending_and_discards_running_result() {
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();

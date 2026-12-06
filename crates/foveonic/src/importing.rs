@@ -28,14 +28,17 @@ impl Identity {
         if !metadata.is_file {
             return Err("import source is not a regular file".into());
         }
+        let modified = metadata
+            .modified
+            .ok_or(crate::source::NO_MODIFICATION_TIME)?;
         Ok(Self {
             filename: path
                 .file_name()
                 .ok_or("source has no filename")?
                 .as_encoded_bytes()
                 .to_vec(),
-            modified_seconds: metadata.modified.as_secs(),
-            modified_nanos: metadata.modified.subsec_nanos(),
+            modified_seconds: modified.as_secs(),
+            modified_nanos: modified.subsec_nanos(),
             length: metadata.length,
         })
     }

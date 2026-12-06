@@ -20,8 +20,9 @@ pub struct Metadata {
     pub is_file: bool,
     pub is_folder: bool,
     pub length: u64,
-    /// Time since the Unix epoch.
-    pub modified: std::time::Duration,
+    /// Time since the Unix epoch, where the file system records one after it.
+    /// Only a file identity needs it, so other checks of a path do not fail without it.
+    pub modified: Option<std::time::Duration>,
 }
 
 /// What `files::list` reports about each entry.

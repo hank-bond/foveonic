@@ -830,6 +830,9 @@ pub enum SourceStorage {
     PackedRgbBluePhases,
 }
 
+/// A file identity includes its modification time, so a file without one has none.
+pub(crate) const NO_MODIFICATION_TIME: &str = "the file has no modification time after 1970";
+
 /// The disk cache's freshness contract for a source file, shared by every source loader.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize, Hash)]
 pub struct FileIdentity {
@@ -849,11 +852,12 @@ impl FileIdentity {
         );
         let canonical = crate::platform::files::canonicalize(path)?;
         let metadata = crate::platform::files::metadata(&canonical)?;
+        let modified = metadata.modified.ok_or(NO_MODIFICATION_TIME)?;
         Ok(Self {
             location: canonical.as_os_str().as_encoded_bytes().to_vec(),
             length: metadata.length,
-            modified_seconds: metadata.modified.as_secs(),
-            modified_nanos: metadata.modified.subsec_nanos(),
+            modified_seconds: modified.as_secs(),
+            modified_nanos: modified.subsec_nanos(),
         })
     }
     pub fn length(&self) -> u64 {
