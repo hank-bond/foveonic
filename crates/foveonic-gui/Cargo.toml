@@ -43,6 +43,18 @@ winit = { version = "0.30.13", default-features = false }
 foveonic = { path = "../foveonic", features = ["test-support"] }
 pollster = "0.4"
 sha2 = "0.10"
+# The presentation probe example reads display profiles and window handles.
+moxcms = "0.8.1"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Devices_Display", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = "0.13"
 
 
 [build-dependencies]

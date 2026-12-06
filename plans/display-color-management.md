@@ -63,3 +63,44 @@ Retain RGBA16Float window and preview textures because signed extended component
 Before the generic-transform cleanup, native Merrill Smart completed twelve checkpoints, native Quattro display switching completed seven checkpoints, and a bundled Merrill run completed all four gamut choices across eight frames. All display-switch reports retained the same photographic and thumbnail revision. The bundle and executable both target macOS 15.0. Cross-monitor and macOS 15 runtime checks remain manual acceptance work.
 
 After cleanup, six focused GPU tests passed, covering photographic mapping, native preview filtering, UI transparency, navigator diagnostics and gamut-preserving preview readback and caching. The rebuilt native bundle completed eight display checkpoints across all four gamut choices, retaining the same photographic and thumbnail revision. Workspace tests, strict all-target Clippy, formatting, documentation and artwork checks passed.
+
+## Host adapters and issue 5
+
+[Issue #5](https://github.com/hank-bond/foveonic/issues/5) reports a more saturated preview than exports on a Windows 10 wide-gamut panel with a DisplayCAL profile. On Windows and Linux the app writes plain sRGB to an untagged surface and nothing converts it to the monitor profile. The owner approved the [host adapter direction](../docs/specs/display-color-management.md#other-hosts). This section tracks its first step: a probe and answers to the open questions.
+
+- [x] Add the `presentation_probe` example, which reports the host's presentation options and shows test patches.
+- [x] Run it on Windows (`gaming-box-win`) with Auto Color Management off. Attempt to turn it on.
+- [ ] Run it on Linux Wayland (`media-box`, Plasma 6.6.6, NVIDIA 595.71.05) with `WAYLAND_DEBUG=client`, with and without `FOVEONIC_PROBE_SURFACE=scrgb`, and confirm who owns the surface's color description. The host dropped off the network during the probe's first build on 2026-12-06, so this is still pending.
+- [ ] Confirm Advanced Color behavior on a Windows display where Auto Color Management activates.
+- [ ] Agree the next slice with the owner.
+
+### Probe
+
+Run `cargo run --release -p foveonic-gui --example presentation_probe`. It uses the app's wgpu instance, so Windows runs DX12 with the packaged compiler. Copy `dxcompiler.dll` and `dxil.dll` beside the example, as for the app. `FOVEONIC_PROBE_SURFACE=scrgb` requests RGBA16Float in linear extended sRGB, and `extended-srgb` requests it in encoded extended sRGB. On Wayland, `FOVEONIC_PROBE_WAYLAND_TAG=scrgb` or `srgb` then attaches that description to the window. That ends the connection with `surface_exists` if the Vulkan driver already describes the surface. `FOVEONIC_PROBE_REPORT` names a file for the JSON report and `FOVEONIC_DISPLAY_PROBE_EXIT_MS` closes the window. Run with `WAYLAND_DEBUG=client` to see which color-management requests the Vulkan driver sends.
+
+The rows show sRGB colors, Adobe RGB colors kept, the same colors clipped to sRGB and a neutral ramp. Rows 2 and 3 differ only where presentation keeps colors outside sRGB. Compare row 1 against the same colors in a color-managed viewer to see whether anything converts the window to the monitor profile.
+
+### Findings so far
+
+Windows, from `gaming-box-win` (Windows 11 26H2, RTX 3090 driver 610.88, DX12, the 3840x2160 dummy display). Auto Color Management was off, as found:
+
+- Advanced Color reports supported, HDR supported and wide color supported, with SDR as the active mode. DXGI reports the output as sRGB (`G22_NONE_P709`) with primaries wider than sRGB from the EDID.
+- The DX12 surface offers RGBA16Float only as linear extended sRGB (scRGB). wgpu 30 configures it with `SetColorSpace1(G10_NONE_P709)`, without checking support first (`wgpu-hal` `dx12/mod.rs` `map_surface_color_space` and `Surface::configure`). The probe configured it without error. macOS takes encoded extended sRGB instead, so the Windows float path needs its own linear encoder. egui writes gamma-encoded values to any non-sRGB target, so its UI on an scRGB surface needs the planned final pass.
+- The profile APIs disagree. `GetICMProfileW` returned `rtings-icc-profile.icm` ("Odyssey G80SD external", not sRGB primaries), which is associated with a different, disconnected monitor. The dummy display has no association, and both `WcsGetDefaultColorProfile` and `ColorProfileGetDisplayDefault` in its system scope report none. The adapter should prefer the per-monitor WCS answer and not trust `GetICMProfileW` alone.
+- Turning Auto Color Management on through `DisplayConfigSetDeviceInfo` (`SET_WCG_STATE`) from the unelevated desktop session returned `ERROR_ACCESS_DENIED`. It set the user-enabled flag but the display stayed in SDR mode and DXGI stayed sRGB. The flag was turned back off. Whether the ICC APIs report sRGB while Advanced Color is active, as Microsoft documents, is untested. It needs a display where the Settings switch activates it.
+
+Linux, from source. The sources and versions are recorded with each point:
+
+- Mesa's Vulkan WSI binds `wp_color_manager_v1` whenever the compositor offers it (since Mesa 25.1, MR !32038). For an sRGB swapchain it creates a `wp_color_management_surface_v1` on the app's own `wl_surface` when the compositor advertises sRGB primaries with the deprecated `srgb` transfer function. Releases up to 26.3 bind protocol version 1, where compositors may still advertise it. Since 26.2 it holds that object from swapchain creation, without setting a description for sRGB. Any other swapchain color space also creates one. Mesa has no switch to turn this off. wgpu cannot request the `PASS_THROUGH` color space, Mesa's only exception.
+- So on GNOME 48 and later, KWin 6.3.2 to 6.4 and Hyprland, a second `get_surface` from the app would be the fatal `surface_exists` error. KWin 6.5 and later and Sway do not advertise `srgb`, so Mesa leaves sRGB windows alone there. The color description of a window belongs to the Vulkan driver whenever the swapchain color space is not plain sRGB. The app should request a color space through wgpu and let the driver describe the surface, and use only `get_surface_feedback`, which has no exclusivity rule, to read preferences.
+- Mesa offers `EXTENDED_SRGB_LINEAR` when the compositor advertises sRGB primaries, `ext_linear` and `extended_target_volume`. RGBA16Float appears when the compositor offers the matching DRM formats.
+- NVIDIA's own Wayland WSI contains the color-management interfaces from the 595 branch (absent in 580.95.05, present in 595.58.03). Whether it describes sRGB swapchains is unknown. `media-box` runs 595.71.05, so the pending run answers this.
+- KWin implements the protocol since 6.3.2 with `parametric`, `windows_scrgb`, `extended_target_volume` and set-primaries and set-luminances features, without ICC. When the user selects an ICC profile for an output, KWin converts every window, described or not, to it. It never sends the profile to clients (no `icc_file`) and does not set `_ICC_PROFILE` for Xwayland.
+- Mutter implements the protocol since GNOME 48. It uses a selected ICC profile only for its calibration curves and does not convert windows to it. It does not expose the profile either.
+- winit 0.30.13 and wgpu 30.0.2 create no color-management objects.
+
+### Design questions for the owner
+
+- Wayland ownership: the approved direction attaches a description to our `wl_surface`. Mesa and possibly NVIDIA already own that object, so the adapter should instead choose the Vulkan color space (scRGB float where offered) and read preferences only through surface feedback.
+- Compositor conversion: KWin converts to the user's ICC, Mutter does not, and neither tells the app the profile. A compositor with the protocol therefore does not imply conversion to the user's profile. The Display profile setting may need to apply on GNOME too, or the adapter needs a per-compositor rule.
+- Windows profile source: use the per-monitor WCS default in the scope the user chose, and treat `GetICMProfileW` as a fallback.
