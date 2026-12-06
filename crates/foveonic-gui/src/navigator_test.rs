@@ -321,7 +321,15 @@ fn deliver(worker: &TestWorker, request: RenderRequest) -> RenderResult {
 }
 
 fn settle(navigator: &mut Navigator, frame: &RenderResult, context: &egui::Context) -> bool {
-    let mapping = viewport::Mapping::normal(-1);
+    settle_with(navigator, frame, viewport::Mapping::normal(-1), context)
+}
+
+fn settle_with(
+    navigator: &mut Navigator,
+    frame: &RenderResult,
+    mapping: viewport::Mapping,
+    context: &egui::Context,
+) -> bool {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         navigator.update(Some(frame), mapping, false, context);
@@ -494,5 +502,134 @@ fn navigator_keeps_the_photograph_shape_of_merrill_medium() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    drop(rs);
+}
+
+/// The first Speed image is followed by finer renders of the same photograph.
+/// The navigator keeps showing its tile until the finer one is ready, even
+/// while processing holds navigator work back.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
+fn navigator_keeps_its_tile_while_finer_renders_of_the_first_load_arrive() {
+    let rs = state();
+    let context = egui::Context::default();
+    let worker = test_worker(&rs, &context);
+    let path = pinned("merrill-hazy-coast.x3f");
+    let request = |revision, scale, processing_quality| RenderRequest {
+        detail: false,
+        framing_preview: false,
+        calibration: None,
+        rendition: Rendition::Current,
+        id: RequestId(revision),
+        path: path.clone(),
+        settings: Settings::default(),
+        preview_scale: Scale::new(scale).unwrap(),
+        processing_quality,
+        output: "final".into(),
+        comparison: false,
+    };
+    let mapping = viewport::Mapping::normal(-1);
+    let first = deliver(&worker, request(1, 8, ProcessingQuality::Speed));
+    let mut navigator = Navigator::new(rs.clone(), context.clone(), worker.cache.clone());
+    assert!(settle(&mut navigator, &first, &context));
+    let mut blank = Vec::new();
+    for (revision, scale, quality) in [
+        (2, 4, ProcessingQuality::Speed),
+        (3, 1, ProcessingQuality::Quality),
+    ] {
+        let finer = deliver(&worker, request(revision, scale, quality));
+        navigator.update(Some(&finer), mapping, true, &context);
+        if navigator.image(&finer, mapping).id.is_none() {
+            blank.push(format!(
+                "revision {revision}: {}",
+                navigator.smoke_state(Some(&finer), mapping)
+            ));
+        }
+    }
+    assert!(blank.is_empty(), "{}", blank.join("\n"));
+    drop(navigator);
+    drop(rs);
+}
+
+/// Until a photograph's new tile is ready, the navigator keeps its last tile of
+/// that photograph, in that tile's shape. A newly opened photograph has none,
+/// so the viewport shows its preview, and another photograph's tile never shows.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
+fn navigator_keeps_the_last_tile_of_the_photograph_until_its_replacement_is_ready() {
+    let rs = state();
+    let context = egui::Context::default();
+    let worker = test_worker(&rs, &context);
+    let path = pinned("blue-parking-sign.x3f");
+    let other_path = pinned("merrill-hazy-coast.x3f");
+    let request = |path: &Path, revision, output: &str, settings| RenderRequest {
+        detail: false,
+        framing_preview: false,
+        calibration: None,
+        rendition: Rendition::Current,
+        id: RequestId(revision),
+        path: path.to_owned(),
+        settings,
+        preview_scale: Scale::new(8).unwrap(),
+        processing_quality: ProcessingQuality::Speed,
+        output: output.into(),
+        comparison: false,
+    };
+    let mapping = viewport::Mapping::normal(-1);
+    let mut navigator = Navigator::new(rs.clone(), context.clone(), worker.cache.clone());
+    let first = deliver(&worker, request(&path, 1, "final", Settings::default()));
+    navigator.update(Some(&first), mapping, true, &context);
+    assert!(
+        navigator.image(&first, mapping).id.is_none(),
+        "a newly opened photograph has no tile yet"
+    );
+    assert!(settle(&mut navigator, &first, &context));
+    let mut previous = navigator.image(&first, mapping);
+    let cropped = Settings {
+        crop: foveonic::crop::Crop {
+            bounds: [0., 0., 0.5, 1.],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // A channel view only changes how the same image is drawn.
+    let channel = viewport::Mapping::normal(0);
+    let mut frame = first;
+    for (step, render, mapping) in [
+        (
+            "inspection",
+            Some((2, "sensor.layers", Settings::default())),
+            mapping,
+        ),
+        ("channel", None, channel),
+        ("crop", Some((3, "final", cropped)), mapping),
+    ] {
+        if let Some((revision, output, settings)) = render {
+            frame = deliver(&worker, request(&path, revision, output, settings));
+        }
+        navigator.update(Some(&frame), mapping, true, &context);
+        let held = navigator.image(&frame, mapping);
+        assert_eq!(held.id, previous.id, "{step}: the last tile stays");
+        assert_eq!(held.extent, previous.extent, "{step}: in its own shape");
+        assert!(settle_with(&mut navigator, &frame, mapping, &context));
+        let replaced = navigator.image(&frame, mapping);
+        assert_ne!(replaced.id, previous.id, "{step}: the new tile replaces it");
+        assert_eq!(replaced.extent, frame.display_extent(false));
+        previous = replaced;
+    }
+    assert!(
+        previous.extent[0] < previous.extent[1],
+        "the crop narrowed the tile"
+    );
+    let other = deliver(
+        &worker,
+        request(&other_path, 4, "final", Settings::default()),
+    );
+    navigator.update(Some(&other), mapping, true, &context);
+    assert!(
+        navigator.image(&other, mapping).id.is_none(),
+        "another photograph never shows this one's tile"
+    );
+    drop(navigator);
     drop(rs);
 }
