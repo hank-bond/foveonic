@@ -6,9 +6,13 @@
 // { "drag": [x0, y0, x1, y1] }, { "move": [x0, y0, x1, y1] }, { "wheel": [x, y, deltaY] },
 // { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" },
 // { "reload": true }, { "download": "name.jpg" }, { "compare": "name.jpg", "with": "native.jpg",
-// "differing": fraction, "largest": level }]. A `download` step waits for that file in
+// "differing": fraction, "largest": level }, { "until": "expression", "timeout": ms },
+// { "press": "label", "timeout": ms }]. An `until` step evaluates the expression
+// until it is truthy. A `press` step waits until the interface draws an enabled
+// button with that label, then clicks its middle. A `download` step waits for that file in
 // <evidence-dir>/downloads. A `compare` step decodes both JPEGs, compares every fifth
 // pixel byte and fails above the given fraction of differing bytes or largest difference.
+// A `move` may give its line as an expression the page evaluates.
 // `drag`, `move` and `wheel` take an optional `pace` in milliseconds between
 // pointer events; `move` and `wheel` also take a `count` of events. An
 // `evaluate` step awaits a returned promise and fails on an exception. Each
@@ -19,7 +23,6 @@
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { basename, extname, join, normalize, resolve } from "node:path";
 
 const [browser, build, evidence, ...rest] = process.argv.slice(2);
@@ -39,6 +42,7 @@ const DRAG_STEPS = 12;
 // Pause between pointer events unless a step sets its own `pace`.
 const POINTER_PACE_MS = 30;
 const DOWNLOAD_POLL_MS = 250;
+const UNTIL_POLL_MS = 100;
 const COMPARED_BYTE_STRIDE = 5;
 
 // The photos are also served by name under /photos/, so a step can place them in the page's own storage.
@@ -57,7 +61,8 @@ const server = createServer((request, response) => {
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
-const profile = mkdtempSync(join(tmpdir(), "foveonic-web-check-"));
+mkdirSync(evidence, { recursive: true });
+const profile = mkdtempSync(join(resolve(evidence), "profile-"));
 const child = spawn(browser, [
   ...(flags.includes("--headed") ? [] : ["--headless=new"]),
   "--remote-debugging-port=0",
@@ -153,9 +158,33 @@ async function compare({ compare: name, with: native, differing, largest }) {
     throw new Error(`${name}: ${(measured.differing * 100).toFixed(4)}% of bytes differ, largest ${measured.largest}; allowed ${(differing * 100).toFixed(4)}% and ${largest}`);
   }
 }
+async function evaluate(expression, label) {
+  const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  if (exceptionDetails) throw new Error(`${label ?? "evaluate"}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+  return result.value;
+}
+
+// Polls until the expression is truthy and returns its value.
+async function until(expression, timeout = TIMEOUT_MS) {
+  const deadline = Date.now() + timeout;
+  let value;
+  while (!(value = await evaluate(expression, expression))) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${expression}`);
+    await pause(UNTIL_POLL_MS);
+  }
+  return value;
+}
+
+async function buttonMiddle(label, timeout) {
+  const [left, top, right, bottom] = await until(
+    `window.foveonicControls()?.buttons.find((button) => button.label === ${JSON.stringify(label)} && button.enabled)?.rect`,
+    timeout,
+  );
+  return [(left + right) / 2, (top + bottom) / 2];
+}
+
 const mouse = (type, x, y, extra = {}) => send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1, ...extra });
 
-mkdirSync(evidence, { recursive: true });
 let failure = null;
 try {
   await send("Runtime.enable");
@@ -178,8 +207,10 @@ try {
       const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
       await send("DOM.setFileInputFiles", { nodeId, files: photos.map((photo) => resolve(photo)) });
     }
-    if (step.click) {
-      const [x, y] = step.click;
+    if (step.until) await until(step.until, step.timeout);
+    const click = step.press ? await buttonMiddle(step.press, step.timeout) : step.click;
+    if (click) {
+      const [x, y] = click;
       await mouse("mouseMoved", x, y, { button: "none" });
       await mouse("mousePressed", x, y);
       await mouse("mouseReleased", x, y);
@@ -195,7 +226,7 @@ try {
       await mouse("mouseReleased", x1, y1);
     }
     if (step.move) {
-      const [x0, y0, x1, y1] = step.move;
+      const [x0, y0, x1, y1] = typeof step.move === "string" ? await evaluate(step.move, "move") : step.move;
       const count = step.count ?? DRAG_STEPS;
       for (let at = 0; at <= count; at++) {
         await mouse("mouseMoved", x0 + ((x1 - x0) * at) / count, y0 + ((y1 - y0) * at) / count, { button: "none" });
@@ -209,11 +240,7 @@ try {
         await pause(step.pace ?? POINTER_PACE_MS);
       }
     }
-    if (step.evaluate) {
-      const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: step.evaluate, returnByValue: true, awaitPromise: true });
-      if (exceptionDetails) throw new Error(`${step.label ?? "evaluate"}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
-      console.log(`${step.label ?? step.evaluate}: ${JSON.stringify(result.value)}`);
-    }
+    if (step.evaluate) console.log(`${step.label ?? step.evaluate}: ${JSON.stringify(await evaluate(step.evaluate, step.label))}`);
     if (step.reload) await send("Page.reload");
     if (step.download) await waitForDownload(step.download, step.timeout);
     if (step.compare) await compare(step);

@@ -46,6 +46,24 @@ pub fn take_chosen_folder() -> Option<PathBuf> {
     CHOSEN.take()
 }
 
+/// Checks drive the page through the controls the interface observes.
+#[wasm_bindgen]
+pub fn observe_controls() {
+    crate::automation::enable();
+}
+/// The controls drawn in the last frame, as JSON, once `observe_controls` has run.
+#[wasm_bindgen]
+pub fn controls() -> Option<String> {
+    crate::automation::snapshot().map(|snapshot| serde_json::to_string(&snapshot).unwrap())
+}
+/// The most system memory the build may use, which a check compares with the heap.
+#[wasm_bindgen]
+pub fn memory_limit_bytes() -> Option<f64> {
+    foveonic::platform::CAPABILITIES
+        .cpu_memory_bytes
+        .map(|bytes| bytes as f64)
+}
+
 /// Page storage is keyed by path, so any stable folder name serves.
 pub fn storage_directory() -> Option<PathBuf> {
     Some(Path::new("/").join(crate::preferences::APP_ID))

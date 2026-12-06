@@ -14,10 +14,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DRIVER = ROOT / "scripts" / "web_browser.mjs"
 DEFAULT_PHOTOS = ROOT / ".local" / "example-photographs"
 DEFAULT_EVIDENCE = ROOT / ".local" / "web-check"
-# Playwright's Chrome for Testing, where its installer puts it on macOS.
-DEFAULT_BROWSER = pathlib.Path.home().joinpath(
-    "Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64",
-    "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+# Playwright installs Chrome for Testing in versioned folders here, on macOS and Linux.
+PLAYWRIGHT_CACHES = (pathlib.Path.home() / "Library/Caches/ms-playwright", pathlib.Path.home() / ".cache/ms-playwright")
+CHROME_FOR_TESTING = (
+    "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "chromium-*/chrome-linux*/chrome",
 )
 
 
@@ -32,11 +33,17 @@ PHOTOS = (
     ("dp3-quattro.x3f", 0.0025, 9),
     ("merrill-hazy-coast.x3f", 0.0002, 14),
 )
-# The window the driver opens is 1500 by 1000 pixels, which fixes these toolbar positions.
-DESTINATION_BUTTON = [217, 20]
-# The toolbar widens once the destination is named.
-PROCESS_BUTTON = [503, 20]
-# Opened one after another, these must fit the 4 GiB module heap. Listed in
+# The page shows the interface's observed controls once asked, so steps find
+# buttons by label and wait until the photo they opened is shown.
+STARTED = [
+    {"until": "window.foveonicReady"},
+    {"evaluate": "window.foveonicObserve()", "label": "observe controls"},
+    {"until": "window.foveonicControls()?.buttons.length"},
+]
+DESTINATION = "Destination…"
+PROCESS = "Process"
+SCOPES = "Scopes"
+# Opened one after another, these must keep the heap within the build's system-memory limit. Listed in
 # the browser's order, so each heap reading belongs to the photo named here.
 LARGE_PHOTOS = (
     "dp0-quattro.x3f",
@@ -52,13 +59,14 @@ LARGE_PHOTOS = (
 # nothing can answer the folder picker. Opening its root must find the photo
 # in its subfolder, which the export then proves.
 CARD_PHOTO = "dp1.x3f"
+CARD_PHOTO_NAME = "SDIM0001.X3F"
 CARD_EXPORT = "SDIM0001.jpg"
 CARD = f"""(async () => {{
   const storage = await navigator.storage.getDirectory();
   const card = await storage.getDirectoryHandle("Untitled", {{ create: true }});
   const dcim = await card.getDirectoryHandle("DCIM", {{ create: true }});
   const roll = await dcim.getDirectoryHandle("100SIGMA", {{ create: true }});
-  const writer = await (await roll.getFileHandle("SDIM0001.X3F", {{ create: true }})).createWritable();
+  const writer = await (await roll.getFileHandle("{CARD_PHOTO_NAME}", {{ create: true }})).createWritable();
   await writer.write(await (await fetch("/photos/{CARD_PHOTO}")).blob());
   await writer.close();
   await window.foveonicOpenDirectory(card);
@@ -109,22 +117,39 @@ FRAME_GAPS = """(() => {
   gaps.reset();
   return reading;
 })()"""
-# Pointer sweeps over the browser grid. Headless Chrome slows the frames of a
-# page left without input, so measured interactions keep the pointer moving.
+# Pointer sweeps over the browser grid, which fills the left of the 1500 by
+# 1000 window the driver opens. Headless Chrome slows the frames of a page left
+# without input, so measured interactions keep the pointer moving.
 GRID_SWEEP = ([40, 130, 200, 740], [200, 740, 40, 130])
 SWEEP_STEPS = 30
 POINTER_PACE_MS = 16
 WHEEL_STEPS = 25
 WHEEL_DELTA = 120
 SCROLL_POINT = [110, 450]
-PANEL_SWEEP = [1200, 80, 1450, 780]
-SCOPES_HEADER = [1223, 303]
-HEAP_LIMIT_BYTES = 4 << 30
+# Sweeps the settings panel the interface reports, inset from its edges.
+PANEL_SWEEP = "(([left, top, right, bottom]) => [left + 30, top + 40, right - 50, bottom - 20])(window.foveonicControls().panel)"
 HEAP = "window.foveonicHeapBytes()"
-STARTUP_MS = 12_000
-OPEN_MS = 20_000
-DESTINATION_MS = 1_000
+MEMORY_LIMIT = "window.foveonicMemoryLimit()"
+OPEN_TIMEOUT_MS = 60_000
 EXPORT_TIMEOUT_MS = 300_000
+
+
+def shown(name: str) -> dict:
+    """Wait until the photo is selected and its view has finished loading."""
+    return {"until": f"(c => c?.photo?.endsWith({json.dumps('/' + name)}) && !c.busy)(window.foveonicControls())",
+            "timeout": OPEN_TIMEOUT_MS}
+
+
+def find_browser() -> pathlib.Path | None:
+    """The newest Chrome for Testing that Playwright installed."""
+    found = [path for cache in PLAYWRIGHT_CACHES for pattern in CHROME_FOR_TESTING for path in cache.glob(pattern)]
+    return max(found, key=installed_version, default=None)
+
+
+def installed_version(browser: pathlib.Path) -> int:
+    """The revision in Playwright's folder name, such as 1248 in chromium-1248."""
+    folder = next(part for part in browser.parts if part.startswith("chromium-"))
+    return int(folder.removeprefix("chromium-"))
 
 
 def native_exports(photos: list[pathlib.Path], output: pathlib.Path) -> None:
@@ -141,32 +166,25 @@ def steps(native: pathlib.Path) -> list[dict]:
         stem = pathlib.Path(name).stem
         export = f"{stem}.jpg"
         if index:
-            checks += [{"key": "ArrowRight"}, {"wait": OPEN_MS}]
+            checks.append({"key": "ArrowRight"})
         checks += [
+            shown(name),
             {"shot": stem},
-            {"click": PROCESS_BUTTON},
+            {"press": PROCESS},
             {"download": export, "timeout": EXPORT_TIMEOUT_MS},
             {"compare": export, "with": str(native / export), "differing": differing, "largest": largest},
         ]
-    return [
-        {"wait": STARTUP_MS},
-        {"files": True},
-        {"wait": OPEN_MS},
-        {"click": DESTINATION_BUTTON},
-        {"wait": DESTINATION_MS},
-        *checks,
-    ]
+    return [*STARTED, {"files": True}, {"press": DESTINATION}, *checks]
 
 
 def card_steps() -> list[dict]:
     return [
-        {"wait": STARTUP_MS},
+        *STARTED,
         {"evaluate": CARD, "label": "card"},
-        {"wait": OPEN_MS},
-        {"click": DESTINATION_BUTTON},
-        {"wait": DESTINATION_MS},
+        shown(CARD_PHOTO_NAME),
+        {"press": DESTINATION},
         {"shot": "card"},
-        {"click": PROCESS_BUTTON},
+        {"press": PROCESS},
         {"download": CARD_EXPORT, "timeout": EXPORT_TIMEOUT_MS},
     ]
 
@@ -186,7 +204,7 @@ def scroll(delta: int) -> dict:
 def smoothness_steps() -> list[dict]:
     panel = {"move": PANEL_SWEEP, "count": SWEEP_STEPS, "pace": POINTER_PACE_MS}
     return [
-        {"wait": STARTUP_MS},
+        *STARTED,
         {"evaluate": FRAME_GAPS, "label": "reset frame gaps"},
         {"files": True},
         *sweeps(10),
@@ -196,9 +214,9 @@ def smoothness_steps() -> list[dict]:
         measured("scrolling the browser"),
         panel,
         measured("hovering the panels"),
-        {"click": SCOPES_HEADER},
+        {"press": SCOPES},
         panel,
-        {"click": SCOPES_HEADER},
+        {"press": SCOPES},
         panel,
         measured("folding a panel"),
         {"key": "ArrowRight"},
@@ -220,14 +238,8 @@ def measure_frames(arguments, photos: list[pathlib.Path]) -> None:
 
 
 def memory_steps() -> list[dict]:
-    opened = [{"wait": OPEN_MS}, {"evaluate": HEAP, "label": "heap"}]
-    return [
-        {"wait": STARTUP_MS},
-        {"files": True},
-        *opened,
-        *[step for _ in LARGE_PHOTOS[1:] for step in ({"key": "ArrowRight"}, *opened)],
-        {"shot": "last"},
-    ]
+    opened = [step for name in LARGE_PHOTOS for step in (shown(name), {"evaluate": HEAP, "label": "heap"}, {"key": "ArrowRight"})]
+    return [*STARTED, {"evaluate": MEMORY_LIMIT, "label": "limit"}, {"files": True}, *opened[:-1], {"shot": "last"}]
 
 
 def drive(arguments, evidence: pathlib.Path, steps: list[dict], photos: list[pathlib.Path]) -> str:
@@ -249,14 +261,17 @@ def drive(arguments, evidence: pathlib.Path, steps: list[dict], photos: list[pat
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--browser", type=pathlib.Path, default=os.environ.get("FOVEONIC_CHROME", DEFAULT_BROWSER),
-                        help="a Chromium-family browser with WebGPU and JSPI (FOVEONIC_CHROME)")
+    parser.add_argument("--browser", type=pathlib.Path, default=os.environ.get("FOVEONIC_CHROME") or find_browser(),
+                        help="a Chromium-family browser with WebGPU and JSPI (FOVEONIC_CHROME); "
+                             "by default the newest Chrome for Testing that Playwright installed")
     parser.add_argument("--photos", type=pathlib.Path, default=DEFAULT_PHOTOS)
     parser.add_argument("--evidence", type=pathlib.Path, default=DEFAULT_EVIDENCE)
     parser.add_argument("--build", type=pathlib.Path, default=web_build.DEFAULT_OUTPUT)
     parser.add_argument("--bindgen", type=pathlib.Path, default=web_build.DEFAULT_BINDGEN)
     parser.add_argument("--skip-build", action="store_true", help="check the existing build")
     arguments = parser.parse_args()
+    if arguments.browser is None:
+        raise SystemExit("no Chrome for Testing found: install it with `npx playwright install chromium` or pass --browser")
     photos = [arguments.photos / name for name, _, _ in PHOTOS]
     large = [arguments.photos / name for name in LARGE_PHOTOS]
     framed = [arguments.photos / name for name in FRAME_PHOTOS]
@@ -275,8 +290,9 @@ def main() -> None:
     if len(readings) != len(LARGE_PHOTOS) or not all(reading.isdigit() for reading in readings):
         raise SystemExit(f"the page reported no heap size for every photo: {readings}")
     heaps = [int(reading) for reading in readings]
-    if max(heaps) >= HEAP_LIMIT_BYTES:
-        raise SystemExit(f"the heap reached {max(heaps)} bytes")
+    limit = int(next(line.split(": ", 1)[1] for line in output.splitlines() if line.startswith("limit: ")))
+    if max(heaps) > limit:
+        raise SystemExit(f"the heap reached {max(heaps)} bytes, above the build's system-memory limit of {limit}")
     print(f"peak heap after each photo: {', '.join(f'{heap / 2**20:.0f} MiB' for heap in heaps)}")
     (arguments.evidence / "heap.json").write_text(json.dumps({"photos": LARGE_PHOTOS, "heap_bytes": heaps}))
 

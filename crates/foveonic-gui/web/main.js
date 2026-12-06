@@ -1,5 +1,5 @@
 // Hosts the interface on one canvas and hands it the files the person chooses.
-import init, { folder_chosen, register_file } from "./pkg/foveonic-gui.js";
+import init, { controls, folder_chosen, memory_limit_bytes, observe_controls, register_file } from "./pkg/foveonic-gui.js";
 import { addFile, attach } from "./event_loop.js";
 
 // The engine waits for the GPU and for file reads by suspending its call
@@ -76,4 +76,8 @@ const exports = await init();
 attach(exports);
 // Checks read the module's heap, which grows but never shrinks, so it is its peak.
 window.foveonicHeapBytes = () => exports.memory.buffer.byteLength;
+window.foveonicMemoryLimit = memory_limit_bytes;
+// Checks find controls by label and wait for the photo they opened to show.
+window.foveonicObserve = observe_controls;
+window.foveonicControls = () => JSON.parse(controls() ?? "null");
 window.foveonicReady = true;
