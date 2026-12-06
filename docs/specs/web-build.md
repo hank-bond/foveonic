@@ -77,6 +77,13 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 Everything the page loads after `index.html` sits in a folder named by a hash of its contents, so a browser may keep those files for good. Only `index.html`, and the other files a browser asks for by a fixed address, change in place.
 
+A service worker, `service_worker.js`, makes reloads instant and the page usable offline. It needs no list of files:
+- Files in the hashed folder come from its cache once stored, since they never change. It stores each one the page fetches through it, and the page hands it those it loaded before the worker took control.
+- `index.html` comes from the network when it can, so a new build is picked up on the next load, and from the cache otherwise.
+- Each new `index.html` removes the cached files of other builds.
+
+A web app manifest names the page, so an iPad can add it to the home screen. It has no icon yet.
+
 Trunk was tried and not used. For the page's module it always adds a script that imports the generated glue and starts the module, and the glue's import evaluates the event loop, which needs JSPI. The feature check could then no longer run first. Trunk's worker mode adds no such script but leaves the glue and module unhashed.
 
 ## Reduced on the web
@@ -88,6 +95,8 @@ Trunk was tried and not used. For the page's module it always adds a script that
 ## Checks
 
 `scripts/web_check.py` builds the browser interface, runs it in headless Chrome for Testing, opens one Merrill, one Quattro and one Classic file, processes them to JPEG downloads and compares each with a native CLI export of the same file. It also opens a memory card's folder tree, checks where editing recipes are kept, and measures frame pacing and the heap, described below. It finds the newest Chrome for Testing that Playwright installed, unless `--browser` or `FOVEONIC_CHROME` names one.
+
+The reload checks load the page once, then reload it and require that the server was asked for no file in the hashed folder. They then serve the same build with a changed app module, reload once and require the new module, with only the new build's files cached. Working offline is not checked.
 
 The recipe checks drag the Warmth slider in a writable folder and read the recipe file the page wrote. A folder holding that recipe, and the photo picked with it one by one, must then open with the edited value, and an edit of the picked photo must reach page storage. Headless Chrome cannot answer the folder picker, so the checks use folders in the page's private storage, which are always writable; the permission prompt and declining it are untested. `scripts/test_web_records.py` covers where reads and writes go, including ratings, settings and a failed folder write. It needs Node.js and is skipped without it.
 

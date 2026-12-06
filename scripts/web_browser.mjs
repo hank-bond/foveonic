@@ -8,7 +8,11 @@
 // { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" },
 // { "download": "name.jpg" }, { "compare": "name.jpg", "with": "native.jpg",
 // "differing": fraction, "largest": level }, { "until": "expression", "timeout": ms },
-// { "press": "label", "timeout": ms }]. An `until` step evaluates the expression
+// { "press": "label", "timeout": ms }, { "reload": true }, { "serve": "build-dir" },
+// { "requested": "regex", "most": count }]. A `serve` step serves another build from then
+// on. A `requested` step fails if more than `most` requests for matching paths reached
+// the server since the previous `requested` step; without `most` it only starts counting.
+// An `until` step evaluates the expression
 // until it is truthy. A `press` step waits until the interface draws an enabled
 // button with that label, then clicks its middle. A `download` step waits for that file in
 // <evidence-dir>/downloads. A `compare` step decodes both JPEGs, compares every fifth
@@ -51,11 +55,14 @@ const COMPARED_BYTE_STRIDE = 5;
 
 // The photos are also served by name under /photos/, so a step can place them in the page's own storage.
 const PHOTOS_PATH = "/photos/";
+let served = build;
+let requested = [];
 const server = createServer((request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;
+  requested.push(path);
   try {
     const photo = path.startsWith(PHOTOS_PATH) && photos.find((photo) => basename(photo) === decodeURIComponent(path.slice(PHOTOS_PATH.length)));
-    const file = photo ? resolve(photo) : join(build, normalize(path === "/" ? "/index.html" : path));
+    const file = photo ? resolve(photo) : join(served, normalize(path === "/" ? "/index.html" : path));
     response.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "content-length": statSync(file).size });
     createReadStream(file).pipe(response);
   } catch {
@@ -211,6 +218,13 @@ try {
       const { root } = await send("DOM.getDocument");
       const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
       await send("DOM.setFileInputFiles", { nodeId, files: photos.map((photo) => resolve(photo)) });
+    }
+    if (step.serve) served = step.serve;
+    if (step.reload) await send("Page.reload");
+    if (step.requested) {
+      const matching = requested.filter((path) => new RegExp(step.requested).test(path));
+      requested = [];
+      if (step.most !== undefined && matching.length > step.most) throw new Error(`the server was asked for ${matching.join(", ")}`);
     }
     if (step.until) await until(step.until, step.timeout);
     const click = step.press ? await buttonMiddle(step.press, step.timeout) : step.click;

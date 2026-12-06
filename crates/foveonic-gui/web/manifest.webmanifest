@@ -1,0 +1,8 @@
+{
+  "name": "Foveonic",
+  "short_name": "Foveonic",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#1b1b1b",
+  "theme_color": "#1b1b1b"
+}

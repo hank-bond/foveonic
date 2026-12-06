@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the browser build: confirm a browser without JSPI sees the unsupported message without loading the interface, export one photo per camera family and compare it with a native export, open a memory card's folder tree, check where editing recipes are kept, measure frame pacing while photos load, then open large photos in a row and record the peak heap."""
+"""Check the browser build: confirm a browser without JSPI sees the unsupported message without loading the interface, that reloads come from the service worker's cache and pick up a new build, export one photo per camera family and compare it with a native export, open a memory card's folder tree, check where editing recipes are kept, measure frame pacing while photos load, then open large photos in a row and record the peak heap."""
 
 import argparse
 import json
@@ -153,6 +153,55 @@ def check_records(arguments) -> None:
     picked.parent.mkdir(parents=True, exist_ok=True)
     picked.write_text(recipe)
     drive(arguments, arguments.evidence / "records-picked", picked_steps(recipe, warmth), [photo, picked])
+
+
+# The service worker keeps the hashed build, so a reload asks the server only
+# for the page. A rebuilt page, here the same build with a changed app module,
+# is then picked up after one reload, and the old build's files leave the cache.
+HASHED_FOLDER = r"^/[0-9a-f]{16}/"
+CACHED_ALL_LOADED = r"""(async () => {
+  const cached = new Set((await (await caches.open("foveonic")).keys()).map((request) => request.url));
+  const loaded = performance.getEntriesByType("resource").map((entry) => entry.name).filter((url) => /\/[0-9a-f]{16}\//.test(new URL(url).pathname));
+  return loaded.length > 0 && loaded.every((url) => cached.has(url));
+})()"""
+REBUILT_MARK = "window.foveonicRebuilt = true;"
+
+
+def only_cached(folder: str) -> str:
+    return f"""(async () => (await (await caches.open("foveonic")).keys())
+  .map((request) => new URL(request.url).pathname).filter((path) => new RegExp({json.dumps(HASHED_FOLDER)}).test(path))
+  .every((path) => path.startsWith("/{folder}/")))()"""
+
+
+def rebuild(build: pathlib.Path, output: pathlib.Path) -> str:
+    folder = next(path for path in build.iterdir() if path.is_dir())
+    staging = output.with_name(f"{output.name}.staging")
+    shutil.rmtree(staging, ignore_errors=True)
+    shutil.copytree(folder, staging)
+    app = staging / "app.js"
+    app.write_text(f"{app.read_text()}\n{REBUILT_MARK}\n")
+    return web_build.publish(staging, output)
+
+
+def reload_steps(rebuilt: pathlib.Path, rebuilt_folder: str) -> list[dict]:
+    return [
+        *STARTED,
+        {"until": CACHED_ALL_LOADED, "label": "build cached"},
+        {"requested": "."},
+        {"reload": True},
+        {"until": "window.foveonicReady"},
+        {"requested": HASHED_FOLDER, "most": 0},
+        {"serve": str(rebuilt)},
+        {"reload": True},
+        {"until": "window.foveonicRebuilt && window.foveonicReady"},
+        {"until": only_cached(rebuilt_folder)},
+    ]
+
+
+def check_reloads(arguments) -> None:
+    rebuilt = arguments.evidence / "rebuilt"
+    folder = rebuild(arguments.build, rebuilt)
+    drive(arguments, arguments.evidence / "reloads", reload_steps(rebuilt.resolve(), folder), [])
 
 
 # The interface shares the page's one thread with every task, so it must keep
@@ -382,6 +431,7 @@ def main() -> None:
     drive(arguments, arguments.evidence / "exports", steps(native), photos)
     drive(arguments, arguments.evidence / "card", card_steps(), [arguments.photos / CARD_PHOTO])
     check_records(arguments)
+    check_reloads(arguments)
     measure_frames(arguments, framed)
     output = drive(arguments, arguments.evidence / "memory", memory_steps(), large)
     readings = [line.split(": ", 1)[1] for line in output.splitlines() if line.startswith("heap: ")]

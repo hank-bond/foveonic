@@ -70,6 +70,15 @@ def build(output: pathlib.Path) -> str:
     for file in PAGE.iterdir():
         if file.name not in FIXED:
             shutil.copy2(file, staging / file.name)
+    name = publish(staging, output)
+    size = (output / name / "pkg" / f"{PACKAGE}_bg.wasm").stat().st_size
+    print(f"built {output / name} ({size / 2**20:.1f} MiB wasm)")
+    return name
+
+
+def publish(staging: pathlib.Path, output: pathlib.Path) -> str:
+    """Replaces `output` with the files in `staging`, moved into a folder named
+    by their hash, and the fixed-address pages. Returns the folder's name."""
     name = digest(staging)
     shutil.rmtree(output, ignore_errors=True)
     output.mkdir(parents=True)
@@ -81,8 +90,6 @@ def build(output: pathlib.Path) -> str:
     if ENTRY not in index.read_text():
         raise SystemExit(f"{PAGE / 'index.html'} does not load {ENTRY}")
     index.write_text(index.read_text().replace(ENTRY, f'src="./{name}/main.js"'))
-    size = (output / name / "pkg" / f"{PACKAGE}_bg.wasm").stat().st_size
-    print(f"built {output / name} ({size / 2**20:.1f} MiB wasm)")
     return name
 
 

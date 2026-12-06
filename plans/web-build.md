@@ -40,6 +40,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Recipes and ratings beside the photos, approved 2026-12-06. `records.js` keeps them in a writable folder's files, or reads picked copies and keeps edits in page storage. Shared code is unchanged. To try in the owner trial: the folder picker asks for edit permission when the folder is chosen. Whether declining it in Chrome opens the folder read-only or cancels the choice is untested, since headless Chrome cannot answer the picker.
 - [x] No build surprises: the browser link flags live in `.cargo/config.toml`, and the page modules are wasm-bindgen snippets, so nothing rewrites the generated glue.
 - [x] Build chain: Trunk 0.22.2 was tried and dropped, since it always imports the glue and starts the module ahead of the feature check (the spec records why). `web_build.py` installs the matching `wasm-bindgen` CLI itself and puts everything but the fixed-address pages in a content-hashed folder, so nothing rewrites generated files.
+- [x] Instant reload: a service worker keeps the hashed build, fetches the page first from the network and prunes old builds. A web app manifest lets an iPad add the page to the home screen.
 - [ ] Owner trial, second round.
 
 ## Follow-ups
