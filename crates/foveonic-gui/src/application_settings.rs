@@ -1,4 +1,4 @@
-//! Configures display, editing targets, retained memory, background disk reuse and Finder previews independently of photographic edits.
+//! Configures display, help popovers, editing targets, retained memory, background disk reuse and Finder previews independently of photographic edits.
 
 use crate::{preferences, widgets};
 use eframe::egui;
@@ -49,6 +49,8 @@ pub fn show(
             ui.weak("The other choices limit photo colors before display.")
                 .on_hover_text("Applies to the viewport, navigator and browser previews. Saved edits and TIFF/DNG output are unchanged.");
             if !managed { ui.weak("This window uses the sRGB display fallback."); }
+            ui.separator();
+            help_popovers(ui, &mut preferences.help_popovers);
             ui.separator();
             ui.heading("Memory");
             ui.horizontal(|ui| {
@@ -165,6 +167,17 @@ pub fn show(
         ctx.request_repaint_after(STATUS_REFRESH);
     }
     capture_action
+}
+
+fn help_popovers(ui: &mut egui::Ui, popovers: &mut crate::help::Popovers) {
+    ui.heading("Help");
+    ui.horizontal(|ui| {
+        ui.label("Popovers");
+        for option in crate::help::Popovers::ALL {
+            ui.selectable_value(popovers, option, option.label(ui.ctx().os()));
+        }
+    });
+    ui.weak("When explanations of editing, inspection, scope and navigator controls appear.");
 }
 
 const CAMERA_DEFAULTS: &str = "Camera defaults";

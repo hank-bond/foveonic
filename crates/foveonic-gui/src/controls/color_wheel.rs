@@ -101,7 +101,10 @@ fn draw_wheel(ui: &mut egui::Ui, mut range: Option<&mut AdvancedColorRange>, sid
         );
     }
     let Some(range) = range.as_mut() else {
-        response.on_hover_text("Pick a color or add a range to edit its selection.");
+        crate::help::attach(
+            response,
+            "Pick a color or add a range to edit its selection.",
+        );
         return false;
     };
     let lo = range.hue - range.width * 0.5;
@@ -197,7 +200,7 @@ fn draw_wheel(ui: &mut egui::Ui, mut range: Option<&mut AdvancedColorRange>, sid
             **range = new;
         }
     }
-    response.on_hover_text("Drag the sides to select hues, the inner and outer handles to select saturation, or the wedge to rotate it.");
+    crate::help::attach(response, "Drag the sides to select hues, the inner and outer handles to select saturation, or the wedge to rotate it.");
     changed
 }
 

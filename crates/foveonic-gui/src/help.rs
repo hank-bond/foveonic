@@ -1,10 +1,50 @@
-//! Explains editing controls, inspection stages, scopes, and navigator gestures in photographic language.
+//! Explains editing controls, inspection stages, scopes, and navigator gestures in photographic language, and gates when that help appears.
 
 use crate::preferences::Scope;
 use eframe::egui::{self, os::OperatingSystem};
 
+/// Application setting for when help popovers appear.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Popovers {
+    #[default]
+    OnHover,
+    /// Only while ⌘ (Ctrl elsewhere) is held, for people who find hover help distracting.
+    WhileHoldingCommand,
+}
+impl Popovers {
+    pub const ALL: [Self; 2] = [Self::OnHover, Self::WhileHoldingCommand];
+    pub fn label(self, os: OperatingSystem) -> String {
+        match self {
+            Self::OnHover => "On hover".into(),
+            Self::WhileHoldingCommand => format!("While holding {}", click_modifier(os)),
+        }
+    }
+}
+
+fn popovers_id() -> egui::Id {
+    egui::Id::unique("help popovers")
+}
+
+/// Give help the application setting. Help reads it from the context
+/// because it is attached deep inside panels that do not see preferences.
+pub fn configure(ctx: &egui::Context, popovers: Popovers) {
+    ctx.data_mut(|data| data.insert_temp(popovers_id(), popovers));
+}
+
+/// The one gate every help popover passes.
+fn allowed(ctx: &egui::Context) -> bool {
+    match ctx.data(|data| data.get_temp(popovers_id()).unwrap_or_default()) {
+        Popovers::OnHover => true,
+        Popovers::WhileHoldingCommand => ctx.input(|input| input.modifiers.command),
+    }
+}
+
 /// Attach the same explanation to editable and read-only controls.
 pub fn attach(response: egui::Response, text: &str) -> egui::Response {
+    if !allowed(&response.ctx) {
+        return response;
+    }
     response.on_hover_text(text).on_disabled_hover_text(text)
 }
 
@@ -17,7 +57,7 @@ pub fn control(response: egui::Response, label: &str) -> egui::Response {
         _ => None,
     };
     let text = editing(label);
-    if example.is_none() && text.is_none() {
+    if !allowed(&response.ctx) || (example.is_none() && text.is_none()) {
         return response;
     }
     let automatic = automatic(label);
@@ -613,6 +653,164 @@ pub fn inspection(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscardTextures as _;
+
+    /// Hover a button carrying `help` and report, frame by frame, whether
+    /// `marker` is drawn. Each step sets whether ⌘ (Ctrl) is held. The pointer
+    /// moves only before the first step.
+    fn popover_visibility(
+        popovers: Popovers,
+        help: fn(egui::Response) -> egui::Response,
+        marker: &str,
+        command_held: &[bool],
+    ) -> Vec<bool> {
+        popover_visibility_on(true, popovers, help, marker, command_held)
+    }
+
+    fn popover_visibility_on(
+        enabled: bool,
+        popovers: Popovers,
+        help: fn(egui::Response) -> egui::Response,
+        marker: &str,
+        command_held: &[bool],
+    ) -> Vec<bool> {
+        let ctx = egui::Context::default();
+        crate::widgets::install_style(&ctx);
+        configure(&ctx, popovers);
+        let button = egui::Rect::from_min_size(egui::pos2(20., 700.), egui::vec2(80., 24.));
+        // Each frame is a second apart, past egui's tooltip delay, so only
+        // the gate decides whether help shows.
+        let mut time = 0.;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 1.;
+            let output = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800., 1000.),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            help(
+                                ui.add_enabled_ui(enabled, |ui| {
+                                    ui.put(button, egui::Button::new("Control"))
+                                })
+                                .inner,
+                            );
+                        });
+                    },
+                )
+                .discard_textures();
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(marker))
+            })
+        };
+        frame(vec![egui::Event::PointerMoved(button.center())]);
+        // A newly shown popover is measured, unseen, for one frame.
+        command_held
+            .iter()
+            .map(|&command| {
+                let modifiers = if command {
+                    egui::Modifiers::COMMAND
+                } else {
+                    egui::Modifiers::NONE
+                };
+                frame(vec![egui::Event::ModifiersChanged(modifiers)]);
+                frame(vec![])
+            })
+            .collect()
+    }
+
+    const PLAIN: &str = "Plain help text.";
+
+    fn plain(response: egui::Response) -> egui::Response {
+        attach(response, PLAIN)
+    }
+
+    #[test]
+    fn help_shows_on_hover_by_default() {
+        assert_eq!(Popovers::default(), Popovers::OnHover);
+        assert_eq!(
+            popover_visibility(Popovers::OnHover, plain, PLAIN, &[false]),
+            [true]
+        );
+    }
+
+    #[test]
+    fn holding_the_modifier_shows_help_over_the_hovered_control() {
+        // Pressing the modifier while already hovering shows help without
+        // moving the pointer, and releasing it hides help again.
+        assert_eq!(
+            popover_visibility(
+                Popovers::WhileHoldingCommand,
+                plain,
+                PLAIN,
+                &[false, true, false, true],
+            ),
+            [false, true, false, true]
+        );
+    }
+
+    #[test]
+    fn help_on_disabled_controls_follows_the_setting() {
+        assert_eq!(
+            popover_visibility_on(false, Popovers::OnHover, plain, PLAIN, &[false]),
+            [true]
+        );
+        assert_eq!(
+            popover_visibility_on(
+                false,
+                Popovers::WhileHoldingCommand,
+                plain,
+                PLAIN,
+                &[false, true]
+            ),
+            [false, true]
+        );
+    }
+
+    #[test]
+    fn example_and_auto_popovers_follow_the_setting() {
+        let comparison: fn(egui::Response) -> egui::Response =
+            |response| control(response, "Highlight correction");
+        let auto_row: fn(egui::Response) -> egui::Response =
+            |response| control(response, "Exposure");
+        for (help, marker) in [
+            (
+                comparison,
+                crate::help_examples::text("highlight-correction"),
+            ),
+            (auto_row, automatic("Exposure").unwrap()),
+        ] {
+            assert_eq!(
+                popover_visibility(Popovers::OnHover, help, marker, &[false]),
+                [true],
+                "{marker}"
+            );
+            assert_eq!(
+                popover_visibility(Popovers::WhileHoldingCommand, help, marker, &[false, true]),
+                [false, true],
+                "{marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn popover_choice_names_the_platform_modifier() {
+        assert_eq!(
+            Popovers::WhileHoldingCommand.label(OperatingSystem::Mac),
+            "While holding ⌘"
+        );
+        assert_eq!(
+            Popovers::WhileHoldingCommand.label(OperatingSystem::Windows),
+            "While holding Ctrl"
+        );
+    }
     #[test]
     fn quattro_inspection_catalogues_have_help_before_and_after_metadata_loads() {
         use foveonic::source::{Matrix, MatrixEncoding, Metadata, ProcessingFamily};

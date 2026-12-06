@@ -1277,7 +1277,7 @@ pub fn adaptive_limits(ui: &mut egui::Ui, tuning: &mut foveonic::render::Adaptiv
         ("Strong", &mut tuning.strong, defaults.strong),
     ] {
         ui.push_id(profile, |ui| {
-            ui.strong(profile).on_hover_text("Strong targets greater visibility. Its caps must allow the Natural correction to preserve that relationship.");
+            help::attach(ui.strong(profile), "Strong targets greater visibility. Its caps must allow the Natural correction to preserve that relationship.");
             let column = LabelColumn::new(ui);
             for (name, value, default) in [
                 ("Black limit", &mut limits.blacks, initial.blacks),

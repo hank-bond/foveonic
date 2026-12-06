@@ -64,7 +64,7 @@ fn inspection_help(response: egui::Response, name: &str) -> egui::Response {
     // Recipe catalogues can grow independently of explanatory UI copy.
     // Missing help must never prevent opening or selecting a supported view.
     match help::inspection(name) {
-        Some(text) => response.on_hover_text(text),
+        Some(text) => help::attach(response, text),
         None => response,
     }
 }
@@ -211,44 +211,45 @@ pub fn show(
         .selected_text(selected)
         .width(width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    crate::widgets::dropdown(ui, combo, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            for image in outputs {
-                if image.channels == Channels::Scalar {
-                    if inspection_help(crate::widgets::menu_row(ui, image.name, image.name == output), image.name)
-                        .clicked()
-                    {
-                        choose(output, channel, image.name, -1);
-                        egui::Popup::close_all(ui.ctx());
-                    }
-                } else {
-                    if group_row(ui, image.name, image.name == output) {
-                        ui.indent(image.name, |ui| {
+    let menu = crate::widgets::dropdown(ui, combo, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        for image in outputs {
+            if image.channels == Channels::Scalar {
+                if inspection_help(
+                    crate::widgets::menu_row(ui, image.name, image.name == output),
+                    image.name,
+                )
+                .clicked()
+                {
+                    choose(output, channel, image.name, -1);
+                    egui::Popup::close_all(ui.ctx());
+                }
+            } else {
+                if group_row(ui, image.name, image.name == output) {
+                    ui.indent(image.name, |ui| {
                         for &(component, label) in components(image.channels) {
-                            if crate::widgets::menu_row(
+                            let row = crate::widgets::menu_row(
                                     ui, label,
                                     image.name == output && component == *channel,
-                                )
-                                .on_hover_text(if image.channels == Channels::Layers {
+                                );
+                            if help::attach(row, if image.channels == Channels::Layers {
                                     "Shows one of the camera's three color-sensitive sensor layers in gray. Each responds to overlapping colors; it is not a finished red, green, or blue channel."
                                 } else if component == -1 {
                                     "Shows the normal color view of this processing stage."
                                 } else {
                                     "Shows this color channel in gray: brighter means more of that channel. This changes the display only; it does not remove colors from the photo or change the scopes."
-                                })
-                                .clicked()
+                                }).clicked()
                             {
                                 choose(output, channel, image.name, component);
                                 egui::Popup::close_all(ui.ctx());
                             }
                         }
                         });
-                    }
                 }
             }
-        })
-        .response
-        .on_hover_text(format!(
+        }
+    });
+    help::attach(menu.response, &format!(
             "{}\n\nInspect shows steps used to make the photo. Earlier steps do not include later edits. Changing this view does not change your export: export always uses the finished photo.",
             current_help,
         ));
@@ -320,9 +321,10 @@ impl Comparison {
         };
         ui.add_enabled_ui(input.is_some() && !self.difference, |ui| {
             for (side, label) in [(true, "Input"), (false, "Output")] {
-                crate::widgets::selectable_value(ui, &mut self.input, side, label)
-                    .on_hover_text(side_help)
-                    .on_disabled_hover_text(side_help);
+                help::attach(
+                    crate::widgets::selectable_value(ui, &mut self.input, side, label),
+                    side_help,
+                );
             }
         });
         let explanation = if input.is_some() && channel < 0 {
@@ -332,16 +334,14 @@ impl Comparison {
         } else {
             "Shows output minus input. Middle gray means no change. Lighter means increased and darker means decreased. Scopes still measure the output. This does not change edits or export."
         };
-        ui.add_enabled_ui(available, |ui| {
+        let difference = ui.add_enabled_ui(available, |ui| {
             crate::widgets::checkbox(ui, &mut self.difference, "Δ Difference")
-        })
-        .inner
-        .on_disabled_hover_text(explanation)
-        .on_hover_text(explanation);
+        });
+        help::attach(difference.inner, explanation);
         if self.difference {
             ui.label("Amplify");
-            ui.add(crate::widgets::drag_value(&mut self.gain).range(1. ..=1024.).speed(1.).suffix("×"))
-                .on_hover_text("Magnifies small differences for display only. Amplification can clip this diagnostic view without clipping the photograph. At 1×, a full nominal signal-range change reaches black or white.");
+            help::attach(ui.add(crate::widgets::drag_value(&mut self.gain).range(1. ..=1024.).speed(1.).suffix("×")),
+                "Magnifies small differences for display only. Amplification can clip this diagnostic view without clipping the photograph. At 1×, a full nominal signal-range change reaches black or white.");
         }
         !before && self.requested()
     }
@@ -358,8 +358,10 @@ pub fn processing_quality(ui: &mut egui::Ui, selected: &mut ProcessingQuality) -
                 (ProcessingQuality::Quality, "Quality"),
                 (ProcessingQuality::Speed, "Speed"),
             ] {
-                let response = widgets::button(ui, label, *selected == quality, egui::Vec2::ZERO)
-                    .on_hover_text(explanation);
+                let response = help::attach(
+                    widgets::button(ui, label, *selected == quality, egui::Vec2::ZERO),
+                    explanation,
+                );
                 if response.clicked() && *selected != quality {
                     *selected = quality;
                     changed = true;

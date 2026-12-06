@@ -163,6 +163,7 @@ pub struct Preferences {
     pub multi_edit_limit: usize,
     pub noise_profile: crate::noise_calibration::Slot,
     pub display_gamut: crate::preferences::DisplayGamut,
+    pub help_popovers: crate::help::Popovers,
     pub adaptive_tone_tuning: foveonic::render::AdaptiveToneTuning,
     pub sections: Vec<Section>,
     pub editing_sections: Vec<EditingSection>,
@@ -195,6 +196,7 @@ impl Default for Preferences {
             multi_edit_limit: DEFAULT_MULTI_EDIT_LIMIT,
             noise_profile: Default::default(),
             display_gamut: Default::default(),
+            help_popovers: Default::default(),
             adaptive_tone_tuning: Default::default(),
             sections: Section::ALL.to_vec(),
             editing_sections: EditingSection::ALL.to_vec(),
@@ -663,6 +665,20 @@ mod tests {
             };
             store.save(&prefs);
             assert_eq!(store.load().display_gamut, gamut);
+        }
+    }
+    #[test]
+    fn help_popovers_default_to_hover_and_survive_restart() {
+        use crate::help::Popovers;
+        let mut store = Storage::holding(r#"{"scope":"Histogram"}"#);
+        assert_eq!(store.load().help_popovers, Popovers::OnHover);
+        for popovers in Popovers::ALL {
+            let prefs = Preferences {
+                help_popovers: popovers,
+                ..Default::default()
+            };
+            store.save(&prefs);
+            assert_eq!(store.load().help_popovers, popovers);
         }
     }
     #[test]

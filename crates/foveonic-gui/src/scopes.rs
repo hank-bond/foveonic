@@ -37,22 +37,27 @@ pub fn controls(ui: &mut egui::Ui, scope: &mut Scope, viewport: &mut bool) {
                 Scope::Parade => "RGB / layer parade",
                 Scope::Waveform => "Combined waveform",
             });
-        widgets::dropdown(ui, combo, |ui| {
+        let menu = widgets::dropdown(ui, combo, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             for (value, name) in [
                 (Scope::Histogram, "Histogram"),
                 (Scope::Parade, "RGB / layer parade"),
                 (Scope::Waveform, "Combined waveform"),
             ] {
-                widgets::menu_value(ui, scope, value, name).on_hover_text(help::scope(value));
+                help::attach(
+                    widgets::menu_value(ui, scope, value, name),
+                    help::scope(value),
+                );
             }
-        })
-        .response
-        .on_hover_text(help::scope(*scope));
-        widgets::checkbox(ui, viewport, "Viewport").on_hover_text(concat!(
-            "Show scopes for the visible part of the image. Updates as you pan or zoom. ",
-            "Channel, Input/Output, and Difference views do not change scope values.",
-        ));
+        });
+        help::attach(menu.response, help::scope(*scope));
+        help::attach(
+            widgets::checkbox(ui, viewport, "Viewport"),
+            concat!(
+                "Show scopes for the visible part of the image. Updates as you pan or zoom. ",
+                "Channel, Input/Output, and Difference views do not change scope values.",
+            ),
+        );
     });
 }
 
