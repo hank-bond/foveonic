@@ -25,12 +25,13 @@ export function attach(exports) {
   runTask = WebAssembly.promising(wasm.foveonic_task_run);
 }
 
-// Task 0 is the page's own suspendable call, which stays on the host stack.
+// Only tasks suspend; the module checks that before calling in here.
 function leave(task) {
-  if (!task) return;
   const pointer = wasm.__stack_pointer.value;
   const stack = stacks.get(task);
   if (pointer > stack.top || pointer <= stack.top - stack.bytes || !canaryIntact(stack)) {
+    // Whatever runs before the task's promise settles must not use its stack.
+    wasm.__stack_pointer.value = hostStack;
     throw new Error(`task ${task} ran outside its stack`);
   }
   savedStacks.set(task, pointer);

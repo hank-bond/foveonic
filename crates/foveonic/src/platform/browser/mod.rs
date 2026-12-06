@@ -37,6 +37,7 @@ impl Waiters {
     /// Park the running task until any of `lists` wakes it or until `timeout` passes.
     #[track_caller]
     pub fn wait_any(lists: &[&Self], timeout: Option<Duration>) {
+        cooperative::assert_task();
         let task = cooperative::current();
         for list in lists {
             list.0.lock().unwrap().push(task);
@@ -93,7 +94,7 @@ pub mod thread {
         cooperative::yield_if_due();
     }
 
-    pub use crate::platform::Urgency;
+    use crate::platform::Urgency;
     /// Tasks share the page's thread, which the page schedules.
     pub fn set_urgency(_urgency: Urgency) {}
     pub fn lower_priority() {}
@@ -215,9 +216,9 @@ pub mod sync {
 
     /// A pause between polls for GPU completions. Completion callbacks run
     /// only between the page's turns, and a timer cannot wake sooner than about
-    /// a millisecond, so the pause parks until a completion wakes it, with the
+    /// a millisecond, or 4 ms once timers nest, so the pause parks until a completion wakes it, with the
     /// interval as a fallback.
-    #[derive(Default)]
+    #[derive(Debug, Default)]
     pub struct PollPause(Waiters);
     impl PollPause {
         #[track_caller]

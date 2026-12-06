@@ -869,9 +869,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn contextless_decode_and_inherited_contexts_set_native_qos() {
-        const QOS_BACKGROUND: u32 = 0x09;
-        const QOS_UTILITY: u32 = 0x11;
-        const QOS_USER_INITIATED: u32 = 0x19;
+        use crate::platform::thread::{QOS_BACKGROUND, QOS_USER_INITIATED, QOS_UTILITY};
         unsafe extern "C" {
             fn pthread_self() -> *mut std::ffi::c_void;
             fn pthread_get_qos_class_np(

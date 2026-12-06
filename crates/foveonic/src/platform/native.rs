@@ -7,7 +7,7 @@ pub mod thread {
     #[inline(always)]
     pub fn yield_if_due() {}
 
-    pub use crate::platform::Urgency;
+    use crate::platform::Urgency;
 
     /// Ask the scheduler to treat the calling thread with this urgency. Only
     /// macOS has quality-of-service classes; elsewhere this does nothing.
@@ -52,11 +52,11 @@ pub mod thread {
     }
 
     #[cfg(target_os = "macos")]
-    const QOS_BACKGROUND: u32 = 0x09;
+    pub(crate) const QOS_BACKGROUND: u32 = 0x09;
     #[cfg(target_os = "macos")]
-    const QOS_UTILITY: u32 = 0x11;
+    pub(crate) const QOS_UTILITY: u32 = 0x11;
     #[cfg(target_os = "macos")]
-    const QOS_USER_INITIATED: u32 = 0x19;
+    pub(crate) const QOS_USER_INITIATED: u32 = 0x19;
     #[cfg(target_os = "macos")]
     fn set_qos(class: u32) {
         unsafe extern "C" {

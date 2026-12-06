@@ -432,6 +432,8 @@ pub(super) struct Reservation<'a> {
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         self.ledger.books().withdrawn(self.id);
+        // The freed room may admit waiting work.
+        self.ledger.pause.wake();
     }
 }
 

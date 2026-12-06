@@ -59,6 +59,7 @@ pub(super) fn lock_released() {
 /// result to that import and then to `resumed`.
 #[track_caller]
 pub(super) fn suspend() -> u32 {
+    assert_task();
     let held = HELD_LOCKS.load(Ordering::Relaxed);
     if held > 0 {
         super::page::report_error(&format!(
@@ -117,7 +118,6 @@ pub fn yield_if_due() {
 /// spurious, so callers recheck their condition.
 #[track_caller]
 pub fn wait(timeout: Option<Duration>) {
-    assert_task();
     let task = suspend();
     let milliseconds = timeout.map_or(-1., |timeout| timeout.as_secs_f64() * 1000.);
     // SAFETY: the import suspends this call stack until woken or timed out.
@@ -190,6 +190,7 @@ impl<T: Clone + Default + 'static> TaskLocal<T> {
 }
 impl<T> Forget for TaskLocal<T> {
     fn forget(&self, task: u32) {
+        // Dropped after the borrow ends, in case the value's drop reads a task-local.
         let value = self.values.borrow_mut().remove(&task);
         drop(value);
     }
