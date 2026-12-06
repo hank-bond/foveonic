@@ -3,7 +3,7 @@
   "python_suites": ["crates/foveonic-gui/assets", "scripts/profiling", "scripts"],
   "test_stack": "8388608",
   "browser_lint": {
-    "argv": ["cargo", "clippy", "--locked", "--offline", "-p", "foveonic", "-p", "foveonic-gui", "--lib", "--bin", "foveonic-gui",
+    "argv": ["cargo", "clippy", "--locked", "-p", "foveonic", "-p", "foveonic-gui", "--lib", "--bin", "foveonic-gui",
              "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"],
     "environment": {"CLIPPY_CONF_DIR": "crates/foveonic/src/platform"}
   }
