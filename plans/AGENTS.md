@@ -8,6 +8,8 @@ Read the selected plan and its linked specifications before work. Update checkli
 
 The plans outline implementation work for review. Implementation begins with owner approval.
 
+Every agreed behaviour change updates its specification. Write or extend a plan only for work that will take several passes or slices, or that belongs to a plan already open. A single fix or small change needs no plan.
+
 Move completed implementation slices to [`archived/`](./archived/AGENTS.md). Keep unresolved follow-ups explicit rather than marking them complete. Archived plans preserve historical findings and limitations, not current implementation instructions.
 
 Name plans by topic and give them no version targets. Write or update a plan as its work lands ([where planning lives](../docs/contributing.md#where-planning-lives)). Keep plans self-contained. Referenced filesystem paths must be checked in; do not cite temporary or ignored artifact locations. Summarize findings, methods, and limitations in the plan instead.
