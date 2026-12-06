@@ -48,31 +48,39 @@ class Repository:
 
 
 class Shipment:
-    """One revision, held under `ref` while hosts fetch it, bundled for each host from what it has."""
+    """Revisions held under refs while hosts fetch them, bundled for each host from what it has. The
+    first is the one checked out; the others, such as a build to compare with, need only be there."""
 
-    def __init__(self, repository, revision, ref):
-        self.repository, self.revision, self.ref = repository, revision, ref
+    def __init__(self, repository, ref, revision, *others):
+        self.repository, self.revision = repository, revision
+        self.refs = {f'{ref}/{index}': each for index, each in enumerate((revision, *others))}
 
     def __enter__(self):
-        self.repository.git('update-ref', self.ref, self.revision)
+        for ref, revision in self.refs.items():
+            self.repository.git('update-ref', ref, revision)
         return self
 
     def __exit__(self, *exception):
-        self.repository.git('update-ref', '-d', self.ref)
+        for ref in self.refs:
+            self.repository.git('update-ref', '-d', ref)
 
     def bundle(self, base, path):
-        """Write the bundle a host holding `base` (or None) needs, and describe it.
+        """Write the bundle a host holding `base` (or None) needs, and describe it, with the refs it
+        holds for the host to fetch.
 
-        `present`: the host already has the revision, so nothing is written. `incremental`: only
+        `present`: the host already has every revision, so nothing is written. `incremental`: only
         the commits after `base`. `full`: the whole history, when the host has nothing this
         repository knows.
         """
         if base and self.repository.has_commit(base):
-            if self.repository.contains(self.revision, base):
-                return {'kind': 'present', 'base': base, 'bytes': 0}
-            self.repository.git('bundle', 'create', '--quiet', str(path), self.ref, '^' + base)
+            refs = [ref for ref, revision in self.refs.items() if not self.repository.contains(revision, base)]
+            if not refs:
+                return {'kind': 'present', 'base': base, 'bytes': 0, 'refs': []}
+            # Git would leave a ref the host already has out of the bundle, and fetching it would then fail.
+            self.repository.git('bundle', 'create', '--quiet', str(path), *refs, '^' + base)
             kind = 'incremental'
         else:
-            self.repository.git('bundle', 'create', '--quiet', str(path), self.ref)
+            refs = list(self.refs)
+            self.repository.git('bundle', 'create', '--quiet', str(path), *refs)
             kind = 'full'
-        return {'kind': kind, 'base': base, 'bytes': Path(path).stat().st_size}
+        return {'kind': kind, 'base': base, 'bytes': Path(path).stat().st_size, 'refs': refs}

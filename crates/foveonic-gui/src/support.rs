@@ -1,4 +1,4 @@
-//! Starts support reporting before graphics and forwards dependency warnings into the same history.
+//! Starts support reporting before graphics, forwards dependency warnings into the same history and saves it once at exit.
 
 use foveonic::support::{self, Config};
 use serde_json::json;
@@ -20,15 +20,30 @@ pub fn startup_failed() -> bool {
     STARTUP_FAILED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub fn initialize() -> foveonic::support::Application {
-    foveonic::support::start_application(Config {
+// The startup watch can end the process, so it shuts support down here too.
+static RUNTIME: std::sync::Mutex<Option<foveonic::support::Application>> =
+    std::sync::Mutex::new(None);
+
+pub fn initialize() {
+    let runtime = foveonic::support::start_application(Config {
         directory: directory(),
         application: crate::preferences::APP_NAME.into(),
         version: foveonic::support::version_label(),
         initial_context: json!({"application_kind":"gui","build":foveonic::support::build_identity(),
             "system":{"status":"pending","os_family":std::env::consts::OS,"architecture":std::env::consts::ARCH},
             "gpu":{"status":"not selected"},"preferences":{"status":"not loaded"}}),
-    })
+    });
+    *RUNTIME.lock().unwrap() = Some(runtime);
+}
+
+/// Valid until shutdown, which only the end of `main` or a failing startup reaches.
+pub fn log_directory() -> PathBuf {
+    RUNTIME
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|runtime| runtime.log_directory())
+        .unwrap_or_default()
 }
 
 pub fn operation_id(component: &str) -> String {
@@ -63,8 +78,23 @@ pub fn selected_gpu(state: &eframe::egui_wgpu::RenderState) {
     );
 }
 
-pub fn shutdown(runtime: foveonic::support::Application, success: bool) {
-    runtime.shutdown(success);
+/// Saves the support history. The lock stays held so a failing startup cannot exit midway.
+pub fn shutdown(success: bool) {
+    let mut runtime = RUNTIME.lock().unwrap();
+    if let Some(runtime) = runtime.take() {
+        runtime.shutdown(success);
+    }
+}
+
+/// Logs through `report`, saves the support history and exits with a failure,
+/// unless `main` is already saving it on its way out.
+pub fn fail_and_exit(report: impl FnOnce()) {
+    let mut runtime = RUNTIME.lock().unwrap();
+    if let Some(runtime) = runtime.take() {
+        report();
+        runtime.shutdown(false);
+        std::process::exit(1);
+    }
 }
 
 #[cfg(all(test, unix))]

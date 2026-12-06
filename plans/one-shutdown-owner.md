@@ -27,6 +27,11 @@ A first version exists on the unpushed local branch `fix/exit-crash` as a single
 - **Enforcement.** A GUI-crate `clippy.toml` bans `std::thread::spawn` and `std::thread::Builder::spawn` outside the registry. Tests are exempt.
 - **Excluded.** Core-crate library threads (disk cache, support log, diagnostics control, rayon pools) are excluded. They hold no GPU objects and belong to the library, not the app.
 
+
+### Direction (owner, 2026-12-05)
+
+Replace the registry with a scope context. Each owner holds a scope; a thread started from it belongs to it; dropping the scope signals stop and joins its threads, so stopping follows ownership instead of one global list. Tests create a local scope rather than reaching a shared shutdown handle, which should remove most of the draft's test churn. Keep the lint ban on `std::thread::spawn` and `std::thread::Builder::spawn` outside the scope, so the rule is enforced.
+
 ## Open issues
 
 - **Size.** The draft is too large for a mechanical change: about +1150/−640 lines across 46 files. Most of the growth is in tests and test helpers, because tests that relied on drop to stop and flush threads now need a shutdown handle. The next attempt should first try to keep each component's constructor unchanged, for example by registering through a handle the app passes in once.
@@ -35,7 +40,8 @@ A first version exists on the unpushed local branch `fix/exit-crash` as a single
 
 ## Steps
 
-- [ ] Decide with the owner whether the registry replaces the per-owner joins, and which constructors may change.
+- [x] Decide with the owner whether the registry replaces the per-owner joins: a scope context replaces both (owner, 2026-12-05).
+- [ ] Propose which constructors take a scope.
 - [ ] Reduce the draft to a mostly mechanical migration that deletes about as much stop and join code as it adds.
 - [ ] Check the render-worker test cascade against the base revision.
 - [ ] Run the launch-and-quit loop on the Linux NVIDIA host (100 launches, 0 crashes) and the native GUI suites.

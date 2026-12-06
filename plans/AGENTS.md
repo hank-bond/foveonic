@@ -20,7 +20,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[behavioral-testing](./behavioral-testing.md)** Extend real-app interaction checks and diagnostic feedback across camera families without binding behavior to the current render architecture.
 - **[cache-workflow-measurements](./cache-workflow-measurements.md)** Measure memory ownership and latency across editing workflows before recommending cache budgets or changing retention policy.
 - **[classic-coverage](./classic-coverage.md)** Complete ordinary color rendering and editable DNG export across all pre-Merrill Sigma Classic cameras.
-- **[coherence-cleanup](./coherence-cleanup.md)** Finish removing duplicated owners and near-duplicate paths in 0.10.0, following the one-owner principle that 0.9.0 started applying.
+- **[coherence-cleanup](./coherence-cleanup.md)** Finish removing duplicated owners and near-duplicate paths in the release after 0.10.0, before RAF support starts, in six tracks with a test of value for each.
 - **[color-field-boundaries](./color-field-boundaries.md)** Prepare the reviewed Color Field boundary recovery with separate evidence and application masks for a scoped commit.
 - **[color-field-controls](./color-field-controls.md)** Investigate whether color agreement and boundary controls produce visible changes independently of GUI and cache behavior.
 - **[color-field-production](./color-field-production.md)** Remove exploratory color-field paths, resolve the strict Output blocker, and prepare reviewed integration onto current main.
@@ -77,6 +77,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[shared-photographic-finishing](./shared-photographic-finishing.md)** Integrate shared photographic tone, monochrome sensitivity, local contrast and sharpening with camera recipes and bounded interactive reuse.
 - **[slider-session-reuse](./slider-session-reuse.md)** Native correctness tests reuse app sessions unless a job needs a clean start, retaining declared case isolation and independent photographic comparisons.
 - **[smooth-editing-performance](./smooth-editing-performance.md)** Measured interactive smoothness, buffer reuse, LUT caching, and neighborhood tiling experiments across Apple M1 Pro and NVIDIA RTX 3050.
+- **[startup-watch](./startup-watch.md)** Fail a launch whose workspace is not ready in 10 s, so a startup that waits forever for frames reports what it saw instead of hanging.
 - **[support-logging](./support-logging.md)** Astra and eight Terra audits map missing user-support evidence to shared error reporting and staged logging work.
 - **[tiff-color-and-auto-sharpen](./tiff-color-and-auto-sharpen.md)** Add selectable TIFF destination color spaces and camera-derived Auto sharpening without changing existing defaults.
 - **[tonal-ranges](./tonal-ranges.md)** Implement and evaluate coordinated Merrill HDR controls after researching spatial tone mapping.

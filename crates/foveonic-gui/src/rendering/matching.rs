@@ -83,7 +83,8 @@ pub(crate) fn presentation_changed(a: &RenderRequest, b: &RenderRequest) -> bool
         || a.settings.rotation != b.settings.rotation
 }
 
-/// Composition changes preserve compatible work at its existing grid. Otherwise
+/// Composition changes preserve compatible work at its existing grid, which the
+/// coordinator refines when the request needs a finer one. Otherwise
 /// explicit quality and region requests must agree. Source identity remains a
 /// separate coordinator check because a path can be replaced.
 pub(crate) fn can_share_pixel_work(a: &RenderRequest, b: &RenderRequest) -> bool {
