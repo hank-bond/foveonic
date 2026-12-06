@@ -4,7 +4,7 @@ summary: "The platform owner states what each build target supports and supplies
 
 # Platform
 
-Follow the [web build requirements](../../../../docs/specs/web-build.md). Shared code reads `CAPABILITIES` and calls these modules instead of checking the target. Check the target only through the names `macos`, `windows`, `linux` and `browser`, which `targets.rs` defines once for every crate's build script, so one search finds all target-specific code. Subsystems keep their own per-target code, such as the GPU memory readers and the interface's window and Finder code.
+Follow the [web build requirements](../../../../docs/specs/web-build.md). Shared code reads `CAPABILITIES` and calls these modules instead of checking the target where they answer the question. Check the target only through the names `macos`, `windows`, `linux` and `browser`, which `targets.rs` defines once for every crate's build script, so one search finds all target-specific code. Subsystems keep their own per-target code, such as the GPU memory readers and the interface's window and Finder code.
 
 `native.rs` re-exports or wraps the standard library, so native behavior does not depend on this module. `browser/` runs each spawned thread as a cooperative task on the page's one thread. Its `Send` and `Sync` claims hold only because the browser build has no worker threads. A task there must not suspend while it holds a lock.
 

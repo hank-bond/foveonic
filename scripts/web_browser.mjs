@@ -5,7 +5,7 @@
 // Steps are JSON: [{ "wait": ms }, { "shot": "name" }, { "files": true }, { "click": [x, y] },
 // { "drag": [x0, y0, x1, y1] }, { "move": [x0, y0, x1, y1] }, { "wheel": [x, y, deltaY] },
 // { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" },
-// { "reload": true }, { "download": "name.jpg" }, { "compare": "name.jpg", "with": "native.jpg",
+// { "download": "name.jpg" }, { "compare": "name.jpg", "with": "native.jpg",
 // "differing": fraction, "largest": level }, { "until": "expression", "timeout": ms },
 // { "press": "label", "timeout": ms }]. An `until` step evaluates the expression
 // until it is truthy. A `press` step waits until the interface draws an enabled
@@ -243,7 +243,6 @@ try {
       }
     }
     if (step.evaluate) console.log(`${step.label ?? step.evaluate}: ${JSON.stringify(await evaluate(step.evaluate, step.label))}`);
-    if (step.reload) await send("Page.reload");
     if (step.download) await waitForDownload(step.download, step.timeout);
     if (step.compare) await compare(step);
     if (step.key) {

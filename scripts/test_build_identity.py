@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 
 BUILD_SCRIPT = Path(__file__).resolve().parents[1]/'crates/foveonic/build.rs'
+TARGET_NAMES = Path(__file__).resolve().parents[1]/'crates/foveonic/src/platform/targets.rs'
 
 
 class BuildIdentityTests(unittest.TestCase):
@@ -40,6 +41,8 @@ class BuildIdentityTests(unittest.TestCase):
                                      'version = 4\n\n[[package]]\nname = "build-identity-fixture"\nversion = "0.0.0"\n')
         (source.parent/'Cargo.toml').write_text('[package]\nname="build-identity-fixture"\nversion="0.0.0"\nedition="2021"\n')
         (source.parent/'build.rs').write_bytes(BUILD_SCRIPT.read_bytes())
+        (source/'platform').mkdir()
+        (source/'platform/targets.rs').write_bytes(TARGET_NAMES.read_bytes())
         (source/'lib.rs').write_text('pub const REVISION: &str = env!("FOVEONIC_BUILD_REVISION");\n')
         (root/'README').write_text('fixture\n')
         return root

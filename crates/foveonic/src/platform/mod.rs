@@ -1,7 +1,7 @@
 //! Owns what each build target supports, and the threads, locks, channels, files and small records whose implementation differs between native targets and a browser.
 //!
-//! Shared code consults [`CAPABILITIES`] and calls these modules instead of
-//! checking the target itself. Native targets re-export the standard library,
+//! Shared code consults [`CAPABILITIES`] and calls these modules where they
+//! answer the question, instead of checking the target itself. Native targets re-export the standard library,
 //! so native behavior does not depend on this module. Browser stand-ins run
 //! every spawned thread as a cooperative task on the page's one thread.
 
@@ -45,9 +45,6 @@ pub struct Capabilities {
     /// this target leaves the rest of it free. A build with one keeps CPU and
     /// GPU totals apart, since the heap does not hold GPU memory.
     pub cpu_memory_bytes: Option<u64>,
-    /// The format exports start with. DNG keeps the most of the capture; a
-    /// browser starts with JPEG, which any device can open.
-    pub export_format: crate::output::Format,
 }
 
 /// How urgently the operating system should run a thread's work.
@@ -75,7 +72,6 @@ pub(crate) const NATIVE: Capabilities = Capabilities {
     threads: Threads::Native,
     gpu_memory_bytes: None,
     cpu_memory_bytes: None,
-    export_format: crate::output::Format::Dng,
 };
 
 /// A WebAssembly module addresses at most 4 GiB.
@@ -92,7 +88,6 @@ pub(crate) const BROWSER: Capabilities = Capabilities {
     threads: Threads::Cooperative,
     gpu_memory_bytes: Some(BROWSER_GPU_BYTES),
     cpu_memory_bytes: Some(BROWSER_HEAP_BYTES - BROWSER_HEAP_MARGIN_BYTES),
-    export_format: crate::output::Format::Jpeg,
 };
 
 /// `Send` on native targets. Browser tasks share one thread, so there it holds for every type.

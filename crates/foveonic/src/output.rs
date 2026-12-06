@@ -40,10 +40,15 @@ pub enum Format {
     Png,
     Jxl,
 }
-/// Exports start in the format the build names.
+/// DNG keeps the most of the capture; a browser starts with JPEG, which any
+/// device opens.
 impl Default for Format {
     fn default() -> Self {
-        crate::platform::CAPABILITIES.export_format
+        if cfg!(browser) {
+            Self::Jpeg
+        } else {
+            Self::Dng
+        }
     }
 }
 impl Format {

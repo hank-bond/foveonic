@@ -19,7 +19,7 @@ The browser build runs the desktop interface and the shared engine in a browser 
 
 `foveonic::platform` owns everything that differs between native targets and a browser.
 
-- `platform::CAPABILITIES` is one constant per target that states what the build supports. Shared code reads it instead of checking the target.
+- `platform::CAPABILITIES` is one constant per target that states what the build supports. Shared code reads it instead of checking the target where it answers the question.
 - `platform::thread`, `platform::sync`, `platform::files` and `platform::storage` are the only paths to threads, locks, channels, original files, exports and small records. Native targets re-export or wrap the standard library unchanged.
 - A Clippy configuration in `platform`, applied to the browser build by the change gate, rejects direct use of standard threads, locks, channels, clocks, crossbeam channels and file opens elsewhere. Work that runs only natively, such as the disk cache and support logs, allows file opens where it is declared.
 - Code checks the target only through the names `macos`, `windows`, `linux` and `browser`, so one search finds all target-specific code. `platform/targets.rs` defines them once and each crate's build script declares them. `windows` is Rust's own name. Cargo manifests cannot see these names and keep raw target checks. Checking the processor, such as Apple silicon against Intel, is not a target check.
@@ -34,7 +34,6 @@ The browser build runs the desktop interface and the shared engine in a browser 
 |---|---|---|
 | Threads | Operating-system threads | Cooperative tasks on the page's one thread. The build has no worker threads. |
 | GPU memory limit where the device reports none | none | 2 GiB |
-| Starting export format | DNG | JPEG, which any device opens |
 | System-memory target | Automatic default | 3 GiB at most: the 4 GiB module heap less 1 GiB for what the ledger does not count, such as code, stacks, the interface and decoded originals |
 
 Other differences belong to the module they concern:
@@ -66,7 +65,7 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 - The person chooses a folder or files. The page registers each chosen X3F file under a path, and the engine reads byte ranges of it through `platform::files`. A chosen folder includes its subfolders, so a memory card's root opens with the photos in `DCIM`. A chosen folder opens even when it holds no photos.
 - Editing recipes, ratings, settings and import history are kept in the page's local storage under their native paths, through `json_file`.
-- Process offers each export as a download, in any format but JPEG XL. Exports start in JPEG. The destination reads "downloads".
+- Process offers each export as a download, in any format but JPEG XL. Exports start in JPEG, which any device opens, where native exports start in DNG. The destination reads "downloads".
 - The disk cache is off. Previews and decoded originals are not kept between sessions.
 
 ## Reduced on the web
@@ -81,7 +80,7 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 The check drives the page through the interface's automation snapshot rather than screen positions. It presses buttons by their label and waits for conditions, such as the photo it opened being shown with its view no longer loading, instead of fixed delays. The page exposes the snapshot, the heap size and the build's system-memory limit to the check.
 
-The comparison decodes both JPEGs without color conversion and compares every fifth pixel byte, skipping alpha. Browser and native shader compilers round differently, so the check allows these levels. They are measured baselines for the owner to confirm.
+The comparison decodes both JPEGs without color conversion and compares every fifth pixel byte, skipping alpha. Browser and native shader compilers round differently, so the check allows these levels. The Quattro level is a baseline measured in the spike; the owner pinned the Classic and Merrill levels.
 
 | Photo | Family | Bytes that differ, at most | Largest difference |
 |---|---|---|---|

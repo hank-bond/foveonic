@@ -5,4 +5,5 @@ mod targets;
 
 fn main() {
     targets::declare();
+    println!("cargo:rerun-if-changed=build.rs");
 }
