@@ -59,6 +59,8 @@ pub fn section_spacing(ui: &egui::Ui) -> f32 {
 }
 
 const VALUE_SIGNIFICANT_DIGITS: usize = 3;
+/// What an automatic row's value box reads while Auto is on.
+pub(crate) const AUTOMATIC_TEXT: &str = "auto";
 pub(crate) const VALUE_DECIMAL_PLACES: usize = 2;
 
 /// Photographic adjustment widgets and their layout measurements share this policy.
@@ -83,6 +85,7 @@ pub(crate) fn numeric_field_width<T: egui::emath::Numeric>(
         format_numeric_value(range.end().to_f64(), T::INTEGRAL),
         "-0.00".into(),
         "Multi".into(),
+        AUTOMATIC_TEXT.into(),
         format_numeric_value(large_sample, T::INTEGRAL),
     ]
     .into_iter()
@@ -108,17 +111,14 @@ pub(crate) fn count_drag_value<T: egui::emath::Numeric>(value: &mut T) -> egui::
         .custom_formatter(|value, _| format!("{value:.0}"))
 }
 
-/// Mixed readouts keep ordinary numeric parsing and formatting while reporting differing values.
-pub(crate) fn mixed_drag_value<T: egui::emath::Numeric>(
-    value: &mut T,
-    mixed: bool,
-) -> egui::DragValue<'_> {
+/// Readouts that may show a word, such as `Multi` for differing values,
+/// keep ordinary numeric parsing and formatting otherwise.
+pub(crate) fn worded_drag_value<'a, T: egui::emath::Numeric>(
+    value: &'a mut T,
+    word: Option<&'static str>,
+) -> egui::DragValue<'a> {
     drag_value(value).custom_formatter(move |value, _| {
-        if mixed {
-            "Multi".into()
-        } else {
-            format_numeric_value(value, T::INTEGRAL)
-        }
+        word.map_or_else(|| format_numeric_value(value, T::INTEGRAL), Into::into)
     })
 }
 
@@ -392,6 +392,32 @@ pub fn install_style(ctx: &egui::Context) {
     });
 }
 
+/// The border of a selected control under the pointer.
+fn selected_hover_border(visuals: &egui::Visuals) -> egui::Color32 {
+    if visuals.dark_mode {
+        egui::Color32::from_rgb(140, 190, 255)
+    } else {
+        egui::Color32::from_rgb(30, 80, 150)
+    }
+}
+
+/// Draw the widgets that follow in `ui` as selected, like a selected button.
+pub fn select_widgets(ui: &mut egui::Ui) {
+    let selection = ui.visuals().selection;
+    let hover = selected_hover_border(ui.visuals());
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (widget, border) in [
+        (&mut widgets.inactive, selection.stroke.color),
+        (&mut widgets.hovered, hover),
+        (&mut widgets.active, hover),
+    ] {
+        widget.bg_fill = selection.bg_fill;
+        widget.weak_bg_fill = selection.bg_fill;
+        widget.bg_stroke = egui::Stroke::new(1_f32, border);
+        widget.fg_stroke.color = selection.stroke.color;
+    }
+}
+
 pub fn visuals(ui: &egui::Ui, response: &egui::Response, on: bool) -> egui::style::WidgetVisuals {
     let widgets = &ui.visuals().widgets;
     let pressed = response.is_pointer_button_down_on() || response.clicked();
@@ -420,11 +446,7 @@ pub fn visuals(ui: &egui::Ui, response: &egui::Response, on: bool) -> egui::styl
         visuals.bg_stroke = egui::Stroke::new(
             1_f32,
             if hovered && response.enabled() {
-                if ui.visuals().dark_mode {
-                    egui::Color32::from_rgb(140, 190, 255)
-                } else {
-                    egui::Color32::from_rgb(30, 80, 150)
-                }
+                selected_hover_border(ui.visuals())
             } else {
                 ui.visuals().selection.stroke.color
             },

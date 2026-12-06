@@ -189,6 +189,38 @@ impl Panel {
         self.frame(vec![egui::Event::PointerMoved(pos), button(true)]);
         self.frame(vec![button(false)]);
     }
+
+    /// Click with Command on macOS, or Ctrl elsewhere, held.
+    fn command_click(&mut self, pos: egui::Pos2) {
+        self.time += 1.;
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        self.frame(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+            egui::Event::PointerMoved(pos),
+            button(true),
+        ]);
+        self.frame(vec![button(false)]);
+        self.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    }
+
+    /// Automatic marks drawn on the row at height `y`.
+    fn marks(&self, y: f32) -> usize {
+        self.output
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape, egui::Shape::LineSegment { points, stroke }
+                    if points[0].x == points[1].x
+                        && stroke.width == crate::multi_edit_controls::AUTOMATIC_MARK_WIDTH
+                        && (points[0].lerp(points[1], 0.5).y - y).abs() < 3.)
+            })
+            .count()
+    }
 }
 
 #[test]
@@ -270,12 +302,12 @@ fn a_white_balance_choice_resets_every_photos_bias() {
     }
 }
 
-/// The Exposure row's Auto button.
-fn exposure_auto(panel: &Panel) -> egui::Pos2 {
+/// The Exposure row's value box.
+fn exposure_value(panel: &Panel) -> egui::Pos2 {
     let row = panel.texts("Exposure")[0].y;
-    *panel
-        .texts("A")
-        .iter()
+    ["Multi", "auto"]
+        .into_iter()
+        .flat_map(|text| panel.texts(text))
         .find(|point| (point.y - row).abs() < 2.)
         .unwrap()
 }
@@ -283,17 +315,98 @@ fn exposure_auto(panel: &Panel) -> egui::Pos2 {
 #[test]
 fn auto_exposure_turns_on_and_off_for_every_photo_with_its_own_value() {
     let mut panel = Panel::new(photos());
-    panel.click(exposure_auto(&panel));
+    let row = panel.texts("Exposure")[0].y;
+    // The photos' automatic exposures differ, so neither is marked.
+    assert_eq!(panel.marks(row), 0);
+    // Every photo's automatic highlight threshold is the same, so it is marked.
+    let highlights = *panel.texts("Threshold").last().unwrap();
+    assert_eq!(panel.marks(highlights.y), 1);
+    panel.command_click(exposure_value(&panel));
     for index in 0..2 {
         assert!(panel.settings(index).exposure_auto, "photo {index}");
     }
     panel.frame(vec![]);
-    panel.click(exposure_auto(&panel));
+    assert_eq!(
+        panel
+            .texts("auto")
+            .iter()
+            .filter(|p| (p.y - row).abs() < 2.)
+            .count(),
+        1
+    );
+    assert_eq!(
+        panel.marks(row),
+        0,
+        "differing values stay unmarked in Auto"
+    );
+    panel.command_click(exposure_value(&panel));
     // Each photo's capture compensation gives its own automatic exposure.
     for (index, calculated) in [1., 2.].into_iter().enumerate() {
         let settings = panel.settings(index);
         assert!(!settings.exposure_auto, "photo {index}");
         assert_eq!(settings.exposure, calculated, "photo {index}");
+    }
+}
+
+#[test]
+fn a_modifier_click_on_the_slider_toggles_auto_for_every_photo() {
+    let mut panel = Panel::new(photos());
+    let row = panel.texts("Exposure")[0].y;
+    let field = exposure_value(&panel);
+    // On the track, well left of both photos' values.
+    let track = egui::pos2(field.x - 150., row);
+    panel.command_click(track);
+    for index in 0..2 {
+        assert!(panel.settings(index).exposure_auto, "photo {index}");
+    }
+    panel.frame(vec![]);
+    panel.command_click(track);
+    for (index, calculated) in [1., 2.].into_iter().enumerate() {
+        let settings = panel.settings(index);
+        assert!(!settings.exposure_auto, "photo {index}");
+        assert_eq!(
+            settings.exposure, calculated,
+            "photo {index} keeps its own value"
+        );
+    }
+}
+
+#[test]
+fn a_selection_partly_in_auto_turns_auto_on_for_every_photo() {
+    let type_auto = |panel: &mut Panel| {
+        panel.click(exposure_value(panel));
+        panel.frame(vec![egui::Event::Text("auto".into())]);
+        panel.frame(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        panel.frame(vec![]);
+    };
+    let command_click = |panel: &mut Panel| panel.command_click(exposure_value(panel));
+    for (route, turn_on) in [
+        ("typing auto", &type_auto as &dyn Fn(&mut Panel)),
+        ("a modifier-click", &command_click),
+    ] {
+        for primary_in_auto in [true, false] {
+            let mut settings = photos();
+            settings[usize::from(!primary_in_auto)].exposure_auto = true;
+            let mut panel = Panel::new(settings);
+            let row = panel.texts("Exposure")[0].y;
+            assert!(
+                panel.texts("Multi").iter().any(|p| (p.y - row).abs() < 2.),
+                "a partly automatic selection reads Multi"
+            );
+            turn_on(&mut panel);
+            for index in 0..2 {
+                assert!(
+                    panel.settings(index).exposure_auto,
+                    "{route}, primary in Auto {primary_in_auto}: photo {index}"
+                );
+            }
+        }
     }
 }
 
