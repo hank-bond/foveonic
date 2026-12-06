@@ -4,6 +4,7 @@
 //! (Apache-2.0, Copyright 2025 Rivos Inc.).
 
 use super::{Category, Kind};
+use crate::platform::sync::OnceLock;
 use crate::source::Result;
 use perfetto_sdk::{
     heap_buffer::HeapBuffer,
@@ -24,7 +25,7 @@ use perfetto_sdk::{
         TrackEventType,
     },
 };
-use std::{ffi::CString, sync::OnceLock};
+use std::ffi::CString;
 
 // The macro gives its functions the module's visibility, so a private module
 // would hide them from this file.

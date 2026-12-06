@@ -9,7 +9,7 @@ pub mod thread {
 }
 
 pub mod sync {
-    pub use std::sync::{Condvar, Mutex, MutexGuard, RwLock, WaitTimeoutResult};
+    pub use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, RwLock, WaitTimeoutResult};
 
     pub mod mpsc {
         pub use std::sync::mpsc::*;

@@ -1,7 +1,7 @@
 //! Loads the shipped cap calibration's color basis and ISO-dependent native row priors.
 
+use crate::platform::sync::OnceLock;
 use crate::source::Result;
-use std::sync::OnceLock;
 
 pub(crate) const ROW_PRIOR_SIGMA: f64 = 1.25;
 pub(crate) const GAUSSIAN_SIGMAS: [usize; 4] = [2, 8, 32, 128];

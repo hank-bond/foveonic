@@ -21,6 +21,7 @@ disallowed-types = [
     { path = "std::sync::Mutex", reason = "use foveonic::platform::sync" },
     { path = "std::sync::Condvar", reason = "use foveonic::platform::sync" },
     { path = "std::sync::RwLock", reason = "use foveonic::platform::sync" },
+    { path = "std::sync::OnceLock", reason = "use foveonic::platform::sync, whose initializer may suspend" },
     { path = "std::sync::mpsc::Sender", reason = "use foveonic::platform::sync::mpsc" },
     { path = "std::sync::mpsc::SyncSender", reason = "use foveonic::platform::sync::mpsc" },
     { path = "std::sync::mpsc::Receiver", reason = "use foveonic::platform::sync::mpsc" },

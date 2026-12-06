@@ -147,7 +147,7 @@ pub struct Gate {
     device_lost: AtomicBool,
     /// The device's count of command buffers that finished without running
     /// to completion. wgpu counts them as complete, so only this tells.
-    failed_command_buffers: std::sync::OnceLock<Arc<AtomicU64>>,
+    failed_command_buffers: crate::platform::sync::OnceLock<Arc<AtomicU64>>,
 }
 
 /// Holds demand for one tier through queued and active work, including supersession.

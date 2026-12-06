@@ -328,7 +328,7 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
 // Opt-in test output survives a native crash before libtest reports the result.
 #[cfg(test)]
 fn test_trace(phase: &str, details: std::fmt::Arguments<'_>) {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static ENABLED: crate::platform::sync::OnceLock<bool> = crate::platform::sync::OnceLock::new();
     if *ENABLED.get_or_init(|| {
         std::env::var_os("FOVEONIC_GPU_TEST_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
     }) {
@@ -391,10 +391,12 @@ fn encode_stall(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, itera
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    pipelines: std::sync::Arc<[std::sync::OnceLock<wgpu::ComputePipeline>]>,
+    pipelines: std::sync::Arc<[crate::platform::sync::OnceLock<wgpu::ComputePipeline>]>,
     sources: std::sync::Arc<[kernels::KernelSource]>,
     field: std::sync::Arc<
-        std::sync::OnceLock<std::result::Result<field::FieldKernels, field::CompilationFailure>>,
+        crate::platform::sync::OnceLock<
+            std::result::Result<field::FieldKernels, field::CompilationFailure>,
+        >,
     >,
     #[cfg(test)]
     shader_writes: Vec<u32>,
@@ -768,7 +770,7 @@ impl Gpu {
     // executor starts with private activity counters and fresh test-owned data.
     #[cfg(test)]
     pub(crate) fn test_executor() -> Self {
-        static SEED: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
+        static SEED: crate::platform::sync::OnceLock<Gpu> = crate::platform::sync::OnceLock::new();
         SEED.get_or_init(|| Self::new().expect("numerical test GPU initialization failed"))
             .executor(crate::priority::Priority::Viewport)
     }

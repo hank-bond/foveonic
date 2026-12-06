@@ -1,12 +1,12 @@
 //! Connects GUI tasks, native drawing and existing measurements to the shared Perfetto capture.
 
 use eframe::egui_wgpu;
+use foveonic::platform::sync::OnceLock;
 use foveonic::{diagnostics as trace, profile::Mode};
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use std::sync::OnceLock;
 use web_time::Instant;
 
 #[cfg(test)]

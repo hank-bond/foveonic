@@ -1,11 +1,11 @@
 //! Resizes bounded preview samples in linear light while retaining their declared RGB primaries.
 
 use super::Preview;
+use crate::platform::sync::OnceLock;
 use crate::{
     color_space::{TiffColorSpace, TransferFunction},
     source::Result,
 };
-use std::sync::OnceLock;
 
 const TRANSFORM_SAMPLES: usize = 4096 * 3;
 

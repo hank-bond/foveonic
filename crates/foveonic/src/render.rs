@@ -198,7 +198,8 @@ impl Engine {
     // Selected artifact tests share device/kernel resources, with fresh
     // preparation and ownership. Initialization, diagnostics and lifetime tests stay fresh.
     pub(crate) fn test_executor() -> Self {
-        static SEED: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+        static SEED: crate::platform::sync::OnceLock<Engine> =
+            crate::platform::sync::OnceLock::new();
         SEED.get_or_init(|| {
             Self::from_gpu(Gpu::test_executor())
                 .expect("artifact test engine initialization failed")

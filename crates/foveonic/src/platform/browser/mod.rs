@@ -361,6 +361,77 @@ pub mod sync {
         }
     }
 
+    /// A cell set once, whose initializer may suspend. A task that finds
+    /// another's initializer running parks until the value is set, where the
+    /// standard cell would panic because the build has no threads to block.
+    pub struct OnceLock<T> {
+        value: std::sync::OnceLock<T>,
+        initializing: std::cell::Cell<bool>,
+        waiters: super::Waiters,
+    }
+    // SAFETY: the browser build has no worker threads; see the module notes.
+    unsafe impl<T> Send for OnceLock<T> {}
+    unsafe impl<T> Sync for OnceLock<T> {}
+    impl<T> Default for OnceLock<T> {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+    impl<T: Clone> Clone for OnceLock<T> {
+        fn clone(&self) -> Self {
+            Self {
+                value: self.value.clone(),
+                ..Self::new()
+            }
+        }
+    }
+    /// Lets the next caller initialize, even if this initializer panicked.
+    struct Initializing<'a, T>(&'a OnceLock<T>);
+    impl<T> Drop for Initializing<'_, T> {
+        fn drop(&mut self) {
+            self.0.initializing.set(false);
+            self.0.waiters.wake_all();
+        }
+    }
+    impl<T> OnceLock<T> {
+        pub const fn new() -> Self {
+            Self {
+                value: std::sync::OnceLock::new(),
+                initializing: std::cell::Cell::new(false),
+                waiters: super::Waiters::new(),
+            }
+        }
+        pub fn get(&self) -> Option<&T> {
+            self.value.get()
+        }
+        pub fn set(&self, value: T) -> Result<(), T> {
+            if self.initializing.get() {
+                return Err(value);
+            }
+            self.value.set(value)
+        }
+        #[track_caller]
+        pub fn get_or_init(&self, init: impl FnOnce() -> T) -> &T {
+            loop {
+                if let Some(value) = self.value.get() {
+                    return value;
+                }
+                if !self.initializing.replace(true) {
+                    let _initializing = Initializing(self);
+                    let _ = self.value.set(init());
+                    return self.value.get().unwrap();
+                }
+                assert_ne!(
+                    cooperative::current(),
+                    cooperative::HOST,
+                    "the page's own call met a value another task is initializing, at {}",
+                    std::panic::Location::caller()
+                );
+                self.waiters.wait(None);
+            }
+        }
+    }
+
     pub struct WaitTimeoutResult(bool);
     impl WaitTimeoutResult {
         pub fn timed_out(&self) -> bool {

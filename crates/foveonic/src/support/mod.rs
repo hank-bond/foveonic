@@ -21,11 +21,11 @@ pub use report::{FailureCause, FailureReport, OperationContext, ReportedError};
 pub use store::{ClearRequest, Guard, Handle, ShutdownStatus, Status};
 
 use crate::platform::sync::Mutex;
+use crate::platform::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 /// Freeze the complete processing request without changing photo-sidecar serialization.
 pub fn settings_snapshot(settings: &crate::render::Settings) -> Value {

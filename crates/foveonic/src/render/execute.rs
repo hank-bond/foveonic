@@ -355,7 +355,8 @@ pub(super) struct Traversal {
 const GPU_MEMORY_LOG: &str = "FOVEONIC_GPU_MEMORY_LOG";
 
 fn gpu_memory_log() -> Option<&'static std::path::Path> {
-    static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    static PATH: crate::platform::sync::OnceLock<Option<std::path::PathBuf>> =
+        crate::platform::sync::OnceLock::new();
     PATH.get_or_init(|| std::env::var_os(GPU_MEMORY_LOG).map(Into::into))
         .as_deref()
 }

@@ -85,7 +85,7 @@ fn failure_change(previous: &mut Option<String>, current: Option<&str>) -> Failu
 /// submits.
 #[derive(Clone, Default)]
 pub struct SurfaceGate(
-    std::sync::Arc<std::sync::OnceLock<std::sync::Arc<foveonic::priority::Gate>>>,
+    std::sync::Arc<foveonic::platform::sync::OnceLock<std::sync::Arc<foveonic::priority::Gate>>>,
 );
 
 impl SurfaceGate {

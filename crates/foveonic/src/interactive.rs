@@ -370,7 +370,7 @@ struct PlannedRecipe {
 }
 #[derive(Default)]
 pub(crate) struct Cache {
-    diagnostic_id: std::sync::OnceLock<u64>,
+    diagnostic_id: crate::platform::sync::OnceLock<u64>,
     owner: Option<Arc<()>>,
     source: Option<crate::source::SourceOrigin>,
     planned: PlannedRecipe,
