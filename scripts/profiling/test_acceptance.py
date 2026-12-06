@@ -41,11 +41,17 @@ class AcceptanceTests(unittest.TestCase):
             cmd, _, _ = acceptance.command(slider, Args(), Path(tmp)/'out')
         self.assertNotIn('--full', cmd)
         self.assertIn('exposure-scrub', cmd)
-        for selectors in ((['startup'], []), (['startup'], ['smoke-workspace']), ([], ['smoke-browser'])):
+        for selectors in ((['startup'], []), (['startup'], ['smoke-workspace']), ([], ['latency-initial-1'])):
             with self.assertRaises(ValueError):
                 acceptance.select(self.catalog, *selectors, False, True)
         with self.assertRaises(ValueError):
             acceptance.select(self.catalog, [], [], True, True)
+
+    def test_the_change_gate_holds_every_smoke_and_scenario_job_and_no_latency_job(self):
+        drivers = {job['id']: job['driver'] for job in self.catalog['jobs']}
+        gate = set(self.catalog['change_gate']['jobs'])
+        self.assertLessEqual({name for name, driver in drivers.items() if driver in ('smoke', 'scenario')}, gate)
+        self.assertFalse({name for name in gate if drivers[name] == 'latency'})
 
     def test_jobs_narrow_the_change_gate_and_keep_its_selection(self):
         jobs, paths = acceptance.select(self.catalog, [], ['slider-matrix'], False, True)

@@ -50,11 +50,17 @@ pub fn source(ctx: &egui::Context, path: Option<&Path>) {
         photo_tools::release(ctx, Tool::Dehaze);
     }
 }
+/// The settings an estimate belongs to. Speed and Quality estimate slightly
+/// differently, but an estimate from either counts as the photo's, as one from
+/// any working scale does. A render's reply carries the view's quality and a
+/// recipe the default, so keeping quality would leave an estimate rendered at
+/// Speed matching no recipe.
 pub(crate) fn estimate_settings(settings: &Settings) -> Settings {
     let mut basis = settings.clone();
     basis.dehaze = Default::default();
     basis.parameters.dehaze_estimate = false;
     basis.parameters.working_scale = foveonic::render::Scale::NATIVE;
+    basis.parameters.processing_quality = Default::default();
     basis.parameters.preview_region = None;
     basis.parameters.color_range_preview = None;
     basis

@@ -51,9 +51,11 @@ class ChangeGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             inputs = Path(temporary)
             (inputs / 'scenario-cases.json').write_text(json.dumps([{'source': '/a.x3f'}, {'source': '/b.x3f'}]))
+            (inputs / 'smoke-sources.json').write_text(json.dumps([{'source_requirement': 'tiger', 'source': '/t.x3f'}]))
             argv = native_arguments(inputs, Path('/target'), Path('/trace'), Path('/out'))
         self.assertEqual(argv[argv.index('--binary') + 1], str(Path('/target/release/foveonic-gui')))
         self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == '--source'], ['/a.x3f', '/b.x3f'])
+        self.assertEqual(argv[argv.index('--tiger-source') + 1], '/t.x3f')
         self.assertIn('--change-gate', argv)
 
 
