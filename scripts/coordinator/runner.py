@@ -1,7 +1,9 @@
 """Run one host's work at a revision: take it, ship the revision, prepare stages, test, then put it back."""
 import json
+import os
 from pathlib import Path
 import shlex
+import socket
 import threading
 import time
 
@@ -81,6 +83,28 @@ def remove(platform, *paths):
     return ['rm', '-rf', *paths]
 
 
+def abandoned_run(holder):
+    """The run that holds a lock, from its owner file's text, when its coordinator ran on this machine and
+    has ended; otherwise None.
+    """
+    try:
+        owner = json.loads(holder)
+        run, coordinator, pid = owner['run'], owner['coordinator'], int(owner['pid'])
+    except (TypeError, ValueError, KeyError):
+        return None
+    if not (isinstance(run, str) and run) or coordinator != socket.gethostname():
+        return None
+    try:
+        # Signal 0 only asks whether the process exists, on POSIX, where the coordinator runs. A pid reused
+        # since then counts as alive, which leaves the host busy rather than taking a lock that may be in use.
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return run
+    except (OSError, OverflowError):
+        pass
+    return None
+
+
 def reported_passed(report):
     """Whether a copied-back acceptance report says all its jobs passed."""
     try:
@@ -123,7 +147,7 @@ class HostRun:
         self.open = {}
         self.report = {'host': host.name, 'platform': host.platform, 'gpu': host.gpu, 'status': 'ran',
                        'reason': None, 'disk': None, 'future_build_files': None, 'shipped': None, 'prepare': [], 'stages': [], 'jobs': [], 'restore': None,
-                       'left_behind': None, 'seconds': None}
+                       'left_behind': None, 'reclaimed': None, 'seconds': None}
 
     def session(self, label):
         label = f'{SESSION_PREFIX}{self.run_id}-{label}'
@@ -241,7 +265,7 @@ class HostRun:
             self.rex.copy_to(in_work_folder(TOOLS, name), source)
 
     def lock_holder(self):
-        """The held lock's owner, or None when it cannot be read."""
+        """The held lock's owner file, as text, or None when it cannot be read."""
         local = self.directory / 'lock-owner.json'
         try:
             self.rex.copy_from(in_work_folder(LOCK, LOCK_OWNER), local)
@@ -339,12 +363,34 @@ class HostRun:
         if self.lock == FREE:
             if results[-1]['returncode'] != LOCK_HELD_ELSEWHERE:
                 return self.stop('error', Path(results[-1]['log']).read_text().strip())
-            holder = self.lock_holder() or 'its owner is not recorded yet'
-            return self.stop('busy', f'the host lock is held: {holder}')
+            holder = self.lock_holder()
+            abandoned = abandoned_run(holder)
+            if abandoned is None:
+                return self.stop('busy', f"the host lock is held: {holder or 'its owner is not recorded yet'}")
+            return self.reclaim(session, owner, abandoned)
         owner_file = self.directory / LOCK_OWNER
         owner_file.write_text(json.dumps(owner) + '\n')
         self.rex.copy_to(in_work_folder(LOCK, LOCK_OWNER), owner_file)
         return True
+
+    def reclaim(self, session, owner, abandoned):
+        """Put the host back for a run whose coordinator ended without doing so, as that run would have, then
+        take the lock.
+        """
+        self.log(f'[{self.host.name}] reclaiming the lock abandoned by run {abandoned}, whose coordinator on this '
+                 f'machine has ended')
+        # A run of its own, so the abandoned run's sessions are the ones killed and its logs stay apart.
+        previous = HostRun(self.host, self.rex, self.directory / 'reclaimed', abandoned, log=self.log,
+                           sleep=self.sleep, clock=self.clock)
+        previous.lock = HELD
+        restored = previous.holding(lambda: None)
+        self.report['reclaimed'] = {'run': abandoned, 'restore': restored['restore'],
+                                    'left_behind': restored['left_behind']}
+        if restored['left_behind']:
+            return self.stop('error', f'putting the host back for the abandoned run {abandoned} left things behind; '
+                                      'see reclaimed')
+        self.log(f'[{self.host.name}] reclaimed the lock abandoned by run {abandoned}')
+        return self.take_lock(session, owner)
 
     def read_state(self, session):
         """Read the host's clock, and record its free disk and the work folder's size, logging them. Return
