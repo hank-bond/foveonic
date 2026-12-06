@@ -108,7 +108,8 @@ WRITTEN_RECIPE = f"""(async () => {{
   const file = await recipes?.getFileHandle("{RECIPE_NAME}").catch(() => null);
   return file ? await (await file.getFile()).text() : null;
 }})()"""
-PAGE_RECIPE = f"localStorage.getItem('foveonic:/chosen/files/foveonic/{PICKED_RECIPE}')"
+# Page storage keeps a picked photo's recipe under its name, size and modification time.
+PAGE_RECIPE = f"Object.keys(localStorage).filter(key => key.startsWith('foveonic:recipe:{CARD_PHOTO}:')).map(key => localStorage.getItem(key))[0] ?? null"
 
 
 def writable_steps() -> list[dict]:

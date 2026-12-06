@@ -12,18 +12,19 @@ const PHOTO = /\.x3f$/i;
 async function choose(name, entries, directory = null) {
   const folder = `${ROOT}/${name}`;
   const records = new Map();
+  const photos = new Map();
   for (const [path, file] of entries) {
-    if (!isRecord(path)) continue;
-    try {
-      records.set(`${folder}/${path}`, await file.text());
-    } catch (error) {
-      console.warn(`skipped ${path}`, error);
+    if (PHOTO.test(file.name)) photos.set(`${folder}/${path}`, file);
+    else if (isRecord(path)) {
+      try {
+        records.set(`${folder}/${path}`, await file.text());
+      } catch (error) {
+        console.warn(`skipped ${path}`, error);
+      }
     }
   }
-  chooseFolder(folder, directory, records);
-  for (const [path, file] of entries) {
-    if (PHOTO.test(file.name)) register_file(`${folder}/${path}`, addFile(file), file.size, file.lastModified);
-  }
+  chooseFolder(folder, directory, records, photos);
+  for (const [path, file] of photos) register_file(path, addFile(file), file.size, file.lastModified);
   folder_chosen(folder);
 }
 

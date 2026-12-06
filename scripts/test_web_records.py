@@ -41,7 +41,9 @@ const storage = new Storage();
 const folder = new Directory();
 const out = {};
 
-records.chooseFolder("/chosen/card", folder, new Map([["/chosen/card/foveonic/a.x3f.foveonic.json", "card recipe"]]));
+const photo = (name, size, lastModified) => ({ name, size, lastModified });
+records.chooseFolder("/chosen/card", folder, new Map([["/chosen/card/foveonic/a.x3f.foveonic.json", "card recipe"]]),
+                     new Map([["/chosen/card/a.x3f", photo("a.x3f", 1, 1)]]));
 storage.setItem("foveonic:/chosen/card/foveonic/a.x3f.foveonic.json", "stale page copy");
 out.writableRead = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", storage);
 await records.writeRecord("/chosen/card/foveonic/a.x3f.foveonic.json", "edited", storage);
@@ -55,26 +57,47 @@ out.writableRatings = folder.entries.get("foveonic").entries.get("ratings.json")
 out.writableReread = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", storage);
 out.writablePageCopy = storage.getItem("foveonic:/chosen/card/foveonic/a.x3f.foveonic.json");
 
-records.chooseFolder("/chosen/files", null, new Map([[`/chosen/files/${records.pickedPath("b.x3f.foveonic.json")}`, "picked recipe"]]));
-out.pickedRead = records.readRecord("/chosen/files/foveonic/b.x3f.foveonic.json", storage);
-records.writeRecord("/chosen/files/foveonic/b.x3f.foveonic.json", "edited", storage);
-out.pickedReread = records.readRecord("/chosen/files/foveonic/b.x3f.foveonic.json", storage);
-out.pickedPageCopy = storage.getItem("foveonic:/chosen/files/foveonic/b.x3f.foveonic.json");
+// Photos picked one by one share a folder, and cameras reuse names, so kept
+// edits follow each photo's name, size and modification time.
+const first = photo("b.x3f", 100, 1);
+const second = photo("b.x3f", 200, 2);
+const recipe = "/chosen/files/foveonic/b.x3f.foveonic.json";
+const ratings = "/chosen/files/foveonic/ratings.json";
+const rated = (stars) => JSON.stringify({ format: "foveonic-ratings", version: 1, ratings: stars === null ? {} : { "b.x3f": stars } });
+records.chooseFolder("/chosen/files", null, new Map([[`/chosen/files/${records.pickedPath("b.x3f.foveonic.json")}`, "picked recipe"]]),
+                     new Map([["/chosen/files/b.x3f", first]]));
+out.pickedRead = records.readRecord(recipe, storage);
+records.writeRecord(recipe, "first edit", storage);
+records.writeRecord(ratings, rated(4), storage);
+out.pickedReread = records.readRecord(recipe, storage);
+out.pickedRatings = records.readRecord(ratings, storage);
+records.chooseFolder("/chosen/files", null, new Map([[recipe, "second photo's recipe"]]), new Map([["/chosen/files/b.x3f", second]]));
+out.otherPhotoRecipe = records.readRecord(recipe, storage);
+out.otherPhotoRatings = records.readRecord(ratings, storage);
+records.writeRecord(recipe, "second edit", storage);
+records.writeRecord(ratings, rated(2), storage);
+records.chooseFolder("/chosen/files", null, new Map(), new Map([["/chosen/files/b.x3f", first]]));
+out.samePhotoAgainRecipe = records.readRecord(recipe, storage);
+out.samePhotoAgainRatings = records.readRecord(ratings, storage);
+records.writeRecord(ratings, rated(null), storage);
+out.unratedAgain = records.readRecord(ratings, storage);
+records.chooseFolder("/chosen/files", null, new Map(), new Map([["/chosen/files/b.x3f", second]]));
+out.secondPhotoAgainRecipe = records.readRecord(recipe, storage);
 
-records.chooseFolder("/chosen/card", null, new Map());
+records.chooseFolder("/chosen/card", null, new Map(), new Map());
 out.choosingAgainForgets = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", new Storage());
 
 const lost = new Directory();
 lost.failing = true;
 const errors = [];
 console.error = (message) => errors.push(message);
-records.chooseFolder("/chosen/lost", lost, new Map());
+records.chooseFolder("/chosen/lost", lost, new Map(), new Map([["/chosen/lost/c.x3f", photo("c.x3f", 3, 3)]]));
 await records.writeRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", "first edit", storage);
 records.writeRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", "second edit", storage);
-out.failedWriteKept = storage.getItem("foveonic:/chosen/lost/foveonic/c.x3f.foveonic.json");
+out.failedWriteKept = storage.getItem("foveonic:recipe:c.x3f:3:3");
 out.failedWriteRead = records.readRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", storage);
 out.failedWriteReported = errors.length;
-records.chooseFolder("/chosen/other", folder, new Map());
+records.chooseFolder("/chosen/other", folder, new Map(), new Map());
 records.writeRecord("/chosen/other/notes.json", "not a record", storage);
 out.otherFilesStayInPage = storage.getItem("foveonic:/chosen/other/notes.json");
 
@@ -104,8 +127,18 @@ class RecordsTests(unittest.TestCase):
 
     def test_a_read_only_pick_is_read_until_page_storage_keeps_an_edit(self):
         self.assertEqual(self.out["pickedRead"], "picked recipe")
-        self.assertEqual(self.out["pickedReread"], "edited")
-        self.assertEqual(self.out["pickedPageCopy"], "edited")
+        self.assertEqual(self.out["pickedReread"], "first edit")
+        self.assertEqual(json.loads(self.out["pickedRatings"])["ratings"], {"b.x3f": 4})
+
+    def test_a_photo_with_the_same_name_keeps_its_own_edits(self):
+        self.assertEqual(self.out["otherPhotoRecipe"], "second photo's recipe")
+        self.assertIsNone(self.out["otherPhotoRatings"])
+        self.assertEqual(self.out["secondPhotoAgainRecipe"], "second edit")
+
+    def test_the_same_photo_picked_again_finds_its_edits(self):
+        self.assertEqual(self.out["samePhotoAgainRecipe"], "first edit")
+        self.assertEqual(json.loads(self.out["samePhotoAgainRatings"])["ratings"], {"b.x3f": 4})
+        self.assertEqual(json.loads(self.out["unratedAgain"])["ratings"], {})
 
     def test_choosing_a_folder_again_forgets_its_earlier_records(self):
         self.assertIsNone(self.out["choosingAgainForgets"])
