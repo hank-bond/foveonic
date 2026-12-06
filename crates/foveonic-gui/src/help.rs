@@ -65,7 +65,7 @@ pub(crate) fn automatic(label: &str) -> Option<&'static str> {
             "Auto uses the camera’s own starting point, which is 0 on the slider. Use the checkbox to turn correction off without losing your setting."
         }
         "Sharpen" => {
-            "Auto uses the camera’s suggested amount for your noise settings. It is lower in smaller previews and at lower RAW resolutions."
+            "Auto uses the camera’s default sharpening for this photo."
         }
         "ColorDQ gain" => "Auto picks the amount from camera data while Noise is on.",
         _ => return None,
