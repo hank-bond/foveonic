@@ -10,7 +10,9 @@ const STORE_PREFIX = "foveonic:";
 const RECORD = /(^|\/)foveonic\/[^/]+\.json$/;
 // The names of those files when they are picked one by one, without folders.
 const RECORD_NAME = /\.foveonic\.json$|^ratings\.json$/i;
+// A photo's recipe, by the photo's folder and name.
 const RECIPE = /^(.*)\/foveonic\/(.+)\.foveonic\.json$/;
+// A folder's ratings, by the folder.
 const RATINGS = /^(.*)\/foveonic\/ratings\.json$/;
 
 const chosen = new Map();
@@ -47,10 +49,12 @@ function writableFolder(path) {
 
 // The identity of the photo a recipe belongs to, or the names and identities
 // of the photos a ratings file covers.
+// The identity of the photo a recipe belongs to.
 function recipePhoto(path) {
   const [, folder, name] = path.match(RECIPE) ?? [];
   return folder === undefined ? undefined : identities.get(`${folder}/${name}`);
 }
+// The names and identities of the photos a ratings file covers.
 function ratedPhotos(path) {
   const [, folder] = path.match(RATINGS) ?? [];
   if (folder === undefined) return [];
@@ -64,36 +68,50 @@ export function readRecord(path, storage = globalThis.localStorage) {
   if (recipe) return storage.getItem(`${STORE_PREFIX}recipe:${recipe}`) ?? chosen.get(path) ?? null;
   const rated = ratedPhotos(path);
   if (rated.length) return readRatings(chosen.get(path), rated, storage);
-  return storage?.getItem(STORE_PREFIX + path) ?? chosen.get(path) ?? null;
+  // Settings, and a recipe or ratings file with no chosen photo to name it by.
+  return storage.getItem(STORE_PREFIX + path) ?? chosen.get(path) ?? null;
 }
 
-// Each photo's kept rating replaces the chosen file's; an unrated photo keeps null.
+// A ratings record, or null for anything the engine would call malformed.
+function ratingsRecord(text) {
+  try {
+    const record = JSON.parse(text);
+    return typeof record?.ratings === "object" && record.ratings !== null ? record : null;
+  } catch {
+    return null;
+  }
+}
+
+// A photo's kept rating, or null for one kept unrated, replaces the chosen
+// file's. Without a chosen file, the last kept record's format and version are used.
 function readRatings(chosenText, rated, storage) {
   const kept = rated.map(([name, identity]) => [name, storage.getItem(`${STORE_PREFIX}rating:${identity}`)])
     .filter(([, rating]) => rating !== null);
   if (!kept.length) return chosenText ?? null;
-  let record;
-  try {
-    record = JSON.parse(chosenText ?? storage.getItem(`${STORE_PREFIX}ratings-record`));
-  } catch {
-    // The engine reports a malformed file itself.
-    return chosenText;
-  }
-  for (const [name, rating] of kept) {
-    if (JSON.parse(rating) === null) delete record.ratings[name];
-    else record.ratings[name] = JSON.parse(rating);
+  const record = ratingsRecord(chosenText ?? storage.getItem(`${STORE_PREFIX}ratings-record`));
+  // The engine reports a malformed file itself.
+  if (!record) return chosenText ?? null;
+  for (const [name, text] of kept) {
+    const rating = JSON.parse(text);
+    if (rating === null) delete record.ratings[name];
+    else record.ratings[name] = rating;
   }
   return JSON.stringify(record);
 }
 
+// Keeps only the ratings that changed from what was read, so rating one photo
+// does not hide a rating the folder's file later gives another.
 function keep(path, text, storage) {
   const recipe = recipePhoto(path);
   if (recipe) return storage.setItem(`${STORE_PREFIX}recipe:${recipe}`, text);
   const rated = ratedPhotos(path);
-  if (!rated.length) return storage.setItem(STORE_PREFIX + path, text);
-  const record = JSON.parse(text);
-  for (const [name, identity] of rated) storage.setItem(`${STORE_PREFIX}rating:${identity}`, JSON.stringify(record.ratings[name] ?? null));
-  // A later choice without a ratings file starts from this one's format and version.
+  const record = ratingsRecord(text);
+  if (!rated.length || !record) return storage.setItem(STORE_PREFIX + path, text);
+  const before = ratingsRecord(readRatings(chosen.get(path), rated, storage))?.ratings ?? {};
+  for (const [name, identity] of rated) {
+    const rating = record.ratings[name] ?? null;
+    if (rating !== (before[name] ?? null)) storage.setItem(`${STORE_PREFIX}rating:${identity}`, JSON.stringify(rating));
+  }
   storage.setItem(`${STORE_PREFIX}ratings-record`, JSON.stringify({ ...record, ratings: {} }));
 }
 
@@ -112,6 +130,8 @@ export function writeRecord(path, text, storage = globalThis.localStorage) {
     .catch((error) => {
       console.error(`could not write ${path}; edits in ${folder} now stay in this browser`, error);
       writableFolders.delete(folder);
+      // What was read is gone with the folder, so every rating in the edit is kept.
+      chosen.delete(path);
       keep(path, text, storage);
     })
     .finally(() => {

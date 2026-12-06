@@ -83,6 +83,21 @@ records.writeRecord(ratings, rated(null), storage);
 out.unratedAgain = records.readRecord(ratings, storage);
 records.chooseFolder("/chosen/files", null, new Map(), new Map([["/chosen/files/b.x3f", second]]));
 out.secondPhotoAgainRecipe = records.readRecord(recipe, storage);
+out.secondPhotoAgainRatings = records.readRecord(ratings, storage);
+
+// Rating one photo keeps only that change, so the folder's file still rates the others.
+const x = photo("x.x3f", 1, 1);
+const y = photo("y.x3f", 1, 1);
+const both = new Map([["/chosen/pair/x.x3f", x], ["/chosen/pair/y.x3f", y]]);
+const pairRatings = "/chosen/pair/foveonic/ratings.json";
+const ratingsOf = (stars) => JSON.stringify({ format: "foveonic-ratings", version: 1, ratings: stars });
+records.chooseFolder("/chosen/pair", null, new Map([[pairRatings, ratingsOf({ "x.x3f": 3, "y.x3f": 5 })]]), both);
+records.writeRecord(pairRatings, ratingsOf({ "x.x3f": 1, "y.x3f": 5 }), storage);
+records.chooseFolder("/chosen/pair", null, new Map([[pairRatings, ratingsOf({ "x.x3f": 3, "y.x3f": 2 })]]), both);
+out.mergedRatings = records.readRecord(pairRatings, storage);
+const malformed = JSON.stringify({ format: "foveonic-ratings", version: 1 });
+records.chooseFolder("/chosen/pair", null, new Map([[pairRatings, malformed]]), both);
+out.malformedRatings = records.readRecord(pairRatings, storage);
 
 records.chooseFolder("/chosen/card", null, new Map(), new Map());
 out.choosingAgainForgets = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", new Storage());
@@ -97,6 +112,13 @@ records.writeRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", "second edit", 
 out.failedWriteKept = storage.getItem("foveonic:recipe:c.x3f:3:3");
 out.failedWriteRead = records.readRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", storage);
 out.failedWriteReported = errors.length;
+const lostRatings = new Directory();
+lostRatings.failing = true;
+const d = photo("d.x3f", 4, 4);
+records.chooseFolder("/chosen/gone", lostRatings, new Map(), new Map([["/chosen/gone/d.x3f", d]]));
+await records.writeRecord("/chosen/gone/foveonic/ratings.json", ratingsOf({ "d.x3f": 3 }), storage);
+records.chooseFolder("/chosen/gone", null, new Map(), new Map([["/chosen/gone/d.x3f", d]]));
+out.failedRatingsKept = records.readRecord("/chosen/gone/foveonic/ratings.json", storage);
 records.chooseFolder("/chosen/other", folder, new Map(), new Map());
 records.writeRecord("/chosen/other/notes.json", "not a record", storage);
 out.otherFilesStayInPage = storage.getItem("foveonic:/chosen/other/notes.json");
@@ -134,6 +156,13 @@ class RecordsTests(unittest.TestCase):
         self.assertEqual(self.out["otherPhotoRecipe"], "second photo's recipe")
         self.assertIsNone(self.out["otherPhotoRatings"])
         self.assertEqual(self.out["secondPhotoAgainRecipe"], "second edit")
+        self.assertEqual(json.loads(self.out["secondPhotoAgainRatings"])["ratings"], {"b.x3f": 2})
+
+    def test_a_kept_rating_leaves_the_folder_files_other_ratings(self):
+        self.assertEqual(json.loads(self.out["mergedRatings"])["ratings"], {"x.x3f": 1, "y.x3f": 2})
+
+    def test_a_malformed_ratings_file_reaches_the_engine_unchanged(self):
+        self.assertEqual(self.out["malformedRatings"], json.dumps({"format": "foveonic-ratings", "version": 1}, separators=(",", ":")))
 
     def test_the_same_photo_picked_again_finds_its_edits(self):
         self.assertEqual(self.out["samePhotoAgainRecipe"], "first edit")
@@ -147,6 +176,7 @@ class RecordsTests(unittest.TestCase):
         self.assertEqual(self.out["failedWriteKept"], "second edit")
         self.assertEqual(self.out["failedWriteRead"], "second edit")
         self.assertEqual(self.out["failedWriteReported"], 1)
+        self.assertEqual(json.loads(self.out["failedRatingsKept"])["ratings"], {"d.x3f": 3})
 
     def test_only_recipes_and_ratings_reach_the_folder(self):
         self.assertEqual(self.out["otherFilesStayInPage"], "not a record")
