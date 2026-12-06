@@ -6,6 +6,66 @@ pub mod thread {
     /// Operating-system threads are preempted, so long work needs no yields.
     #[inline(always)]
     pub fn yield_if_due() {}
+
+    pub use crate::platform::Urgency;
+
+    /// Ask the scheduler to treat the calling thread with this urgency. Only
+    /// macOS has quality-of-service classes; elsewhere this does nothing.
+    pub fn set_urgency(urgency: Urgency) {
+        #[cfg(target_os = "macos")]
+        set_qos(match urgency {
+            Urgency::Background => QOS_BACKGROUND,
+            Urgency::Utility => QOS_UTILITY,
+            Urgency::UserInitiated => QOS_USER_INITIATED,
+        });
+        #[cfg(not(target_os = "macos"))]
+        let _ = urgency;
+    }
+
+    /// Lower a dedicated background thread. Linux children inherit their parent's niceness.
+    pub fn lower_priority() {
+        #[cfg(target_os = "macos")]
+        set_qos(QOS_BACKGROUND);
+        #[cfg(target_os = "linux")]
+        {
+            // Reused workers need no repeated scheduling calls.
+            if PRIORITY_APPLIED.with(|applied| applied.replace(true)) {
+                return;
+            }
+            unsafe extern "C" {
+                fn getpriority(which: i32, who: u32) -> i32;
+                fn setpriority(which: i32, who: u32, value: i32) -> i32;
+            }
+            unsafe {
+                const PRIO_PROCESS: i32 = 0;
+                const BACKGROUND_NICE: i32 = 10;
+                // Pool threads may already inherit this value. Never add it twice.
+                let inherited = getpriority(PRIO_PROCESS, 0);
+                setpriority(PRIO_PROCESS, 0, inherited.max(BACKGROUND_NICE));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    thread_local! {
+        static PRIORITY_APPLIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[cfg(target_os = "macos")]
+    const QOS_BACKGROUND: u32 = 0x09;
+    #[cfg(target_os = "macos")]
+    const QOS_UTILITY: u32 = 0x11;
+    #[cfg(target_os = "macos")]
+    const QOS_USER_INITIATED: u32 = 0x19;
+    #[cfg(target_os = "macos")]
+    fn set_qos(class: u32) {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
+        }
+        unsafe {
+            pthread_set_qos_class_self_np(class, 0);
+        }
+    }
 }
 
 pub mod sync {
@@ -25,6 +85,21 @@ pub mod sync {
 
 pub fn process_id() -> u32 {
     std::process::id()
+}
+
+/// Bytes that change when the machine restarts, where the system reports them.
+pub fn boot_id() -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    return std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "kern.boottime"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| out.stdout);
+    #[cfg(target_os = "linux")]
+    return std::fs::read("/proc/sys/kernel/random/boot_id").ok();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    None
 }
 
 /// Wait for a GPU future on the calling thread.

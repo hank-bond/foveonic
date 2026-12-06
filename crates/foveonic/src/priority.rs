@@ -1,8 +1,5 @@
 //! Orders all work in one set of tiers, lets lower tiers yield to higher-tier demand across threads, and holds GPU work below a display motion.
 
-#[cfg(target_os = "linux")]
-use std::cell::Cell;
-
 use crate::platform::sync::Condvar;
 use crate::platform::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -530,9 +527,7 @@ pub(crate) struct Context {
     gate: Arc<Gate>,
     interrupt_epoch: Option<u64>,
     attempt_epoch: Option<(Priority, u64)>,
-    /// Decoding children of export and speculative work run at utility QoS.
-    /// Only macOS sets a QoS class.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Decoding children of export and speculative work run at utility urgency.
     decoding: bool,
     priority: Priority,
 }
@@ -561,10 +556,6 @@ impl std::fmt::Display for Interrupted {
 }
 impl std::error::Error for Interrupted {}
 
-#[cfg(target_os = "linux")]
-thread_local! {
-    static PRIORITY_APPLIED: Cell<bool> = const { Cell::new(false) };
-}
 crate::task_local!(context_slot: Option<Context>);
 pub(crate) fn context() -> Option<Context> {
     context_slot::get()
@@ -628,62 +619,23 @@ pub(crate) fn decoding<T>(inherited: Option<Context>, work: impl FnOnce() -> T) 
     });
     with_context(context, work)
 }
-/// Apply explicit QoS to active loads and every inherited decoder context.
+/// Apply explicit urgency to active loads and every inherited decoder context.
 pub(crate) fn decode_priority() {
-    #[cfg(target_os = "macos")]
-    set_qos(match context() {
+    use crate::platform::Urgency;
+    crate::platform::thread::set_urgency(match context() {
         Some(context)
             if context.priority == Priority::Export
                 || (context.decoding && context.priority == Priority::Speculative) =>
         {
-            QOS_UTILITY
+            Urgency::Utility
         }
-        Some(context) if matches!(context.priority, Priority::Auxiliary) => QOS_USER_INITIATED,
+        Some(context) if matches!(context.priority, Priority::Auxiliary) => Urgency::UserInitiated,
         Some(context) if matches!(context.priority, Priority::Thumbnail | Priority::Summary) => {
-            QOS_UTILITY
+            Urgency::Utility
         }
-        Some(_) => QOS_BACKGROUND,
-        None => QOS_USER_INITIATED,
+        Some(_) => Urgency::Background,
+        None => Urgency::UserInitiated,
     });
-}
-#[cfg(target_os = "macos")]
-const QOS_BACKGROUND: u32 = 0x09;
-#[cfg(target_os = "macos")]
-const QOS_UTILITY: u32 = 0x11;
-#[cfg(target_os = "macos")]
-const QOS_USER_INITIATED: u32 = 0x19;
-#[cfg(target_os = "macos")]
-fn set_qos(class: u32) {
-    unsafe extern "C" {
-        fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
-    }
-    unsafe {
-        pthread_set_qos_class_self_np(class, 0);
-    }
-}
-
-/// Lower dedicated background threads. Linux children inherit their parent's niceness.
-pub(crate) fn lower_priority() {
-    #[cfg(target_os = "macos")]
-    set_qos(QOS_BACKGROUND);
-    #[cfg(target_os = "linux")]
-    {
-        // Reused workers need no repeated scheduling calls.
-        if PRIORITY_APPLIED.with(|applied| applied.replace(true)) {
-            return;
-        }
-        unsafe extern "C" {
-            fn getpriority(which: i32, who: u32) -> i32;
-            fn setpriority(which: i32, who: u32, value: i32) -> i32;
-        }
-        unsafe {
-            const PRIO_PROCESS: i32 = 0;
-            const BACKGROUND_NICE: i32 = 10;
-            // Pool threads may already inherit this value. Never add it twice.
-            let inherited = getpriority(PRIO_PROCESS, 0);
-            setpriority(PRIO_PROCESS, 0, inherited.max(BACKGROUND_NICE));
-        }
-    }
 }
 
 #[cfg(test)]
@@ -918,6 +870,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn contextless_decode_and_inherited_contexts_set_native_qos() {
+        const QOS_BACKGROUND: u32 = 0x09;
+        const QOS_UTILITY: u32 = 0x11;
+        const QOS_USER_INITIATED: u32 = 0x19;
         unsafe extern "C" {
             fn pthread_self() -> *mut std::ffi::c_void;
             fn pthread_get_qos_class_np(

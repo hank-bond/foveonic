@@ -25,7 +25,7 @@ The browser build runs the desktop interface and the shared engine in a browser 
 - Conditional compilation on the target stays inside `platform` and inside modules that exist only for one target. Such a module is selected where it is declared, such as the Perfetto trace backend, the JPEG XL encoder, the system inventory and the interface's `host` module.
 - The interface's `host` module owns the entry point, dialogs and the storage location for each target.
 
-Code that differs between native operating systems still checks `target_os` where it did before. Moving it into `platform` is a follow-up, not part of this specification.
+`platform` also owns operating-system services that shared code asks for: a thread's scheduling urgency and the machine's boot identity. Code tied to a GPU backend, such as the device-memory readers and Metal's failed-command count, stays in the `gpu` module, and the interface's window, display and packaging code checks `target_os` in the interface.
 
 ### Capabilities
 
@@ -38,7 +38,7 @@ Code that differs between native operating systems still checks `target_os` wher
 Other differences belong to the module they concern:
 
 - `gpu::instance_descriptor` chooses the GPU backends for every target, WebGPU in a browser.
-- `platform::files::stage` writes an export beside its destination and publishes it whole. In a browser it writes at the destination, since a download arrives whole.
+- `importing::write_output` stages each export through `platform::files::stage`, beside its destination, and publishes it whole. In a browser the stage is the destination itself, since a download arrives whole.
 - The disk cache needs `platform::files::temporary_directory`. Without one, as in a browser, the cache starts disabled and the settings offer no control for it.
 - The JPEG XL encoder says whether the build has it. libjxl does not build for browsers.
 

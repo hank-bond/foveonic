@@ -136,7 +136,7 @@ impl Cache {
     pub fn preview(&self, path: &Path) -> Option<Preview> {
         // The caller owns cooperative scheduling. Keep larger-image decoding
         // at background QoS on this dedicated thread.
-        crate::priority::lower_priority();
+        crate::platform::thread::lower_priority();
         let settings = self.control.lock().unwrap().settings.clone();
         if !settings.active() {
             return None;

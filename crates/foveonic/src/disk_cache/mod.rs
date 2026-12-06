@@ -71,7 +71,12 @@ pub fn available() -> bool {
 impl Settings {
     /// Whether the cache keeps and serves entries, for every camera family.
     pub fn active(&self) -> bool {
-        self.enabled && self.max_bytes > 0
+        self.active_where(available())
+    }
+    /// Settings saved before a build lost its temporary directory may still
+    /// enable the cache, so availability decides as well.
+    fn active_where(&self, available: bool) -> bool {
+        available && self.enabled && self.max_bytes > 0
     }
 }
 
@@ -289,7 +294,7 @@ impl Cache {
     }
     /// Run optional work at Speculative priority on a dedicated thread with lowered OS priority.
     pub fn background<T>(&self, work: impl FnOnce() -> T) -> T {
-        crate::priority::lower_priority();
+        crate::platform::thread::lower_priority();
         self.gate.run(Priority::Speculative, work)
     }
     /// Like `background`, but give up while waiting for higher tiers once `cancel` is true.
@@ -298,7 +303,7 @@ impl Cache {
         cancel: &dyn Fn() -> bool,
         work: impl FnOnce() -> T,
     ) -> Option<T> {
-        crate::priority::lower_priority();
+        crate::platform::thread::lower_priority();
         self.gate.when_ready(Priority::Speculative, cancel, work)
     }
     pub fn status(&self) -> Status {
@@ -455,19 +460,7 @@ fn diagnostic_root(root: PathBuf, namespace: Option<&std::ffi::OsStr>) -> Result
 }
 
 fn boot_key() -> String {
-    #[cfg(target_os = "macos")]
-    let boot = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "kern.boottime"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| out.stdout);
-    #[cfg(target_os = "linux")]
-    let boot = std::fs::read("/proc/sys/kernel/random/boot_id").ok();
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let boot = format!("{}-{:?}", std::process::id(), SystemTime::now()).into_bytes();
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let boot = boot
+    let boot = crate::platform::boot_id()
         .unwrap_or_else(|| format!("{}-{:?}", std::process::id(), SystemTime::now()).into_bytes());
     let mut key = DefaultHasher::new();
     boot.hash(&mut key);

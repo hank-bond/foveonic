@@ -869,3 +869,10 @@ fn entries_outside_the_neighbourhood_are_forgotten() {
     assert!(cache.source_origin(&fixture.source).is_none());
     assert!(cache.selection(&fixture.source).is_none());
 }
+
+#[test]
+fn saved_settings_cannot_enable_a_cache_without_a_temporary_directory() {
+    let saved: Settings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+    assert!(saved.active_where(true));
+    assert!(!saved.active_where(false));
+}

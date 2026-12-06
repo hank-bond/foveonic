@@ -262,7 +262,8 @@ pub enum ConflictPolicy {
 
 /// Render beside the destination and publish only a complete, synced output.
 /// Overwrite replaces atomically and keeps the replaced file's permissions.
-/// Rename refuses a collision at publication.
+/// Rename refuses a collision at publication. In a browser the output is
+/// written straight to its download, which arrives whole.
 pub fn write_output(
     destination: &Path,
     conflict: ConflictPolicy,

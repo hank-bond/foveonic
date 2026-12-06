@@ -48,6 +48,11 @@ pub fn process_id() -> u32 {
     0
 }
 
+/// A page cannot see when its machine started.
+pub fn boot_id() -> Option<Vec<u8>> {
+    None
+}
+
 /// Browser futures resolve on the event loop, so the wait gives way each turn.
 /// Only a task can wait, since the page's own calls cannot suspend.
 #[track_caller]
@@ -74,6 +79,11 @@ pub mod thread {
     pub fn yield_if_due() {
         cooperative::yield_if_due();
     }
+
+    pub use crate::platform::Urgency;
+    /// Tasks share the page's thread, which the page schedules.
+    pub fn set_urgency(_urgency: Urgency) {}
+    pub fn lower_priority() {}
 
     /// Scoped work runs inline when spawned. Callers fan work out to use more
     /// cores and collect results afterwards, so none waits on a sibling.
@@ -786,6 +796,7 @@ pub mod files {
         pub fn keep_permissions(&self, _destination: &Path) -> io::Result<()> {
             Ok(())
         }
+        /// The download was offered when the file was finished.
         pub fn publish(self, _destination: &Path, _replace: bool) -> io::Result<()> {
             Ok(())
         }

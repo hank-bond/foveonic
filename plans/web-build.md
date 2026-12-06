@@ -46,7 +46,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - Startup progress now reaches native builds in small bursts, since the caller reports helpers' kernels between its own builds. Each kernel is still counted once.
 - Frame pacing shows the old stalls only with the whole example folder; the fourteen owner photographs or a dozen mixed ones did not. Why the folder size matters is not investigated.
 
-- Move code that differs between native operating systems, now about 80 `target_os` checks and the per-backend device-memory readers, into `platform` where it reads better there.
+- Thread urgency and the boot identity moved into `platform`. Still to decide with the owner: whether the per-backend device-memory readers and other Metal-specific GPU code belong in `platform` or stay in `gpu`, which owns the backend today, and whether the interface's window, display, icon and Finder-preview checks move to its `host` module. About 40 `target_os` checks remain outside tests.
 - The browser stand-ins, including `OnceLock` parking and `RwLock`, have no automated test; the repository has no WebAssembly test harness. The web check exercises them only indirectly.
 - `std::sync::LazyLock` has the same hazard as `OnceLock` if its initializer ever suspends. No current initializer does, so it is not yet on the browser lint's list.
 - Add the check to the test coordinator once hosts have a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.

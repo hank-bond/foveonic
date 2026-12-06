@@ -8,12 +8,12 @@
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
-pub use browser::{block_on, files, page, process_id, storage, sync, thread};
+pub use browser::{block_on, boot_id, files, page, process_id, storage, sync, thread};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{block_on, files, process_id, storage, sync, thread};
+pub use native::{block_on, boot_id, files, process_id, storage, sync, thread};
 
 /// What `files::metadata` reports about a path.
 pub struct Metadata {
@@ -45,6 +45,14 @@ pub struct Capabilities {
     /// this target leaves the rest of it free. A build with one keeps CPU and
     /// GPU totals apart, since the heap does not hold GPU memory.
     pub cpu_memory_bytes: Option<u64>,
+}
+
+/// How urgently the operating system should run a thread's work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Urgency {
+    Background,
+    Utility,
+    UserInitiated,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

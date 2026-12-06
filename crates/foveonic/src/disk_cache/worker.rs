@@ -31,7 +31,7 @@ pub(super) fn start(
         // Shared CPU workers also serve foreground loads. Create them before
         // this I/O actor lowers its inherited Linux scheduling priority.
         let _ = crate::decode_pool::shared();
-        priority::lower_priority();
+        crate::platform::thread::lower_priority();
         priority::with_context(gate.context(priority::Priority::Speculative), || {
             let mut initialized = false;
             loop {
