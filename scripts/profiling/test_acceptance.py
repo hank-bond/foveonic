@@ -41,7 +41,7 @@ class AcceptanceTests(unittest.TestCase):
             cmd, _, _ = acceptance.command(slider, Args(), Path(tmp)/'out')
         self.assertNotIn('--full', cmd)
         self.assertIn('exposure-scrub', cmd)
-        for selectors in ((['startup'], []), (['startup'], ['smoke-workspace']), ([], ['smoke-browser'])):
+        for selectors in ((['startup'], []), (['startup'], ['smoke-workspace']), ([], ['latency-initial-1'])):
             with self.assertRaises(ValueError):
                 acceptance.select(self.catalog, *selectors, False, True)
         with self.assertRaises(ValueError):

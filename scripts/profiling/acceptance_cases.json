@@ -827,11 +827,41 @@
   "change_gate": {
     "jobs": {
       "smoke-workspace": {},
+      "smoke-browser": {},
       "smoke-multi": {},
-      "scenario-transition-journey": {},
-      "scenario-lifecycle-journey": {},
-      "scenario-browser-journey": {},
-      "scenario-choice-journey": {},
+      "smoke-fast": {},
+      "smoke-smart": {},
+      "smoke-crop": {},
+      "smoke-rotate": {},
+      "smoke-workflow": {},
+      "smoke-base-response": {},
+      "smoke-advanced-color": {},
+      "smoke-dehaze": {},
+      "smoke-white-balance": {},
+      "smoke-direct-color": {},
+      "smoke-perceptual": {},
+      "smoke-exposure-auto": {},
+      "smoke-editor": {},
+      "smoke-noise": {},
+      "smoke-detail": {},
+      "smoke-despeckle": {},
+      "smoke-repair": {},
+      "smoke-tiger": {},
+      "smoke-scopes": {},
+      "smoke-inspection": {},
+      "smoke-display": {},
+      "smoke-comparison": {},
+      "smoke-import": {},
+      "smoke-status": {},
+      "scenario-initial": {},
+      "scenario-warm-disk": {},
+      "scenario-warm-edit": {},
+      "scenario-cached-switch": {},
+      "scenario-source-loading": {},
+      "scenario-rapid-supersession": {},
+      "scenario-memory-pressure": {},
+      "scenario-selection-journey": {},
+      "scenario-selection-pressure": {},
       "scenario-background-edit": {},
       "slider-matrix": {
         "selection": [
@@ -848,7 +878,15 @@
           "--theme",
           "dark"
         ]
-      }
+      },
+      "scenario-transition-journey": {},
+      "scenario-smart-low-memory": {},
+      "scenario-lifecycle-journey": {},
+      "scenario-browser-journey": {},
+      "capture-save-exit": {},
+      "scenario-collection-journey": {},
+      "shutdown-pending": {},
+      "scenario-choice-journey": {}
     }
   }
 }
