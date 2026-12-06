@@ -220,7 +220,13 @@ try {
       await send("DOM.setFileInputFiles", { nodeId, files: photos.map((photo) => resolve(photo)) });
     }
     if (step.serve) served = step.serve;
-    if (step.reload) await send("Page.reload");
+    if (step.reload) {
+      // The reload has not replaced the page when the command returns, so later
+      // steps wait until this mark is gone.
+      await evaluate("window.foveonicBeforeReload = true", "reload");
+      await send("Page.reload");
+      await until("!window.foveonicBeforeReload && document.readyState === 'complete'");
+    }
     if (step.requested) {
       const matching = requested.filter((path) => new RegExp(step.requested).test(path));
       requested = [];

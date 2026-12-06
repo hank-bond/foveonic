@@ -15,6 +15,6 @@ if (missing.length) {
 if ("serviceWorker" in navigator) {
   const registration = await navigator.serviceWorker.register(new URL("../service_worker.js", import.meta.url));
   await navigator.serviceWorker.ready;
-  const loaded = performance.getEntriesByType("resource").map((entry) => entry.name).concat(import.meta.url);
+  const loaded = performance.getEntriesByType("resource").map((entry) => entry.name);
   registration.active.postMessage({ loaded });
 }

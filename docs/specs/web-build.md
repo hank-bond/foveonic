@@ -78,8 +78,9 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 Everything the page loads after `index.html` sits in a folder named by a hash of its contents, so a browser may keep those files for good. Only `index.html`, and the other files a browser asks for by a fixed address, change in place.
 
 A service worker, `service_worker.js`, makes reloads instant and the page usable offline. It needs no list of files:
-- Files in the hashed folder come from its cache once stored, since they never change. It stores each one the page fetches through it, and the page hands it those it loaded before the worker took control.
-- `index.html` comes from the network when it can, so a new build is picked up on the next load, and from the cache otherwise.
+- Files in the hashed folder come from its cache once stored, since they never change. It stores each one the page fetches through it, and the page hands it those it loaded before the worker took control, so the first visit already works offline.
+- `index.html` comes from the network when it can, past the HTTP cache, so a new build is picked up on the next load. When the network fails or answers with an error, the cached page is used.
+- Storing happens in the background, so it neither delays a response nor fails one.
 - Each new `index.html` removes the cached files of other builds.
 
 A web app manifest names the page, so an iPad can add it to the home screen. It has no icon yet.

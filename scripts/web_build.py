@@ -23,6 +23,7 @@ BINDGEN = TOOLS / "bin" / "wasm-bindgen"
 # sits in a folder named by a hash of its contents, so it can be kept for good.
 FIXED = ("index.html", "service_worker.js", "manifest.webmanifest")
 ENTRY = 'src="./main.js"'
+# service_worker.js and web_check.py recognise the folder by this length.
 DIGEST_CHARACTERS = 16
 
 
@@ -68,7 +69,8 @@ def build(output: pathlib.Path) -> str:
     shutil.rmtree(staging, ignore_errors=True)
     subprocess.run([bindgen(), "--target", "web", "--out-dir", staging / "pkg", module], check=True)
     for file in PAGE.iterdir():
-        if file.name not in FIXED:
+        # Hidden files, such as a folder's .DS_Store, would change the hash.
+        if file.name not in FIXED and not file.name.startswith("."):
             shutil.copy2(file, staging / file.name)
     name = publish(staging, output)
     size = (output / name / "pkg" / f"{PACKAGE}_bg.wasm").stat().st_size

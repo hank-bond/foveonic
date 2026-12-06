@@ -158,6 +158,7 @@ def check_records(arguments) -> None:
 # The service worker keeps the hashed build, so a reload asks the server only
 # for the page. A rebuilt page, here the same build with a changed app module,
 # is then picked up after one reload, and the old build's files leave the cache.
+# web_build.py names the folder with DIGEST_CHARACTERS hex digits.
 HASHED_FOLDER = r"^/[0-9a-f]{16}/"
 CACHED_ALL_LOADED = r"""(async () => {
   const cached = new Set((await (await caches.open("foveonic")).keys()).map((request) => request.url));
@@ -170,7 +171,7 @@ REBUILT_MARK = "window.foveonicRebuilt = true;"
 def only_cached(folder: str) -> str:
     return f"""(async () => (await (await caches.open("foveonic")).keys())
   .map((request) => new URL(request.url).pathname).filter((path) => new RegExp({json.dumps(HASHED_FOLDER)}).test(path))
-  .every((path) => path.startsWith("/{folder}/")))()"""
+  .every((path, _, paths) => paths.length > 0 && path.startsWith("/{folder}/")))()"""
 
 
 def rebuild(build: pathlib.Path, output: pathlib.Path) -> str:
@@ -194,6 +195,7 @@ def reload_steps(rebuilt: pathlib.Path, rebuilt_folder: str) -> list[dict]:
         {"serve": str(rebuilt)},
         {"reload": True},
         {"until": "window.foveonicRebuilt && window.foveonicReady"},
+        {"until": CACHED_ALL_LOADED, "label": "rebuilt build cached"},
         {"until": only_cached(rebuilt_folder)},
     ]
 
