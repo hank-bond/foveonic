@@ -32,7 +32,7 @@ fn a_file_over_the_limit_is_invalid_data() {
     std::fs::write(&path, vec![b' '; 17]).unwrap();
     assert_eq!(
         read(&path, 16).unwrap_err().kind(),
-        io::ErrorKind::InvalidData
+        std::io::ErrorKind::InvalidData
     );
     assert_eq!(read(&path, 17).unwrap().unwrap().len(), 17);
 }

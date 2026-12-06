@@ -1,7 +1,6 @@
 //! Orders all work in one set of tiers, lets lower tiers yield to higher-tier demand across threads, and holds GPU work below a display motion.
 
-use crate::platform::sync::Condvar;
-use crate::platform::sync::Mutex;
+use crate::platform::sync::{Condvar, Mutex};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;

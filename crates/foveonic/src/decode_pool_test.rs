@@ -1,9 +1,7 @@
 //! Verifies planes and rows share the host pool, join failures and preserve cancellation.
 
 use super::*;
-use crate::platform::sync::mpsc;
-use crate::platform::sync::Condvar;
-use crate::platform::sync::Mutex;
+use crate::platform::sync::{mpsc, Condvar, Mutex};
 use std::time::Duration;
 
 type Latch = (Mutex<bool>, Condvar);

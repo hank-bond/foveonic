@@ -1,7 +1,6 @@
 //! Tracks every engine submission on one device from admission to retirement, admits each against its tier's allowance and learns what work costs.
 
-use crate::platform::sync::Mutex;
-use crate::platform::sync::MutexGuard;
+use crate::platform::sync::{Mutex, MutexGuard};
 use crate::priority::{Gate, Priority};
 use crate::source::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

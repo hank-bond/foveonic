@@ -7,8 +7,7 @@ use super::{
 };
 use crate::rendering::coordinator::{PickTask, ScopeTask, Stamp, Target, Task};
 use eframe::egui;
-use foveonic::platform::sync::Condvar;
-use foveonic::platform::sync::Mutex;
+use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::{
     image::Shown,
     inspection::{Artifact, Content},

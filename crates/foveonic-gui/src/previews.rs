@@ -3,9 +3,7 @@
 use crate::{preview_image::PreparedPreview, rendering::worker::RenderResult, viewport};
 use eframe::{egui, egui_wgpu, wgpu};
 use foveonic::diagnostics as trace;
-use foveonic::platform::sync::mpsc;
-use foveonic::platform::sync::Condvar;
-use foveonic::platform::sync::Mutex;
+use foveonic::platform::sync::{mpsc, Condvar, Mutex};
 use foveonic::{
     disk_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
 };

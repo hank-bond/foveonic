@@ -3,8 +3,7 @@
 use crate::export::{self, Export, ExportFormat};
 use eframe::egui;
 use foveonic::diagnostics as trace;
-use foveonic::platform::sync::Condvar;
-use foveonic::platform::sync::Mutex;
+use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
 use foveonic::{

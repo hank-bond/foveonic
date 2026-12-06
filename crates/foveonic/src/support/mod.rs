@@ -22,8 +22,7 @@ pub use application::{
 pub use report::{FailureCause, FailureReport, OperationContext, ReportedError};
 pub use store::{ClearRequest, Guard, Handle, ShutdownStatus, Status};
 
-use crate::platform::sync::Mutex;
-use crate::platform::sync::OnceLock;
+use crate::platform::sync::{Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;

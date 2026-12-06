@@ -2,10 +2,10 @@
 
 use eframe::egui;
 use foveonic::diagnostics as trace;
-use foveonic::platform::sync::mpsc;
-use foveonic::platform::sync::Condvar;
-use foveonic::platform::sync::Mutex;
-use foveonic::platform::thread::JoinHandle;
+use foveonic::platform::{
+    sync::{mpsc, Condvar, Mutex},
+    thread::JoinHandle,
+};
 use foveonic::{render::Settings, sidecar};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;

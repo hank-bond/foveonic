@@ -2,10 +2,10 @@
 
 use super::perfetto::Session;
 use super::*;
-use crate::platform::sync::mpsc;
-use crate::platform::sync::mpsc::Receiver;
-use crate::platform::sync::mpsc::SyncSender;
-use crate::platform::sync::Mutex;
+use crate::platform::sync::{
+    mpsc::{self, Receiver, SyncSender},
+    Mutex,
+};
 use crate::source::Result;
 use std::fs;
 use std::fs::File;

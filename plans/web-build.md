@@ -34,13 +34,13 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Record frame pacing per interaction in the check. See the check measurements below. The heap now peaks at 610 MiB over the eight large photos.
 - [x] Slim `Capabilities` to threads and memory limits. Export staging, the disk cache's temporary directory and JPEG XL availability belong to `platform::files`, the cache and the encoder. DNG export now works in the browser: a Classic DNG matched the native file's size and differed in 1297 of 29.7 million bytes.
 - [x] Harden the scheduler: stack region and canary checks, asserts that only tasks wait, sleep or block on a future, per-channel wakeups in the interface's crossbeam wrapper, dropped task-locals of finished tasks and pruned waiter entries after a timeout. GPU submission waits now park until a submission retires instead of sleeping between polls. Measured with the reworked check's open timing, a Merrill opened in 541 and 545 ms, against 956 and 973 ms with the old sleep. Skipping the per-allocation error-scope wait as an experiment gave 609 and 707 ms, so that wait is not a cost worth removing.
+- [x] Tidy: native-only interface items are gated instead of a crate-wide dead-code allowance, single-path `platform` imports are grouped again, `json_file` re-exports the storage functions it wrapped, and the memory preference describes the browser's Automatic.
 - [ ] Owner trial, second round.
 
 ## Follow-ups
 
 - Decide the Classic and Merrill tolerance. With matched settings, Classic differs in 0.010% of bytes by at most 3 and Merrill in 0.030% by at most 7. With noise reduction off, both match native exactly. With other stages off, the differences stay. The likely mechanism: the noise filters turn a floating-point distance into a weight-table index, so a last-bit rounding difference between the browser and native shader compilers selects a neighbouring weight for a few pixels. The kernel responsible is not yet identified.
 - Restoring the stack pointer from Rust after a suspension relies on `resumed` being inlined with no frame of its own. `#[inline(always)]` asks for that, and the stack region check in `event_loop.js` would report a violation.
-- The memory preference's hover text describes native Automatic only; in a browser Automatic is 3 GB of system memory and 2 GB of GPU memory.
 - The combination from the browser capabilities through `Gpu::memory_now` to the scheduler is tested in two halves; `Gpu::report_memory` bypasses the build step.
 - Remaining long frame gaps: the shown photo's first render runs 70 to 90 ms before its first checkpoint, and each capture summary decodes camera metadata in one 20 to 26 ms piece. A card of several hundred photos gives one such gap per photo while its summaries load.
 - Measure in Chrome as well as Chrome for Testing; this Mac has only Chrome for Testing.
@@ -51,7 +51,6 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - The browser stand-ins, including `OnceLock` parking and `RwLock`, have no automated test; the repository has no WebAssembly test harness. The web check exercises them only indirectly.
 - `std::sync::LazyLock` has the same hazard as `OnceLock` if its initializer ever suspends. No current initializer does, so it is not yet on the browser lint's list.
 - Add the check to the test coordinator once hosts have a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.
-- The interface crate allows dead code in the browser build for its native window, icon, support-log and paint-timing helpers.
 
 ## Where a photo open spends its time
 

@@ -5,8 +5,7 @@ use crate::channels::{bounded, unbounded, Receiver, Sender};
 use crate::progress::{Reporter, Tracker};
 #[cfg(test)]
 use crate::rendering::request::RequestId;
-use foveonic::platform::sync::Condvar;
-use foveonic::platform::sync::Mutex;
+use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
 #[cfg(test)]
 use foveonic::render::ProcessingQuality;

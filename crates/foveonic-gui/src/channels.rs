@@ -17,10 +17,9 @@ pub fn select<'a>(select: &mut Select<'a>) -> SelectedOperation<'a> {
 pub use browser::*;
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use super::{RecvError, RecvTimeoutError, SendError, TryRecvError, TrySendError};
+    use super::{RecvError, SendError, TryRecvError, TrySendError};
     use foveonic::platform::sync::Waiters;
     use std::sync::Arc;
-    use std::time::Duration;
 
     /// Each channel has its own waiters, which a send, receive or drop on it wakes.
     pub struct Sender<T> {
@@ -119,21 +118,6 @@ mod browser {
                     Err(TryRecvError::Disconnected) => return Err(RecvError),
                     Err(TryRecvError::Empty) => self.waiters.wait(None),
                 }
-            }
-        }
-        #[track_caller]
-        pub fn recv_timeout(&self, timeout: Duration) -> Result<T, RecvTimeoutError> {
-            let began = web_time::Instant::now();
-            loop {
-                match self.try_recv() {
-                    Ok(value) => return Ok(value),
-                    Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
-                    Err(TryRecvError::Empty) => {}
-                }
-                let Some(left) = timeout.checked_sub(began.elapsed()) else {
-                    return Err(RecvTimeoutError::Timeout);
-                };
-                self.waiters.wait(Some(left));
             }
         }
     }

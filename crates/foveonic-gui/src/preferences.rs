@@ -11,6 +11,7 @@ pub const APP_NAME: &str = match option_env!("FOVEONIC_APP_NAME") {
 };
 /// The window's identity on Linux desktops. It names the desktop entry,
 /// AppStream metadata and icon. Storage keeps `APP_ID`.
+#[cfg(not(target_arch = "wasm32"))]
 pub const DESKTOP_ID: &str = "app.foveonic.Foveonic";
 /// Where settings that could not be read are kept, so the next save does not
 /// replace the user's presets with defaults.

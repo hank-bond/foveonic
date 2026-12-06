@@ -4,8 +4,7 @@ use super::{
     previews, prune, Command, Control, Identity, Settings, Watched, NAMESPACE, OLD_NAMESPACE,
 };
 use crate::diagnostics::{self as diag, Category};
-use crate::platform::sync::mpsc;
-use crate::platform::sync::Mutex;
+use crate::platform::sync::{mpsc, Mutex};
 use crate::priority::{self, Gate};
 use crate::source::Result;
 use std::fs;

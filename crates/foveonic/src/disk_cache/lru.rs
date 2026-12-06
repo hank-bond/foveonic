@@ -2,12 +2,12 @@
 
 use super::{previews, Identity};
 use crate::source::Result;
-use std::time::SystemTime;
 use std::{
     cmp::Reverse,
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub(super) type Entry = (PathBuf, u64, SystemTime);

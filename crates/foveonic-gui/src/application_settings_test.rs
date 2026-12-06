@@ -1,4 +1,4 @@
-//! Checks that the Finder preview group shows each camera family's recipe choice in effect and stores a newly chosen one.
+//! Checks the Finder preview group's recipe choices and the memory preference's description of Automatic.
 
 use super::*;
 use crate::DiscardTextures as _;
@@ -135,4 +135,22 @@ fn choosing_a_recipe_stores_it_for_that_family_only() {
         shared.finder_preview.quality,
         foveonic::render::ProcessingQuality::Quality
     );
+}
+
+#[test]
+fn memory_help_states_a_build_ceiling_where_there_is_one() {
+    use foveonic::platform::{Capabilities, Threads};
+    let browser = Capabilities {
+        threads: Threads::Cooperative,
+        gpu_memory_bytes: Some(2 << 30),
+        cpu_memory_bytes: Some(3 << 30),
+    };
+    assert!(memory_help(&browser)
+        .contains("Automatic uses 3.2 GB of system memory and 2.1 GB of graphics memory"));
+    let native = Capabilities {
+        threads: Threads::Native,
+        gpu_memory_bytes: None,
+        cpu_memory_bytes: None,
+    };
+    assert!(memory_help(&native).contains("Automatic keeps 4 GB of system memory"));
 }

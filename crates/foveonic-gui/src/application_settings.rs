@@ -68,7 +68,7 @@ pub fn show(
                         *bytes = mb * preferences::MIB;
                     }
                 }
-            }).response.on_hover_text("Target for retained image and browser caches. With a separate graphics card it governs system memory and can lower the graphics card's limit. Automatic keeps 4 GB of system memory and uses the graphics card's memory less a margin, or 2 GB in all on shared memory. Temporary processing uses additional memory.");
+            }).response.on_hover_text(memory_help(&foveonic::platform::CAPABILITIES));
 
             ui.label(format!("Retained data: {:.0} MB", memory.resources.total_bytes as f64 / preferences::MIB as f64))
                 .on_hover_text("Known photo samples, display images and caches. Temporary processing and graphics-driver allocations are additional.");
@@ -272,3 +272,16 @@ pub fn adaptive(ctx: &egui::Context, preferences: &mut preferences::Preferences)
 #[cfg(test)]
 #[path = "application_settings_test.rs"]
 mod tests;
+
+/// What Automatic means depends on whether the build has its own memory ceiling.
+fn memory_help(capabilities: &foveonic::platform::Capabilities) -> String {
+    let gigabytes = |bytes: u64| bytes as f64 / BYTES_PER_GB;
+    match (capabilities.cpu_memory_bytes, capabilities.gpu_memory_bytes) {
+        (Some(cpu), Some(gpu)) => format!(
+            "Target for retained image and browser caches. Automatic uses {:.1} GB of system memory and {:.1} GB of graphics memory, the most this build allows; a lower setting lowers both. Temporary processing uses additional memory.",
+            gigabytes(cpu),
+            gigabytes(gpu),
+        ),
+        _ => "Target for retained image and browser caches. With a separate graphics card it governs system memory and can lower the graphics card's limit. Automatic keeps 4 GB of system memory and uses the graphics card's memory less a margin, or 2 GB in all on shared memory. Temporary processing uses additional memory.".into(),
+    }
+}

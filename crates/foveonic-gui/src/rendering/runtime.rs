@@ -10,8 +10,7 @@ use super::{
 use crate::channels::{Receiver, Select, Sender};
 use crate::rendering::request::RequestId;
 use eframe::egui;
-use foveonic::platform::sync::Condvar;
-use foveonic::platform::sync::Mutex;
+use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
 use foveonic::{disk_cache::Cache, source::SourceOrigin};
 use std::{

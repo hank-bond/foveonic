@@ -3,9 +3,10 @@
 use crate::preferences::FolderMode;
 use eframe::egui;
 use foveonic::diagnostics as trace;
-use foveonic::platform::sync::Condvar;
-use foveonic::platform::sync::Mutex;
-use foveonic::platform::thread;
+use foveonic::platform::{
+    sync::{Condvar, Mutex},
+    thread,
+};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;

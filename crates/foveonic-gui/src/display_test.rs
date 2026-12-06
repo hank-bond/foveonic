@@ -355,8 +355,7 @@ fn floating_egui_keeps_white_transparency_white() {
 #[ignore = "requires a GPU"]
 #[cfg(target_os = "macos")]
 fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
-    use foveonic::platform::sync::mpsc;
-    use foveonic::platform::sync::Mutex;
+    use foveonic::platform::sync::{mpsc, Mutex};
     use std::sync::Arc;
     let gate = Arc::new(foveonic::priority::Gate::default());
     let instance = wgpu::Instance::default();

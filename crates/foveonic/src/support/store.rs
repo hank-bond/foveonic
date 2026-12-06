@@ -2,13 +2,13 @@
 
 use super::{Config, Level, Record, RunSnapshot, Snapshot};
 use crate::platform::files::{lock_contended, try_lock_exclusive};
-use crate::platform::sync::mpsc;
-use crate::platform::sync::mpsc::Receiver;
-use crate::platform::sync::mpsc::Sender;
-use crate::platform::sync::mpsc::TryRecvError;
-use crate::platform::sync::Mutex;
-use crate::platform::thread;
-use crate::platform::thread::JoinHandle;
+use crate::platform::{
+    sync::{
+        mpsc::{self, Receiver, Sender, TryRecvError},
+        Mutex,
+    },
+    thread::{self, JoinHandle},
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::collections::HashMap;

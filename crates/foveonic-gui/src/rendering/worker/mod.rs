@@ -13,9 +13,10 @@ use super::{
 };
 use crate::rendering::request::RequestId;
 use eframe::egui;
-use foveonic::platform::sync::Condvar;
-use foveonic::platform::sync::Mutex;
-use foveonic::platform::thread;
+use foveonic::platform::{
+    sync::{Condvar, Mutex},
+    thread,
+};
 use foveonic::{
     image::ImageTexture,
     inspection::{Artifact, Content},

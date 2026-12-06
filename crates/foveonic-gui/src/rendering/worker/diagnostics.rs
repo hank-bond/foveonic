@@ -2,8 +2,7 @@
 
 use super::Pending;
 use crate::channels::{bounded, Receiver, Sender};
-use foveonic::platform::sync::Condvar;
-use foveonic::platform::sync::Mutex;
+use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::{inspection::Content, render::Engine};
 use std::path::Path;
 use std::path::PathBuf;
