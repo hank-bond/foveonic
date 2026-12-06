@@ -79,6 +79,10 @@ const child = spawn(browser, [
   "--remote-debugging-port=0",
   `--user-data-dir=${profile}`,
   "--enable-unsafe-webgpu",
+  // Keep the browser's stored passwords out of the system keychain (macOS) or
+  // keyring (Linux), which would otherwise prompt.
+  "--use-mock-keychain",
+  "--password-store=basic",
   "--no-first-run",
   "--window-size=1500,1000",
   "about:blank",
