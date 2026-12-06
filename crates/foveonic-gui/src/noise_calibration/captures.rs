@@ -137,14 +137,13 @@ pub(super) fn visit(
     let mut seen = HashSet::new();
     while let Some(path) = paths.pop() {
         let result = (|| -> foveonic::source::Result<_> {
-            let canonical = path.canonicalize()?;
+            use foveonic::platform::files;
+            let canonical = files::canonicalize(&path)?;
             if !seen.insert(canonical.clone()) {
                 return Ok(None);
             }
-            if canonical.is_dir() {
-                for entry in std::fs::read_dir(canonical)? {
-                    paths.push(entry?.path());
-                }
+            if files::metadata(&canonical).is_ok_and(|metadata| metadata.is_folder) {
+                paths.extend(files::list(&canonical)?.into_iter().map(|(entry, _)| entry));
                 return Ok(None);
             }
             if !canonical

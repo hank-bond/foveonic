@@ -23,7 +23,7 @@ The browser build runs the desktop interface and the shared engine in a browser 
 - `platform::thread`, `platform::sync`, `platform::files` and `platform::storage` are the only paths to threads, locks, channels, original files, exports and small records. Native targets re-export or wrap the standard library unchanged.
 - A Clippy configuration in `platform`, applied to the browser build by the change gate, rejects direct use of standard threads, locks, channels, clocks, crossbeam channels and file opens elsewhere. Work that runs only natively, such as the disk cache and support logs, allows file opens where it is declared.
 - Conditional compilation on the target stays inside `platform` and inside modules that exist only for one target. Such a module is selected where it is declared, such as the Perfetto trace backend, the JPEG XL encoder, the system inventory and the interface's `host` module.
-- The interface's `host` module owns the entry point, dialogs and the storage location for each target.
+- The interface's `host` module owns the entry point, dialogs and the storage location for each target. Until the owner decides where the interface's window code belongs, its native-only startup watch, support-log runtime, paint timing and window icon are compiled out of the browser build item by item.
 
 `platform` also owns operating-system services that shared code asks for: a thread's scheduling urgency and the machine's boot identity. Code tied to a GPU backend, such as the device-memory readers and Metal's failed-command count, stays in the `gpu` module, and the interface's window, display and packaging code checks `target_os` in the interface.
 
@@ -71,7 +71,7 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 - No disk cache, JPEG XL export, import copies, Perfetto trace capture, system inventory or support-log files.
 - Noise calibration cannot choose files.
-- Memory follows the one ledger with separate CPU and GPU totals, whatever the hardware shares, because the module heap does not hold GPU memory. Automatic means 3 GiB of system memory and 2 GiB of GPU memory. A memory preference can lower either total but not raise them. The 2 GiB GPU limit is a fixed default, and the out-of-memory retry remains the backstop.
+- Memory follows the one ledger with separate CPU and GPU totals, whatever the hardware shares, because the module heap does not hold GPU memory. Automatic means 3 GiB of system memory and 2 GiB of GPU memory, which the settings show in decimal units as 3.2 GB and 2.1 GB. A memory preference can lower either total but not raise them. The 2 GiB GPU limit is a fixed default, and the out-of-memory retry remains the backstop.
 
 ## Checks
 

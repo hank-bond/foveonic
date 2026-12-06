@@ -423,7 +423,9 @@ fn read_entry(
     // A trusted identity already holds the length, so an offline card still has it.
     let bytes = match cache.and_then(|cache| cache.source_origin(&request.path)) {
         Some(foveonic::source::SourceOrigin::File(identity)) => Some(identity.length()),
-        _ => std::fs::metadata(&request.path).ok().map(|info| info.len()),
+        _ => foveonic::platform::files::metadata(&request.path)
+            .ok()
+            .map(|metadata| metadata.length),
     };
     Some(Reply::Loaded {
         generation: request.generation,

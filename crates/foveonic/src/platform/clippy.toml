@@ -1,6 +1,7 @@
 # Threads, locks, channels, clocks and file opens differ between native targets
 # and a browser, so shared code reaches them through `foveonic::platform`. Only
-# `platform` and the interface's `channels` module use these directly.
+# `platform` and the interface's `channels` module use these directly, besides
+# native-only work that allows them where it is declared.
 disallowed-methods = [
     { path = "std::thread::spawn", reason = "use foveonic::platform::thread" },
     { path = "std::thread::scope", reason = "use foveonic::platform::thread" },
@@ -14,6 +15,10 @@ disallowed-methods = [
     { path = "std::fs::read", reason = "use foveonic::platform::files or storage" },
     { path = "std::fs::read_to_string", reason = "use foveonic::platform::files or storage" },
     { path = "std::fs::write", reason = "use foveonic::platform::storage" },
+    { path = "std::fs::metadata", reason = "use foveonic::platform::files" },
+    { path = "std::fs::symlink_metadata", reason = "use foveonic::platform::files" },
+    { path = "std::fs::read_dir", reason = "use foveonic::platform::files" },
+    { path = "std::fs::canonicalize", reason = "use foveonic::platform::files" },
     { path = "std::time::SystemTime::now", reason = "panics in a browser; use web_time" },
     { path = "crossbeam_channel::bounded", reason = "use the interface's channels module" },
     { path = "crossbeam_channel::unbounded", reason = "use the interface's channels module" },

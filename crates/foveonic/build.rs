@@ -1,5 +1,8 @@
 //! Records the source identity needed to interpret support reports from released builds.
 
+// Runs on the build host, not the target.
+#![allow(clippy::disallowed_methods)]
+
 /// Enough of the revision to tell test builds apart, as Git abbreviates it.
 const SHORT_COMMIT_LENGTH: usize = 7;
 

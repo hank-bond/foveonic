@@ -101,6 +101,8 @@ impl ResourceDirectory {
         Ok(Self { maps })
     }
 
+    // Only research checks load calibration from a folder.
+    #[allow(clippy::disallowed_methods)]
     pub(crate) fn new(directory: &Path) -> Result<Self> {
         if !directory.is_dir() {
             return Err("blue calibration resource directory does not exist".into());

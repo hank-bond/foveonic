@@ -215,9 +215,9 @@ pub mod sync {
     use std::time::Duration;
 
     /// A pause between polls for GPU completions. Completion callbacks run
-    /// only between the page's turns, and a timer cannot wake sooner than about
-    /// a millisecond, or 4 ms once timers nest, so the pause parks until a completion wakes it, with the
-    /// interval as a fallback.
+    /// only between the page's turns, and a timer cannot wake sooner than
+    /// about a millisecond, or 4 ms once timers nest, so the pause parks until
+    /// a completion wakes it, with the interval as a fallback.
     #[derive(Debug, Default)]
     pub struct PollPause(Waiters);
     impl PollPause {
