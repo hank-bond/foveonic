@@ -32,12 +32,13 @@ Code that differs between native operating systems still checks `target_os` wher
 | Capability | Native | Browser |
 |---|---|---|
 | Threads | Operating-system threads | Cooperative tasks on the page's one thread. The build has no worker threads. |
-| GPU backends | Vulkan, Metal, DX12 | WebGPU |
 | GPU memory limit where the device reports none | none | 2 GiB |
 | System-memory target | Automatic default | 3 GiB at most: the 4 GiB module heap less 1 GiB for what the ledger does not count, such as code, stacks, the interface and decoded originals |
 | Disk cache | yes | no |
 | JPEG XL export | yes | no |
 | Exports | Staged in the destination folder and renamed into place | Offered as downloads. DNG export is unavailable. |
+
+`gpu::instance_descriptor` chooses the GPU backends for every target, WebGPU in a browser.
 
 The browser's stand-in types claim `Send` and `Sync` because the build has no worker threads. Adding a worker thread to the browser build requires replacing them first.
 

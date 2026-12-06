@@ -38,8 +38,6 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug)]
 pub struct Capabilities {
     pub threads: Threads,
-    /// GPU backends the instance may use.
-    pub gpu_backends: wgpu::Backends,
     /// The GPU limit where the device reports no memory at all.
     pub gpu_memory_bytes: Option<u64>,
     /// The system-memory target, and the most a preference may set, where
@@ -81,7 +79,6 @@ pub const CAPABILITIES: Capabilities = if cfg!(target_arch = "wasm32") {
 
 pub(crate) const NATIVE: Capabilities = Capabilities {
     threads: Threads::Native,
-    gpu_backends: wgpu::Backends::PRIMARY,
     gpu_memory_bytes: None,
     cpu_memory_bytes: None,
     disk_cache: true,
@@ -101,7 +98,6 @@ const BROWSER_GPU_BYTES: u64 = 2 << 30;
 /// GPU memory lives in the browser's GPU process, outside the module's heap.
 pub(crate) const BROWSER: Capabilities = Capabilities {
     threads: Threads::Cooperative,
-    gpu_backends: wgpu::Backends::BROWSER_WEBGPU,
     gpu_memory_bytes: Some(BROWSER_GPU_BYTES),
     cpu_memory_bytes: Some(BROWSER_HEAP_BYTES - BROWSER_HEAP_MARGIN_BYTES),
     disk_cache: false,

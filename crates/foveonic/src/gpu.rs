@@ -303,7 +303,8 @@ pub fn device_features(supported: wgpu::Features) -> wgpu::Features {
     supported & wgpu::Features::TIMESTAMP_QUERY
 }
 
-/// Keep Windows GUI and headless processing on the packaged DX12 compiler.
+/// Keep Windows GUI and headless processing on the packaged DX12 compiler, and a
+/// browser on WebGPU, which the engine's compute needs.
 pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
     #[cfg(target_os = "windows")]
     {
@@ -319,7 +320,14 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_arch = "wasm32")]
+    {
+        wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
     {
         wgpu::InstanceDescriptor::new_without_display_handle()
     }

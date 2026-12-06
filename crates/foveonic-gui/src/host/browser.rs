@@ -77,7 +77,8 @@ pub fn main() {
     console_error_panic_hook::set_once();
     let began = web_time::Instant::now();
     let observations = crate::startup::Observations::new(began);
-    let mut setup = egui_wgpu::WgpuSetupCreateNew {
+    let setup = egui_wgpu::WgpuSetupCreateNew {
+        instance_descriptor: foveonic::gpu_instance_descriptor(),
         device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("Shared GUI/image device"),
             required_features: foveonic::gpu_device_features(adapter.features()),
@@ -86,7 +87,6 @@ pub fn main() {
         }),
         ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
     };
-    setup.instance_descriptor.backends = foveonic::platform::CAPABILITIES.gpu_backends;
     let surface_gate = crate::display::SurfaceGate::default();
     let options = eframe::WebOptions {
         wgpu_options: crate::display::configure(
