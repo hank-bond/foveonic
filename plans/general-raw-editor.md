@@ -12,7 +12,7 @@ Foveonic is becoming a general raw editor. Fujifilm RAF is the first camera outs
 
 Not planned yet: generalizing the Universal nodes for mosaic sensors, a general denoiser, lens corrections, film simulations and other makers.
 
-Recorded picture settings drive Auto (owner, 2026-12-06): each family maps the settings its files record onto editing controls, per [recorded settings](../docs/specs/recorded-settings.md). RAF reads Fujifilm's picture settings through the same mapping, so FlashRaw's missing film simulation and dynamic range fields need a maker-note reader.
+Recorded picture settings drive Auto (owner, 2026-12-06): each family maps the settings its files record onto editing controls, per [recorded settings](../docs/specs/recorded-settings.md). RAF reads Fujifilm's picture settings through the same mapping. FlashRaw gives broad camera support; Foveonic adds its own Fujifilm reader for the maker note's picture settings (film simulation, dynamic range and the rest) and for family-specific features, rolled out per family as time allows (owner, 2026-12-06).
 
 Simplification comes first (owner, 2026-11-26). Supporting several cameras will add much more complexity, so the current app must be as simple and clean as possible before that path starts, even if it takes many passes.
 
