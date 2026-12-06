@@ -30,7 +30,7 @@ const [browser, build, evidence, ...rest] = process.argv.slice(2);
 const flags = rest.filter((value) => value.startsWith("--"));
 const photos = rest.filter((value) => !value.startsWith("--"));
 if (!evidence) {
-  console.error("usage: web_browser.mjs <browser> <build-dir> <evidence-dir> [--headed] [--steps=FILE] <photo.x3f>...");
+  console.error("usage: web_browser.mjs <browser> <build-dir> <evidence-dir> [--headed] [--steps=FILE] [--init=SCRIPT] <photo.x3f>...");
   process.exit(2);
 }
 const initScript = flags.find((flag) => flag.startsWith("--init="))?.slice("--init=".length);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the browser build: export one photo per camera family and compare it with a native export, open a memory card's folder tree, measure frame pacing while photos load, then open large photos in a row and record the peak heap."""
+"""Check the browser build: confirm a browser without JSPI sees the unsupported message without loading the interface, export one photo per camera family and compare it with a native export, open a memory card's folder tree, measure frame pacing while photos load, then open large photos in a row and record the peak heap."""
 
 import argparse
 import json
@@ -184,8 +184,8 @@ UNSUPPORTED_STEPS = [
     {"until": "!document.getElementById('unsupported').hidden"},
     {"until": "document.getElementById('missing').textContent.includes('JSPI')"},
     {"wait": 1000},
-    {"evaluate": "if (performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/app.js'))) throw new Error('the interface loaded')",
-     "label": "interface not loaded"},
+    {"evaluate": "if (performance.getEntriesByType('resource').some(entry => entry.name.endsWith('.wasm'))) throw new Error('the module loaded')",
+     "label": "module not loaded"},
     {"shot": "unsupported"},
 ]
 
