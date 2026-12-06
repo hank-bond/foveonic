@@ -86,3 +86,13 @@ def sharded_result(reports, shards):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RunIdTests(unittest.TestCase):
+    def test_coordinators_started_in_the_same_second_on_one_commit_get_different_run_ids(self):
+        # Each run holds its commit under refs/coordinator/<run id> and deletes that ref when it
+        # ends, so a shared id let one run delete the ref another was still bundling from.
+        now = coordinate.datetime.datetime(2026, 12, 5, 17, 45, 48)
+        revision = 'f7698ddd' + '0' * 32
+        self.assertNotEqual(coordinate.new_run_id(revision, now, pid=89994),
+                            coordinate.new_run_id(revision, now, pid=89996))

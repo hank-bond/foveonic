@@ -103,6 +103,13 @@ def write_result(args, repository, revision, planned, reports, pool, run_id, sna
     return result
 
 
+def new_run_id(revision, now, pid):
+    """Name a run by when it started, what it tests and which process runs it. The process keeps
+    the ids of coordinators started in the same second on one commit apart, and with them their
+    shipment refs and default folders."""
+    return f"{now.strftime('%Y%m%d-%H%M%S')}-{revision[:8]}-{pid}"
+
+
 def run(args, registry):
     repository = Repository(ROOT)
     if args.working_tree:
@@ -130,7 +137,7 @@ def run(args, registry):
                            'shards': [shard.id for shard in p.job.shards] if p.split else []}
                           for p in planned.placements], indent=2))
         return 0
-    run_id = datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + revision[:8]
+    run_id = new_run_id(revision, datetime.datetime.now(), os.getpid())
     directory = (args.directory or ROOT / '.local/coordinator' / run_id).resolve()
     directory.mkdir(parents=True, exist_ok=False)
     owner = {'run': run_id, 'coordinator': socket.gethostname(), 'pid': os.getpid(), 'revision': revision,
