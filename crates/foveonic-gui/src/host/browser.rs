@@ -21,11 +21,11 @@ thread_local! {
 
 /// The page registers each chosen file before announcing its folder.
 #[wasm_bindgen]
-pub fn register_file(path: String, handle: u32, length: f64, modified_milliseconds: f64) {
+pub fn register_file(path: String, file: JsValue, length: f64, modified_milliseconds: f64) {
     foveonic::platform::page::register(
         PathBuf::from(path),
         foveonic::platform::page::Chosen {
-            handle,
+            handle: foveonic::platform::page::add_file(file),
             length: length as u64,
             modified_milliseconds: modified_milliseconds as u64,
         },
@@ -44,6 +44,12 @@ pub fn folder_chosen(path: String) {
 }
 pub fn take_chosen_folder() -> Option<PathBuf> {
     CHOSEN.take()
+}
+
+/// Where the page keeps recipes and ratings, which it tells when files are chosen.
+#[wasm_bindgen]
+pub fn records() -> JsValue {
+    foveonic::platform::page::RECORDS.with(JsValue::clone)
 }
 
 /// Checks drive the page through the controls the interface observes.
@@ -92,6 +98,7 @@ pub fn pick_files(_filter: &str, _extensions: &[&str]) -> Option<Vec<PathBuf>> {
 }
 
 pub fn main() {
+    foveonic::platform::page::attach_page();
     console_error_panic_hook::set_once();
     let began = web_time::Instant::now();
     let observations = crate::startup::Observations::new(began);

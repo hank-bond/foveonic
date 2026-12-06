@@ -38,6 +38,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Owner decisions, 2026-12-06: pin the Classic and Merrill levels as measured, and start browser exports in JPEG as `output::Format`'s browser default, so the check exports without changing stored settings.
 - [x] Safari 26.6, without JSPI, showed a blank page: the page imported the event loop, which builds JSPI wrappers on import, before its feature check. `main.js` now checks first and only then imports `app.js`, and the web check covers a browser without JSPI.
 - [x] Recipes and ratings beside the photos, approved 2026-12-06. `records.js` keeps them in a writable folder's files, or reads picked copies and keeps edits in page storage. Shared code is unchanged. To try in the owner trial: the folder picker asks for edit permission when the folder is chosen. Whether declining it in Chrome opens the folder read-only or cancels the choice is untested, since headless Chrome cannot answer the picker.
+- [x] No build surprises: the browser link flags live in `.cargo/config.toml`, and the page modules are wasm-bindgen snippets, so nothing rewrites the generated glue.
 - [ ] Owner trial, second round.
 
 ## Follow-ups

@@ -1293,6 +1293,7 @@ dependencies = [
  "tracing",
  "tracing-log",
  "tracing-subscriber",
+ "wasm-bindgen",
  "web-time",
  "wgpu",
  "windows 0.62.2",

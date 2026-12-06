@@ -6,15 +6,35 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[link(wasm_import_module = "foveonic_event_loop")]
+use wasm_bindgen::prelude::*;
+
+// `read_file` suspends, so it takes only i32 and f64 for wasm-bindgen to
+// import it directly; see `cooperative`.
+#[wasm_bindgen(module = "/src/platform/browser/event_loop.js")]
 extern "C" {
-    fn read_file(task: u32, file: u32, offset: f64, target: *mut u8, bytes: u32) -> i32;
-    // Returns the record's byte length and holds it for `store_read`, or a negative value.
-    fn store_length(key: *const u8, key_bytes: u32) -> i32;
-    fn store_read(target: *mut u8);
-    fn store_write(key: *const u8, key_bytes: u32, value: *const u8, value_bytes: u32) -> i32;
-    fn download(name: *const u8, name_bytes: u32, bytes: *const u8, length: u32) -> i32;
-    fn report(message: *const u8, message_bytes: u32);
+    /// Holds a chosen file and returns the handle reads name it by.
+    #[wasm_bindgen(js_name = addFile)]
+    pub fn add_file(file: JsValue) -> u32;
+    fn attach(exports: JsValue);
+    fn read_file(task: i32, file: i32, offset: f64, target: i32, bytes: i32) -> i32;
+    fn download(name: &str, bytes: &[u8]) -> bool;
+    fn report(message: &str);
+}
+#[wasm_bindgen(module = "/src/platform/browser/records.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = readRecord)]
+    fn read_record(path: &str) -> Option<String>;
+    #[wasm_bindgen(js_name = writeRecord, catch)]
+    fn write_record(path: &str, text: &str) -> Result<JsValue, JsValue>;
+    /// What the page calls when the person chooses files.
+    #[wasm_bindgen(thread_local_v2, js_name = page)]
+    pub static RECORDS: JsValue;
+}
+
+/// Hands the page the module's exports, which the event loop needs to switch
+/// stacks. Call it before any task starts.
+pub fn attach_page() {
+    attach(wasm_bindgen::exports());
 }
 
 /// A file the page chose, which it reads by handle and byte range.
@@ -82,16 +102,14 @@ pub(super) fn read(file: &Chosen, offset: u64, buffer: &mut [u8]) -> io::Result<
         return Ok(0);
     }
     let task = cooperative::suspend();
-    // SAFETY: the page writes at most `count` bytes into this buffer.
-    let read = unsafe {
-        read_file(
-            task,
-            file.handle,
-            offset as f64,
-            buffer.as_mut_ptr(),
-            count as u32,
-        )
-    };
+    // The page writes at most `count` bytes into this buffer.
+    let read = read_file(
+        task as i32,
+        file.handle as i32,
+        offset as f64,
+        buffer.as_mut_ptr() as i32,
+        count as i32,
+    );
     cooperative::resumed(task);
     if read < 0 {
         return Err(io::Error::other("the browser could not read the file"));
@@ -100,31 +118,14 @@ pub(super) fn read(file: &Chosen, offset: u64, buffer: &mut [u8]) -> io::Result<
 }
 
 pub(super) fn stored(key: &str) -> Option<Vec<u8>> {
-    // SAFETY: the page reads the key and then fills exactly the length it reported.
-    unsafe {
-        let length = store_length(key.as_ptr(), key.len() as u32);
-        if length < 0 {
-            return None;
-        }
-        let mut bytes = vec![0; length as usize];
-        store_read(bytes.as_mut_ptr());
-        Some(bytes)
-    }
+    read_record(key).map(String::into_bytes)
 }
 pub(super) fn store(key: &str, value: &[u8]) -> io::Result<()> {
-    // SAFETY: the page only reads the two byte ranges.
-    let stored = unsafe {
-        store_write(
-            key.as_ptr(),
-            key.len() as u32,
-            value.as_ptr(),
-            value.len() as u32,
-        )
-    };
-    if stored < 0 {
-        return Err(io::Error::other("the browser refused to store the record"));
-    }
-    Ok(())
+    let text = std::str::from_utf8(value)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a record must be text"))?;
+    write_record(key, text)
+        .map(drop)
+        .map_err(|_| io::Error::other("the browser refused to store the record"))
 }
 
 /// Offer `bytes` as a download named after the file name of `path`.
@@ -133,16 +134,7 @@ pub(super) fn download_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .ok_or_else(|| io::Error::other("an export needs a file name"))?
         .to_string_lossy();
-    // SAFETY: the page only reads the two byte ranges.
-    let offered = unsafe {
-        download(
-            name.as_ptr(),
-            name.len() as u32,
-            bytes.as_ptr(),
-            bytes.len() as u32,
-        )
-    };
-    if offered < 0 {
+    if !download(&name, bytes) {
         return Err(io::Error::other("the browser refused the download"));
     }
     Ok(())
@@ -150,6 +142,5 @@ pub(super) fn download_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Write an error to the page's console without stopping.
 pub(super) fn report_error(message: &str) {
-    // SAFETY: the page only reads the byte range.
-    unsafe { report(message.as_ptr(), message.len() as u32) }
+    report(message)
 }

@@ -1,8 +1,9 @@
 // Hosts the interface on one canvas and hands it the files the person chooses.
 // `main.js` loads it once the browser has the features it needs.
-import init, { controls, folder_chosen, memory_limit_bytes, observe_controls, register_file } from "./pkg/foveonic-gui.js";
-import { addFile, attach } from "./event_loop.js";
-import { chooseFolder, isRecord, pickedPath, writesFinished } from "./records.js";
+import init, { controls, folder_chosen, memory_limit_bytes, observe_controls, records, register_file } from "./pkg/foveonic-gui.js";
+
+const exports = await init();
+const { chooseFolder, isRecord, pickedPath, writesFinished } = records();
 
 // Chosen files appear to the interface under this made-up folder path.
 const ROOT = "/chosen";
@@ -24,7 +25,7 @@ async function choose(name, entries, directory = null) {
     }
   }
   chooseFolder(folder, directory, records, photos);
-  for (const [path, file] of photos) register_file(path, addFile(file), file.size, file.lastModified);
+  for (const [path, file] of photos) register_file(path, file, file.size, file.lastModified);
   folder_chosen(folder);
 }
 
@@ -84,8 +85,6 @@ requestAnimationFrame(function tick(now) {
   requestAnimationFrame(tick);
 });
 
-const exports = await init();
-attach(exports);
 // Checks read the module's heap, which grows but never shrinks, so it is its peak.
 window.foveonicHeapBytes = () => exports.memory.buffer.byteLength;
 window.foveonicMemoryLimit = memory_limit_bytes;

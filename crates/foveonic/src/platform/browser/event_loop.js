@@ -1,8 +1,6 @@
 // Suspends the engine's call stacks so the browser can run its event loop and
 // deliver GPU callbacks. Each cooperative task runs on its own stack region, so
 // the module's stack pointer is switched whenever a task starts, waits or resumes.
-import { readRecord, writeRecord } from "./records.js";
-
 let wasm = null;
 let hostStack = 0;
 let runTask = null;
@@ -20,7 +18,7 @@ const channel = new MessageChannel();
 const turns = [];
 channel.port1.onmessage = () => turns.shift()();
 
-// Call once after the module is instantiated and before any task starts.
+// The module calls this once at start, before any task starts.
 export function attach(exports) {
   wasm = exports;
   hostStack = wasm.__stack_pointer.value;
@@ -79,49 +77,27 @@ export const read_file = new WebAssembly.Suspending(async (task, handle, offset,
   }
 });
 
-// Small records, such as saved edits, are kept by `records.js`.
-const text = (pointer, bytes) => new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, pointer, bytes));
-let held = null;
-export function store_length(key, keyBytes) {
-  const value = readRecord(text(key, keyBytes));
-  if (value == null) return -1;
-  held = new TextEncoder().encode(value);
-  return held.length;
-}
-export function store_read(target) {
-  new Uint8Array(wasm.memory.buffer, target, held.length).set(held);
-}
-export function store_write(key, keyBytes, value, valueBytes) {
-  try {
-    writeRecord(text(key, keyBytes), text(value, valueBytes));
-    return 0;
-  } catch (error) {
-    console.error("store write failed", error);
-    return -1;
-  }
-}
-
 // Exports leave as downloads, since a page cannot write into a folder.
-export function download(name, nameBytes, bytes, length) {
+export function download(name, bytes) {
   try {
     // Copy out of module memory, which can grow and detach this view.
-    const file = new Blob([new Uint8Array(wasm.memory.buffer, bytes, length).slice()]);
+    const file = new Blob([bytes.slice()]);
     const link = document.createElement("a");
     link.href = URL.createObjectURL(file);
-    link.download = text(name, nameBytes);
+    link.download = name;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), DOWNLOAD_URL_LIFETIME_MS);
-    return 0;
+    return true;
   } catch (error) {
     console.error("download failed", error);
-    return -1;
+    return false;
   }
 }
 // The browser has started reading the file well before this.
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 
-export function report(message, messageBytes) {
-  console.error(text(message, messageBytes));
+export function report(message) {
+  console.error(message);
 }
 
 export function unpark(task) {

@@ -13,10 +13,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TARGET = "wasm32-unknown-unknown"
 PACKAGE = "foveonic-gui"
 PAGE = ROOT / "crates" / PACKAGE / "web"
-EVENT_LOOP_IMPORT = '"foveonic_event_loop"'
-# Cooperative tasks switch the module's stack pointer from the page, and the
-# page's own calls need a desktop-sized stack.
-LINK_FLAGS = '["-C", "link-arg=--export=__stack_pointer", "-C", "link-arg=-zstack-size=8388608"]'
 DEFAULT_OUTPUT = ROOT / ".local" / "web"
 DEFAULT_BINDGEN = ROOT / ".local" / "tools" / "bin" / "wasm-bindgen"
 
@@ -43,8 +39,6 @@ def build(output: pathlib.Path, bindgen: pathlib.Path) -> None:
             PACKAGE,
             "--target",
             TARGET,
-            "--config",
-            f"target.{TARGET}.rustflags={LINK_FLAGS}",
         ],
         cwd=ROOT,
         check=True,
@@ -55,13 +49,6 @@ def build(output: pathlib.Path, bindgen: pathlib.Path) -> None:
         [str(bindgen), "--target", "web", "--out-dir", str(output / "pkg"), str(module)],
         check=True,
     )
-    # The engine imports its event-loop glue by a bare module name, which a
-    # page cannot resolve, so the generated glue imports the page's file instead.
-    glue = output / "pkg" / f"{PACKAGE}.js"
-    source = glue.read_text()
-    if f"from {EVENT_LOOP_IMPORT}" not in source:
-        raise SystemExit(f"{glue} does not import {EVENT_LOOP_IMPORT}")
-    glue.write_text(source.replace(f"from {EVENT_LOOP_IMPORT}", 'from "../event_loop.js"'))
     for file in PAGE.iterdir():
         shutil.copy2(file, output / file.name)
     size = (output / "pkg" / f"{PACKAGE}_bg.wasm").stat().st_size

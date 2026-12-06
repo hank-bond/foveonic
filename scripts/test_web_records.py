@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import unittest
 
-RECORDS = pathlib.Path(__file__).resolve().parents[1] / "crates/foveonic-gui/web/records.js"
+RECORDS = pathlib.Path(__file__).resolve().parents[1] / "crates/foveonic/src/platform/browser/records.js"
 
 # Runs records.js with page storage and a writable folder stood in by maps,
 # and prints what each read returned and what reached each store.

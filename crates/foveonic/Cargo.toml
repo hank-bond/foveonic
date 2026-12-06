@@ -33,6 +33,7 @@ sysinfo = { version = "=0.36.1", default-features = false, features = ["system"]
 pollster = "0.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
 time = { version = "0.3", features = ["wasm-bindgen"] }
 # Marking browser GPU handles Send and Sync is sound only without worker threads.
 wgpu = { version = "30", features = ["naga-ir", "fragile-send-sync-non-atomic-wasm"] }

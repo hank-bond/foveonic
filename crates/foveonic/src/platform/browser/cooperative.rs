@@ -21,13 +21,16 @@ pub const HOST: u32 = 0;
 /// 60 Hz frame leaves the page time to draw.
 const TIME_SLICE: Duration = Duration::from_millis(8);
 
-#[link(wasm_import_module = "foveonic_event_loop")]
+// Arguments are i32 and f64 so wasm-bindgen imports these directly. An
+// adapted import would hide `turn` and `park` from the browser's JSPI, which
+// suspends only a direct import of a `WebAssembly.Suspending` function.
+#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/platform/browser/event_loop.js")]
 extern "C" {
-    fn turn(task: u32);
-    fn park(task: u32, timeout_milliseconds: f64);
-    fn unpark(task: u32);
-    fn restore_stack(task: u32);
-    fn spawn(task: u32, stack_bytes: u32);
+    fn turn(task: i32);
+    fn park(task: i32, timeout_milliseconds: f64);
+    fn unpark(task: i32);
+    fn restore_stack(task: i32);
+    fn spawn(task: i32, stack_bytes: i32);
 }
 
 static CURRENT: AtomicU32 = AtomicU32::new(HOST);
@@ -75,8 +78,7 @@ pub(super) fn suspend() -> u32 {
 /// Inlined so that it has no frame of its own on the host stack it starts on.
 #[inline(always)]
 pub(super) fn resumed(task: u32) {
-    // SAFETY: the import only assigns the stack pointer saved for this task.
-    unsafe { restore_stack(task) };
+    restore_stack(task as i32);
     CURRENT.store(task, Ordering::Relaxed);
 }
 
@@ -94,8 +96,8 @@ pub fn assert_task() {
 #[track_caller]
 pub fn yield_turn() {
     let task = suspend();
-    // SAFETY: the import suspends this call stack and returns on a later turn.
-    unsafe { turn(task) };
+    // Suspends this call stack and returns on a later turn.
+    turn(task as i32);
     resumed(task);
     SLICE_BEGAN.set(Some(web_time::Instant::now()));
 }
@@ -120,23 +122,21 @@ pub fn yield_if_due() {
 pub fn wait(timeout: Option<Duration>) {
     let task = suspend();
     let milliseconds = timeout.map_or(-1., |timeout| timeout.as_secs_f64() * 1000.);
-    // SAFETY: the import suspends this call stack until woken or timed out.
-    unsafe { park(task, milliseconds) };
+    // Suspends this call stack until woken or timed out.
+    park(task as i32, milliseconds);
     resumed(task);
 }
 
 /// Wake a task waiting in `wait`. Waking the host or a running task does nothing.
 pub fn wake(task: u32) {
-    // SAFETY: the import resolves a pending wait if one exists.
-    unsafe { unpark(task) }
+    unpark(task as i32)
 }
 
 /// Start a task. It first runs after the caller next gives way or returns to the page.
 pub fn start(stack_bytes: usize, body: impl FnOnce() + 'static) -> u32 {
     let task = NEXT.fetch_add(1, Ordering::Relaxed);
     BODIES.with_borrow_mut(|bodies| bodies.insert(task, Box::new(body)));
-    // SAFETY: the import schedules `foveonic_task_run` on a fresh stack.
-    unsafe { spawn(task, stack_bytes as u32) };
+    spawn(task as i32, stack_bytes as i32);
     task
 }
 

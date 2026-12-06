@@ -147,3 +147,6 @@ async function writeFile(directory, names, text) {
   await writer.write(text);
   await writer.close();
 }
+
+// The page reaches these through the module, which holds this file's one copy.
+export const page = { chooseFolder, isRecord, pickedPath, writesFinished };
