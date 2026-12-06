@@ -1,16 +1,12 @@
 //! Orders all work in one set of tiers, lets lower tiers yield to higher-tier demand across threads, and holds GPU work below a display motion.
 
-#[cfg(target_os = "linux")]
-use std::cell::Cell;
-
-use std::{
-    cell::RefCell,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, Condvar, Mutex,
-    },
-    time::{Duration, Instant},
-};
+use crate::platform::sync::{Condvar, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use web_time::{Duration, Instant};
 
 pub(crate) const IO_CHUNK_BYTES: usize = 1024 * 1024;
 
@@ -147,7 +143,7 @@ pub struct Gate {
     device_lost: AtomicBool,
     /// The device's count of command buffers that finished without running
     /// to completion. wgpu counts them as complete, so only this tells.
-    failed_command_buffers: std::sync::OnceLock<Arc<AtomicU64>>,
+    failed_command_buffers: crate::platform::sync::OnceLock<Arc<AtomicU64>>,
 }
 
 /// Holds demand for one tier through queued and active work, including supersession.
@@ -322,7 +318,7 @@ impl Gate {
         cancel: &dyn Fn() -> bool,
         work: impl FnOnce() -> T,
     ) -> Option<T> {
-        const RECHECK: std::time::Duration = std::time::Duration::from_millis(10);
+        const RECHECK: web_time::Duration = web_time::Duration::from_millis(10);
         loop {
             if cancel() {
                 return None;
@@ -501,7 +497,7 @@ impl Gate {
             const IDLE_SLEEP: std::time::Duration = std::time::Duration::from_millis(1);
             while !self.ready(context.priority) && !context.interrupted() {
                 if rayon::yield_now() != Some(rayon::Yield::Executed) {
-                    std::thread::sleep(IDLE_SLEEP);
+                    crate::platform::thread::sleep(IDLE_SLEEP);
                 }
             }
             return;
@@ -530,7 +526,7 @@ pub(crate) struct Context {
     gate: Arc<Gate>,
     interrupt_epoch: Option<u64>,
     attempt_epoch: Option<(Priority, u64)>,
-    /// Decoding children of export and speculative work run at utility QoS.
+    /// Decoding children of export and speculative work run at utility urgency.
     decoding: bool,
     priority: Priority,
 }
@@ -559,13 +555,12 @@ impl std::fmt::Display for Interrupted {
 }
 impl std::error::Error for Interrupted {}
 
-thread_local! {
-    static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
-    #[cfg(target_os = "linux")]
-    static PRIORITY_APPLIED: Cell<bool> = const { Cell::new(false) };
-}
+crate::task_local!(context_slot: Option<Context>);
 pub(crate) fn context() -> Option<Context> {
-    CONTEXT.with(|c| c.borrow().clone())
+    context_slot::get()
+}
+fn replace_context(next: Option<Context>) -> Option<Context> {
+    context_slot::replace(next)
 }
 
 /// Viewport demand invalidates the whole speculative attempt, even if it finishes
@@ -587,15 +582,16 @@ pub(crate) fn with_context<T>(context: Option<Context>, work: impl FnOnce() -> T
     struct Restore(Option<Context>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            CONTEXT.with(|c| *c.borrow_mut() = self.0.take());
+            replace_context(self.0.take());
             decode_priority();
         }
     }
-    let _restore = Restore(CONTEXT.with(|c| c.replace(context)));
+    let _restore = Restore(replace_context(context));
     decode_priority();
     work()
 }
 pub(crate) fn checkpoint() {
+    crate::platform::thread::yield_if_due();
     if let Some(context) = context() {
         context.gate.wait(&context);
     }
@@ -604,6 +600,7 @@ pub(crate) fn checkpoint() {
 /// Pausable jobs retain progress. Viewport or auxiliary demand still cancels speculative
 /// work immediately, including workers waiting behind thumbnail demand.
 pub(crate) fn checkpoint_or_cancel() -> crate::source::Result<()> {
+    crate::platform::thread::yield_if_due();
     if let Some(context) = context() {
         context.gate.wait(&context);
         if context.interrupted() {
@@ -621,68 +618,30 @@ pub(crate) fn decoding<T>(inherited: Option<Context>, work: impl FnOnce() -> T) 
     });
     with_context(context, work)
 }
-/// Apply explicit QoS to active loads and every inherited decoder context.
+/// Apply explicit urgency to active loads and every inherited decoder context.
 pub(crate) fn decode_priority() {
-    #[cfg(target_os = "macos")]
-    set_qos(match context() {
+    use crate::platform::Urgency;
+    crate::platform::thread::set_urgency(match context() {
         Some(context)
             if context.priority == Priority::Export
                 || (context.decoding && context.priority == Priority::Speculative) =>
         {
-            QOS_UTILITY
+            Urgency::Utility
         }
-        Some(context) if matches!(context.priority, Priority::Auxiliary) => QOS_USER_INITIATED,
+        Some(context) if matches!(context.priority, Priority::Auxiliary) => Urgency::UserInitiated,
         Some(context) if matches!(context.priority, Priority::Thumbnail | Priority::Summary) => {
-            QOS_UTILITY
+            Urgency::Utility
         }
-        Some(_) => QOS_BACKGROUND,
-        None => QOS_USER_INITIATED,
+        Some(_) => Urgency::Background,
+        None => Urgency::UserInitiated,
     });
-}
-#[cfg(target_os = "macos")]
-const QOS_BACKGROUND: u32 = 0x09;
-#[cfg(target_os = "macos")]
-const QOS_UTILITY: u32 = 0x11;
-#[cfg(target_os = "macos")]
-const QOS_USER_INITIATED: u32 = 0x19;
-#[cfg(target_os = "macos")]
-fn set_qos(class: u32) {
-    unsafe extern "C" {
-        fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
-    }
-    unsafe {
-        pthread_set_qos_class_self_np(class, 0);
-    }
-}
-
-/// Lower dedicated background threads. Linux children inherit their parent's niceness.
-pub(crate) fn lower_priority() {
-    #[cfg(target_os = "macos")]
-    set_qos(QOS_BACKGROUND);
-    #[cfg(target_os = "linux")]
-    {
-        // Reused workers need no repeated scheduling calls.
-        if PRIORITY_APPLIED.with(|applied| applied.replace(true)) {
-            return;
-        }
-        unsafe extern "C" {
-            fn getpriority(which: i32, who: u32) -> i32;
-            fn setpriority(which: i32, who: u32, value: i32) -> i32;
-        }
-        unsafe {
-            const PRIO_PROCESS: i32 = 0;
-            const BACKGROUND_NICE: i32 = 10;
-            // Pool threads may already inherit this value. Never add it twice.
-            let inherited = getpriority(PRIO_PROCESS, 0);
-            setpriority(PRIO_PROCESS, 0, inherited.max(BACKGROUND_NICE));
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc, time::Duration};
+    use crate::platform::sync::mpsc;
+    use std::time::Duration;
     #[test]
     fn execution_tiers_cancel_on_transient_higher_demand_but_not_their_own() {
         let gate = Arc::new(Gate::default());
@@ -764,7 +723,7 @@ mod tests {
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let worker_gate = gate.clone();
-        let worker = std::thread::spawn(move || {
+        let worker = crate::platform::thread::spawn(move || {
             worker_gate
                 .when_ready(Priority::Auxiliary, &|| false, || {
                     started_tx.send(()).unwrap();
@@ -795,7 +754,7 @@ mod tests {
         let worker_gate = gate.clone();
         let (done_tx, done_rx) = mpsc::channel();
         let (checked_tx, checked_rx) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
+        let worker = crate::platform::thread::spawn(move || {
             let checked = std::cell::Cell::new(false);
             assert!(worker_gate
                 .when_ready(
@@ -880,7 +839,7 @@ mod tests {
             let (started_tx, started_rx) = mpsc::channel();
             let (resume_tx, resume_rx) = mpsc::channel();
             let worker_gate = gate.clone();
-            let worker = std::thread::spawn(move || {
+            let worker = crate::platform::thread::spawn(move || {
                 worker_gate
                     .attempt(priority, |_| {
                         decoding(context(), || {
@@ -907,9 +866,10 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     #[test]
     fn contextless_decode_and_inherited_contexts_set_native_qos() {
+        use crate::platform::thread::{QOS_BACKGROUND, QOS_USER_INITIATED, QOS_UTILITY};
         unsafe extern "C" {
             fn pthread_self() -> *mut std::ffi::c_void;
             fn pthread_get_qos_class_np(
@@ -929,7 +889,7 @@ mod tests {
             }
             class
         }
-        std::thread::spawn(|| {
+        crate::platform::thread::spawn(|| {
             decode_priority();
             assert_eq!(qos(), QOS_USER_INITIATED);
             crate::decode_pool::plane_parts(0..3, |_| {
@@ -946,7 +906,7 @@ mod tests {
             Arc::new(Gate::default()).run(Priority::Speculative, || {
                 assert_eq!(qos(), QOS_BACKGROUND);
                 let inherited = context();
-                std::thread::spawn(move || {
+                crate::platform::thread::spawn(move || {
                     with_context(inherited, || assert_eq!(qos(), QOS_BACKGROUND))
                 })
                 .join()
@@ -977,7 +937,7 @@ mod tests {
                     "nested speculative work must restore export priority"
                 );
                 let inherited = context();
-                std::thread::spawn(move || {
+                crate::platform::thread::spawn(move || {
                     with_context(inherited, || assert_eq!(qos(), QOS_UTILITY))
                 })
                 .join()
@@ -1013,18 +973,18 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel();
         let (background_tx, background_rx) = mpsc::channel();
         let small_gate = gate.clone();
-        let small = std::thread::spawn(move || {
+        let small = crate::platform::thread::spawn(move || {
             small_gate.run(Priority::Thumbnail, || thumb_tx.send(()).unwrap())
         });
         let batch_gate = gate.clone();
-        let batch = std::thread::spawn(move || {
+        let batch = crate::platform::thread::spawn(move || {
             let _demand = batch_gate.demand(Priority::Export);
             batch_gate.run(Priority::Export, || {
                 batch_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
             })
         });
-        let background = std::thread::spawn(move || {
+        let background = crate::platform::thread::spawn(move || {
             gate.run(Priority::Speculative, || {
                 checkpoint();
                 background_tx.send(()).unwrap();
@@ -1083,11 +1043,11 @@ mod tests {
         for _ in 0..WORKERS {
             paused_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         }
-        std::thread::sleep(SETTLE);
+        crate::platform::thread::sleep(SETTLE);
         let mut delays: Vec<_> = (0..JOBS)
             .map(|_| {
                 let (done_tx, done_rx) = mpsc::channel();
-                let start = std::time::Instant::now();
+                let start = web_time::Instant::now();
                 pool.spawn(move || done_tx.send(start.elapsed()).unwrap());
                 done_rx.recv_timeout(Duration::from_secs(2)).unwrap()
             })
@@ -1108,7 +1068,7 @@ mod tests {
         let (advance_tx, advance_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let thumbnail_gate = gate.clone();
-        let worker = std::thread::spawn(move || {
+        let worker = crate::platform::thread::spawn(move || {
             thumbnail_gate.run(Priority::Thumbnail, || {
                 ready_tx.send(()).unwrap();
                 advance_rx.recv().unwrap();
@@ -1132,10 +1092,10 @@ mod tests {
         let (advance_tx, advance_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let background = gate.clone();
-        let thread = std::thread::spawn(move || {
+        let thread = crate::platform::thread::spawn(move || {
             interruptible(background, || {
                 let inherited = context();
-                std::thread::scope(|scope| {
+                crate::platform::thread::scope(|scope| {
                     scope.spawn(move || {
                         with_context(inherited, || {
                             checkpoint_or_cancel().unwrap();
@@ -1171,7 +1131,7 @@ mod tests {
             let queued = gate.demand(Priority::Viewport);
             let running = gate.demand(Priority::Viewport);
             let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
+            crate::platform::thread::spawn(move || {
                 let work = || {
                     checkpoint();
                     tx.send(()).unwrap();
@@ -1199,7 +1159,7 @@ mod tests {
         let first = {
             let (gate, events) = (gate.clone(), events.clone());
             let (entered, release) = (entered.0, release.1);
-            std::thread::spawn(move || {
+            crate::platform::thread::spawn(move || {
                 gate.submitting(|| {
                     entered.send(()).unwrap();
                     release.recv().unwrap();
@@ -1210,18 +1170,18 @@ mod tests {
         entered.1.recv().unwrap();
         let configuring = {
             let (gate, events) = (gate.clone(), events.clone());
-            std::thread::spawn(move || {
+            crate::platform::thread::spawn(move || {
                 gate.reconfigure(|| {
                     events.lock().unwrap().push("configure starts");
                     let second = {
                         let (gate, events) = (gate.clone(), events.clone());
-                        std::thread::spawn(move || {
+                        crate::platform::thread::spawn(move || {
                             gate.submitting(|| events.lock().unwrap().push("second submission"))
                         })
                     };
                     // Give a wrongly admitted submission every chance to run first.
                     for _ in 0..10_000 {
-                        std::thread::yield_now();
+                        crate::platform::thread::yield_now();
                     }
                     events.lock().unwrap().push("configure ends");
                     second
@@ -1229,7 +1189,7 @@ mod tests {
             })
         };
         while !gate.reconfiguring.load(Ordering::Acquire) {
-            std::thread::yield_now();
+            crate::platform::thread::yield_now();
         }
         assert!(
             events.lock().unwrap().is_empty(),
@@ -1261,7 +1221,7 @@ mod tests {
         let engine = {
             let (gate, events) = (gate.clone(), events.clone());
             let (entered, release) = (entered.0, release.1);
-            std::thread::spawn(move || {
+            crate::platform::thread::spawn(move || {
                 gate.in_queue_order(|outside| {
                     entered.send(()).unwrap();
                     release.recv().unwrap();
@@ -1272,13 +1232,13 @@ mod tests {
         entered.1.recv().unwrap();
         let app = {
             let (gate, events) = (gate.clone(), events.clone());
-            std::thread::spawn(move || {
+            crate::platform::thread::spawn(move || {
                 gate.outside_engine(|| events.lock().unwrap().push(("app", 0)))
             })
         };
         // Give a wrongly ordered operation every chance to run first.
         for _ in 0..10_000 {
-            std::thread::yield_now();
+            crate::platform::thread::yield_now();
         }
         release.0.send(()).unwrap();
         engine.join().unwrap();

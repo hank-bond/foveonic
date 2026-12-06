@@ -1,27 +1,33 @@
 //! Presents a responsive loading window while one worker prepares the photographic application, and fails a launch that is not ready in time.
 
 use crate::{diagnostics, display, preferences, timing, widgets, App};
-use eframe::{egui, egui_wgpu, wgpu};
+#[cfg(not(browser))]
+use eframe::wgpu;
+use eframe::{egui, egui_wgpu};
 use foveonic::diagnostics as trace;
+use foveonic::platform::sync::{mpsc, Condvar, Mutex};
 use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Condvar, Mutex,
+        Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 #[cfg(test)]
 #[path = "startup_test.rs"]
 mod tests;
 
+#[cfg(not(browser))]
 pub const WINDOW_SIZE: egui::Vec2 = egui::vec2(560., 200.);
 
 /// Launches on the test hosts reached the workspace within 1.7 s, and the slowest
 /// known host builds its pipelines in about 4 s. A launch still not ready after
 /// this is waiting for something that is not coming, such as frames from a
 /// compositor that has stopped asking for them, so it fails rather than waits.
+#[cfg(not(browser))]
 const READY_LIMIT: Duration = Duration::from_secs(10);
 
 // Eframe 0.32 writes this opaque value before App::save. Preserve it while the
@@ -165,7 +171,7 @@ fn fit_within(window: egui::Rect, area: egui::Rect) -> egui::Rect {
 
 /// The free area, in points, of the monitor nearest to a window rectangle.
 /// Tests supply their own area so results do not depend on the test machine's monitor.
-#[cfg(all(target_os = "windows", not(test)))]
+#[cfg(all(windows, not(test)))]
 fn work_area(pixels_per_point: f32, window: egui::Rect) -> Option<egui::Rect> {
     use windows_sys::Win32::{
         Foundation::RECT,
@@ -209,12 +215,13 @@ fn work_area(pixels_per_point: f32, window: egui::Rect) -> Option<egui::Rect> {
 }
 
 /// Placement on other platforms is unchanged.
-#[cfg(any(not(target_os = "windows"), test))]
+#[cfg(any(not(windows), test))]
 fn work_area(_pixels_per_point: f32, _window: egui::Rect) -> Option<egui::Rect> {
     None
 }
 
 /// The native hook receives the already restored and monitor-clamped workspace.
+#[cfg(not(browser))]
 pub fn compact_window(workspace: egui::ViewportBuilder) -> egui::ViewportBuilder {
     workspace
         .with_inner_size(WINDOW_SIZE)
@@ -239,16 +246,37 @@ struct Progress {
     total: usize,
 }
 
-type Prepare<T> = Box<dyn FnOnce(Arc<Mutex<Progress>>) -> Result<T, String> + Send>;
+/// Spawns the preparation thread. Only the work it runs moves to that thread,
+/// so the launcher itself needs no `Send` bound.
+type Launch<T> = Box<
+    dyn FnOnce(
+        Arc<Mutex<Progress>>,
+        mpsc::SyncSender<Result<T, String>>,
+        egui::Context,
+    ) -> std::io::Result<()>,
+>;
 struct Preparation<T> {
-    work: Option<Prepare<T>>,
+    launch: Option<Launch<T>>,
     receiver: Option<mpsc::Receiver<Result<T, String>>>,
     progress: Arc<Mutex<Progress>>,
 }
-impl<T: Send + 'static> Preparation<T> {
-    fn new(work: impl FnOnce(Arc<Mutex<Progress>>) -> Result<T, String> + Send + 'static) -> Self {
+impl<T: foveonic::platform::MaybeSend + 'static> Preparation<T> {
+    fn new(
+        work: impl FnOnce(Arc<Mutex<Progress>>) -> Result<T, String>
+            + foveonic::platform::MaybeSend
+            + 'static,
+    ) -> Self {
         Self {
-            work: Some(Box::new(work)),
+            launch: Some(Box::new(move |progress, sender, context| {
+                foveonic::platform::thread::Builder::new()
+                    .name("graphics-startup".into())
+                    .spawn(move || {
+                        let result = work(progress);
+                        let _ = sender.send(result);
+                        context.request_repaint();
+                    })
+                    .map(drop)
+            })),
             receiver: None,
             progress: Arc::default(),
         }
@@ -262,27 +290,18 @@ impl<T: Send + 'static> Preparation<T> {
         if !window_settled || !recorder_ready {
             return Ok(());
         }
-        let Some(work) = self.work.take() else {
+        let Some(launch) = self.launch.take() else {
             return Ok(());
         };
         let (sender, receiver) = mpsc::sync_channel(1);
-        let progress = self.progress.clone();
-        let context = context.clone();
-        std::thread::Builder::new()
-            .name("graphics-startup".into())
-            .spawn(move || {
-                let result = work(progress);
-                let _ = sender.send(result);
-                context.request_repaint();
-            })
-            .map_err(|error| {
-                foveonic::support::report_error(
-                    "startup.spawn_preparation",
-                    &error,
-                    Default::default(),
-                );
-                format!("Cannot start graphics preparation: {error}")
-            })?;
+        launch(self.progress.clone(), sender, context.clone()).map_err(|error| {
+            foveonic::support::report_error(
+                "startup.spawn_preparation",
+                &error,
+                Default::default(),
+            );
+            format!("Cannot start graphics preparation: {error}")
+        })?;
         self.receiver = Some(receiver);
         Ok(())
     }
@@ -329,7 +348,11 @@ pub(crate) struct Observations {
     occluded: AtomicBool,
     readiness: Mutex<Readiness>,
     readiness_changed: Condvar,
+    // Read only by the native host; the browser has no window or startup surface.
+    #[cfg_attr(browser, allow(dead_code))]
     surface_problem: Mutex<Option<String>>,
+    // Read only by the native host; the browser has no window or startup surface.
+    #[cfg_attr(browser, allow(dead_code))]
     last_paint_stage: Mutex<Option<egui_wgpu::PaintStage>>,
     recording_paint: AtomicBool,
     paint_samples: Mutex<Vec<egui_wgpu::PaintTiming>>,
@@ -373,6 +396,7 @@ impl Observations {
             });
         }
     }
+    #[cfg(not(browser))]
     pub fn setup(&self, value: egui_wgpu::SetupTiming) {
         let name = match value.stage {
             egui_wgpu::SetupStage::Instance => "startup.graphics_instance",
@@ -387,12 +411,14 @@ impl Observations {
     }
     /// Called only when the surface gave no frame. Occluded means the window cannot be seen, for
     /// example behind the macOS lock screen, so startup has nothing to wait for.
+    #[cfg(not(browser))]
     pub fn surface_status(&self, status: &wgpu::CurrentSurfaceTexture) {
         if matches!(status, wgpu::CurrentSurfaceTexture::Occluded) {
             self.occluded.store(true, Ordering::Release);
         }
         *self.surface_problem.lock().unwrap() = Some(format!("{status:?}"));
     }
+    #[cfg(not(browser))]
     pub fn paint(&self, value: egui_wgpu::PaintTiming) {
         timing::paint_stage(value);
         if value.viewport == egui::ViewportId::ROOT {
@@ -432,6 +458,7 @@ impl Observations {
         self.settle(Readiness::Ended);
     }
     /// Waits until `limit` after launch. Returns what startup had seen if it was still waiting.
+    #[cfg(not(browser))]
     fn wait_ready(&self, limit: Duration) -> Option<serde_json::Value> {
         let readiness = self.readiness.lock().unwrap();
         let remaining = limit.saturating_sub(self.began.elapsed());
@@ -474,6 +501,7 @@ impl Observations {
 /// Fails a launch that is not ready within [`READY_LIMIT`] of process entry.
 /// Nothing else ends a startup whose window never draws, and the waiting UI
 /// thread cannot check. The watch ends when the returned guard drops.
+#[cfg(not(browser))]
 pub(crate) fn watch(observations: Arc<Observations>) -> Watch {
     watch_with(observations, READY_LIMIT, |seen| {
         crate::support::fail_and_exit(|| {
@@ -486,13 +514,14 @@ pub(crate) fn watch(observations: Arc<Observations>) -> Watch {
         });
     })
 }
+#[cfg(not(browser))]
 fn watch_with(
     observations: Arc<Observations>,
     limit: Duration,
     expire: impl FnOnce(serde_json::Value) + Send + 'static,
 ) -> Watch {
     let watched = observations.clone();
-    let spawned = std::thread::Builder::new()
+    let spawned = foveonic::platform::thread::Builder::new()
         .name("startup-watch".into())
         .spawn(move || {
             if let Some(seen) = watched.wait_ready(limit) {
@@ -507,7 +536,9 @@ fn watch_with(
 /// Ends the startup watch when native startup returns, for example while a
 /// startup error is shown before exit.
 #[must_use = "dropping the guard ends the watch"]
+#[cfg(not(browser))]
 pub(crate) struct Watch(Arc<Observations>);
+#[cfg(not(browser))]
 impl Drop for Watch {
     fn drop(&mut self) {
         self.0.end_watch();
@@ -704,7 +735,8 @@ impl eframe::App for Startup {
         if self.error.is_none() {
             // An occluded window presents nothing, so it has nothing to wait for.
             if let Err(error) = self.preparation.start_if_ready(
-                self.observations.presented.load(Ordering::Acquire)
+                !crate::host::REPORTS_PRESENT
+                    || self.observations.presented.load(Ordering::Acquire)
                     || self.observations.occluded.load(Ordering::Acquire),
                 !self.capture.controller().starting(),
                 context,

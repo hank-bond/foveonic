@@ -58,7 +58,7 @@ fn complete_original_sharpen_matches_native() {
             &read16("sharp-input-detail.i16", true),
         )
         .unwrap();
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let output = apply(&gpu, &input, &detail, &prepared, &mut Default::default()).unwrap();
     let b = gpu.readback(&output).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&b);

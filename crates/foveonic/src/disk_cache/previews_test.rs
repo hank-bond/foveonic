@@ -2,7 +2,7 @@
 
 use super::super::prune;
 use super::*;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use web_time::{Duration, Instant, UNIX_EPOCH};
 
 struct Fixture {
     root: PathBuf,
@@ -431,7 +431,7 @@ fn rendered_handoff_rejects_settings_that_are_newer_or_older_than_the_recipe() {
             Instant::now() < deadline,
             "asynchronous preview insertion did not complete"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        crate::platform::thread::sleep(Duration::from_millis(10));
     }
     assert!(
         cache
@@ -458,7 +458,7 @@ fn rendered_handoff_rejects_settings_that_are_newer_or_older_than_the_recipe() {
             Instant::now() < deadline,
             "clear retained the preview companion"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        crate::platform::thread::sleep(Duration::from_millis(10));
     }
 }
 

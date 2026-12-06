@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --locked --package xtask --"
+
+# Cooperative tasks switch the module's stack pointer from the page, and the
+# page's own calls need a desktop-sized stack.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--export=__stack_pointer", "-C", "link-arg=-zstack-size=8388608"]

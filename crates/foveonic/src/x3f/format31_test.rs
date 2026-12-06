@@ -93,7 +93,7 @@ fn packed_sensor_matches_serial_planes() {
         .map(|i| bytes.u16(48 + i * 2).unwrap())
         .collect::<Vec<_>>();
     let table = Table::packed(&words).unwrap();
-    let serial_start = std::time::Instant::now();
+    let serial_start = web_time::Instant::now();
     let mut offset = 96;
     let planes = (0..3)
         .map(|channel| {
@@ -114,7 +114,7 @@ fn packed_sensor_matches_serial_planes() {
     let serial_ms = serial_start.elapsed().as_secs_f64() * 1000.;
     let mut timings = Vec::new();
     for _ in 0..3 {
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let output = decode(section, width, height, format).unwrap().pixels;
         timings.push(start.elapsed().as_secs_f64() * 1000.);
         for (index, cell) in output.as_chunks::<6>().0.iter().enumerate() {
@@ -139,7 +139,7 @@ fn packed_sensor_matches_serial_planes() {
             }
         }
     }
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let source = crate::source::Source::open(&path).unwrap();
     eprintln!("decode benchmark {:?}: serial planes {serial_ms:.3} ms, packed {timings:?} ms, source {:.3} ms {:?}", path, start.elapsed().as_secs_f64() * 1000., source.load_timings());
 }

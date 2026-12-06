@@ -6,7 +6,8 @@ use super::bytes::{product, Bytes};
 use super::huffman::Table;
 use crate::source::{Matrix, MatrixEncoding, PropertyList, Result};
 use crate::{decode_pool, diagnostics, input_error::damaged, profile::Timing};
-use std::{collections::BTreeMap, time::Instant};
+use std::collections::BTreeMap;
+use web_time::Instant;
 
 pub(super) type Lists = BTreeMap<String, PropertyList>;
 type Decoded = (Vec<u8>, BTreeMap<String, Matrix>, Lists);

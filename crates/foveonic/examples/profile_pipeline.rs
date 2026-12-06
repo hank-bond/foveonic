@@ -14,7 +14,8 @@ use foveonic::{
     render::Engine,
     source::Source,
 };
-use std::{ffi::OsString, hash::Hasher, path::PathBuf, time::Instant};
+use std::{ffi::OsString, hash::Hasher, path::PathBuf};
+use web_time::Instant;
 
 fn replay_request(
     source: &std::path::Path,

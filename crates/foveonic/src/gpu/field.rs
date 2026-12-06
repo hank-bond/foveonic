@@ -201,7 +201,7 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
                 },
             ));
         }
-        if let Some(error) = pollster::block_on(scope.pop()) {
+        if let Some(error) = crate::platform::block_on(scope.pop()) {
             return Err(super::failure(
                 "compile-color-field",
                 error.into(),

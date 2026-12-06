@@ -8,7 +8,9 @@ use crate::rendering::request::RequestId;
 use foveonic::priority::Priority;
 use foveonic::source::SourceOrigin;
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::path::PathBuf;
+use std::sync::Arc;
+use web_time::Instant;
 
 /// The photos the app holds work for, by how their work is kept.
 #[derive(Clone, Debug, Default, PartialEq)]

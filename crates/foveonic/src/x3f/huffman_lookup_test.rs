@@ -1,7 +1,8 @@
 //! Checks fused Huffman differences against category decoding, split planes, and exact original-file loading.
 
 use super::*;
-use std::{path::PathBuf, time::Instant};
+use std::path::PathBuf;
+use web_time::Instant;
 
 fn category_plane(
     table: &Table,

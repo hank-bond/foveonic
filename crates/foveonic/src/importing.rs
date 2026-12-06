@@ -7,7 +7,6 @@ use std::{
     fs::{self, File, FileTimes},
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
 };
 
 const HISTORY_VERSION: u32 = 1;
@@ -25,11 +24,13 @@ pub struct Identity {
 }
 impl Identity {
     pub fn read(path: &Path) -> Result<Self> {
-        let metadata = fs::metadata(path)?;
-        if !metadata.is_file() {
+        let metadata = crate::platform::files::metadata(path)?;
+        if !metadata.is_file {
             return Err("import source is not a regular file".into());
         }
-        let modified = metadata.modified()?.duration_since(UNIX_EPOCH)?;
+        let modified = metadata
+            .modified
+            .ok_or(crate::source::NO_MODIFICATION_TIME)?;
         Ok(Self {
             filename: path
                 .file_name()
@@ -38,7 +39,7 @@ impl Identity {
                 .to_vec(),
             modified_seconds: modified.as_secs(),
             modified_nanos: modified.subsec_nanos(),
-            length: metadata.len(),
+            length: metadata.length,
         })
     }
 }
@@ -181,6 +182,8 @@ pub fn available_name(
 /// Copy with the selected conflict policy, publishing only a completed file.
 /// The original's modification time is preserved. Creation time is platform-specific.
 /// A replaced copy keeps its permissions.
+// Import copies are unavailable in the browser build.
+#[allow(clippy::disallowed_methods)]
 pub fn copy_original(
     source: &Path,
     destination: &Path,
@@ -259,7 +262,8 @@ pub enum ConflictPolicy {
 
 /// Render beside the destination and publish only a complete, synced output.
 /// Overwrite replaces atomically and keeps the replaced file's permissions.
-/// Rename refuses a collision at publication.
+/// Rename refuses a collision at publication. In a browser the output is
+/// written straight to its download, which arrives whole.
 pub fn write_output(
     destination: &Path,
     conflict: ConflictPolicy,
@@ -268,27 +272,16 @@ pub fn write_output(
     let mut phase = "create-temporary-directory";
     let mut temporary_path = None;
     let result = (|| {
-        let directory =
-            tempfile::tempdir_in(destination.parent().ok_or("destination has no parent")?)?;
-        let temporary = directory.path().join(
-            destination
-                .file_name()
-                .ok_or("destination has no filename")?,
-        );
-        temporary_path = Some(temporary.clone());
+        let staged = crate::platform::files::stage(destination)?;
+        temporary_path = Some(staged.path().to_owned());
         phase = "encode-output";
-        write(&temporary)?;
+        write(staged.path())?;
         phase = "sync-output";
-        // Windows requires write access when flushing the completed output.
-        File::options().write(true).open(&temporary)?.sync_all()?;
+        staged.sync()?;
         phase = "keep-permissions";
-        crate::file_permissions::keep_permissions(&temporary, destination)?;
+        staged.keep_permissions(destination)?;
         phase = "publish-output";
-        let temporary = tempfile::TempPath::try_from_path(temporary)?;
-        match conflict {
-            ConflictPolicy::Overwrite => temporary.persist(destination)?,
-            ConflictPolicy::Rename => temporary.persist_noclobber(destination)?,
-        }
+        staged.publish(destination, conflict == ConflictPolicy::Overwrite)?;
         Ok(())
     })();
     result.map_err(|error| {

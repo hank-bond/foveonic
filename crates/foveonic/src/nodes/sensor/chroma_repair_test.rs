@@ -381,7 +381,7 @@ fn benchmark_ordered_chroma_preparation() {
             .as_u64()
             .unwrap() as u32
     });
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     for _ in 0..10 {
         std::hint::black_box(
             Prepared::new(

@@ -50,6 +50,7 @@ pub fn header(ui: &mut egui::Ui, section: Section, collapsed: bool) -> egui::Res
             egui::Sense::click_and_drag(),
         )
     };
+    crate::automation::button(section.title(), &response);
     crate::widgets::paint(ui, &response, false);
     let visuals = crate::widgets::visuals(ui, &response, false);
     disclosure_icon(

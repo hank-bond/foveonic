@@ -15,14 +15,19 @@ fn preparation_waits_for_presentation_and_recorder_without_blocking_updates() {
             total: 4,
         };
         began
-            .send(std::thread::current().name().unwrap().to_owned())
+            .send(
+                foveonic::platform::thread::current()
+                    .name()
+                    .unwrap()
+                    .to_owned(),
+            )
             .unwrap();
         released.recv().unwrap();
         Ok(42)
     });
     preparation.start_if_ready(false, true, &context).unwrap();
     preparation.start_if_ready(true, false, &context).unwrap();
-    assert!(preparation.work.is_some());
+    assert!(preparation.launch.is_some());
     assert!(started.try_recv().is_err());
     preparation.start_if_ready(true, true, &context).unwrap();
     assert_eq!(
@@ -55,7 +60,7 @@ fn receive<T: Send + 'static>(preparation: &mut Preparation<T>) -> Result<T, Str
             return result;
         }
         assert!(Instant::now() < deadline, "preparation did not settle");
-        std::thread::yield_now();
+        foveonic::platform::thread::yield_now();
     }
 }
 

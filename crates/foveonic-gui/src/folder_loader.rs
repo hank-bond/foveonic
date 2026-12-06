@@ -3,11 +3,13 @@
 use crate::preferences::FolderMode;
 use eframe::egui;
 use foveonic::diagnostics as trace;
-use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+use foveonic::platform::{
+    sync::{Condvar, Mutex},
     thread,
 };
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 pub struct Discovery {
     pub folder: PathBuf,
@@ -20,10 +22,11 @@ pub fn discover(path: &Path) -> std::io::Result<Discovery> {
     let _scope = trace::scope_with(trace::Category::Io, "folder.discover", |fields| {
         fields.str("path", &path.to_string_lossy());
     });
-    let info = std::fs::metadata(path)?;
-    let (folder, selected) = if info.is_dir() {
+    let info = foveonic::platform::files::metadata(path)?;
+    let (is_folder, is_file) = (info.is_folder, info.is_file);
+    let (folder, selected) = if is_folder {
         (path.to_owned(), None)
-    } else if info.is_file() {
+    } else if is_file {
         (
             path.parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -38,7 +41,7 @@ pub fn discover(path: &Path) -> std::io::Result<Discovery> {
         ));
     };
     let files = crate::browser::folders::discover(&folder)?;
-    let canonical = std::fs::canonicalize(&folder).ok();
+    let canonical = foveonic::platform::files::canonicalize(&folder).ok();
     Ok(Discovery {
         folder,
         files,
@@ -229,10 +232,9 @@ impl Drop for Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
+    use foveonic::platform::sync::mpsc;
+    use std::time::Duration;
+    use web_time::Instant;
 
     fn snapshot(path: &Path) -> Discovery {
         Discovery {
@@ -251,6 +253,20 @@ mod tests {
             assert!(Instant::now() < deadline, "folder loader did not reply");
             thread::yield_now();
         }
+    }
+    // Windows opens a folder handle, and sets its time, only with backup semantics.
+    #[cfg(any(macos, linux))]
+    #[test]
+    fn a_folder_modified_before_1970_opens() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("image.x3f"), b"").unwrap();
+        let before_1970 = std::time::UNIX_EPOCH - Duration::from_secs(1);
+        std::fs::File::open(folder.path())
+            .unwrap()
+            .set_modified(before_1970)
+            .unwrap();
+        let discovery = discover(folder.path()).unwrap();
+        assert_eq!(discovery.files, [folder.path().join("image.x3f")]);
     }
     #[test]
     fn latest_request_replaces_pending_and_discards_running_result() {

@@ -21,6 +21,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[nodes/](./nodes/AGENTS.md)** Processing nodes group sensor corrections, color and monochrome reconstruction, and finishing with their shaders and tests.
 - **[noise_calibration/](./noise_calibration/AGENTS.md)** Cap calibration separates capture review, GPU reductions, statistical fitting and validated user profile storage.
 - **[output/](./output/AGENTS.md)** Photographic output adapters delegate image compression to encoder dependencies.
+- **[platform/](./platform/AGENTS.md)** The platform owner states what each build target supports and supplies threads, locks, channels, files and records for it.
 - **[render/](./render/AGENTS.md)** Rendering separates shared settings, authored recipes, graph execution, and owned inspection artifacts.
 - **[support/](./support/AGENTS.md)** Support logging owns bounded persistence, snapshots and structured failure reports.
 - **[x3f/](./x3f/AGENTS.md)** The X3F reader decodes sensor samples and camera metadata from original files.
@@ -33,7 +34,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[crop.rs](./crop.rs)** Composes saved oriented crop coordinates with camera framing and final output sizing.
 - **[decode_pool.rs](./decode_pool.rs)** Runs X3F decoding and other independent CPU work on one host-sized pool.
 - **[diagnostics.rs](./diagnostics.rs)** Records bounded application traces through Perfetto with shared clocks and scalar correlation.
-- **[diagnostics_capture.rs](./diagnostics_capture.rs)** Owns Perfetto sessions on one control thread and saves bounded captures outside the frontend.
+- **[diagnostics_capture.rs](./diagnostics_capture.rs)** Runs capture control on one thread and saves bounded Perfetto captures outside the frontend.
 - **[dng.rs](./dng.rs)** Exports original-derived linear DNG samples with explicit baked edits and separate camera appearance.
 - **[file_permissions.rs](./file_permissions.rs)** Gives files published by renaming a temporary file the permissions an ordinary write would give.
 - **[gpu.rs](./gpu.rs)** Owns the GPU device, compute kernels, buffer uploads, and export readback.

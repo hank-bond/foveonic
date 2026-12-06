@@ -1321,7 +1321,7 @@ fn organizer_view_cpu_timing() {
             } else {
                 [false, true]
             } {
-                let start = std::time::Instant::now();
+                let start = web_time::Instant::now();
                 for _ in 0..50 {
                     if rebuild {
                         fixture.browser.organizer_view = None;
@@ -1372,7 +1372,8 @@ fn cached_review_counts_follow_overrides_and_history_changes() {
 #[test]
 #[ignore = "explicit headless browser CPU profiling"]
 fn browser_cpu_profile() {
-    use std::{hint::black_box, time::Instant};
+    use std::hint::black_box;
+    use web_time::Instant;
     for count in [1_000, 10_000, 50_000] {
         let mut browser = Browser::new(egui::Context::default());
         browser.files = (0..count)
@@ -1499,7 +1500,8 @@ fn browser_cpu_profile() {
 #[test]
 #[ignore = "explicit local folder discovery profiling"]
 fn browser_discovery_profile() {
-    use std::{hint::black_box, time::Instant};
+    use std::hint::black_box;
+    use web_time::Instant;
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let local = repo.join(".local");
     std::fs::create_dir_all(&local).unwrap();
@@ -1576,7 +1578,7 @@ fn full_selection_respects_exclusion_and_fallback_with_stale_highlights() {
 #[test]
 #[ignore = "explicit folder snapshot installation profiling"]
 fn browser_snapshot_profile() {
-    use std::time::Instant;
+    use web_time::Instant;
     for count in [1_000, 10_000] {
         let files: Vec<_> = (0..count)
             .map(|i| PathBuf::from(format!("missing/{:03}/image-{i:05}.x3f", i / 1000)))

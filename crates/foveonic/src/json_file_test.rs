@@ -32,7 +32,7 @@ fn a_file_over_the_limit_is_invalid_data() {
     std::fs::write(&path, vec![b' '; 17]).unwrap();
     assert_eq!(
         read(&path, 16).unwrap_err().kind(),
-        io::ErrorKind::InvalidData
+        std::io::ErrorKind::InvalidData
     );
     assert_eq!(read(&path, 17).unwrap().unwrap().len(), 17);
 }
@@ -43,13 +43,13 @@ fn a_missing_parent_directory_is_an_error() {
     assert!(replace(&directory.path().join("absent/value.json"), b"1").is_err());
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 fn mode(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 #[test]
 fn a_new_file_gets_the_permissions_of_an_ordinary_write() {
     let directory = tempfile::tempdir().unwrap();
@@ -60,7 +60,7 @@ fn a_new_file_gets_the_permissions_of_an_ordinary_write() {
     assert_eq!(mode(&path), mode(&ordinary));
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 #[test]
 fn a_replaced_file_keeps_its_permissions() {
     use std::os::unix::fs::PermissionsExt;

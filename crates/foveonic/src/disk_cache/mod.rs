@@ -8,17 +8,22 @@ mod previews;
 mod selection;
 pub use selection::Selection;
 mod worker;
+use crate::platform::sync::{mpsc, Mutex};
 use crate::source::{FileIdentity as Identity, LoadStage, Result, Source};
 pub use previews::MAX_SIDE as PREVIEW_MAX_SIDE;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{hash_map::DefaultHasher, BTreeMap, HashMap, VecDeque},
-    fs::File,
-    hash::{Hash, Hasher},
-    path::{Path, PathBuf},
-    sync::{atomic::AtomicU64, mpsc, Arc, Mutex},
-    time::SystemTime,
-};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::fs::File;
+use std::hash::Hash;
+use std::hash::Hasher;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
+use std::time::SystemTime;
 
 const NAMESPACE: &str = "foveonic-disk-cache-v1";
 // Earlier versions kept their cache, decoded samples included, under this name.
@@ -49,17 +54,28 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: available(),
             max_bytes: DEFAULT_BUDGET,
             prefetch_behind: DEFAULT_PREFETCH_BEHIND,
             prefetch_ahead: DEFAULT_PREFETCH_AHEAD,
         }
     }
 }
+/// Whether the build has a temporary directory to keep a disk cache in.
+/// Without one the cache starts disabled and offers no control.
+pub fn available() -> bool {
+    crate::platform::files::temporary_directory().is_some()
+}
+
 impl Settings {
     /// Whether the cache keeps and serves entries, for every camera family.
     pub fn active(&self) -> bool {
-        self.enabled && self.max_bytes > 0
+        self.active_where(available())
+    }
+    /// Settings saved before a build lost its temporary directory may still
+    /// enable the cache, so availability decides as well.
+    fn active_where(&self, available: bool) -> bool {
+        available && self.enabled && self.max_bytes > 0
     }
 }
 
@@ -157,7 +173,12 @@ impl Cache {
     /// A cache whose work follows `gate`. The app gives it the gate of the
     /// GPU device, so decoding, rendering and display motion share one order.
     pub fn sharing(gate: Arc<Gate>) -> Self {
-        let root = std::env::temp_dir().join(NAMESPACE).join(boot_key());
+        // Without a temporary directory the cache starts disabled and the
+        // root is only a name.
+        let root = match crate::platform::files::temporary_directory() {
+            Some(directory) => directory.join(NAMESPACE).join(boot_key()),
+            None => PathBuf::from(NAMESPACE),
+        };
         let namespace = std::env::var_os("FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE");
         Self::at_sharing(
             diagnostic_root(root, namespace.as_deref())
@@ -272,7 +293,7 @@ impl Cache {
     }
     /// Run optional work at Speculative priority on a dedicated thread with lowered OS priority.
     pub fn background<T>(&self, work: impl FnOnce() -> T) -> T {
-        crate::priority::lower_priority();
+        crate::platform::thread::lower_priority();
         self.gate.run(Priority::Speculative, work)
     }
     /// Like `background`, but give up while waiting for higher tiers once `cancel` is true.
@@ -281,7 +302,7 @@ impl Cache {
         cancel: &dyn Fn() -> bool,
         work: impl FnOnce() -> T,
     ) -> Option<T> {
-        crate::priority::lower_priority();
+        crate::platform::thread::lower_priority();
         self.gate.when_ready(Priority::Speculative, cancel, work)
     }
     pub fn status(&self) -> Status {
@@ -438,19 +459,7 @@ fn diagnostic_root(root: PathBuf, namespace: Option<&std::ffi::OsStr>) -> Result
 }
 
 fn boot_key() -> String {
-    #[cfg(target_os = "macos")]
-    let boot = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "kern.boottime"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| out.stdout);
-    #[cfg(target_os = "linux")]
-    let boot = std::fs::read("/proc/sys/kernel/random/boot_id").ok();
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let boot = format!("{}-{:?}", std::process::id(), SystemTime::now()).into_bytes();
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let boot = boot
+    let boot = crate::platform::boot_id()
         .unwrap_or_else(|| format!("{}-{:?}", std::process::id(), SystemTime::now()).into_bytes());
     let mut key = DefaultHasher::new();
     boot.hash(&mut key);

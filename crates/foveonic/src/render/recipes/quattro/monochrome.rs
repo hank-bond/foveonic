@@ -401,7 +401,7 @@ mod tests {
                 crate::profile::Mode::Off
             };
             let mut profile = crate::profile::Profile::new(mode);
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             let output =
                 channel_noise::apply(&gpu.test_context(), &image, &prepared, &mut profile).unwrap();
             let actual = gpu.readback(&output.rgb).unwrap();

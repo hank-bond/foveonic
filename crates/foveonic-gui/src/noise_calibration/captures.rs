@@ -2,13 +2,16 @@
 
 use super::{calibration, Capture, Condition, Properties};
 use eframe::egui;
+use foveonic::platform::sync::mpsc;
 use serde::{de::DeserializeOwned, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    path::{Path, PathBuf},
-    sync::{mpsc, Arc},
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashSet;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 
 const CAPTURES_FILE: &str = "noise-captures.json";
 const PROPERTIES_FILE: &str = "noise-capture-properties.json";
@@ -134,14 +137,13 @@ pub(super) fn visit(
     let mut seen = HashSet::new();
     while let Some(path) = paths.pop() {
         let result = (|| -> foveonic::source::Result<_> {
-            let canonical = path.canonicalize()?;
+            use foveonic::platform::files;
+            let canonical = files::canonicalize(&path)?;
             if !seen.insert(canonical.clone()) {
                 return Ok(None);
             }
-            if canonical.is_dir() {
-                for entry in std::fs::read_dir(canonical)? {
-                    paths.push(entry?.path());
-                }
+            if files::metadata(&canonical).is_ok_and(|metadata| metadata.is_folder) {
+                paths.extend(files::list(&canonical)?.into_iter().map(|(entry, _)| entry));
                 return Ok(None);
             }
             if !canonical
@@ -223,7 +225,7 @@ impl Availability {
             let (tx, rx) = mpsc::channel();
             self.receiver = Some(rx);
             self.checked_at = Some(Instant::now());
-            std::thread::spawn(move || {
+            foveonic::platform::thread::spawn(move || {
                 let missing =
                     cache.background(|| paths.into_iter().filter(|p| !p.is_file()).collect());
                 let _ = tx.send((generation, missing));

@@ -3,7 +3,8 @@
 //! access, and nothing outside this module knows which backend it is on.
 //! The engine's GPU limit is derived here from what the device reports.
 
-/// What the device reports about its memory, `None` where it reports nothing.
+/// What the device reports about its memory, `None` where it reports
+/// nothing, with the build's fixed limit and how it counts the two totals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DeviceMemory {
     /// The device's own memory: device-local heaps on Vulkan, dedicated
@@ -15,8 +16,11 @@ pub struct DeviceMemory {
     pub budget_bytes: Option<u64>,
     /// What this process uses now.
     pub usage_bytes: Option<u64>,
-    /// The CPU and the GPU share one memory. Only a discrete GPU has its own.
+    /// CPU and GPU memory count as one total: they share one memory, as
+    /// everywhere but beside a discrete GPU, and the build has no separate heap.
     pub unified: bool,
+    /// The build's GPU limit, used where the device reports no memory.
+    pub fixed_limit_bytes: Option<u64>,
 }
 
 /// Kept clear of the engine's work on the device: the display, the GUI's
@@ -27,9 +31,11 @@ const MIN_MARGIN_BYTES: u64 = 256 << 20;
 impl DeviceMemory {
     /// The most the engine lets this process use on the device: the live
     /// budget where the device reports one, otherwise its size, less a
-    /// margin. `None` where it reports neither.
+    /// margin. Where it reports neither, the build's fixed limit, if any.
     pub fn limit_bytes(&self) -> Option<u64> {
-        let available = self.budget_bytes.or(self.size_bytes)?;
+        let Some(available) = self.budget_bytes.or(self.size_bytes) else {
+            return self.fixed_limit_bytes;
+        };
         let margin = (available / 100 * MARGIN_PERCENT).max(MIN_MARGIN_BYTES);
         Some(available.saturating_sub(margin))
     }
@@ -49,18 +55,35 @@ impl DeviceMemory {
 }
 
 pub(super) fn read(device: &wgpu::Device) -> DeviceMemory {
+    with_build(
+        read_backend(device),
+        device.adapter_info().device_type,
+        &crate::platform::CAPABILITIES,
+    )
+}
+
+/// Add what the build knows to what the backend reports.
+fn with_build(
+    memory: DeviceMemory,
+    device_type: wgpu::DeviceType,
+    capabilities: &crate::platform::Capabilities,
+) -> DeviceMemory {
     DeviceMemory {
-        unified: device.adapter_info().device_type != wgpu::DeviceType::DiscreteGpu,
-        ..read_backend(device)
+        // A build with its own CPU ceiling, such as a browser's module heap,
+        // counts GPU memory apart from it whatever the hardware shares.
+        unified: device_type != wgpu::DeviceType::DiscreteGpu
+            && capabilities.cpu_memory_bytes.is_none(),
+        fixed_limit_bytes: capabilities.gpu_memory_bytes,
+        ..memory
     }
 }
 
 fn read_backend(device: &wgpu::Device) -> DeviceMemory {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(macos)]
     if let Some(memory) = metal::read(device) {
         return memory;
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, linux))]
     if let Some(memory) = vulkan::read(device) {
         return memory;
     }
@@ -76,7 +99,7 @@ fn read_backend(device: &wgpu::Device) -> DeviceMemory {
 #[path = "device_memory_test.rs"]
 mod tests;
 
-#[cfg(target_vendor = "apple")]
+#[cfg(macos)]
 mod metal {
     use objc2_metal::MTLDevice;
 
@@ -93,7 +116,7 @@ mod metal {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, linux))]
 mod vulkan {
     use ash::vk;
 

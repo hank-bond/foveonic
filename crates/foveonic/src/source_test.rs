@@ -216,7 +216,7 @@ fn decode_original_merrill_files() {
     files.sort();
     assert!(!files.is_empty(), "fixture directory contains no X3Fs");
     for path in files {
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let source = Source::open(&path).unwrap();
         let opened_ms = started.elapsed().as_secs_f64() * 1000.;
         assert_eq!(
@@ -726,4 +726,14 @@ fn a_file_with_an_unnamed_white_balance_is_readable_and_as_shot_gives_the_reason
         Some("Mystery")
     );
     assert_eq!(kept.choices.white_balance.value, Err(reason.to_owned()));
+}
+
+#[test]
+fn a_file_modified_before_1970_has_no_identity() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file()
+        .set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_secs(1))
+        .unwrap();
+    let error = FileIdentity::read(file.path()).unwrap_err();
+    assert_eq!(error.to_string(), NO_MODIFICATION_TIME);
 }

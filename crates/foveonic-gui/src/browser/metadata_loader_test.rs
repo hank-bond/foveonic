@@ -1,7 +1,8 @@
 //! Checks asynchronous metadata failures, rating persistence, folder replacement and Import source protection.
 
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[test]
 fn reopening_uses_saved_ratings_and_rejects_previous_folder_metadata() {
@@ -19,7 +20,7 @@ fn reopening_uses_saved_ratings_and_rejects_previous_folder_metadata() {
     while !browser.metadata_ready() {
         assert!(Instant::now() < deadline);
         browser.receive(&context);
-        std::thread::sleep(Duration::from_millis(2));
+        foveonic::platform::thread::sleep(Duration::from_millis(2));
     }
     assert!(browser
         .records
@@ -29,7 +30,7 @@ fn reopening_uses_saved_ratings_and_rejects_previous_folder_metadata() {
     while !browser.metadata_ready() {
         assert!(Instant::now() < deadline);
         browser.receive(&context);
-        std::thread::sleep(Duration::from_millis(2));
+        foveonic::platform::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(browser.rating(&first.path().join("a.x3f")).stars(), 4);
     assert!(!foveonic::sidecar::path(&first.path().join("a.x3f")).exists());
@@ -107,7 +108,7 @@ fn damaged_metadata_does_not_stop_the_remaining_folder_thumbnails() {
             break;
         }
         assert!(Instant::now() < deadline, "folder loading did not settle");
-        std::thread::yield_now();
+        foveonic::platform::thread::yield_now();
     }
     assert!(browser.cache[&bad].is_none());
     assert!(browser.thumbnail(&good).is_some());
@@ -143,7 +144,7 @@ fn needed_photos_load_while_rendering_demand_holds_back_background_reads() {
             Instant::now() < deadline,
             "a needed photo waited for rendering demand to end"
         );
-        std::thread::sleep(Duration::from_millis(2));
+        foveonic::platform::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -160,7 +161,7 @@ fn a_needed_photo_arrives_through_the_browser_and_is_asked_for_again_after_a_rel
             browser.need_summaries(std::slice::from_ref(&path));
             browser.receive(&context);
             assert!(Instant::now() < deadline, "needed metadata did not arrive");
-            std::thread::sleep(Duration::from_millis(2));
+            foveonic::platform::thread::sleep(Duration::from_millis(2));
         }
     };
     browser.open(folder.path()).unwrap();

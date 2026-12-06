@@ -162,9 +162,23 @@ impl MemoryTarget {
     /// discrete GPU it is the system-memory target, and it lowers the GPU
     /// limit but never raises it.
     pub fn for_device(preference: Option<u64>, gpu: Option<crate::gpu::GpuMemoryNow>) -> Self {
+        Self::for_build(preference, gpu, &crate::platform::CAPABILITIES)
+    }
+
+    /// `for_device` for a build: its system-memory target, where it has one,
+    /// is Automatic's and caps the preference.
+    pub(crate) fn for_build(
+        preference: Option<u64>,
+        gpu: Option<crate::gpu::GpuMemoryNow>,
+        capabilities: &crate::platform::Capabilities,
+    ) -> Self {
+        let ceiling = capabilities.cpu_memory_bytes;
+        let automatic_cpu = ceiling.unwrap_or(DEFAULT_CPU_TARGET_BYTES);
         match gpu {
             Some(gpu) if !gpu.unified => Self::Split {
-                cpu_bytes: preference.unwrap_or(DEFAULT_CPU_TARGET_BYTES),
+                cpu_bytes: preference
+                    .unwrap_or(automatic_cpu)
+                    .min(ceiling.unwrap_or(u64::MAX)),
                 gpu_bytes: gpu_limit(preference, gpu),
             },
             _ => {

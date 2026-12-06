@@ -3,7 +3,8 @@
 use eframe::egui;
 use foveonic::diagnostics::{self as trace, Category};
 use serde::Serialize;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Serialize)]
 struct Sample {

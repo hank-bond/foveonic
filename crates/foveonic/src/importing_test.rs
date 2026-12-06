@@ -1,6 +1,7 @@
 //! Checks import copies, compact history, metadata matching, permissions and protected destinations.
 
 use super::*;
+use std::time::UNIX_EPOCH;
 
 #[test]
 fn copy_preserves_samples_and_mtime_without_touching_source_or_existing_destination() {
@@ -9,7 +10,7 @@ fn copy_preserves_samples_and_mtime_without_touching_source_or_existing_destinat
     let input = source.path().join("IMG0001.x3f");
     let output = destination.path().join("IMG0001.x3f");
     fs::write(&input, b"original camera bytes").unwrap();
-    let time = UNIX_EPOCH + std::time::Duration::from_secs(123456);
+    let time = UNIX_EPOCH + web_time::Duration::from_secs(123456);
     File::options()
         .write(true)
         .open(&input)
@@ -185,7 +186,7 @@ fn overwrite_publishes_only_complete_outputs_and_preserves_the_previous_file_on_
     assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 1);
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 #[test]
 fn copies_and_outputs_get_ordinary_permissions_and_replacements_keep_the_old_ones() {
     use std::os::unix::fs::PermissionsExt;

@@ -1,7 +1,8 @@
 //! Checks lazy disabled instrumentation, correlation ownership and bounded Perfetto captures.
 
 use super::*;
-use std::{path::PathBuf, sync::Mutex};
+use crate::platform::sync::Mutex;
+use std::path::PathBuf;
 
 static TEST: Mutex<()> = Mutex::new(());
 
@@ -107,7 +108,7 @@ fn sdk_capture_connects_two_threads_coalescing_counters_and_late_observations() 
     });
     counter(Category::Coordinator, "queue.depth", 1.);
     let before = timestamp().unwrap();
-    std::thread::spawn(move || {
+    crate::platform::thread::spawn(move || {
         with_context(Some(context), || {
             assert_eq!(current_context(), Some(context));
             let _cpu = scope(Category::Cpu, "spike.prepare");
@@ -243,7 +244,7 @@ fn sdk_ring_buffer_bounds_capture_and_unsupported_configs_are_rejected() {
             fields.u64("index", index).str("payload", &text);
         });
     }
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    crate::platform::thread::sleep(web_time::Duration::from_millis(1200));
     event(Category::Scenario, "overflow-tail-after-reset", |_| {});
     let directory = std::env::var_os("FOVEONIC_DIAGNOSTIC_SPIKE_DIR")
         .map(PathBuf::from)
@@ -267,7 +268,8 @@ fn sdk_ring_buffer_bounds_capture_and_unsupported_configs_are_rejected() {
 
 #[test]
 fn stop_closes_admission_before_draining_accepted_emission() {
-    use std::{sync::mpsc, time::Duration};
+    use crate::platform::sync::mpsc;
+    use std::time::Duration;
 
     let _serial = TEST.lock().unwrap();
     let temporary = tempfile::tempdir().unwrap();
@@ -283,7 +285,7 @@ fn stop_closes_admission_before_draining_accepted_emission() {
         .unwrap();
     let (entered, observed) = mpsc::channel();
     let (release, held) = mpsc::channel::<()>();
-    let producer = std::thread::spawn(move || {
+    let producer = crate::platform::thread::spawn(move || {
         event(Category::Cpu, "boundary.accepted", |fields| {
             let _ = entered.send(());
             let _ = held.recv();
@@ -302,7 +304,7 @@ fn stop_closes_admission_before_draining_accepted_emission() {
     // not wait for it to finish, while saving must preserve its eventual event.
     let deadline = Instant::now() + Duration::from_secs(1);
     while active_mode() != Mode::Off && Instant::now() < deadline {
-        std::thread::yield_now();
+        crate::platform::thread::yield_now();
     }
     let closed_while_held = active_mode() == Mode::Off;
     let drops_before = TRANSITION_DROPS.load(Ordering::Relaxed);
@@ -357,12 +359,12 @@ fn capture_transition_never_blocks_emission_or_accepts_an_old_generation() {
     {
         // Other parallel tests can emit into the global capture. Allow those
         // brief writes, but a scope retaining its lock must still fail promptly.
-        let deadline = Instant::now() + std::time::Duration::from_secs(1);
+        let deadline = Instant::now() + web_time::Duration::from_secs(1);
         let _transition = loop {
             match EMISSION.try_write() {
                 Ok(transition) => break transition,
                 Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::yield_now();
+                    crate::platform::thread::yield_now();
                 }
                 Err(error) => panic!("scope retained an emission lock: {error}"),
             }

@@ -3,8 +3,9 @@
 use super::App;
 use crate::{preferences::FolderMode, shortcuts::BrowserAction};
 use eframe::egui;
+use foveonic::platform::{sync::mpsc, thread};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::mpsc, thread};
+use std::path::PathBuf;
 
 const COUNT: usize = 100;
 const LIMIT: usize = 8;

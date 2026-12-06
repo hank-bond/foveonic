@@ -9,10 +9,8 @@ use crate::{
 };
 use eframe::egui;
 use serde_json::{json, Value};
-use std::{
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::path::{Path, PathBuf};
+use web_time::{Duration, Instant};
 
 const IDLE_MOTION_DURATION: Duration = Duration::from_secs(2);
 const COMPUTE_MOTION_DURATION: Duration = Duration::from_millis(2500);

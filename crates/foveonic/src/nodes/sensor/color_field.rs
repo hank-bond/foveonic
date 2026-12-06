@@ -522,7 +522,7 @@ pub(crate) fn apply(
     // Fixed rows no longer occupy solver storage, but still set the original
     // RHS-relative stopping bound. Preserve that norm through graph checks.
     let graph_counts = [count, 0, color_count, color_counts[3]];
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     for batch in 0..128 {
         execution.check()?;
         replace(
@@ -557,7 +557,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.finish_trace(&trace, profile)?;
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     for batch in 0..128 {
         execution.check()?;
         replace(
@@ -651,7 +651,7 @@ fn relax(
     execution: &mut Execution<'_>,
 ) -> Result<()> {
     execution.check()?;
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let owned = std::mem::replace(x, gpu.storage("Local gradient placeholder", 16)?);
     let mut resources = vec![
         (
@@ -767,7 +767,7 @@ fn solve(
         // reference tests independently check the combined output error.
         Domain::Color => (4000, "color-field color solve", 2e-6),
     };
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let vector_bytes = if matches!(domain, Domain::Color) {
         8
     } else {

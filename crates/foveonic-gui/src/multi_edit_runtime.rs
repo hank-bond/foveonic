@@ -1061,16 +1061,16 @@ mod tests {
         sidecars.set_memory_only(false);
         runtime.forget_settings(&mut sidecars);
         assert!(!runtime.ready(), "settings reload before editing resumes");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
         while !runtime.ready() {
             sidecars.receive();
             let merrill = summary("SIGMA DP2 Merrill");
             runtime.resolve(|_| Summary::Read(&merrill), &mut sidecars);
             assert!(
-                std::time::Instant::now() < deadline,
+                web_time::Instant::now() < deadline,
                 "settings did not reload"
             );
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            foveonic::platform::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_ne!(runtime.settings(&a), Some(&edited));
         assert_eq!(

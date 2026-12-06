@@ -34,7 +34,17 @@ static HOST: LazyLock<std::result::Result<Pool, PoolFailure>> = LazyLock::new(||
 });
 
 pub(crate) fn available_workers() -> usize {
-    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    crate::platform::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
+/// Cooperative tasks share one thread, so a pool adds no capacity there. Its
+/// work also must not interleave: a task that gives way inside pool work would
+/// leave its unfinished jobs on the deque that the next task's work waits on.
+fn runs_inline() -> bool {
+    runs_inline_for(&crate::platform::CAPABILITIES)
+}
+fn runs_inline_for(capabilities: &crate::platform::Capabilities) -> bool {
+    capabilities.threads == crate::platform::Threads::Cooperative
 }
 
 /// All processing CPU tasks share this persistent pool. It is
@@ -48,6 +58,10 @@ pub(crate) fn shared() -> Result<&'static Pool> {
 /// File I/O stays on its caller. Start plane and row phases from the caller,
 /// never from inside this work.
 pub(crate) fn cpu<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    if runs_inline() {
+        priority::checkpoint_or_cancel()?;
+        return work();
+    }
     let diagnostic = crate::diagnostics::current_context();
     let _admission = crate::diagnostics::scope(crate::diagnostics::Category::Cpu, "cpu.install");
     let scheduling = priority::context();
@@ -156,6 +170,14 @@ pub(crate) fn plane_parts<I: Send, T: Send>(
     parts: impl ExactSizeIterator<Item = I>,
     decode: impl Fn(I) -> Result<T> + Sync,
 ) -> Result<Vec<T>> {
+    if runs_inline() {
+        return parts
+            .map(|part| {
+                priority::checkpoint_or_cancel()?;
+                decode(part)
+            })
+            .collect();
+    }
     let pool = shared()?;
     debug_assert!(pool.0.current_thread_index().is_none());
     pool.parts(parts, decode)
@@ -172,6 +194,10 @@ pub(crate) fn rows<T: Send>(
         return Ok(());
     }
     assert!(row_size != 0 && output.len().is_multiple_of(row_size));
+    if runs_inline() {
+        priority::checkpoint_or_cancel()?;
+        return decode(0, output);
+    }
     let pool = shared()?;
     // A processing-pool worker waiting here can take a paused lower-tier job
     // and never resume.

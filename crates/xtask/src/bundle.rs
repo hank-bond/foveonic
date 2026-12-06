@@ -436,7 +436,7 @@ mod tests {
     fn fixture(root: &Path) -> (PathBuf, PathBuf, Vec<PathBuf>, PathBuf) {
         let binary = root.join("foveonic-gui");
         fs::write(&binary, b"test executable").unwrap();
-        #[cfg(unix)]
+        #[cfg(any(macos, linux))]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
@@ -483,7 +483,7 @@ mod tests {
         let contents = bundle.join("Contents");
         let executable = contents.join("MacOS/foveonic-gui");
         assert_eq!(fs::read(&executable).unwrap(), fs::read(&binary).unwrap());
-        #[cfg(unix)]
+        #[cfg(any(macos, linux))]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(

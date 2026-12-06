@@ -23,12 +23,12 @@ fn preview_divisor(native: [u32; 2]) -> u32 {
 
 /// Room for one password-database record's text. A longer record gives no
 /// home folder, and so the default preview settings.
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 const PASSWORD_RECORD_BYTES: usize = 16 * 1024;
 
 /// The user's real home folder. Inside the extension's sandbox `HOME` names
 /// its own container, so the folder comes from the password database.
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 fn real_home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
@@ -52,7 +52,7 @@ fn real_home() -> Option<PathBuf> {
     };
     Some(std::ffi::OsString::from_vec(home).into())
 }
-#[cfg(not(unix))]
+#[cfg(not(any(macos, linux)))]
 fn real_home() -> Option<PathBuf> {
     None
 }
@@ -356,7 +356,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     #[test]
     fn the_preview_extension_may_read_exactly_the_settings_file() {
         let entitlements = include_str!("../macos/Preview.entitlements");
@@ -367,7 +367,7 @@ mod tests {
         assert!(!include_str!("../macos/QuickLook.entitlements").contains("temporary-exception"));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(macos, linux))]
     #[test]
     fn the_real_home_comes_from_the_password_database() {
         let home = real_home().unwrap();

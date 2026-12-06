@@ -945,13 +945,13 @@ mod tests {
         verified.configure(foveonic::disk_cache::Settings::default());
         // Reading ahead skips the selected photo, so `a` is verified as a neighbour.
         verified.prefetch_window(vec![b.clone(), a.clone()], Some(b.clone()));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(60);
         while verified.source_origin(&a).as_ref() != Some(&replacement_origin) {
             assert!(
-                std::time::Instant::now() < deadline,
+                web_time::Instant::now() < deadline,
                 "replacement identity was not verified"
             );
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            foveonic::platform::thread::sleep(std::time::Duration::from_millis(20));
         }
         let mut replacement_acquisitions = 0;
         assert!(photos

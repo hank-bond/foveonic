@@ -1,6 +1,7 @@
 //! Checks rating bounds, independent persistence, sibling merges and protected invalid review files.
 
 use super::*;
+use std::fs;
 
 #[test]
 fn ratings_are_bounded_and_roundtrip_without_edit_recipes_or_original_writes() {

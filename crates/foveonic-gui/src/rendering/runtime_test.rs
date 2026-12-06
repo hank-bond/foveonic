@@ -23,7 +23,7 @@ impl Rig {
     fn new() -> Self {
         let slot = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let progress = crate::progress::Tracker::default();
-        let (results, input) = crossbeam_channel::bounded(SLOTS);
+        let (results, input) = crate::channels::bounded(SLOTS);
         let cache = Arc::new(Cache::new());
         let (sources, loader, _) =
             super::super::source_loader::start(cache.clone(), progress.clone(), slot.clone());
@@ -85,7 +85,7 @@ fn wait(mut ready: impl FnMut() -> bool) {
             Instant::now() < deadline,
             "coordinator failed to make progress"
         );
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
 }
 

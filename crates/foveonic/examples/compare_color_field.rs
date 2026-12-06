@@ -5,7 +5,8 @@ use foveonic::{
     sidecar,
     source::{Result, Source},
 };
-use std::{io::Write, path::PathBuf, time::Instant};
+use std::{io::Write, path::PathBuf};
+use web_time::Instant;
 
 fn variants(base: &Settings) -> Vec<(&'static str, Settings)> {
     let mut stock = base.clone();

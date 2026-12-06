@@ -1,5 +1,11 @@
 {
   "description": "Settings the change gate and the test coordinator share. The coordinator reads them from the revision it tests.",
   "python_suites": ["crates/foveonic-gui/assets", "scripts/profiling", "scripts"],
-  "test_stack": "8388608"
+  "test_stack": "8388608",
+  "browser_lint": {
+    "argv": ["cargo", "clippy", "--locked", "-p", "foveonic", "-p", "foveonic-gui", "--lib", "--bin", "foveonic-gui",
+             "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"],
+    "environment": {"CLIPPY_CONF_DIR": "crates/foveonic/src/platform"}
+  },
+  "web_check": "scripts/web_check.py"
 }

@@ -14,12 +14,13 @@ use foveonic::{
     render::{ProcessingQuality, Scale, Settings},
     source::SourceOrigin,
 };
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 
 /// A stored image is usable for a photo when it was made from the photo's
 /// current source version.

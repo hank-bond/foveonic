@@ -2,15 +2,14 @@
 //! recycles released storage within active renders and across consecutive renders.
 
 use super::attribution::{Charge, Owner};
-use std::{
-    any::Any,
-    collections::VecDeque,
-    fmt,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex, Weak,
-    },
-};
+use crate::platform::sync::Mutex;
+use std::any::Any;
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::Weak;
 
 #[cfg(test)]
 #[path = "storage_test.rs"]
@@ -92,7 +91,7 @@ fn remove_where(
 }
 
 impl UploadCache {
-    fn entries(&self) -> std::sync::MutexGuard<'_, VecDeque<CachedUpload>> {
+    fn entries(&self) -> crate::platform::sync::MutexGuard<'_, VecDeque<CachedUpload>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -230,7 +229,7 @@ impl State {
 
 impl Recycler {
     // Guards release storage while unwinding, so a poisoned lock must not panic again.
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+    fn state(&self) -> crate::platform::sync::MutexGuard<'_, State> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

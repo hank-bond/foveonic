@@ -7,16 +7,17 @@ use super::{
     view_plan::{ImageState, Planned},
     worker::{ColorPickRequest, MemoryPreference, Pending, ScopeRequest, Update},
 };
+use crate::channels::{Receiver, Select, Sender};
 use crate::rendering::request::RequestId;
-use crossbeam_channel::{Receiver, Select, Sender};
 use eframe::egui;
+use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
 use foveonic::{disk_cache::Cache, source::SourceOrigin};
 use std::{
     cell::{Cell, RefCell},
-    sync::{Arc, Condvar, Mutex},
-    time::Instant,
+    sync::Arc,
 };
+use web_time::Instant;
 
 type Slot = Arc<(Mutex<Pending>, Condvar)>;
 
@@ -52,7 +53,7 @@ pub(super) struct Handle {
     /// The coordinator can hold a rendered image. Dropping waits for it to
     /// release it, or the process can exit and unload the graphics driver
     /// while the thread still drops GPU objects.
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 
 impl Handle {
@@ -64,11 +65,11 @@ impl Handle {
         context: egui::Context,
         loader: super::source_loader::Service,
     ) -> (Self, Receiver<Update>) {
-        let (commands, input) = crossbeam_channel::unbounded();
-        let (output, updates) = crossbeam_channel::bounded(super::REPLY_SLOTS);
+        let (commands, input) = crate::channels::unbounded();
+        let (output, updates) = crate::channels::bounded(super::REPLY_SLOTS);
         let status = Arc::new(Mutex::new(Arc::new(Status::default())));
         let published = status.clone();
-        let thread = std::thread::Builder::new()
+        let thread = foveonic::platform::thread::Builder::new()
             .name("render-coordinator".into())
             .spawn(move || {
                 let mut runtime = Runtime {
@@ -281,7 +282,7 @@ impl Runtime {
             let source_result = select.recv(&loaded_sources);
             let receive = self.held.is_none().then(|| select.recv(&results));
             let send = self.held.is_some().then(|| select.send(&output));
-            let operation = select.select();
+            let operation = crate::channels::select(&mut select);
             let index = operation.index();
             if index == command {
                 match operation.recv(&commands) {

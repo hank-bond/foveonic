@@ -123,7 +123,7 @@ fn complete_native_stage1_return_from_calibrated_input() {
             &floats("input-rgb.f32"),
         )
         .unwrap();
-    let started = std::time::Instant::now();
+    let started = web_time::Instant::now();
     let output = two_scale_noise::apply(
         &gpu.test_context(),
         &input,

@@ -1,9 +1,16 @@
 //! Records the source identity needed to interpret support reports from released builds.
 
+// Runs on the build host, not the target.
+#![allow(clippy::disallowed_methods)]
+
 /// Enough of the revision to tell test builds apart, as Git abbreviates it.
 const SHORT_COMMIT_LENGTH: usize = 7;
 
+#[path = "src/platform/targets.rs"]
+mod targets;
+
 fn main() {
+    targets::declare();
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     emit(&root);
 }

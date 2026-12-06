@@ -1,12 +1,12 @@
 //! Captures immutable app images and controls delivery timing for opt-in native checks.
 
 use super::Pending;
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crate::channels::{bounded, Receiver, Sender};
+use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::{inspection::Content, render::Engine};
-use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
-};
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 struct Capture {
     image: Content,
@@ -94,6 +94,8 @@ impl Service {
         !self.captures.is_empty()
     }
 
+    // Diagnostic image captures write files on native builds only.
+    #[allow(clippy::disallowed_methods)]
     pub fn capture_one(&self, engine: &Engine) -> bool {
         let Ok(capture) = self.captures.try_recv() else {
             return false;
@@ -151,7 +153,9 @@ mod tests {
         service.before_delivery(Path::new("other"), 2);
         service.before_delivery(Path::new("photo"), 1);
         assert!(hold.reached.is_empty());
-        let worker = std::thread::spawn(move || service.before_delivery(Path::new("photo"), 2));
+        let worker = foveonic::platform::thread::spawn(move || {
+            service.before_delivery(Path::new("photo"), 2)
+        });
         hold.reached
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();

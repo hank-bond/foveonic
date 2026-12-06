@@ -3,12 +3,13 @@
 use super::PreparedPreview;
 use eframe::egui;
 use foveonic::diagnostics as trace;
+use foveonic::platform::sync::{mpsc, Condvar, Mutex};
 use foveonic::priority::Priority;
 use foveonic::{disk_cache::Cache, priority::Demand};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Condvar, Mutex},
+    sync::Arc,
 };
 
 // Bound decoded replies independently of the inexpensive queued file paths.
@@ -104,7 +105,7 @@ impl Worker {
         let source = cache.clone();
         let staging = crate::display_image::Staging::default();
         let worker_staging = staging.clone();
-        let builder = std::thread::Builder::new().name(
+        let builder = foveonic::platform::thread::Builder::new().name(
             (if kind == Kind::Thumbnail {
                 "browser-thumbnail-loader"
             } else {

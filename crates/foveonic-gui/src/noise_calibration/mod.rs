@@ -1,20 +1,19 @@
 //! Coordinates cap review and one user calibration through explicit background jobs and immutable profile selection.
 
 use eframe::egui;
+use foveonic::platform::sync::mpsc;
 use foveonic::priority::Priority;
 use foveonic::{
     noise_calibration::{self as calibration, Calibration, Capture, Condition, TrainingProgress},
     render::Engine,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
-};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 mod captures;
 mod view;
@@ -63,7 +62,7 @@ enum Job {
         cancel: Arc<AtomicBool>,
         /// Training renders on the GPU. Dropping the job waits for it, or the
         /// process can exit and unload the graphics driver while it runs.
-        thread: Option<std::thread::JoinHandle<()>>,
+        thread: Option<foveonic::platform::thread::JoinHandle<()>>,
     },
 }
 impl Job {
@@ -112,7 +111,7 @@ impl State {
         slot: &mut Slot,
         trim: crate::rendering::worker::TrimRequest,
     ) -> Self {
-        let directory = crate::preferences::storage_directory();
+        let directory = crate::host::storage_directory();
         let mut error = None;
         let user = directory.as_ref().and_then(|d| {
             let path = d.join(PROFILE_FILE);
@@ -213,7 +212,7 @@ impl State {
         let ctx = self.context.clone();
         let (tx, rx) = mpsc::channel();
         self.job = Some(Job::Save(rx));
-        std::thread::spawn(move || {
+        foveonic::platform::thread::spawn(move || {
             let result = cache.background(|| dataset.save(&directory)).map_err(|e| {
                 foveonic::support::report_error(
                     "noise_calibration.save_dataset",
@@ -244,7 +243,7 @@ impl State {
         let ctx = self.context.clone();
         let (tx, rx) = mpsc::channel();
         self.job = Some(Job::Import(rx));
-        std::thread::spawn(move || {
+        foveonic::platform::thread::spawn(move || {
             foveonic::support::event(
                 foveonic::support::Level::Info,
                 "calibration.import_started",
@@ -286,7 +285,7 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancellation = cancel.clone();
         let (tx, rx) = mpsc::channel();
-        let thread = std::thread::spawn(move || {
+        let thread = foveonic::platform::thread::spawn(move || {
             let destination = directory.join(PROFILE_FILE);
             let mut training_fields = captures::destination_fields(&destination);
             training_fields["captures"] = serde_json::json!(captures.len());
@@ -436,9 +435,9 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let held = Arc::new(());
         let (cancelled, released) = (cancel.clone(), held.clone());
-        let thread = std::thread::spawn(move || {
+        let thread = foveonic::platform::thread::spawn(move || {
             while !cancelled.load(Ordering::Acquire) {
-                std::thread::yield_now();
+                foveonic::platform::thread::yield_now();
             }
             drop(released);
         });

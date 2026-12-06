@@ -830,6 +830,10 @@ pub enum SourceStorage {
     PackedRgbBluePhases,
 }
 
+/// A file identity includes its modification time, so a file without one has none.
+pub(crate) const NO_MODIFICATION_TIME: &str =
+    "the file has no readable modification time since 1970";
+
 /// The disk cache's freshness contract for a source file, shared by every source loader.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize, Hash)]
 pub struct FileIdentity {
@@ -847,12 +851,12 @@ impl FileIdentity {
                 fields.str("source", &path.to_string_lossy());
             },
         );
-        let canonical = path.canonicalize()?;
-        let metadata = std::fs::metadata(&canonical)?;
-        let modified = metadata.modified()?.duration_since(std::time::UNIX_EPOCH)?;
+        let canonical = crate::platform::files::canonicalize(path)?;
+        let metadata = crate::platform::files::metadata(&canonical)?;
+        let modified = metadata.modified.ok_or(NO_MODIFICATION_TIME)?;
         Ok(Self {
             location: canonical.as_os_str().as_encoded_bytes().to_vec(),
-            length: metadata.len(),
+            length: metadata.length,
             modified_seconds: modified.as_secs(),
             modified_nanos: modified.subsec_nanos(),
         })
@@ -949,7 +953,7 @@ pub struct Source {
 
 /// Decodes of the originals a check watches. Empty unless a check asks, so
 /// ordinary use records nothing.
-static WATCHED_DECODES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
+static WATCHED_DECODES: std::sync::LazyLock<crate::platform::sync::Mutex<HashMap<PathBuf, u64>>> =
     std::sync::LazyLock::new(Default::default);
 
 /// Count from zero the decodes of each of `paths`, for checks that nothing

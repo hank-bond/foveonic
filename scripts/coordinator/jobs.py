@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import json
 from typing import Callable
 
-from coordinator.layout import COMPARISON, HOST_TOOL, TOOLS, from_checkout
+from coordinator.layout import COMPARISON, HOST_TOOL, TOOLS, WEB_CHECK, from_checkout
 
 ACCEPTANCE_CATALOG = 'scripts/profiling/acceptance_cases.json'
 RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
@@ -118,7 +118,7 @@ def stage_order(jobs):
 def fixed_jobs(settings):
     """Jobs the coordinator defines itself, with the tested revision's change-gate suites and stack."""
     stack = {'RUST_MIN_STACK': settings['test_stack']}
-    return [
+    jobs = [
         # The profiling and scripts suites fail on Windows (see the Windows release plan).
         Job('python-suites', UNIX, frozenset(), lambda host: [
             Step('python-' + suite.replace('/', '-'),
@@ -136,6 +136,21 @@ def fixed_jobs(settings):
                                           '--test-threads=1'), stack)],
             stages=('app-build',), change_gate=True),
     ]
+    # Revisions before the browser build have no browser lint. Only the macOS install script
+    # adds the browser target.
+    if lint := settings.get('browser_lint'):
+        jobs.append(Job('browser-lint', frozenset({'macos'}), frozenset(), lambda host: [
+            Step('browser-lint', tuple(lint['argv']), lint['environment'])], change_gate=True))
+    # The browser check runs headless Chrome for Testing, which Playwright installs on the macOS
+    # host. Its heap readings are written last, so their return shows the whole check finished.
+    # The inputs stage stands in for shipping the example originals it opens, which only that
+    # stage does; the macOS gate runs it for the acceptance jobs anyway. Only heap.json comes
+    # back; the frame measurements stay on the host.
+    if script := settings.get('web_check'):
+        jobs.append(Job('web-check', frozenset({'macos'}), frozenset({'gpu'}), lambda host: [
+            Step('web-check', host_tool(host, 'web-check', script))],
+            stages=('inputs',), evidence=(f'{WEB_CHECK}/heap.json',), change_gate=True))
+    return jobs
 
 
 def group_jobs(inventory, settings):

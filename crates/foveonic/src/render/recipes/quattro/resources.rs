@@ -101,6 +101,8 @@ impl ResourceDirectory {
         Ok(Self { maps })
     }
 
+    // Only research checks load calibration from a folder.
+    #[allow(clippy::disallowed_methods)]
     pub(crate) fn new(directory: &Path) -> Result<Self> {
         if !directory.is_dir() {
             return Err("blue calibration resource directory does not exist".into());
@@ -201,6 +203,8 @@ fn integer(value: f64, name: &str) -> Result<u16> {
     Ok(value as u16)
 }
 
+// Only research checks load calibration from a folder. Every build embeds the maps it uses.
+#[allow(clippy::disallowed_methods)]
 fn load(path: &Path) -> Result<GainMap> {
     let maximum = MAXIMUM_MAP_SAMPLES * 4 + 4;
     let mut data = Vec::new();

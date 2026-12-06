@@ -18,11 +18,11 @@ pub fn collect() -> Value {
         "total_ram_bytes":system.total_memory(),
         "gpu_inventory":{"status":"pending"}});
     super::update_context("system", context.clone());
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     {
         context["os"]["windows_update"] = windows_update();
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     {
         context["os"]["product_build"] = macos_product_build(macos_command_output(
             "/usr/bin/sw_vers",
@@ -36,7 +36,7 @@ pub fn collect() -> Value {
     context
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(macos, test))]
 fn macos_product_build(output: std::io::Result<String>) -> Value {
     let source = "sw_vers -buildVersion";
     match output {
@@ -52,7 +52,7 @@ fn macos_product_build(output: std::io::Result<String>) -> Value {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 fn windows_update() -> Value {
     use windows::{
         core::w,
@@ -97,7 +97,7 @@ fn windows_update() -> Value {
         "source":"HKLM Windows NT/CurrentVersion"})
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 fn gpu_inventory(_: u64) -> Value {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     let collect = || -> windows::core::Result<Vec<Value>> {
@@ -139,7 +139,7 @@ fn gpu_inventory(_: u64) -> Value {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn gpu_inventory(total_ram: u64) -> Value {
     match display_report() {
         Ok(report) => mac_gpu_inventory(&report, total_ram, cfg!(target_arch = "aarch64")),
@@ -147,7 +147,7 @@ fn gpu_inventory(total_ram: u64) -> Value {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(macos, test))]
 fn mac_gpu_inventory(report: &Value, total_ram: u64, apple_silicon: bool) -> Value {
     let Some(adapters) = report.get("SPDisplaysDataType").and_then(Value::as_array) else {
         return json!({"status":"unavailable","reason":"system_profiler omitted GPU inventory"});
@@ -164,7 +164,7 @@ fn mac_gpu_inventory(report: &Value, total_ram: u64, apple_silicon: bool) -> Val
     json!({"status":"collected","adapters":adapters})
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn display_report() -> std::io::Result<Value> {
     let output = macos_command_output(
         "/usr/sbin/system_profiler",
@@ -174,13 +174,13 @@ fn display_report() -> std::io::Result<Value> {
     serde_json::from_str(&output).map_err(std::io::Error::other)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn macos_command_output(program: &str, arguments: &[&str], limit: u64) -> std::io::Result<String> {
     use std::{
         io::{Read, Seek},
         process::{Command, Stdio},
-        time::{Duration, Instant},
     };
+    use web_time::{Duration, Instant};
     let mut file = tempfile::tempfile()?;
     let mut child = Command::new(program)
         .args(arguments)
@@ -200,7 +200,7 @@ fn macos_command_output(program: &str, arguments: &[&str], limit: u64) -> std::i
                 format!("{program} timed out"),
             ));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        crate::platform::thread::sleep(Duration::from_millis(25));
     };
     if !status.success() {
         return Err(std::io::Error::other(format!(
@@ -218,7 +218,7 @@ fn macos_command_output(program: &str, arguments: &[&str], limit: u64) -> std::i
     Ok(output)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(macos, windows)))]
 fn gpu_inventory(_: u64) -> Value {
     json!({"status":"unavailable","reason":"Physical GPU capacity collection is not implemented for this platform. Selected adapter identity is recorded separately."})
 }

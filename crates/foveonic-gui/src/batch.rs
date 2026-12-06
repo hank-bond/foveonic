@@ -3,6 +3,7 @@
 use crate::export::{self, Export, ExportFormat};
 use eframe::egui;
 use foveonic::diagnostics as trace;
+use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
 use foveonic::{
@@ -12,16 +13,14 @@ use foveonic::{
     render::{Engine, NativePhoto, Settings},
     source::Result,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Condvar, Mutex,
-    },
-    time::Instant,
-};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use web_time::Instant;
 
 #[derive(Clone)]
 pub struct Photo {
@@ -129,7 +128,7 @@ pub struct Worker {
     recorded: Arc<Mutex<Option<Recorded>>>,
     scans: Arc<Mutex<Option<Scanned>>>,
     directory: Arc<Mutex<Option<(PathBuf, bool)>>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Worker {
     /// An export leaves spare storage on the device the render thread
@@ -158,7 +157,7 @@ impl Worker {
         let directory = Arc::new(Mutex::new(None));
         let checked_directory = directory.clone();
         let mut engine = engine;
-        let builder = std::thread::Builder::new().name("batch".into());
+        let builder = foveonic::platform::thread::Builder::new().name("batch".into());
         let spawned = builder.spawn(move || {
             let mut unavailable_directory = None;
             // A newer scan replaces this one; closing the app ends it, so it is
@@ -210,9 +209,9 @@ impl Worker {
                             fields.str("path", &path.to_string_lossy());
                         },
                     );
-                    let available = match fs::metadata(&path) {
+                    let available = match foveonic::platform::files::metadata(&path) {
                         Ok(metadata) => {
-                            if metadata.is_dir() {
+                            if metadata.is_folder {
                                 unavailable_directory = None;
                                 true
                             } else {
@@ -404,7 +403,7 @@ fn start_history_lookups(
     progress: Arc<Mutex<Progress>>,
     context: egui::Context,
 ) {
-    std::thread::Builder::new()
+    foveonic::platform::thread::Builder::new()
         .name("import-history".into())
         .spawn(move || loop {
             let lookup = {
@@ -651,7 +650,7 @@ fn run_batch(
         ..Default::default()
     };
     let result = (|| -> Result<()> {
-        fs::create_dir_all(&batch.destination)?;
+        foveonic::platform::files::create_dir_all(&batch.destination)?;
         let mut history = match batch.operation {
             Operation::Browse => None,
             Operation::Import { decisions } => {
@@ -838,6 +837,8 @@ fn export_photo(
     }
 }
 
+// Import copies are unavailable in the browser build.
+#[allow(clippy::disallowed_methods)]
 fn import_photo(
     engine: &Engine,
     photo: &Photo,

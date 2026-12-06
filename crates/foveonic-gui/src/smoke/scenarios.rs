@@ -10,12 +10,15 @@ use eframe::egui;
 use foveonic::render::ProcessingQuality;
 use foveonic::{profile::Mode, render::Settings};
 use serde::Deserialize;
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    path::{Path, PathBuf},
-    sync::{Arc, Weak},
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Weak;
+use std::time::Duration;
+use web_time::Instant;
 
 /// How long a slider step waits for its control to scroll into view.
 const SLIDER_REVEAL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -250,7 +253,7 @@ enum Phase {
 
 struct ImageCapture {
     evidence: serde_json::Value,
-    result: crossbeam_channel::Receiver<Result<(), String>>,
+    result: crate::channels::Receiver<Result<(), String>>,
     finished: bool,
 }
 
@@ -1605,10 +1608,10 @@ impl Scenario {
             match capture.result.try_recv() {
                 Ok(Ok(())) => capture.finished = true,
                 Ok(Err(error)) => return Err(format!("image capture failed: {error}")),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                Err(crate::channels::TryRecvError::Disconnected) => {
                     return Err("image capture worker stopped".into());
                 }
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
+                Err(crate::channels::TryRecvError::Empty) => {}
             }
         }
         Ok(captures.iter().all(|capture| capture.finished))
@@ -2512,9 +2515,9 @@ mod automation_tests {
             assert!(!case.observes_controls());
         }
         for case in observers {
-            std::thread::spawn(move || {
+            foveonic::platform::thread::spawn(move || {
                 assert!(!crate::automation::enabled());
-                let case = std::thread::spawn(move || {
+                let case = foveonic::platform::thread::spawn(move || {
                     assert!(!crate::automation::enabled());
                     case
                 })
@@ -2522,14 +2525,16 @@ mod automation_tests {
                 .unwrap();
                 enable_automation_for(Some(case));
                 assert!(crate::automation::snapshot().is_some());
-                assert!(!std::thread::spawn(crate::automation::enabled)
-                    .join()
-                    .unwrap());
+                assert!(
+                    !foveonic::platform::thread::spawn(crate::automation::enabled)
+                        .join()
+                        .unwrap()
+                );
             })
             .join()
             .unwrap();
         }
-        std::thread::spawn(|| {
+        foveonic::platform::thread::spawn(|| {
             enable_automation_for(None);
             assert!(!crate::automation::enabled());
             enable_automation_for(Some(Case::WarmEdit));

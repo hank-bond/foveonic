@@ -11,17 +11,11 @@ pub const APP_NAME: &str = match option_env!("FOVEONIC_APP_NAME") {
 };
 /// The window's identity on Linux desktops. It names the desktop entry,
 /// AppStream metadata and icon. Storage keeps `APP_ID`.
+#[cfg(not(browser))]
 pub const DESKTOP_ID: &str = "app.foveonic.Foveonic";
 /// Where settings that could not be read are kept, so the next save does not
 /// replace the user's presets with defaults.
 const UNREADABLE_FILE: &str = "settings.unreadable.json";
-
-/// Where the application keeps its own files. Smoke runs use their own folder.
-pub fn storage_directory() -> Option<std::path::PathBuf> {
-    std::env::var_os("FOVEONIC_GUI_SMOKE_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| eframe::storage_dir(APP_ID))
-}
 
 /// Application display limits. The window always remains host color managed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -347,7 +341,7 @@ pub struct AppSettings {
 }
 impl AppSettings {
     pub fn load() -> Self {
-        Self::at(storage_directory().map(|directory| directory.join(SETTINGS_FILE)))
+        Self::at(crate::host::storage_directory().map(|directory| directory.join(SETTINGS_FILE)))
     }
     fn at(path: Option<std::path::PathBuf>) -> Self {
         let saved = path.as_deref().map_or(Ok(None), |path| {
@@ -411,13 +405,13 @@ impl Drop for AppSettings {
 /// tens of milliseconds. Only the newest waiting contents are written, and
 /// dropping the writer finishes the last write.
 struct Writer {
-    contents: Option<std::sync::mpsc::Sender<Vec<u8>>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    contents: Option<foveonic::platform::sync::mpsc::Sender<Vec<u8>>>,
+    thread: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Writer {
     fn new(path: std::path::PathBuf) -> Self {
-        let (contents, waiting) = std::sync::mpsc::channel::<Vec<u8>>();
-        let thread = std::thread::spawn(move || {
+        let (contents, waiting) = foveonic::platform::sync::mpsc::channel::<Vec<u8>>();
+        let thread = foveonic::platform::thread::spawn(move || {
             while let Ok(mut bytes) = waiting.recv() {
                 while let Ok(newer) = waiting.try_recv() {
                     bytes = newer;
@@ -967,7 +961,7 @@ mod tests {
         assert!(written.get("editor").is_some() && written.get("finder_preview").is_some());
         assert!(written.get("shared").is_none());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     #[test]
     fn settings_are_saved_where_the_finder_extensions_look() {
         let home = std::env::var_os("HOME")

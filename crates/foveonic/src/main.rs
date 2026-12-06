@@ -284,7 +284,7 @@ fn convert(
         }
         let mut profile = Profile::new(mode);
         let before = engine.gpu_activity();
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         phase = "render-image";
         let image = engine.render(source, settings, &mut profile)?;
         if mode.enabled() {
@@ -299,7 +299,7 @@ fn convert(
         }
         let mut profile = Profile::new(mode);
         let before = engine.gpu_activity();
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         phase = "encode-image";
         let size = engine.write_image(&image, destination, format, encoding, &mut profile)?;
         if mode.enabled() {
@@ -453,12 +453,18 @@ fn run() -> Result<()> {
                     serde_json::json!({"operation":operation}),
                 );
                 let mut profile = Profile::new(profiling);
-                foveonic::dng::write_source(
-                    &engine,
-                    &source,
-                    &settings,
+                foveonic::importing::write_output(
                     &destination,
-                    &mut profile,
+                    foveonic::importing::ConflictPolicy::Overwrite,
+                    |staged| {
+                        foveonic::dng::write_source(
+                            &engine,
+                            &source,
+                            &settings,
+                            staged,
+                            &mut profile,
+                        )
+                    },
                 )
                 .map_err(|error| {
                     foveonic::support::reported_error("cli.export_dng", error, operation.clone())
@@ -860,8 +866,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "foveonic-batch-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));

@@ -4,13 +4,12 @@ use super::scenarios::number_edit;
 use super::{App, Smoke};
 use crate::multi_edit_controls::NumberChange;
 use eframe::egui;
+use foveonic::platform::sync::mpsc;
 use foveonic::render::Settings;
 use serde_json::{json, Value};
-use std::{
-    path::PathBuf,
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::path::PathBuf;
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Clone, Copy)]
 enum Phase {
@@ -126,7 +125,7 @@ impl LifecycleJourney {
         }
         self.last_read = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        foveonic::platform::thread::spawn(move || {
             let _ = tx.send(
                 foveonic::sidecar::load(&path)
                     .map(foveonic::sidecar::Saved::settings)
@@ -654,7 +653,7 @@ impl LifecycleJourney {
                 self.check("import-does-not-write-source", actual.as_ref().is_some_and(|s| Self::matches(s, self.saved.as_ref().unwrap())), json!({"source":first,"actual_exposure":actual.as_ref().map(|s| s.exposure),"expected_exposure":self.saved.as_ref().unwrap().exposure}))?;
                 let destination = destination.to_owned();
                 let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
+                foveonic::platform::thread::spawn(move || {
                     let result = std::fs::create_dir_all(destination)
                         .map(|_| json!({}))
                         .map_err(|e| e.to_string());
@@ -754,7 +753,7 @@ impl LifecycleJourney {
                 let output = destination.join(first.file_name().ok_or("source has no filename")?);
                 let expected = self.review.as_ref().unwrap().clone();
                 let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
+                foveonic::platform::thread::spawn(move || {
                     let result = (|| -> Result<Value, String> {
                         use std::io::Read;
                         let mut original = std::io::BufReader::new(

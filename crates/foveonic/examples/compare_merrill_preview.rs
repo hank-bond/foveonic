@@ -9,7 +9,8 @@ use foveonic::{
 };
 use image::ImageEncoder;
 use serde_json::{json, Value};
-use std::{fs, io::BufReader, path::Path, sync::Arc, time::Instant};
+use std::{fs, io::BufReader, path::Path, sync::Arc};
+use web_time::Instant;
 
 const VARIANTS: [&str; 3] = ["full", "reduced", "skip-speckle"];
 const SCENES: [&str; 6] = [

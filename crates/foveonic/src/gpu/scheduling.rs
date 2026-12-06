@@ -3,7 +3,7 @@
 
 use super::{Gpu, SubmissionId};
 #[cfg(test)]
-use std::sync::Mutex;
+use crate::platform::sync::Mutex;
 
 /// What tests read to prove submission bounds without timing anything.
 #[cfg(test)]
@@ -95,7 +95,7 @@ impl Tick<'_> {
         mut self,
         finished: Option<SubmissionId>,
     ) -> crate::source::Result<std::time::Duration> {
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let stepped = self.gpu.last_submission() != self.before;
         let until = finished.max(self.before.filter(|_| stepped));
         self.completed = true;

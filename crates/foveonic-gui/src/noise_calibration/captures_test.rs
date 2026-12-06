@@ -78,7 +78,7 @@ fn stale_availability_cannot_enable_training_for_a_changed_dataset() {
     assert!(status.missing.is_empty());
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 #[test]
 fn calibration_logging_accepts_non_utf8_native_paths() {
     use std::os::unix::ffi::OsStringExt;

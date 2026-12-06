@@ -2,7 +2,8 @@
 
 use super::*;
 use foveonic::priority::Priority;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
@@ -380,7 +381,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let deadline = Instant::now() + Duration::from_secs(90);
     while worker.progress().running {
         assert!(Instant::now() < deadline, "batch did not finish");
-        std::thread::sleep(Duration::from_millis(10));
+        foveonic::platform::thread::sleep(Duration::from_millis(10));
     }
     let progress = worker.progress();
     assert_eq!(progress.completed, 2);
@@ -604,10 +605,10 @@ fn a_finished_export_has_the_render_thread_trim_what_it_left() {
         },
     }));
     while worker.summary().running {
-        std::thread::yield_now();
+        foveonic::platform::thread::yield_now();
     }
     assert_eq!(worker.summary().completed, 1);
     while engine.reuse_storage_bytes() != 0 {
-        std::thread::yield_now();
+        foveonic::platform::thread::yield_now();
     }
 }

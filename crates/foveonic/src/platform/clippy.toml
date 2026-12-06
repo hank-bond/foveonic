@@ -1,0 +1,37 @@
+# Threads, locks, channels, clocks and file opens differ between native targets
+# and a browser, so shared code reaches them through `foveonic::platform`. Only
+# `platform` and the interface's `channels` module use these directly, besides
+# native-only work that allows them where it is declared.
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "use foveonic::platform::thread" },
+    { path = "std::thread::scope", reason = "use foveonic::platform::thread" },
+    { path = "std::thread::sleep", reason = "use foveonic::platform::thread" },
+    { path = "std::thread::Builder::spawn", reason = "use foveonic::platform::thread" },
+    { path = "std::thread::Builder::spawn_scoped", reason = "use foveonic::platform::thread" },
+    { path = "std::fs::File::open", reason = "use foveonic::platform::files" },
+    { path = "std::fs::File::create", reason = "use foveonic::platform::files" },
+    { path = "std::fs::File::create_new", reason = "use foveonic::platform::files" },
+    { path = "std::fs::OpenOptions::open", reason = "use foveonic::platform::files" },
+    { path = "std::fs::read", reason = "use foveonic::platform::files or storage" },
+    { path = "std::fs::read_to_string", reason = "use foveonic::platform::files or storage" },
+    { path = "std::fs::write", reason = "use foveonic::platform::storage" },
+    { path = "std::fs::metadata", reason = "use foveonic::platform::files" },
+    { path = "std::fs::symlink_metadata", reason = "use foveonic::platform::files" },
+    { path = "std::fs::read_dir", reason = "use foveonic::platform::files" },
+    { path = "std::fs::canonicalize", reason = "use foveonic::platform::files" },
+    { path = "std::time::SystemTime::now", reason = "panics in a browser; use web_time" },
+    { path = "crossbeam_channel::bounded", reason = "use the interface's channels module" },
+    { path = "crossbeam_channel::unbounded", reason = "use the interface's channels module" },
+]
+disallowed-types = [
+    { path = "std::sync::Mutex", reason = "use foveonic::platform::sync" },
+    { path = "std::sync::Condvar", reason = "use foveonic::platform::sync" },
+    { path = "std::sync::RwLock", reason = "use foveonic::platform::sync" },
+    { path = "std::sync::OnceLock", reason = "use foveonic::platform::sync, whose initializer may suspend" },
+    { path = "std::sync::mpsc::Sender", reason = "use foveonic::platform::sync::mpsc" },
+    { path = "std::sync::mpsc::SyncSender", reason = "use foveonic::platform::sync::mpsc" },
+    { path = "std::sync::mpsc::Receiver", reason = "use foveonic::platform::sync::mpsc" },
+    { path = "std::time::Instant", reason = "use web_time::Instant, which a browser supports" },
+    { path = "crossbeam_channel::Sender", reason = "use the interface's channels module" },
+    { path = "crossbeam_channel::Receiver", reason = "use the interface's channels module" },
+]

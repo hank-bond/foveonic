@@ -2,13 +2,12 @@
 
 use super::{App, Smoke};
 use eframe::egui;
+use foveonic::platform::sync::mpsc;
 use foveonic::render::Settings;
 use serde_json::{json, Value};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-    sync::mpsc,
-};
+use std::io::Read;
+use std::path::Path;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy)]
 enum Phase {
@@ -55,7 +54,7 @@ impl DamagedRecovery {
                 let broken = scratch.join("truncated.x3f");
                 self.broken = Some(broken.clone());
                 let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
+                foveonic::platform::thread::spawn(move || {
                     let result = (|| -> Result<u64, String> {
                         let input = std::fs::File::open(source).map_err(|e| e.to_string())?;
                         let size = input.metadata().map_err(|e| e.to_string())?.len();

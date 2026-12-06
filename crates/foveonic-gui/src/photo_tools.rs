@@ -537,10 +537,10 @@ mod tests {
 
     #[test]
     fn coalesced_selection_clicks_complete_without_reentering_context_data() {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = foveonic::platform::sync::mpsc::channel();
         // A regression deadlocks its own egui context. Bound the test without
         // joining that thread, so one failure cannot hang the entire suite.
-        std::thread::spawn(move || {
+        foveonic::platform::thread::spawn(move || {
             let ctx = egui::Context::default();
             let pos = egui::pos2(100., 100.);
             let mut observed = Vec::new();

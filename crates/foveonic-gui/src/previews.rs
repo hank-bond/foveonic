@@ -3,15 +3,15 @@
 use crate::{preview_image::PreparedPreview, rendering::worker::RenderResult, viewport};
 use eframe::{egui, egui_wgpu, wgpu};
 use foveonic::diagnostics as trace;
+use foveonic::platform::sync::{mpsc, Condvar, Mutex};
 use foveonic::{
     disk_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
 };
-use std::{
-    collections::HashSet,
-    path::PathBuf,
-    sync::{mpsc, Arc, Condvar, Mutex},
-    time::{Duration, Instant},
-};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 
 // Enough detail for a fitted viewport without retaining native-size JPEGs.
 const PREVIEW_SIDE: u32 = foveonic::disk_cache::PREVIEW_MAX_SIDE;
@@ -91,7 +91,7 @@ pub struct Previews {
     sent: Option<(PathBuf, u64)>,
     staging: crate::display_image::Staging,
     resource_revision: u64,
-    worker: Option<std::thread::JoinHandle<()>>,
+    worker: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Previews {
     pub fn invalidate(&mut self) {
@@ -110,7 +110,7 @@ impl Previews {
         let (tx, replies) = mpsc::sync_channel(READY_CAPACITY);
         let staging = crate::display_image::Staging::default();
         let worker_staging = staging.clone();
-        let builder = std::thread::Builder::new().name("rendered-previews".into());
+        let builder = foveonic::platform::thread::Builder::new().name("rendered-previews".into());
         let spawned = builder.spawn(move || {
             loop {
                 let job = {
@@ -537,7 +537,7 @@ mod tests {
     /// The surface needs a Core Animation layer, as in the display test.
     #[test]
     #[ignore = "requires a GPU"]
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     fn generating_a_preview_never_races_a_surface_reconfiguration() {
         let rs = crate::navigator::gpu_tests::state();
         let gate = std::sync::Arc::new(foveonic::priority::Gate::default());

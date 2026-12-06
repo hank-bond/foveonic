@@ -6,8 +6,8 @@ use foveonic::source::MetadataSummary;
 use std::{
     fs,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
 };
+use web_time::{Duration, Instant};
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// A photo's settings when the user has no default recipe.
@@ -50,7 +50,7 @@ fn load(session: &mut Session, path: &std::path::Path) -> Settings {
             Instant::now() < deadline,
             "recipe resolution did not complete"
         );
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
 }
 fn failure(session: &mut Session) {
@@ -74,7 +74,7 @@ fn wait(session: &mut Session, message: &str, done: impl Fn(&Session) -> bool) {
             return;
         }
         assert!(Instant::now() < deadline, "{message}");
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
 }
 fn session(enabled: bool) -> Session {
@@ -452,7 +452,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
             break replies;
         }
         assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     };
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].path, b);
@@ -501,7 +501,7 @@ fn malformed_recipes_open_with_defaults_and_a_warning_until_the_next_edit_replac
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 #[test]
 fn a_recipe_that_cannot_be_read_opens_with_defaults_and_is_not_replaced() {
     use std::os::unix::fs::PermissionsExt;

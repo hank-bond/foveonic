@@ -349,7 +349,7 @@ mod tests {
             .test_context()
             .upload("Native cluster mask", &mask)
             .unwrap();
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let output = crate::nodes::sensor::chroma_clusters::apply(
             &gpu.test_context(),
             input.clone(),

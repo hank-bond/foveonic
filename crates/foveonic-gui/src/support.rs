@@ -1,7 +1,10 @@
 //! Starts support reporting before graphics, forwards dependency warnings into the same history and saves it once at exit.
 
-use foveonic::support::{self, Config};
+use foveonic::support;
+#[cfg(not(browser))]
+use foveonic::support::Config;
 use serde_json::json;
+#[cfg(not(browser))]
 use std::path::PathBuf;
 
 static STARTUP_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -16,14 +19,17 @@ pub fn startup_failure(message: &str) {
         );
     }
 }
+#[cfg(not(browser))]
 pub fn startup_failed() -> bool {
     STARTUP_FAILED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 // The startup watch can end the process, so it shuts support down here too.
-static RUNTIME: std::sync::Mutex<Option<foveonic::support::Application>> =
-    std::sync::Mutex::new(None);
+#[cfg(not(browser))]
+static RUNTIME: foveonic::platform::sync::Mutex<Option<foveonic::support::Application>> =
+    foveonic::platform::sync::Mutex::new(None);
 
+#[cfg(not(browser))]
 pub fn initialize() {
     let runtime = foveonic::support::start_application(Config {
         directory: directory(),
@@ -37,6 +43,7 @@ pub fn initialize() {
 }
 
 /// Valid until shutdown, which only the end of `main` or a failing startup reaches.
+#[cfg(not(browser))]
 pub fn log_directory() -> PathBuf {
     RUNTIME
         .lock()
@@ -57,6 +64,7 @@ pub fn path(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+#[cfg(not(browser))]
 pub fn directory() -> PathBuf {
     // Automation keeps reports with its isolated, explicitly requested evidence.
     if let Some(path) = std::env::var_os("FOVEONIC_GUI_SMOKE_DIR") {
@@ -73,12 +81,13 @@ pub fn selected_gpu(state: &eframe::egui_wgpu::RenderState) {
         "vendor":info.vendor,"device":info.device,"device_type":format!("{:?}",info.device_type),
         "backend":format!("{:?}",info.backend),"driver":info.driver,"driver_info":info.driver_info,
         "features":format!("{:?}",state.device.features()), "limits":format!("{:?}",state.device.limits()),
-        "shader_compiler":if cfg!(target_os="windows") {"DXC (packaged dynamic libraries)"} else {"backend default"},
+        "shader_compiler":if cfg!(windows) {"DXC (packaged dynamic libraries)"} else {"backend default"},
         "capacity_source":"See system.gpu_inventory. API allocation limits are separate from physical capacity."}),
     );
 }
 
 /// Saves the support history. The lock stays held so a failing startup cannot exit midway.
+#[cfg(not(browser))]
 pub fn shutdown(success: bool) {
     let mut runtime = RUNTIME.lock().unwrap();
     if let Some(runtime) = runtime.take() {
@@ -88,6 +97,7 @@ pub fn shutdown(success: bool) {
 
 /// Logs through `report`, saves the support history and exits with a failure,
 /// unless `main` is already saving it on its way out.
+#[cfg(not(browser))]
 pub fn fail_and_exit(report: impl FnOnce()) {
     let mut runtime = RUNTIME.lock().unwrap();
     if let Some(runtime) = runtime.take() {
@@ -97,10 +107,10 @@ pub fn fail_and_exit(report: impl FnOnce()) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(macos, linux)))]
 mod tests {
     use super::*;
-    #[cfg(unix)]
+    #[cfg(any(macos, linux))]
     #[test]
     fn logging_a_non_utf8_path_keeps_the_report_serializable() {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};

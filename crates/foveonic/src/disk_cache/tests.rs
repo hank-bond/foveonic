@@ -2,11 +2,8 @@
 
 use super::*;
 use crate::source::{Metadata, MetadataSummary};
-use std::{
-    fs,
-    sync::atomic::Ordering,
-    time::{Duration, Instant},
-};
+use std::{fs, sync::atomic::Ordering};
+use web_time::{Duration, Instant};
 
 #[test]
 fn background_work_waiting_behind_an_export_gives_up_when_cancelled() {
@@ -16,13 +13,13 @@ fn background_work_waiting_behind_an_export_gives_up_when_cancelled() {
     let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let waiting = {
         let (cache, cancelled) = (cache.clone(), cancelled.clone());
-        std::thread::spawn(move || {
+        crate::platform::thread::spawn(move || {
             cache.background_unless(&|| cancelled.load(Ordering::Acquire), || {
                 panic!("work must not start behind the export")
             })
         })
     };
-    std::thread::sleep(Duration::from_millis(50));
+    crate::platform::thread::sleep(Duration::from_millis(50));
     cancelled.store(true, Ordering::Release);
     assert!(waiting.join().unwrap().is_none());
     drop(export);
@@ -183,7 +180,7 @@ fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_un
             Instant::now() < deadline,
             "complete cache preparation timed out"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        crate::platform::thread::sleep(Duration::from_millis(10));
     }
     let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
     let selection = cache.selection(&fixture.source).unwrap();
@@ -360,7 +357,7 @@ fn background_writes_obey_budget_changes_disable_and_clear() {
                 Instant::now() < deadline,
                 "background cache work did not settle"
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            crate::platform::thread::sleep(std::time::Duration::from_millis(5));
         }
     };
     wait_for(&|| path.exists());
@@ -408,7 +405,7 @@ fn reading_ahead_yields_to_foreground_and_follows_sidecar_and_source_changes() {
         cache.prefetch_window(window.clone(), selected);
     };
     pass(Some(shown.clone()));
-    std::thread::sleep(Duration::from_millis(30));
+    crate::platform::thread::sleep(Duration::from_millis(30));
     assert!(
         cache.selection(&fixture.source).is_none(),
         "reading ahead must yield to foreground work"
@@ -418,7 +415,7 @@ fn reading_ahead_yields_to_foreground_and_follows_sidecar_and_source_changes() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() {
             assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
+            crate::platform::thread::sleep(Duration::from_millis(5));
         }
     };
     wait(&|| cache.selection(&fixture.source).is_some());
@@ -462,7 +459,7 @@ fn original_folder_read_ahead_waits_for_foreground_and_decodes_nothing() {
         vec![merrill.clone(), quattro.clone(), classic.clone()],
         Some(merrill.clone()),
     );
-    std::thread::sleep(Duration::from_millis(150));
+    crate::platform::thread::sleep(Duration::from_millis(150));
     assert_eq!(cache.status().entries, 0);
     assert!(!cache.root.exists());
     drop(foreground);
@@ -473,7 +470,7 @@ fn original_folder_read_ahead_waits_for_foreground_and_decodes_nothing() {
             "folder prefetch did not finish: {:?}",
             cache.status()
         );
-        std::thread::sleep(Duration::from_millis(10));
+        crate::platform::thread::sleep(Duration::from_millis(10));
     }
     assert!(
         cache.selection(&merrill).is_none(),
@@ -561,7 +558,7 @@ fn foreground_open_holds_reading_ahead_then_it_resumes_in_browser_order() {
             "reading ahead did not resume: {:?}",
             cache.status()
         );
-        std::thread::sleep(Duration::from_millis(10));
+        crate::platform::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
         [&shown, &first, &second].map(|path| crate::source::decodes(path)),
@@ -748,7 +745,7 @@ fn startup_removes_the_cache_folder_of_earlier_versions() {
     let deadline = Instant::now() + Duration::from_secs(5);
     while temporary.path().join(OLD_NAMESPACE).exists() || stale_boot.exists() {
         assert!(Instant::now() < deadline, "earlier cache folders remain");
-        std::thread::sleep(Duration::from_millis(10));
+        crate::platform::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -782,7 +779,7 @@ fn a_failed_entry_write_stops_serving_the_shown_photo_old_entry() {
     let deadline = Instant::now() + Duration::from_secs(5);
     while cache.selection(&fixture.source).is_some() {
         assert!(Instant::now() < deadline, "the old entry is still served");
-        std::thread::sleep(Duration::from_millis(10));
+        crate::platform::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -800,7 +797,7 @@ fn an_outside_sidecar_edit_replaces_an_in_app_recipe_once_written() {
             Instant::now() < deadline,
             "the in-app recipe was not written"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        crate::platform::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
         super::selection::read(&cache.root, &identity, &settings)
@@ -822,7 +819,7 @@ fn an_outside_sidecar_edit_replaces_an_in_app_recipe_once_written() {
             Instant::now() < deadline,
             "reading ahead did not copy the outside recipe"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        crate::platform::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -852,7 +849,7 @@ fn a_browsed_record_outlives_an_unused_one_under_eviction() {
             .write(true)
             .open(entry(identity))
             .unwrap()
-            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(age))
+            .set_modified(web_time::UNIX_EPOCH + Duration::from_secs(age))
             .unwrap();
     }
     assert!(cache.selection(&fixture.source).is_some());
@@ -871,4 +868,11 @@ fn entries_outside_the_neighbourhood_are_forgotten() {
     cache.prefetch_window(elsewhere.clone(), elsewhere.first().cloned());
     assert!(cache.source_origin(&fixture.source).is_none());
     assert!(cache.selection(&fixture.source).is_none());
+}
+
+#[test]
+fn saved_settings_cannot_enable_a_cache_without_a_temporary_directory() {
+    let saved: Settings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+    assert!(saved.active_where(true));
+    assert!(!saved.active_where(false));
 }

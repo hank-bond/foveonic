@@ -1,7 +1,7 @@
 //! Tracks which kinds of display motion are in force and when each rests.
 
 use foveonic::priority::Motion;
-use std::time::Instant;
+use web_time::Instant;
 
 /// What moved in one frame.
 #[derive(Clone, Copy, Default)]

@@ -50,7 +50,7 @@ fn session_scale_switch_diagnostic() {
             settings.exposure_auto = false;
             let mut profile = Profile::new(Mode::Wall);
             let before = engine.gpu_activity();
-            let started = std::time::Instant::now();
+            let started = web_time::Instant::now();
             let artifact = engine
                 .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
                 .unwrap()

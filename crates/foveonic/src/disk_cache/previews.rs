@@ -1,18 +1,21 @@
 //! Stores bounded display previews under the cache's source identity, recipe, and shared LRU budget.
 
 use super::{lru, Cache, Command, Control, Identity, Settings, TEMP_SEQUENCE};
+use crate::platform::sync::Mutex;
 use crate::{
     preview::Preview,
     sidecar,
     source::{Metadata, ProcessingFamily, Result},
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    sync::{atomic::Ordering, Mutex},
-};
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 pub const MAX_SIDE: u32 = 2048;
 // Bump when photographic processing or preview encoding changes its appearance.
@@ -133,7 +136,7 @@ impl Cache {
     pub fn preview(&self, path: &Path) -> Option<Preview> {
         // The caller owns cooperative scheduling. Keep larger-image decoding
         // at background QoS on this dedicated thread.
-        crate::priority::lower_priority();
+        crate::platform::thread::lower_priority();
         let settings = self.control.lock().unwrap().settings.clone();
         if !settings.active() {
             return None;

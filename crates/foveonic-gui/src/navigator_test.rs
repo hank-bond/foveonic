@@ -311,7 +311,7 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while worker.busy() {
             assert!(Instant::now() < deadline, "source render did not settle");
-            std::thread::sleep(Duration::from_millis(1));
+            foveonic::platform::thread::sleep(Duration::from_millis(1));
         }
         frame
     }
@@ -328,7 +328,7 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
             if Instant::now() >= deadline {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            foveonic::platform::thread::sleep(Duration::from_millis(1));
         }
     }
 

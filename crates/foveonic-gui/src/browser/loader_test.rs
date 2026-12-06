@@ -59,7 +59,7 @@ fn stopping_with_full_image_replies_releases_priority_before_background_join() {
         loads.recv_timeout(HANG).unwrap();
     }
     let (finished, done) = mpsc::channel();
-    let background = std::thread::spawn(move || {
+    let background = foveonic::platform::thread::spawn(move || {
         cache.background(|| finished.send(()).unwrap());
     });
     worker.stop();

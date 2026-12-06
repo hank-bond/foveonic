@@ -222,7 +222,7 @@ fn gpu_stream_matches_full_sd15_stage() {
     };
     for iteration in 0..4 {
         let mut profile = Profile::new(crate::profile::Mode::Gpu);
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let output = apply(&gpu, &input, &p, &mut profile).unwrap();
         let actual = gpu.readback(&output).unwrap();
         assert_eq!(actual.len(), expected.len());

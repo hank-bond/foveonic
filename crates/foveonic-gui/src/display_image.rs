@@ -254,7 +254,8 @@ enum Storage {
 /// Display textures nothing owns any more. A shape drawn earlier in the frame
 /// may still name one, and painting a freed texture draws nothing, so they
 /// are freed when the next frame starts.
-static RETIRED: std::sync::Mutex<Vec<egui::TextureId>> = std::sync::Mutex::new(Vec::new());
+static RETIRED: foveonic::platform::sync::Mutex<Vec<egui::TextureId>> =
+    foveonic::platform::sync::Mutex::new(Vec::new());
 
 /// Free `id` once the frame that may still draw it has been painted.
 pub(crate) fn retire(id: egui::TextureId) {

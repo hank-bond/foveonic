@@ -1,11 +1,10 @@
 //! Shows request-to-image time and discrete completed loading and rendering stages.
 
 use eframe::egui;
+use foveonic::platform::sync::Mutex;
 use foveonic::{render::RenderProgress, source::LoadStage};
-use std::{
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::sync::Arc;
+use web_time::Instant;
 
 // Equal completed sections: read, decode, prepare, execute, display delivery.
 // These describe work boundaries, not estimates of elapsed-time proportions.

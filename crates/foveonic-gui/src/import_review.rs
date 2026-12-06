@@ -24,7 +24,7 @@ pub struct Review {
     worker: batch::Worker,
     received_imports: usize,
     submitted_decisions: Vec<(PathBuf, bool)>,
-    destination_check: Option<(PathBuf, std::time::Instant)>,
+    destination_check: Option<(PathBuf, web_time::Instant)>,
     destination_unavailable: bool,
     events: Vec<crate::activity::Event>,
     batch_report: bool,
@@ -253,7 +253,7 @@ impl Review {
                 .is_some_and(|(_, at)| at.elapsed() >= DESTINATION_POLL)
         {
             self.worker.check_directory(path.to_owned());
-            self.destination_check = Some((path.to_owned(), std::time::Instant::now()));
+            self.destination_check = Some((path.to_owned(), web_time::Instant::now()));
         }
         ctx.request_repaint_after(DESTINATION_POLL);
         self.destination_unavailable

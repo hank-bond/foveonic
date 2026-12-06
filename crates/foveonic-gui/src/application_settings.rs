@@ -68,7 +68,7 @@ pub fn show(
                         *bytes = mb * preferences::MIB;
                     }
                 }
-            }).response.on_hover_text("Target for retained image and browser caches. With a separate graphics card it governs system memory and can lower the graphics card's limit. Automatic keeps 4 GB of system memory and uses the graphics card's memory less a margin, or 2 GB in all on shared memory. Temporary processing uses additional memory.");
+            }).response.on_hover_text(memory_help(&foveonic::platform::CAPABILITIES));
 
             ui.label(format!("Retained data: {:.0} MB", memory.resources.total_bytes as f64 / preferences::MIB as f64))
                 .on_hover_text("Known photo samples, display images and caches. Temporary processing and graphics-driver allocations are additional.");
@@ -86,69 +86,72 @@ pub fn show(
             widgets::checkbox(ui, &mut preferences.background_full_image_completion,
                 "Complete full images while idle")
                 .on_hover_text("Prepare the rest of a zoomed photograph only after viewport, navigator, scopes and browser thumbnails finish. Turn this off to reduce battery use.");
-            ui.separator();
-            ui.heading("Disk");
-            widgets::checkbox(ui, &mut settings.enabled, "Enable disk cache");
-            ui.add_enabled_ui(settings.enabled, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Disk space");
-                    let mut gb = settings.max_bytes as f64 / BYTES_PER_GB;
-                    let budget = crate::widgets::drag_value(&mut gb)
-                        .range(CACHE_BUDGET_GB)
-                        .speed(BUDGET_DRAG_STEP_GB)
-                        .suffix(" GB");
-                    if ui.add(budget).changed() {
-                        settings.max_bytes = (gb * BYTES_PER_GB).round() as u64;
-                    }
+            // Without a temporary directory, as in a browser, there is no disk cache to configure.
+            if foveonic::disk_cache::available() {
+                ui.separator();
+                ui.heading("Disk");
+                widgets::checkbox(ui, &mut settings.enabled, "Enable disk cache");
+                ui.add_enabled_ui(settings.enabled, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Disk space");
+                        let mut gb = settings.max_bytes as f64 / BYTES_PER_GB;
+                        let budget = crate::widgets::drag_value(&mut gb)
+                            .range(CACHE_BUDGET_GB)
+                            .speed(BUDGET_DRAG_STEP_GB)
+                            .suffix(" GB");
+                        if ui.add(budget).changed() {
+                            settings.max_bytes = (gb * BYTES_PER_GB).round() as u64;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Look behind");
+                        ui.add(
+                            crate::widgets::drag_value(&mut settings.prefetch_behind)
+                                .range(0..=usize::MAX)
+                                .speed(1.),
+                        );
+                        ui.label("Look ahead");
+                        ui.add(
+                            crate::widgets::drag_value(&mut settings.prefetch_ahead)
+                                .range(0..=usize::MAX)
+                                .speed(1.),
+                        );
+                    })
+                    .response
+                    .on_hover_text(concat!(
+                        "Read capture details and previews of these nearby photos ahead, ",
+                        "following the visible browser order. Zero disables reading ahead in that direction.",
+                    ));
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Look behind");
-                    ui.add(
-                        crate::widgets::drag_value(&mut settings.prefetch_behind)
-                            .range(0..=usize::MAX)
-                            .speed(1.),
-                    );
-                    ui.label("Look ahead");
-                    ui.add(
-                        crate::widgets::drag_value(&mut settings.prefetch_ahead)
-                            .range(0..=usize::MAX)
-                            .speed(1.),
-                    );
-                })
-                .response
-                .on_hover_text(concat!(
-                    "Read capture details and previews of these nearby photos ahead, ",
-                    "following the visible browser order. Zero disables reading ahead in that direction.",
+                ui.separator();
+                let status = cache.status();
+                let noun = if status.entries == 1 {
+                    "photograph"
+                } else {
+                    "photographs"
+                };
+                let activity = if status.reading_ahead {
+                    " · reading neighbors"
+                } else if status.writing {
+                    " · writing"
+                } else {
+                    ""
+                };
+                ui.label(format!(
+                    "{:.2} GB · {} {noun}{activity}",
+                    status.bytes as f64 / BYTES_PER_GB,
+                    status.entries,
                 ));
-            });
-            ui.separator();
-            let status = cache.status();
-            let noun = if status.entries == 1 {
-                "photograph"
-            } else {
-                "photographs"
-            };
-            let activity = if status.reading_ahead {
-                " · reading neighbors"
-            } else if status.writing {
-                " · writing"
-            } else {
-                ""
-            };
-            ui.label(format!(
-                "{:.2} GB · {} {noun}{activity}",
-                status.bytes as f64 / BYTES_PER_GB,
-                status.entries,
-            ));
-            if widgets::button(ui, "Clear cache", false, egui::Vec2::ZERO).clicked() {
-                cache.clear();
+                if widgets::button(ui, "Clear cache", false, egui::Vec2::ZERO).clicked() {
+                    cache.clear();
+                }
+                ui.weak("Temporary storage only. Entries expire after reboot.")
+                    .on_hover_text(cache.directory().display().to_string());
+                ui.weak("Capture details and display previews share this space limit.");
+                ui.weak("Nearby photos' capture details and previews are read ahead in the background.");
             }
-            ui.weak("Temporary storage only. Entries expire after reboot.")
-                .on_hover_text(cache.directory().display().to_string());
-            ui.weak("Capture details and display previews share this space limit.");
-            ui.weak("Nearby photos' capture details and previews are read ahead in the background.");
             // Only macOS has the Finder preview extension that reads these.
-            if cfg!(target_os = "macos") {
+            if cfg!(macos) {
                 ui.separator();
                 finder_previews(ui, &mut preferences.shared);
             }
@@ -269,3 +272,16 @@ pub fn adaptive(ctx: &egui::Context, preferences: &mut preferences::Preferences)
 #[cfg(test)]
 #[path = "application_settings_test.rs"]
 mod tests;
+
+/// What Automatic means depends on whether the build has its own memory ceiling.
+fn memory_help(capabilities: &foveonic::platform::Capabilities) -> String {
+    let gigabytes = |bytes: u64| bytes as f64 / BYTES_PER_GB;
+    match (capabilities.cpu_memory_bytes, capabilities.gpu_memory_bytes) {
+        (Some(cpu), Some(gpu)) => format!(
+            "Target for retained image and browser caches. Automatic uses {:.1} GB of system memory and {:.1} GB of graphics memory, the most this build allows; a lower setting lowers both. Temporary processing uses additional memory.",
+            gigabytes(cpu),
+            gigabytes(gpu),
+        ),
+        _ => "Target for retained image and browser caches. With a separate graphics card it governs system memory and can lower the graphics card's limit. Automatic keeps 4 GB of system memory and uses the graphics card's memory less a margin, or 2 GB in all on shared memory. Temporary processing uses additional memory.".into(),
+    }
+}

@@ -74,7 +74,7 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> 
         texture.size(),
     );
     queue.submit([encoder.finish()]);
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = foveonic::platform::sync::mpsc::channel();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         sender.send(r).unwrap();
     });
@@ -353,9 +353,10 @@ fn floating_egui_keeps_white_transparency_white() {
 /// exists only on macOS. The test inventory marks its group as macOS only.
 #[test]
 #[ignore = "requires a GPU"]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
-    use std::sync::{mpsc, Arc, Mutex};
+    use foveonic::platform::sync::{mpsc, Mutex};
+    use std::sync::Arc;
     let gate = Arc::new(foveonic::priority::Gate::default());
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
@@ -401,7 +402,7 @@ fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
 /// while another thread repeats `submit`, and count failed configurations.
 /// Each configuration waits until `submit` has run twice since the last, so
 /// every one races fresh work.
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 pub(crate) fn race_surface_reconfigures(
     instance: &wgpu::Instance,
     adapter: &wgpu::Adapter,
@@ -428,7 +429,7 @@ pub(crate) fn race_surface_reconfigures(
     let submitted = Arc::new(AtomicUsize::new(0));
     let submitter = {
         let (stop, submitted) = (stop.clone(), submitted.clone());
-        std::thread::spawn(move || {
+        foveonic::platform::thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
                 submit();
                 submitted.fetch_add(1, Ordering::Release);
@@ -440,7 +441,7 @@ pub(crate) fn race_surface_reconfigures(
         let before = submitted.load(Ordering::Acquire);
         while submitted.load(Ordering::Acquire) < before + 2 {
             assert!(!submitter.is_finished(), "the submitting thread stopped");
-            std::thread::yield_now();
+            foveonic::platform::thread::yield_now();
         }
         config.width = 64 + step % 2 * 32;
         let configure = || {

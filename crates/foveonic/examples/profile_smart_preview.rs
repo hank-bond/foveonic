@@ -12,11 +12,8 @@ use foveonic::{
     source::{Result, Source},
 };
 use serde::Serialize;
-use std::{
-    path::PathBuf,
-    sync::Arc,
-    time::{Instant, SystemTime, UNIX_EPOCH},
-};
+use std::{path::PathBuf, sync::Arc};
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 fn epoch_millis() -> Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())

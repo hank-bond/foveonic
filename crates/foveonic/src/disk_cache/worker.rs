@@ -4,14 +4,14 @@ use super::{
     previews, prune, Command, Control, Identity, Settings, Watched, NAMESPACE, OLD_NAMESPACE,
 };
 use crate::diagnostics::{self as diag, Category};
+use crate::platform::sync::{mpsc, Mutex};
 use crate::priority::{self, Gate};
 use crate::source::Result;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex},
-    time::Duration,
-};
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 // Wake often enough to notice folder/policy changes without spinning while idle.
 const WORK_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -30,7 +30,7 @@ pub(super) fn start(
         // Shared CPU workers also serve foreground loads. Create them before
         // this I/O actor lowers its inherited Linux scheduling priority.
         let _ = crate::decode_pool::shared();
-        priority::lower_priority();
+        crate::platform::thread::lower_priority();
         priority::with_context(gate.context(priority::Priority::Speculative), || {
             let mut initialized = false;
             loop {
@@ -209,7 +209,7 @@ pub(super) fn start(
             }
         });
     };
-    std::thread::Builder::new()
+    crate::platform::thread::Builder::new()
         .name("disk-cache".into())
         .spawn(worker)
         .expect("create disk cache worker");

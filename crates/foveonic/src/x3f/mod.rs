@@ -19,7 +19,7 @@ use bytes::{product, Bytes};
 use huffman::{Plane, Table};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Instant;
+use web_time::Instant;
 
 const MINIMUM_FILE_BYTES: u64 = 44; // Forty-byte base header and trailing directory pointer.
 const MAXIMUM_FILE_BYTES: u64 = 1024 * 1024 * 1024;
@@ -75,11 +75,11 @@ fn read_original(path: &Path, read_complete: impl FnOnce()) -> Result<(Vec<u8>, 
     let start = Instant::now();
     let file = {
         let _scope = diagnostics::scope(Category::Io, "source.original.open");
-        std::fs::File::open(path)?
+        crate::platform::files::open(path)?
     };
     let length = {
         let _scope = diagnostics::scope(Category::Io, "source.original.metadata");
-        file.metadata()?.len()
+        crate::platform::files::length(&file)?
     };
     let mut file = crate::diagnostics::io::ObservedReader::new(file, "original", path);
     let data = read_original_bytes(&mut file, length)?;
@@ -89,8 +89,9 @@ fn read_original(path: &Path, read_complete: impl FnOnce()) -> Result<(Vec<u8>, 
     Ok((data, read))
 }
 
+const FILE_CHANGED: &str = "X3F file changes during reading";
+
 fn read_original_bytes(file: &mut impl std::io::Read, length: u64) -> Result<Vec<u8>> {
-    use std::io::Read;
     if length < MINIMUM_FILE_BYTES {
         return Err(damaged("truncated X3F header"));
     }
@@ -111,22 +112,23 @@ fn read_original_bytes(file: &mut impl std::io::Read, length: u64) -> Result<Vec
     data.extend_from_slice(&header[..header_bytes]);
     // Yield background I/O between bounded reads instead of issuing the whole
     // original at once when the next selected photo needs the storage device.
+    // Each piece is one read because each read is a round trip in the browser.
     {
         let _scope = diagnostics::scope(Category::Io, "source.original.payload");
-        let mut limited = file.take(length - header_bytes as u64 + 1);
-        loop {
+        while data.len() as u64 != length {
             crate::priority::checkpoint_or_cancel()?;
-            let before = data.len();
-            limited
-                .by_ref()
-                .take(crate::priority::IO_CHUNK_BYTES as u64)
-                .read_to_end(&mut data)?;
-            if data.len() == before {
-                break;
+            let start = data.len();
+            let piece = (length - start as u64).min(crate::priority::IO_CHUNK_BYTES as u64);
+            data.resize(start + piece as usize, 0);
+            if let Err(error) = file.read_exact(&mut data[start..]) {
+                return Err(match error.kind() {
+                    std::io::ErrorKind::UnexpectedEof => FILE_CHANGED.into(),
+                    _ => error.into(),
+                });
             }
         }
-        if data.len() as u64 != length {
-            return Err("X3F file changes during reading".into());
+        if file.read(&mut [0])? != 0 {
+            return Err(FILE_CHANGED.into());
         }
     }
     Ok(data)

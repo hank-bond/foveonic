@@ -41,11 +41,14 @@ fn delayed(x:u32,y:u32,previous:vec2<u32>)->vec3<i32> {
  let p=(((y-2u)%3u)*params.size.x+x)*3u;
  return vec3<i32>(scratch[p],scratch[p+1u],scratch[p+2u]);
 }
+var<workgroup> shared_bounds:vec2<u32>;
 @compute @workgroup_size(WORKGROUP_THREADS)
 fn main(@builtin(local_invocation_index) lane:u32,@builtin(global_invocation_id) gid:vec3<u32>) {
  let w=params.size.x;let h=params.size.y;let span=params.apriori.y-params.fix.y;
  if params.size.w==INITIALIZE {
-  let x=gid.x;let y=gid.y;if x>=w || y>=h {return;}
+  // An invocation-dependent early return here would make the sweep's
+  // barriers non-uniform, which browser shader compilers reject.
+  let x=gid.x;let y=gid.y;if x<w && y<h {
   let p=y*w+x;let at=p*3u;
   var value=vec3<i32>(i32(input_rgb[at]),i32(input_rgb[at+1u]),i32(input_rgb[at+2u]));
   if w>=5u && span>=20 && x>=2u && x+2u<w {
@@ -67,11 +70,14 @@ fn main(@builtin(local_invocation_index) lane:u32,@builtin(global_invocation_id)
    }
   }
   put_rgb(x,y,value);
+  }
   return;
  }
  if w<5u || span<20 {return;}
  for(var y=4u;y<h;y++) {
-  let bounds=row_bounds(y);
+  // Every lane reads the same bounds. Sharing them proves the skip is uniform.
+  if lane==0u {shared_bounds=row_bounds(y);}
+  let bounds=workgroupUniformLoad(&shared_bounds);
   if bounds.x==bounds.y {continue;}
   var previous=vec2<u32>(0u);if y>=6u {previous=row_bounds(y-2u);}
   for(var x=lane+bounds.x;x<bounds.y;x+=WORKGROUP_THREADS) {

@@ -18,6 +18,8 @@ TOOLS = 'tools'
 # Example originals the coordinator copies to the host, kept between runs, and the run folder's list of them.
 PHOTOGRAPHS = 'photographs'
 PHOTOGRAPH_LIST = 'photographs.json'
+# The browser check's evidence, in the run folder.
+WEB_CHECK = 'web-check'
 # Held while a run uses the host. Taking it is creating the folder, which fails when it exists.
 LOCK = 'host.lock'
 LOCK_OWNER = 'owner.json'

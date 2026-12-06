@@ -117,7 +117,7 @@ fn complete_native_outer_stage2_from_stage1_return() {
             bytemuck::cast_slice::<u8, f32>(&bytes),
         )
         .unwrap();
-    let started = std::time::Instant::now();
+    let started = web_time::Instant::now();
     let mut profile = Default::default();
     let shading = prepare_shading(&source.metadata, "Sunlight").unwrap();
     let shaded = if let Some(p) = shading {

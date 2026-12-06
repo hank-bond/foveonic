@@ -183,7 +183,8 @@ pub(crate) fn prepare(
 // Inverse root mapping: cubic above the join and the reference linear extension
 // below it. The join codes and signed clamps are recovered rendering boundaries.
 pub(crate) fn exponential() -> Vec<i32> {
-    static TABLE: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    static TABLE: crate::platform::sync::OnceLock<Vec<i32>> =
+        crate::platform::sync::OnceLock::new();
     TABLE.get_or_init(build_exponential).clone()
 }
 
@@ -212,7 +213,8 @@ fn build_exponential() -> Vec<i32> {
 // The negative-code extension is a recovered quadratic continuation. Its 819.2
 // constants correspond to 0.2 in Q12. Preserve these literals and evaluation order.
 pub(crate) fn root() -> Vec<i32> {
-    static TABLE: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    static TABLE: crate::platform::sync::OnceLock<Vec<i32>> =
+        crate::platform::sync::OnceLock::new();
     TABLE.get_or_init(build_root).clone()
 }
 
@@ -320,7 +322,8 @@ fn tone(c: Controls, gains: [f64; 3], a: ToneAdjustments, exp: &[i32]) -> Vec<i3
 // shoulder. This is more than transfer encoding. prepare() removes only the
 // recipe-selected profile encoding after constructing these quantized codes.
 fn gamma() -> Vec<i32> {
-    static TABLE: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    static TABLE: crate::platform::sync::OnceLock<Vec<i32>> =
+        crate::platform::sync::OnceLock::new();
     TABLE.get_or_init(build_gamma).clone()
 }
 

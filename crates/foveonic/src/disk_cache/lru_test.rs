@@ -1,7 +1,7 @@
 //! Checks neighborhood retention, prospective insertion, and the shared hard disk budget.
 
 use super::*;
-use std::time::{Duration, UNIX_EPOCH};
+use web_time::{Duration, UNIX_EPOCH};
 
 fn source(folder: &Path, name: &str) -> PathBuf {
     let path = folder.join(name);

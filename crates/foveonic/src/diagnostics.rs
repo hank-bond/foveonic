@@ -2,45 +2,26 @@
 
 pub use crate::profile::Mode;
 
-use perfetto_sdk::track_event::{
-    EventContext, TrackEventCounter, TrackEventDebugArg, TrackEventFlow, TrackEventProtoField,
-    TrackEventProtoTrack, TrackEventTimestamp, TrackEventTrack, TrackEventType,
-};
 pub(crate) mod io;
+#[cfg_attr(browser, path = "diagnostics/perfetto_unavailable.rs")]
+mod perfetto;
 
 use std::{
     cell::Cell,
-    ffi::CString,
     hash::{DefaultHasher, Hash, Hasher},
     marker::PhantomData,
     rc::Rc,
-    sync::{
-        atomic::{AtomicU64, AtomicU8, Ordering},
-        RwLock,
-    },
-    time::Instant,
+    sync::atomic::{AtomicU64, AtomicU8, Ordering},
 };
+use web_time::Instant;
 
+// Trace capture is unavailable in the browser build.
+#[allow(clippy::disallowed_methods)]
 #[path = "diagnostics_capture.rs"]
 mod capture;
 pub use capture::{CaptureConfig, Recorder, SavedCapture};
 
-perfetto_sdk::track_event_categories! {
-    pub(crate) mod categories {
-        ("foveonic.ui", "Native interaction", []),
-        ("foveonic.coordinator", "Desired work and delivery", []),
-        ("foveonic.cache", "Cache ownership and decisions", []),
-        ("foveonic.io", "Actual input/output access", []),
-        ("foveonic.cpu", "Host processing", []),
-        ("foveonic.graph", "Dependency graph execution", []),
-        ("foveonic.gpu", "Device submissions and observations", []),
-        ("foveonic.presentation", "Image use by native drawing", []),
-        ("foveonic.scenario", "Controlled application actions", []),
-        ("foveonic.memory", "Unique retained resources", []),
-    }
-}
-
-/// Stable categories share the order of the SDK registrations above.
+/// Stable categories share the order of the SDK registrations in `perfetto`.
 #[derive(Clone, Copy, Debug)]
 #[repr(usize)]
 pub enum Category {
@@ -58,7 +39,7 @@ pub enum Category {
 
 static MODE: AtomicU8 = AtomicU8::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-static EMISSION: RwLock<()> = RwLock::new(());
+static EMISSION: crate::platform::sync::RwLock<()> = crate::platform::sync::RwLock::new(());
 static TRANSITION_DROPS: AtomicU64 = AtomicU64::new(0);
 
 pub fn active_mode() -> Mode {
@@ -139,10 +120,10 @@ impl Timestamp {
 }
 pub fn timestamp() -> Option<Timestamp> {
     let capture = capture_id()?;
-    let now = TrackEventTimestamp::now();
+    let (clock, nanoseconds) = perfetto::now()?;
     Some(Timestamp {
-        clock: now.clock_id(),
-        nanoseconds: now.timestamp(),
+        clock,
+        nanoseconds,
         capture,
     })
 }
@@ -162,41 +143,43 @@ pub fn timestamp_at(instant: Instant) -> Option<Timestamp> {
     Some(timestamp)
 }
 
+/// The event shapes the recording backend emits.
+enum Kind {
+    Instant,
+    SliceBegin,
+    SliceEnd,
+    Counter,
+}
+
 /// Typed attributes are constructed only inside an enabled recording callback.
-pub struct Fields<'a>(&'a mut EventContext);
+pub struct Fields<'a>(&'a mut perfetto::Event);
 impl Fields<'_> {
     pub fn u64(&mut self, key: &str, value: u64) -> &mut Self {
-        self.0.add_debug_arg(key, TrackEventDebugArg::Uint64(value));
+        self.0.u64(key, value);
         self
     }
     pub fn i64(&mut self, key: &str, value: i64) -> &mut Self {
-        self.0.add_debug_arg(key, TrackEventDebugArg::Int64(value));
+        self.0.i64(key, value);
         self
     }
     pub fn f64(&mut self, key: &str, value: f64) -> &mut Self {
-        self.0.add_debug_arg(key, TrackEventDebugArg::Double(value));
+        self.0.f64(key, value);
         self
     }
     pub fn bool(&mut self, key: &str, value: bool) -> &mut Self {
-        self.0.add_debug_arg(key, TrackEventDebugArg::Bool(value));
+        self.0.bool(key, value);
         self
     }
     pub fn str(&mut self, key: &str, value: &str) -> &mut Self {
         if value.contains('\0') {
-            self.0
-                .add_debug_arg(key, TrackEventDebugArg::String(&value.replace('\0', "�")));
+            self.0.str(key, &value.replace('\0', "�"));
         } else {
-            self.0.add_debug_arg(key, TrackEventDebugArg::String(value));
+            self.0.str(key, value);
         }
         self
     }
     pub fn flow(&mut self, id: u64, terminating: bool) -> &mut Self {
-        let flow = TrackEventFlow::process_scoped_flow(id);
-        if terminating {
-            self.0.set_terminating_flow(&flow);
-        } else {
-            self.0.set_flow(&flow);
-        }
+        self.0.flow(id, terminating);
         self
     }
     fn context(&mut self) {
@@ -213,11 +196,12 @@ impl Fields<'_> {
 }
 
 fn recording(category: Category) -> bool {
-    enabled() && categories::is_category_enabled(category as usize)
+    enabled() && perfetto::category_enabled(category)
 }
 fn emit(
     category: Category,
-    variant: TrackEventType,
+    kind: Kind,
+    name: &str,
     expected: Option<u64>,
     fields: impl FnOnce(&mut Fields<'_>),
 ) -> bool {
@@ -233,27 +217,15 @@ fn emit(
     if !recording(category) || expected.is_some_and(|expected| capture_id() != Some(expected)) {
         return false;
     }
-    let mut context = EventContext::default();
-    // Event names can come from existing stage tables. Copy their contents
-    // rather than treating a temporary CString address as a persistent name.
-    context.set_no_intern();
-    let mut values = Fields(&mut context);
-    values.context();
-    fields(&mut values);
-    categories::emit(category as usize, variant, &mut context);
+    perfetto::emit(category, kind, name, |event| {
+        let mut values = Fields(event);
+        values.context();
+        fields(&mut values);
+    });
     true
 }
 pub fn event(category: Category, name: &str, fields: impl FnOnce(&mut Fields<'_>)) {
-    if !recording(category) {
-        return;
-    }
-    let name = CString::new(name).unwrap_or_default();
-    emit(
-        category,
-        TrackEventType::Instant(name.as_ptr()),
-        None,
-        fields,
-    );
+    emit(category, Kind::Instant, name, None, fields);
 }
 /// Asynchronous observations belong to their originating capture, even if a
 /// stop/start transition races their arrival. Emission never waits for that transition.
@@ -263,16 +235,7 @@ pub(crate) fn event_in_capture(
     name: &str,
     fields: impl FnOnce(&mut Fields<'_>),
 ) -> bool {
-    if !recording(category) {
-        return false;
-    }
-    let name = CString::new(name).unwrap_or_default();
-    emit(
-        category,
-        TrackEventType::Instant(name.as_ptr()),
-        Some(capture),
-        fields,
-    )
+    emit(category, Kind::Instant, name, Some(capture), fields)
 }
 pub fn flow(
     category: Category,
@@ -296,12 +259,7 @@ pub struct Scope {
 impl Drop for Scope {
     fn drop(&mut self) {
         if let Some(capture) = self.capture {
-            emit(
-                self.category,
-                TrackEventType::SliceEnd,
-                Some(capture),
-                |_| {},
-            );
+            emit(self.category, Kind::SliceEnd, "", Some(capture), |_| {});
         }
     }
 }
@@ -311,14 +269,7 @@ pub fn scope(category: Category, name: &str) -> Scope {
 }
 pub fn scope_with(category: Category, name: &str, fields: impl FnOnce(&mut Fields<'_>)) -> Scope {
     let capture = if let Some(capture) = capture_id().filter(|_| recording(category)) {
-        let name = CString::new(name).unwrap_or_default();
-        emit(
-            category,
-            TrackEventType::SliceBegin(name.as_ptr()),
-            Some(capture),
-            fields,
-        )
-        .then_some(capture)
+        emit(category, Kind::SliceBegin, name, Some(capture), fields).then_some(capture)
     } else {
         None
     };
@@ -393,20 +344,8 @@ pub fn interval_since(
 }
 
 pub fn counter(category: Category, name: &str, value: f64) {
-    use perfetto_sdk::protos::trace::track_event::track_descriptor::TrackDescriptorFieldNumber as F;
-    emit(category, TrackEventType::Counter, None, |values| {
-        let parent = TrackEventTrack::process_track_uuid();
-        values
-            .0
-            .set_proto_track(&TrackEventProtoTrack {
-                uuid: TrackEventTrack::counter_track_uuid(name, parent),
-                fields: &[
-                    TrackEventProtoField::VarInt(F::ParentUuid as u32, parent),
-                    TrackEventProtoField::Cstr(F::Name as u32, name),
-                    TrackEventProtoField::Bytes(F::Counter as u32, &[]),
-                ],
-            })
-            .set_counter(TrackEventCounter::Double(value));
+    emit(category, Kind::Counter, "", None, |values| {
+        values.0.counter(name, value);
     });
 }
 

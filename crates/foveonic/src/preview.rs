@@ -7,7 +7,6 @@ mod color;
 mod pixels;
 pub use pixels::{decode_sample, encode_sample, resize_linear};
 use std::{
-    fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
@@ -98,7 +97,7 @@ fn read_selected(path: &Path, selection: Selection) -> Result<Preview> {
         },
     );
     crate::input_error::read(path, || {
-        let file = File::open(path)?;
+        let file = crate::platform::files::open(path)?;
         let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-preview", path);
         let result = read_reader(&mut file, selection);
         if result.is_ok() {

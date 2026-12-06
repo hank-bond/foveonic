@@ -2,9 +2,19 @@
 
 mod application;
 mod report;
+// The browser build writes no support logs, so only native builds open these files.
+#[allow(clippy::disallowed_methods)]
 mod store;
 mod subscriber;
+#[cfg(not(browser))]
 mod system;
+/// A page cannot inspect the machine it runs on.
+#[cfg(browser)]
+mod system {
+    pub fn collect() -> serde_json::Value {
+        serde_json::Value::Null
+    }
+}
 
 pub use application::{
     build_identity, default_directory, start_application, version_label, Application,
@@ -12,12 +22,11 @@ pub use application::{
 pub use report::{FailureCause, FailureReport, OperationContext, ReportedError};
 pub use store::{ClearRequest, Guard, Handle, ShutdownStatus, Status};
 
+use crate::platform::sync::{Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
-};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Freeze the complete processing request without changing photo-sidecar serialization.
 pub fn settings_snapshot(settings: &crate::render::Settings) -> Value {

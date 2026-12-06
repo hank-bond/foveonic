@@ -3,16 +3,16 @@
 use crate::{rendering::worker::RenderResult, viewport};
 use eframe::{egui, egui_wgpu, wgpu};
 use foveonic::image::{ImageTexture, Space};
+use foveonic::platform::sync::{mpsc, Condvar, Mutex};
 use foveonic::{
     diagnostics as trace,
     disk_cache::Cache,
     priority::{self, Priority},
 };
-use std::{
-    path::PathBuf,
-    sync::{mpsc, Arc, Condvar, Mutex},
-    time::{Duration, Instant},
-};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 #[derive(Clone)]
 struct SourceId(Arc<foveonic::source::Metadata>);
 impl PartialEq for SourceId {
@@ -122,7 +122,7 @@ pub struct Navigator {
     displayed: Option<(Tile, egui::TextureId)>,
     staging: crate::display_image::Staging,
     resource_revision: u64,
-    worker: Option<std::thread::JoinHandle<()>>,
+    worker: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Navigator {
     pub fn new(rs: egui_wgpu::RenderState, context: egui::Context, cache: Arc<Cache>) -> Self {
@@ -133,7 +133,7 @@ impl Navigator {
         let staging = crate::display_image::Staging::default();
         let worker_staging = staging.clone();
         let worker_cache = cache.clone();
-        let builder = std::thread::Builder::new().name("navigator".into());
+        let builder = foveonic::platform::thread::Builder::new().name("navigator".into());
         let spawned = builder.spawn(move || loop {
             let job = {
                 let mut state = slot.0.lock().unwrap();

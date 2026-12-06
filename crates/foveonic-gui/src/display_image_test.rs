@@ -21,7 +21,7 @@ fn upload_capture_is_scoped_sticky_and_thread_local() {
         let upload = Upload::begin();
         assert!(capture_upload_error(validation_error()).is_err());
         assert!(
-            std::thread::spawn(|| capture_upload_error(memory_error()).is_err())
+            foveonic::platform::thread::spawn(|| capture_upload_error(memory_error()).is_err())
                 .join()
                 .unwrap()
         );
@@ -262,7 +262,7 @@ fn native_previews_preserve_gamut_and_filter_in_linear_light() {
                 );
                 rs.queue
                     .submit(commands.into_iter().chain([encoder.finish()]));
-                let (tx, rx) = std::sync::mpsc::channel();
+                let (tx, rx) = foveonic::platform::sync::mpsc::channel();
                 buffer
                     .slice(..)
                     .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
@@ -347,7 +347,7 @@ fn thumbnail_quarter_turns_preserve_direction_and_linear_wide_colors() {
             target.size(),
         );
         rs.queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = foveonic::platform::sync::mpsc::channel();
         buffer
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());

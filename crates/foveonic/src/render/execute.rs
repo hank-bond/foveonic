@@ -19,7 +19,7 @@ use crate::{
     profile::Profile,
     source::{Result, Source},
 };
-use std::time::Instant;
+use web_time::Instant;
 
 fn resource_observation(value: &Value) -> crate::profile::ResourceObservation {
     let (allocation_id, generation) = value.buffer.identity();
@@ -355,20 +355,23 @@ pub(super) struct Traversal {
 const GPU_MEMORY_LOG: &str = "FOVEONIC_GPU_MEMORY_LOG";
 
 fn gpu_memory_log() -> Option<&'static std::path::Path> {
-    static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    static PATH: crate::platform::sync::OnceLock<Option<std::path::PathBuf>> =
+        crate::platform::sync::OnceLock::new();
     PATH.get_or_init(|| std::env::var_os(GPU_MEMORY_LOG).map(Into::into))
         .as_deref()
 }
 
+// A developer log named by an environment variable, which only native builds read.
+#[allow(clippy::disallowed_methods)]
 fn log_gpu_memory(
     path: &std::path::Path,
     targets: &[&'static str],
     report: &crate::gpu_memory::MemoryReport,
 ) -> Result<()> {
     use std::io::Write;
-    static LOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let unix_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    static LOG: crate::platform::sync::Mutex<()> = crate::platform::sync::Mutex::new(());
+    let unix_ms = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
     let mut line = serde_json::to_vec(&serde_json::json!({
         "unix_ms": unix_ms,
@@ -2650,7 +2653,7 @@ impl Traversal {
     /// Called after the tick's GPU wait. Publishes progress for the step.
     pub(super) fn complete_tick(
         &mut self,
-        waited: std::time::Duration,
+        waited: web_time::Duration,
         profile: &mut Profile,
         progress: Option<&dyn Fn(super::RenderProgress)>,
     ) {
@@ -3132,7 +3135,7 @@ mod observation_tests {
             .step(&engine, context, &graph, &mut profile, &mut execution,)
             .unwrap());
         assert!(progress.borrow().is_empty(), "progress waits for the tick");
-        state.complete_tick(std::time::Duration::ZERO, &mut profile, execution.progress);
+        state.complete_tick(web_time::Duration::ZERO, &mut profile, execution.progress);
         assert_eq!(*progress.borrow(), [(1, 2)]);
         // The caller regains control with a live input and can resume later.
         assert!(state.values[0].is_some());
@@ -3142,7 +3145,7 @@ mod observation_tests {
                 .unwrap(),
             "the last required node also consumes trailing skipped nodes"
         );
-        state.complete_tick(std::time::Duration::ZERO, &mut profile, execution.progress);
+        state.complete_tick(web_time::Duration::ZERO, &mut profile, execution.progress);
         assert_eq!(*progress.borrow(), [(1, 2), (2, 2)]);
         assert!(!state
             .step(&engine, context, &graph, &mut profile, &mut execution,)

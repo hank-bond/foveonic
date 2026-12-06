@@ -87,3 +87,23 @@ fn original_reader_preserves_bytes_and_rejects_changed_length() {
         }
     }
 }
+
+#[test]
+fn original_reader_fills_each_piece_with_one_read() {
+    struct Counted(Cursor<Vec<u8>>, usize);
+    impl Read for Counted {
+        fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+            self.1 += 1;
+            self.0.read(output)
+        }
+    }
+    let mut bytes = vec![0; 52 + 3 * crate::priority::IO_CHUNK_BYTES + 7];
+    bytes[..4].copy_from_slice(b"FOVb");
+    bytes[4..8].copy_from_slice(&0x40001_u32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&1_u32.to_le_bytes());
+    let mut reader = Counted(Cursor::new(bytes.clone()), 0);
+    let read = read_original_bytes(&mut reader, bytes.len() as u64).unwrap();
+    assert_eq!(read, bytes);
+    // The header, four pieces and one read that finds the end.
+    assert_eq!(reader.1, 6);
+}

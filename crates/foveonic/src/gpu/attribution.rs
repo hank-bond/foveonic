@@ -2,10 +2,10 @@
 //! it. Bytes an owner lets go stay counted to it until the GPU work that used
 //! them retires.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex, MutexGuard},
-};
+use crate::platform::sync::{Mutex, MutexGuard};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "attribution_test.rs"]

@@ -5,6 +5,8 @@ use crate::{render::TiffColorSpace, source::Result};
 use jxl_sys::*;
 use std::{ffi::c_void, io::Write, ptr::NonNull};
 
+pub(super) const AVAILABLE: bool = true;
+
 struct Encoder(NonNull<JxlEncoder>);
 impl Drop for Encoder {
     fn drop(&mut self) {
@@ -36,7 +38,7 @@ pub(super) fn encode(
         NonNull::new(unsafe {
             JxlThreadParallelRunnerCreate(
                 std::ptr::null(),
-                std::thread::available_parallelism().map_or(1, usize::from),
+                crate::platform::thread::available_parallelism().map_or(1, usize::from),
             )
         })
         .ok_or("could not create JPEG XL thread pool")?,

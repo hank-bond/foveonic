@@ -1,18 +1,16 @@
 //! Paces polling for GPU completions and waits for buffer mappings while parking the caller outside wgpu's device locks.
 
+use crate::platform::sync::mpsc;
 use crate::priority::Gate;
 use crate::source::Result;
-use std::{
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use web_time::{Duration, Instant};
 
 // A render waits many times, once per tick, so a coarse interval adds up.
 // Keep 100 us polling for fast interactive passes (< 2 ms), then back off
 // gently on long GPU waits so polling does not hammer wgpu device locks.
-// The interval is a sleep, not a timed channel wait: Windows rounds timed
-// parking up to its 15.6 ms timer tick, while sleep uses a high-resolution
-// timer. Callbacks run inside `poll`, so waking on the channel gains little.
+// Native targets sleep for the interval (see `platform::sync::mpsc::pause_for`).
+// Callbacks run inside `poll` there, so waking on the channel gains little. A
+// browser delivers them from its event loop and wakes the waiting task.
 const FAST_POLL_INTERVAL: Duration = Duration::from_micros(100);
 const MEDIUM_POLL_INTERVAL: Duration = Duration::from_micros(250);
 const SLOW_POLL_INTERVAL: Duration = Duration::from_micros(500);
@@ -62,7 +60,9 @@ pub(super) fn wait<T>(
         })?;
         match receiver.try_recv() {
             Ok(value) => return Ok(value),
-            Err(mpsc::TryRecvError::Empty) => std::thread::sleep(poll_interval(started.elapsed())),
+            Err(mpsc::TryRecvError::Empty) => {
+                mpsc::pause_for(&receiver, poll_interval(started.elapsed()))
+            }
             Err(error) => {
                 return Err(super::failure(
                     "completion-channel",

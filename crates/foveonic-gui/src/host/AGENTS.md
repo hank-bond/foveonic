@@ -1,0 +1,19 @@
+---
+summary: "The host starts the interface in a native window or a browser page and owns the dialogs and storage location for each."
+---
+
+# Host
+
+The rest of the interface calls `host` for its entry point, dialogs and storage location and does not check the target. Shared threads, files and records belong to the engine's `platform` module.
+
+<!-- INDEX:START -->
+
+<!-- Generated from source summaries and document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->
+
+### Source files
+
+- **[browser.rs](./browser.rs)** Starts the interface in a browser page, and receives the files and folders the page chose.
+- **[mod.rs](./mod.rs)** Starts the interface in a native window or a browser page, and owns the dialogs and storage location that differ between them.
+- **[native.rs](./native.rs)** Starts the interface in a native window, and asks for folders and files through native dialogs.
+
+<!-- INDEX:END -->

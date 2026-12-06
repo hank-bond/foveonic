@@ -2,8 +2,9 @@
 
 use eframe::egui;
 use foveonic::diagnostics::{self as trace, CaptureConfig, Mode, Recorder, SavedCapture};
+use foveonic::platform::sync::mpsc;
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::mpsc};
+use std::path::PathBuf;
 
 type Reply<T> = mpsc::Receiver<Result<T, Box<dyn std::error::Error + Send + Sync>>>;
 
@@ -268,9 +269,7 @@ impl Controller {
                 .clicked()
             {
                 if let Some(directory) = self.default_directory.clone().or_else(|| {
-                    rfd::FileDialog::new()
-                        .set_title("Save diagnostic capture folder")
-                        .pick_folder()
+                    crate::host::pick_destination("Save diagnostic capture folder", None)
                 }) {
                     action = Some(Action::StopSave(unique_directory(directory)));
                 }
@@ -312,8 +311,8 @@ impl Controller {
 
 fn unique_directory(parent: PathBuf) -> PathBuf {
     static NEXT_SAVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .unwrap_or_default();
     parent.join(format!(
         "capture-{}-{:09}-{}-{}-{}",
@@ -494,7 +493,7 @@ fn smoke_panic_saves_active_sdk_capture() {
     }
     impl Drop for SaveOnPanic {
         fn drop(&mut self) {
-            if std::thread::panicking() {
+            if foveonic::platform::thread::panicking() {
                 self.controller.save_smoke_failure(self.directory.clone());
             }
         }

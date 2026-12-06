@@ -169,7 +169,7 @@ pub struct Calibration {
     pub(crate) defects: Vec<SensorDefects>,
     pub(crate) model: noise_model::Model,
     #[serde(skip)]
-    signature: std::sync::OnceLock<String>,
+    signature: crate::platform::sync::OnceLock<String>,
 }
 impl Calibration {
     /// Logical owned bytes, excluding Arc and allocator overhead. Reading the

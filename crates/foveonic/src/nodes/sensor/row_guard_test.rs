@@ -565,7 +565,7 @@ fn row_guard_matches_frozen_native_photo_profiles() {
         .upload("Native photo row shield correction", &input)
         .unwrap();
     let pedestal = gpu.upload("Native photo black levels", &black).unwrap();
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let result = apply(
         &gpu,
         Inputs::Native {

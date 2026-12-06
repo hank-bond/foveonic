@@ -2,7 +2,8 @@
 
 use crate::{rendering::worker::RenderResult, App};
 use eframe::egui;
-use std::{path::PathBuf, time::Instant};
+use std::path::PathBuf;
+use web_time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {

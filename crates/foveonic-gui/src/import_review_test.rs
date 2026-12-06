@@ -74,13 +74,13 @@ fn destination_probe_tracks_disconnect_reconnect_and_changed_paths_off_thread() 
     let cache = std::sync::Arc::new(foveonic::disk_cache::Cache::new());
     let mut review = super::Review::new(engine, cache, context.clone(), None);
     let wait = |review: &mut super::Review, path: &std::path::Path, unavailable| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
         while review.destination_unavailable(&context, Some(path)) != unavailable {
             assert!(
-                std::time::Instant::now() < deadline,
+                web_time::Instant::now() < deadline,
                 "destination probe did not settle"
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            foveonic::platform::thread::sleep(std::time::Duration::from_millis(10));
         }
     };
     wait(&mut review, &path, true);
@@ -93,10 +93,9 @@ fn destination_probe_tracks_disconnect_reconnect_and_changed_paths_off_thread() 
 }
 
 use super::*;
-use std::{
-    fs,
-    time::{Duration, Instant},
-};
+use std::fs;
+use std::time::Duration;
+use web_time::Instant;
 
 // Files already handled for a destination hide almost as soon as the folder lists.
 const HIDE_LATENCY: Duration = Duration::from_millis(250);
@@ -138,10 +137,10 @@ fn import_history_hides_files_while_rendering_holds_settings_back() {
     while browser.recorded_marks.get(&paths[0]) != Some(&Mark::Hidden) {
         review.update(&mut browser);
         assert!(Instant::now() < deadline, "hiding waited for rendering");
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
     assert!(!browser.recorded_marks.contains_key(&paths[1]));
-    std::thread::sleep(Duration::from_millis(100));
+    foveonic::platform::thread::sleep(Duration::from_millis(100));
     review.update(&mut browser);
     assert!(review.scanning, "settings must yield to rendering");
     drop(rendering);
@@ -149,7 +148,7 @@ fn import_history_hides_files_while_rendering_holds_settings_back() {
     while review.scanning {
         review.update(&mut browser);
         assert!(Instant::now() < deadline, "settings did not finish");
-        std::thread::sleep(Duration::from_millis(5));
+        foveonic::platform::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(review.sources.len(), 2);
 }
@@ -180,7 +179,7 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
     browser.reindex_files();
     let _rendering = cache.priority().demand(Priority::Viewport);
     review.rescan(&mut browser, Some(fresh.path()));
-    std::thread::sleep(Duration::from_millis(50));
+    foveonic::platform::thread::sleep(Duration::from_millis(50));
     review.rescan(&mut browser, Some(handled.path()));
     let deadline = Instant::now() + HIDE_LATENCY;
     while browser.recorded_marks.get(&path) != Some(&Mark::Hidden) {
@@ -189,7 +188,7 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
             Instant::now() < deadline,
             "hiding waited for an earlier scan"
         );
-        std::thread::sleep(Duration::from_millis(1));
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -287,7 +286,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     while review.scanning {
         review.update(&mut browser);
         assert!(Instant::now() < deadline, "selected recipes did not load");
-        std::thread::sleep(Duration::from_millis(5));
+        foveonic::platform::thread::sleep(Duration::from_millis(5));
     }
     let mut sidecars = sidecars::Session::new(context.clone(), true, cache.clone());
     recipes[0].exposure = 1.2;
@@ -338,7 +337,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     let deadline = Instant::now() + Duration::from_secs(90);
     while review.worker.progress().running {
         assert!(Instant::now() < deadline, "Browse batch did not finish");
-        std::thread::sleep(Duration::from_millis(10));
+        foveonic::platform::thread::sleep(Duration::from_millis(10));
     }
     let progress = review.worker.progress();
     assert_eq!(progress.completed, 2);

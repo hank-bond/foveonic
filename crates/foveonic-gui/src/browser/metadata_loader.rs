@@ -3,16 +3,18 @@
 use super::query::Entry;
 use eframe::egui;
 use foveonic::diagnostics as trace;
+use foveonic::platform::sync::{mpsc, Condvar, Mutex};
 use foveonic::{
     disk_cache::Cache,
     priority::{Demand, Gate, Priority},
     review::{self, Rating},
 };
-use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
-    path::{Path, PathBuf},
-    sync::{mpsc, Arc, Condvar, Mutex},
-};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// One read already spreads its calibration decoding over the decode pool, so
 /// a 1,000-photo folder gained nothing past four readers.
@@ -72,7 +74,7 @@ pub(super) struct Loader {
     replies: mpsc::Receiver<Reply>,
     /// The needed lane's replies, received before the background lane's.
     needed_replies: mpsc::Receiver<Reply>,
-    threads: Vec<std::thread::JoinHandle<()>>,
+    threads: Vec<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Loader {
     pub fn new(ctx: egui::Context, cache: Option<Arc<Cache>>) -> Self {
@@ -85,7 +87,7 @@ impl Loader {
             .map(|reader| {
                 let (slot, folders, cache) = (state.clone(), folders.clone(), cache.clone());
                 let (gate, sender, ctx) = (gate.clone(), sender.clone(), ctx.clone());
-                std::thread::Builder::new()
+                foveonic::platform::thread::Builder::new()
                     .name(format!("browser-metadata-{reader}"))
                     .spawn(move || {
                         while let Some(reply) =
@@ -103,7 +105,7 @@ impl Loader {
         // One thread writes ratings, so the later of two saves for a photo wins.
         // It takes no tier: a rating is written while rendering holds demand.
         let (slot, shared, ratings_ctx) = (state.clone(), folders.clone(), ctx.clone());
-        let ratings = std::thread::Builder::new()
+        let ratings = foveonic::platform::thread::Builder::new()
             .name("browser-ratings".into())
             .spawn(move || {
                 while let Some(reply) = save_next(&slot, &shared) {
@@ -115,7 +117,8 @@ impl Loader {
             });
         threads.push(ratings.expect("start browser-ratings thread"));
         let slot = state.clone();
-        let builder = std::thread::Builder::new().name("browser-metadata-needed".into());
+        let builder =
+            foveonic::platform::thread::Builder::new().name("browser-metadata-needed".into());
         let needed = builder.spawn(move || {
             loop {
                 let request = {
@@ -420,7 +423,9 @@ fn read_entry(
     // A trusted identity already holds the length, so an offline card still has it.
     let bytes = match cache.and_then(|cache| cache.source_origin(&request.path)) {
         Some(foveonic::source::SourceOrigin::File(identity)) => Some(identity.length()),
-        _ => std::fs::metadata(&request.path).ok().map(|info| info.len()),
+        _ => foveonic::platform::files::metadata(&request.path)
+            .ok()
+            .map(|metadata| metadata.length),
     };
     Some(Reply::Loaded {
         generation: request.generation,

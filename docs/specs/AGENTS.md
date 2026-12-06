@@ -82,6 +82,7 @@ These specifications capture the agreed scope. Detailed algorithm, format, and i
 - **[tonal-ranges](./tonal-ranges.md)** _(accepted, incomplete, reference)._ Shared HDR controls use a multiscale spatial base before camera tone and bake their brightness response into DNG.
 - **[view-planning](./view-planning.md)** _(accepted, incomplete, reference)._ Every viewport photo is one view whose looks, images in use and layers come from one pure planner, with one image store, one reconcile rule and no per-mode request paths.
 - **[viewport-workflows](./viewport-workflows.md)** _(accepted, incomplete, reference)._ Smart overview sizing, persistent photograph views and a native-detail loupe share explicit viewport requirements.
+- **[web-build](./web-build.md)** _(draft, incomplete, reference)._ The desktop interface also builds for Chromium browsers, where one platform owner supplies cooperative threads, chosen files and downloads in place of the operating system.
 - **[white-balance-picker](./white-balance-picker.md)** _(accepted, conforming, reference)._ A neutral-patch eyedropper saves Custom white balance with independent Warmth and Tint fine adjustments.
 - **[workspace-status](./workspace-status.md)** _(accepted, conforming, reference)._ Workspace activity separates live progress from retained launch history of file operations, tool communications and errors.
 - **[x3f-input](./x3f-input.md)** _(accepted, conforming, reference)._ X3F loading distinguishes damaged originals from unsupported variants and preserves supported RAW resolution modes.

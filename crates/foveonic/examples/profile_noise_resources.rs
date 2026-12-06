@@ -9,12 +9,8 @@ use foveonic::{
     render::{Engine, NativePhoto},
     source::Source,
 };
-use std::{
-    fs,
-    io::Write,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{fs, io::Write, sync::Arc};
+use web_time::{Duration, Instant};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 

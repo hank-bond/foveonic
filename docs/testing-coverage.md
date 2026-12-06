@@ -85,6 +85,8 @@ python3 scripts/coordinate.py run --hosts path/to/hosts.json --revision HEAD \
 Jobs come from the tested revision's own catalogs and the change gate's [settings](../scripts/change_gate.json) (its Python suites and test stack), so `run --list` prints that revision's jobs with their platforms and needs. The oldest revision the coordinator can test is the one that added it; an older revision has no `scripts/change_gate.json` and is refused before anything runs. Each `--job` names a job, alone to run it on every eligible host, or as `JOB@HOST` to run it on that host only. A host is eligible when the job supports its platform and the host has every capability the job needs. `change-gate` selects every job marked for the [change gate](#change-gate) and places each on every eligible host; `change-gate@HOST` keeps the ones that host can run. `--working-tree` tests the tracked working tree, including uncommitted changes, as a snapshot commit made with `git stash create`, which leaves the branch, index and stash list alone. Untracked files are not included, and no local ref keeps the snapshot, so Git may later prune it here. `--plan-only` prints where each job goes without contacting any host. The jobs are:
 
 - `python-suites`: the three Python suites, on macOS and Linux only.
+- `browser-lint`: Clippy for the browser build with the platform lints, on macOS only, since only the macOS install script adds the `wasm32-unknown-unknown` target. The command comes from the gate's settings.
+- `web-check`: the [browser check](./specs/web-build.md#checks) in headless Chrome for Testing, with the example originals, on macOS only, since only the macOS install script adds Node and Chrome for Testing. It needs `gpu`. The script comes from `web_check` in the gate's settings; the job passes once the check's last evidence, `heap.json`, comes back.
 - `rust-x3f`: the core crate's `x3f` unit tests in release mode, a short Rust check.
 - `rust-workspace`: the ordinary workspace tests in release mode.
 - `rust-renderer`: the renderer example's tests in release mode.
@@ -219,6 +221,8 @@ The [change gate](../scripts/change_gate.py) is the smaller set of checks to run
 It runs these steps in order and stops at the first failure:
 
 - The three Python test suites.
+- Clippy for the browser build, the core library and the interface, with the lints that send threads, locks, channels, clocks and file opens through `foveonic::platform`. Its command and the `CLIPPY_CONF_DIR` that selects those lints are `browser_lint` in the gate's settings. The lints apply only to the browser build, where `platform` has its own types. Natively, `platform` re-exports the standard library, so the same lints would flag every use of it.
+- The [browser check](./specs/web-build.md#checks), `web_check` in the gate's settings: it builds the browser app and drives it in headless Chrome for Testing with the example originals in `.local/example-photographs`. Its first run needs the network, to install the `wasm-bindgen` CLI that matches `Cargo.lock`.
 - A release build of the app and the renderer example.
 - Ordinary workspace tests and the renderer example's tests, both in release mode.
 - The structural GPU groups marked `change_gate` in the [inventory](#ignored-rust-test-inventory). The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.

@@ -1,11 +1,13 @@
 //! Tracks every engine submission on one device from admission to retirement, admits each against its tier's allowance and learns what work costs.
 
+use crate::platform::sync::{Mutex, MutexGuard};
 use crate::priority::{Gate, Priority};
 use crate::source::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::Weak;
+use web_time::{Duration, Instant};
 
 /// GPU time Viewport work may keep queued ahead of the next frame. A declared
 /// policy: on an M1 Pro at 120 Hz, heavy slider drags missed refreshes with
@@ -413,6 +415,8 @@ pub(super) trait Waiter {
 /// shared by its executors.
 pub(crate) struct Ledger {
     books: Mutex<Books>,
+    /// Waits pause here between polls, and each retirement ends the pause.
+    pause: crate::platform::sync::PollPause,
     device: wgpu::Device,
     queue: wgpu::Queue,
     gate: Arc<Gate>,
@@ -428,6 +432,8 @@ pub(super) struct Reservation<'a> {
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         self.ledger.books().withdrawn(self.id);
+        // The freed room may admit waiting work.
+        self.ledger.pause.wake();
     }
 }
 
@@ -450,6 +456,7 @@ impl Retire {
             ledger
                 .books()
                 .retired(self.id, Instant::now(), device_failures);
+            ledger.pause.wake();
         }
     }
 }
@@ -461,6 +468,7 @@ impl Drop for Retire {
         }
         if let Some(ledger) = self.ledger.upgrade() {
             ledger.books().failed(self.id, Instant::now());
+            ledger.pause.wake();
         }
     }
 }
@@ -611,6 +619,7 @@ impl Ledger {
         gate.count_failed_command_buffers(device_failures(&queue));
         Self {
             books: Default::default(),
+            pause: Default::default(),
             device,
             queue,
             gate,
@@ -705,6 +714,7 @@ impl Ledger {
     pub(super) fn waiter(&self, tier: Priority) -> DeviceWaiter<'_> {
         DeviceWaiter {
             device: &self.device,
+            pause: &self.pause,
             gate: &self.gate,
             tier,
         }
@@ -715,7 +725,7 @@ impl Ledger {
 /// that finishes a submission it could not run: on Vulkan and DX12 the device
 /// is lost, which fails every wait.
 fn device_failures(queue: &wgpu::Queue) -> Arc<AtomicU64> {
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     // SAFETY: the raw queue is only read, never destroyed.
     if let Some(queue) = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() } {
         return queue.failed_command_buffers();
@@ -727,6 +737,7 @@ fn device_failures(queue: &wgpu::Queue) -> Arc<AtomicU64> {
 /// Waits on the real device and the priority gate.
 pub(super) struct DeviceWaiter<'a> {
     device: &'a wgpu::Device,
+    pause: &'a crate::platform::sync::PollPause,
     gate: &'a Gate,
     tier: Priority,
 }
@@ -765,7 +776,7 @@ impl Waiter for DeviceWaiter<'_> {
     }
 
     fn pause(&mut self, waited: Duration) {
-        std::thread::sleep(super::completion::poll_interval(waited));
+        self.pause.wait(super::completion::poll_interval(waited));
     }
 }
 

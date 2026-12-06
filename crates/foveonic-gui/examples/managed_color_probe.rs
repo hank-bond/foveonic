@@ -6,7 +6,7 @@ use eframe::{egui, egui_wgpu, wgpu};
 
 struct Probe {
     host: display::Host,
-    began: std::time::Instant,
+    began: web_time::Instant,
 }
 struct Paint;
 struct Resources(wgpu::RenderPipeline);
@@ -72,7 +72,7 @@ impl Probe {
         }
         Ok(Self {
             host,
-            began: std::time::Instant::now(),
+            began: web_time::Instant::now(),
         })
     }
 }

@@ -181,7 +181,7 @@ impl App {
             needed.push(selected);
         }
         self.browser.need_summaries(&needed);
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let photos = self.viewport_photo_facts();
         let round = Round {
             selected: self.selected.as_deref(),

@@ -1,21 +1,35 @@
 //! Owns bounded support-log queues, segment retention, visibility and emergency panic evidence.
 
 use super::{Config, Level, Record, RunSnapshot, Snapshot};
-use fs2::FileExt;
-use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
+use crate::platform::files::{lock_contended, try_lock_exclusive};
+use crate::platform::{
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
-        Arc, Mutex,
+        Mutex,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
+use web_time::SystemTime;
 
 const RECORD_LIMIT: usize = 64 * 1024;
 const SEGMENT_LIMIT: u64 = 4 * 1024 * 1024;
@@ -28,7 +42,7 @@ const MEMORY_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 fn now_ms() -> u64 {
     SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+        .duration_since(web_time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .min(u128::from(u64::MAX)) as u64
@@ -147,7 +161,7 @@ impl Handle {
                 .elapsed()
                 .as_millis()
                 .min(u128::from(u64::MAX)) as u64,
-            thread: format!("{:?}", std::thread::current()),
+            thread: format!("{:?}", crate::platform::thread::current()),
             level,
             event: name.into(),
             message: message.into(),
@@ -959,7 +973,7 @@ impl Writer {
                 .write(true)
                 .create_new(true)
                 .open(&lock_path)?;
-            if let Err(error) = lock.try_lock_exclusive() {
+            if let Err(error) = try_lock_exclusive(&lock) {
                 let _ = fs::remove_file(lock_path);
                 return Err(error);
             }
@@ -1113,13 +1127,10 @@ fn maintenance(dir: &Path) -> io::Result<File> {
         .open(dir.join("maintenance.lock"))?;
     let deadline = Instant::now() + Duration::from_millis(100);
     loop {
-        match lock.try_lock_exclusive() {
+        match try_lock_exclusive(&lock) {
             Ok(()) => return Ok(lock),
             Err(error) => {
-                let raw = error.raw_os_error();
-                let contended = error.kind() == io::ErrorKind::WouldBlock
-                    || (raw.is_some() && raw == fs2::lock_contended_error().raw_os_error());
-                if !contended {
+                if !lock_contended(&error) {
                     return Err(error);
                 }
                 if Instant::now() >= deadline {
@@ -1145,9 +1156,12 @@ fn prune(dir: &Path) -> io::Result<()> {
             .create(true)
             .truncate(false)
             .open(&lock_path)?;
-        if lock.try_lock_exclusive().is_ok() {
+        if try_lock_exclusive(&lock).is_ok() {
             candidates.push((
-                entry.metadata()?.modified().unwrap_or(UNIX_EPOCH),
+                entry
+                    .metadata()?
+                    .modified()
+                    .unwrap_or(std::time::UNIX_EPOCH),
                 path,
                 lock_path,
                 lock,
@@ -1369,11 +1383,11 @@ pub(super) fn install_panic_hook(handle: &Handle) {
                 sequence: shared.sequence.fetch_add(1, Ordering::Relaxed),
                 timestamp_ms: now_ms(),
                 elapsed_ms: shared.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-                thread: format!("{:?}", std::thread::current()),
+                thread: format!("{:?}", crate::platform::thread::current()),
                 level: Level::Error,
                 event: "panic".into(),
                 message: info.to_string(),
-                fields: json!({"thread":format!("{:?}",std::thread::current()), "capture":"panic hook", "backtrace":format!("{trace:#}")}),
+                fields: json!({"thread":format!("{:?}",crate::platform::thread::current()), "capture":"panic hook", "backtrace":format!("{trace:#}")}),
             });
             if let Ok(mut bytes) = serde_json::to_vec(&record) {
                 bytes.push(b'\n');

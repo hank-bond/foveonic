@@ -148,6 +148,15 @@ class HostToolTests(unittest.TestCase):
         self.assertEqual(argv[argv.index('--directory') + 1], str(self.run_folder / 'acceptance/slider-matrix.2-of-10'))
         self.assertEqual(argv[-2:], ['--trace-processor', str(Path.home() / 'tools/tp')])
 
+    def test_the_web_check_opens_the_cached_originals_and_writes_into_the_run_folder(self):
+        script = self.checkout / 'scripts/web_check.py'
+        script.parent.mkdir(parents=True)
+        script.write_text(PRINT_ARGUMENTS)
+        result = self.tool('web-check', 'scripts/web_check.py', environment=UNCOORDINATED)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), ['--photos', str(self.work / layout.PHOTOGRAPHS),
+                                                     '--evidence', str(self.run_folder / layout.WEB_CHECK)])
+
     def test_acceptance_passes_no_smoke_sources_for_a_revision_that_prepares_none(self):
         runner = self.checkout / 'scripts/profiling/acceptance.py'
         runner.parent.mkdir(parents=True)

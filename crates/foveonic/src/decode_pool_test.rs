@@ -1,10 +1,8 @@
 //! Verifies planes and rows share the host pool, join failures and preserve cancellation.
 
 use super::*;
-use std::{
-    sync::{mpsc, Condvar, Mutex},
-    time::Duration,
-};
+use crate::platform::sync::{mpsc, Condvar, Mutex};
+use std::time::Duration;
 
 type Latch = (Mutex<bool>, Condvar);
 
@@ -55,11 +53,11 @@ fn planes_and_rows_use_the_persistent_host_pool() {
     let pool = shared().unwrap();
     assert!(std::ptr::eq(pool, shared().unwrap()));
     assert_eq!(pool.threads(), available_workers());
-    let caller = std::thread::current().id();
+    let caller = crate::platform::thread::current().id();
     assert_eq!(
         plane_parts(0..3, |channel| {
             assert!(pool.0.current_thread_index().is_some());
-            assert_ne!(std::thread::current().id(), caller);
+            assert_ne!(crate::platform::thread::current().id(), caller);
             assert!(priority::context().is_none());
             Ok(channel + 1)
         })
@@ -69,7 +67,7 @@ fn planes_and_rows_use_the_persistent_host_pool() {
     let mut output = vec![0; pool.threads() * 4];
     rows(&mut output, 1, |first, chunk| {
         assert!(pool.0.current_thread_index().is_some());
-        assert_ne!(std::thread::current().id(), caller);
+        assert_ne!(crate::platform::thread::current().id(), caller);
         assert!(priority::context().is_none());
         for (offset, value) in chunk.iter_mut().enumerate() {
             *value = first + offset;
@@ -92,7 +90,7 @@ fn outside_part_join_completes_while_a_worker_is_paused_by_viewport_demand() {
     let (started, start) = mpsc::channel();
     let (lower_started, lower_start) = mpsc::channel();
     let (done, finished) = mpsc::channel();
-    std::thread::scope(|scope| {
+    crate::platform::thread::scope(|scope| {
         let _release = ReleaseAll(latches.clone());
         let demand = gate.demand(priority::Priority::Viewport);
         scope.spawn(|| {
@@ -192,4 +190,10 @@ fn cached_pool_failure_preserves_first_report_and_typed_cause() {
             .raw_os_error(),
         Some(13)
     );
+}
+
+#[test]
+fn only_cooperative_tasks_run_pool_work_inline() {
+    assert!(!runs_inline_for(&crate::platform::NATIVE));
+    assert!(runs_inline_for(&crate::platform::BROWSER));
 }

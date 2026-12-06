@@ -2,10 +2,7 @@
 
 use crate::{render::Settings, source::Result};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 #[path = "sidecar_test.rs"]
@@ -205,7 +202,7 @@ pub fn save(input: &Path, settings: &Settings) -> Result<()> {
     let destination = path(input);
     load_at(&destination)?;
     // Create only our direct child. A missing source folder remains an error.
-    match fs::create_dir(destination.parent().unwrap()) {
+    match crate::platform::files::create_dir(destination.parent().unwrap()) {
         Ok(()) => (),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error.into()),

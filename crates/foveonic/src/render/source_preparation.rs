@@ -1,11 +1,12 @@
 //! Retains the two source-derived calibration statistics without owning sensor samples.
 
 use super::{recipes::RecipeInput, Engine};
+use crate::platform::sync::Mutex;
 use crate::{
     recipe::{Key, RetainedBytes},
     source::{Result, Source, SourceOrigin},
 };
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const CAPACITY: usize = 32;
 

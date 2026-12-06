@@ -1,7 +1,7 @@
 //! Draws a CIE 1931 xy guide with fixed visual anchors for the layer mixer.
 
 use eframe::egui::{self, Color32, Pos2};
-use std::sync::OnceLock;
+use foveonic::platform::sync::OnceLock;
 
 // CIE 2019, DOI 10.25039/CIE.DS.mifmy4x4, CC BY-SA 4.0.
 // The unchanged table and attribution are retained beside the other GUI assets.

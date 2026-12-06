@@ -103,7 +103,7 @@ impl App {
     pub(super) fn smoke_multi_tick(&mut self, ctx: &egui::Context) {
         let mut smoke = self.smoke.take().unwrap();
         if let Some(close_at) = smoke.close_at {
-            if std::time::Instant::now() >= close_at {
+            if web_time::Instant::now() >= close_at {
                 smoke.capture.request_close(ctx);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -229,7 +229,7 @@ impl App {
                 .and_then(|value| value.to_str().and_then(|value| value.parse::<u64>().ok()))
             {
                 smoke.close_at =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(seconds));
+                    Some(web_time::Instant::now() + std::time::Duration::from_secs(seconds));
             } else {
                 smoke.capture.request_close(ctx);
             }
@@ -945,7 +945,7 @@ impl App {
             return false;
         }
         use crate::multi_edit_controls::{Edit, Mapping, NumberChange};
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let edit = Edit::Number {
             pointer: "/exposure".into(),
             change: NumberChange::Relative(0.01),

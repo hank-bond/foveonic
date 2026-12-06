@@ -70,6 +70,19 @@ if [ -x "$rustup" ] && "$rustup" toolchain list | grep -q '^stable-'; then
 else
   change "rustup toolchain install stable" "$rustup" toolchain install stable
 fi
+# The change gate lints the browser build.
+if [ -x "$rustup" ] && "$rustup" target list --installed | grep -q '^wasm32-unknown-unknown$'; then
+  ok "the wasm32-unknown-unknown Rust target"
+else
+  change "rustup target add wasm32-unknown-unknown" "$rustup" target add wasm32-unknown-unknown
+fi
+# The change gate's browser check drives Chrome for Testing from Node.
+brew_tool node node
+if ls -d "$HOME"/Library/Caches/ms-playwright/chromium-* >/dev/null 2>&1; then
+  ok "Chrome for Testing from Playwright"
+else
+  change "npx playwright install chromium" /opt/homebrew/bin/npx --yes playwright install chromium
+fi
 
 rex=$(command -v rex || true)
 if [ -z "$rex" ]; then

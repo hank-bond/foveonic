@@ -66,7 +66,7 @@ fn waiting_for_running_work_adds_far_less_than_a_timer_tick() {
     let median = |wait: &dyn Fn()| {
         let mut times: Vec<_> = (0..ROUNDS)
             .map(|_| {
-                let start = std::time::Instant::now();
+                let start = web_time::Instant::now();
                 submit();
                 wait();
                 start.elapsed()
@@ -95,7 +95,7 @@ fn a_mapping_wait_fails_once_the_device_is_lost() {
     let gpu = crate::gpu::Gpu::new().unwrap();
     let gate = crate::priority::Gate::default();
     gate.lose_device();
-    let (_pending, receiver) = std::sync::mpsc::channel::<()>();
+    let (_pending, receiver) = crate::platform::sync::mpsc::channel::<()>();
     let waited = super::wait(
         &gpu.device,
         receiver,

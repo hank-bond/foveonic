@@ -1,10 +1,15 @@
 //! Shares X3F decoding and GPU photo processing between photographic and DNG exports.
+// In a browser, `std::fs::File` is a placeholder without a destructor.
+// Native code drops real handles explicitly at a known point.
+#![cfg_attr(browser, allow(clippy::drop_non_drop))]
 
 mod capture_metadata;
 pub mod color_space;
 pub mod crop;
 mod decode_pool;
 pub mod diagnostics;
+// Only builds with a temporary directory keep a disk cache, so it opens files itself.
+#[allow(clippy::disallowed_methods)]
 pub mod disk_cache;
 pub mod dng;
 mod file_permissions;
@@ -30,6 +35,8 @@ mod nodes;
 pub mod noise_calibration;
 pub use nodes::color::noise;
 pub mod output;
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+pub mod platform;
 pub mod preview;
 pub mod profile;
 mod recipe;

@@ -4,8 +4,8 @@ use super::*;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
-    time::Instant,
 };
+use web_time::Instant;
 
 pub(super) static SERIAL: AtomicBool = AtomicBool::new(false);
 struct Reset;

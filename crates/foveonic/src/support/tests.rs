@@ -1,11 +1,10 @@
 //! Checks support-log retention, process isolation, reports and failure fallback.
 
 use super::*;
+use crate::platform::thread;
 use serde_json::json;
-use std::{
-    fs, thread,
-    time::{Duration, Instant},
-};
+use std::fs;
+use web_time::{Duration, Instant};
 
 fn config(dir: &std::path::Path) -> Config {
     Config {

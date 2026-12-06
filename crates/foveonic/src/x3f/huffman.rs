@@ -6,7 +6,7 @@ use super::bytes::product;
 use crate::diagnostics::{self, Category};
 use crate::input_error::damaged;
 use crate::{decode_pool, profile::Timing, source::Result};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 #[path = "huffman_parallel.rs"]
 mod parallel;

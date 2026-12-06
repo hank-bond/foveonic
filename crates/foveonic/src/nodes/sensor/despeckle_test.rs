@@ -858,7 +858,7 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR; prints completed despeckle timings"]
 fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
     use crate::{inspection::Content, render::Settings, source::Source};
-    use std::time::Instant;
+    use web_time::Instant;
     let root = std::path::PathBuf::from(
         std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("fixture directory"),
     );

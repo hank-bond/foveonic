@@ -23,8 +23,8 @@ use std::{
     io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Instant,
 };
+use web_time::Instant;
 
 const SUPPORTED_EDITS: &[&str] = &[
     "exposure",

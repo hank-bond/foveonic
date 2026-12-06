@@ -687,7 +687,7 @@ fn a_reservation_bounds_what_releasing_it_frees() {
 
 /// The process's physical footprint and its peak so far. On macOS it counts
 /// Metal memory, so it covers both the CPU and GPU sides of the target.
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn footprint() -> (u64, u64) {
     // SAFETY: the buffer is a zeroed rusage_info_v4, which this flavor fills.
     unsafe {
@@ -707,7 +707,7 @@ fn footprint() -> (u64, u64) {
 /// are edited in turn past a 3 GiB target, so trimming evicts. The peak during
 /// a render is printed: it is a measurement, not a limit.
 #[test]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR; run alone, since it reads the process footprint"]
 fn counted_memory_matches_the_process_footprint() {
     const GIB: f64 = (1u64 << 30) as f64;
@@ -770,7 +770,7 @@ fn counted_memory_matches_the_process_footprint() {
         let trim = engine.trim_memory(&mut working, TARGET, &reservation);
         let counted = trim.resources.total_bytes + engine.gpu.kept_for_reuse_bytes();
         engine.gpu.wait_for_submitted_work().unwrap();
-        std::thread::sleep(SETTLE);
+        crate::platform::thread::sleep(SETTLE);
         let (now, peak) = footprint();
         // The device, its pipelines and the code are not the engine's to
         // count. Measure from the footprint after the first render less what
@@ -908,5 +908,40 @@ fn a_shortfall_lowers_each_side_of_a_split_target_and_one_combined_total() {
     assert_eq!(
         combined.lowered(&resources, shortfall),
         MemoryTarget::Combined(300)
+    );
+}
+
+#[test]
+fn automatic_in_a_browser_is_the_heap_less_its_margin_and_the_fixed_gpu_limit() {
+    const GIB: u64 = 1 << 30;
+    let browser = crate::platform::BROWSER;
+    // What `Gpu::memory_now` reports in a browser, where WebGPU reports no
+    // memory: the build's fixed limit, with the CPU total kept apart (see
+    // `device_memory`'s browser test).
+    let gpu = crate::gpu::GpuMemoryNow {
+        unified: false,
+        limit_bytes: browser.gpu_memory_bytes.unwrap(),
+        used_bytes: 0,
+        in_flight_bytes: 0,
+    };
+    let automatic = MemoryTarget::for_build(None, Some(gpu), &browser);
+    assert_eq!(
+        automatic,
+        MemoryTarget::Split {
+            cpu_bytes: 3 * GIB,
+            gpu_bytes: 2 * GIB,
+        }
+    );
+    // A preference may lower either total but never pass the heap or the GPU limit.
+    assert_eq!(
+        MemoryTarget::for_build(Some(8 * GIB), Some(gpu), &browser),
+        automatic
+    );
+    assert_eq!(
+        MemoryTarget::for_build(Some(GIB), Some(gpu), &browser),
+        MemoryTarget::Split {
+            cpu_bytes: GIB,
+            gpu_bytes: GIB,
+        }
     );
 }

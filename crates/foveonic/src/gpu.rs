@@ -25,7 +25,8 @@ impl std::error::Error for DiagnosticError {
 const RECENT_STAGES: usize = 4;
 /// The stages most recently submitted, newest last. A lost device reports no
 /// operation, so its report names these instead.
-static RECENT: std::sync::Mutex<[&str; RECENT_STAGES]> = std::sync::Mutex::new([""; RECENT_STAGES]);
+static RECENT: crate::platform::sync::Mutex<[&str; RECENT_STAGES]> =
+    crate::platform::sync::Mutex::new([""; RECENT_STAGES]);
 
 /// Sensor widening runs one invocation per code. This is the workgroup
 /// declared in sensor_widen.wgsl, which a kernel test checks.
@@ -115,7 +116,7 @@ pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
 /// The device's memory now: the engine's GPU limit and what is used.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuMemoryNow {
-    /// The CPU and the GPU share one memory, as on Apple silicon.
+    /// CPU and GPU memory count as one total, as on Apple silicon natively.
     pub unified: bool,
     pub limit_bytes: u64,
     pub used_bytes: u64,
@@ -135,7 +136,7 @@ pub(crate) struct OwnWork {
     last: Option<SubmissionId>,
     /// The executor's tier. A wait is held by the tier of the work that
     /// waits, which can outrank the work it waits for.
-    tier: std::sync::Arc<std::sync::Mutex<crate::priority::Priority>>,
+    tier: std::sync::Arc<crate::platform::sync::Mutex<crate::priority::Priority>>,
 }
 
 /// GPU work did not run to completion, so its results cannot be used. On
@@ -198,7 +199,9 @@ impl OwnWork {
 
 /// The tier of the calling thread's work on an executor: its priority
 /// context's, else the executor's own.
-fn tier(executor: &std::sync::Mutex<crate::priority::Priority>) -> crate::priority::Priority {
+fn tier(
+    executor: &crate::platform::sync::Mutex<crate::priority::Priority>,
+) -> crate::priority::Priority {
     crate::priority::context()
         .map_or_else(|| *executor.lock().unwrap(), |context| context.priority())
 }
@@ -300,9 +303,10 @@ pub fn device_features(supported: wgpu::Features) -> wgpu::Features {
     supported & wgpu::Features::TIMESTAMP_QUERY
 }
 
-/// Keep Windows GUI and headless processing on the packaged DX12 compiler.
+/// Keep Windows GUI and headless processing on the packaged DX12 compiler, and a
+/// browser on WebGPU, which the engine's compute needs.
 pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     {
         wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
@@ -316,7 +320,14 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(browser)]
+    {
+        wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        }
+    }
+    #[cfg(not(any(windows, browser)))]
     {
         wgpu::InstanceDescriptor::new_without_display_handle()
     }
@@ -325,11 +336,11 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
 // Opt-in test output survives a native crash before libtest reports the result.
 #[cfg(test)]
 fn test_trace(phase: &str, details: std::fmt::Arguments<'_>) {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static ENABLED: crate::platform::sync::OnceLock<bool> = crate::platform::sync::OnceLock::new();
     if *ENABLED.get_or_init(|| {
         std::env::var_os("FOVEONIC_GPU_TEST_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
     }) {
-        let thread = std::thread::current();
+        let thread = crate::platform::thread::current();
         eprintln!(
             "FOVEONIC_GPU_TEST_TRACE thread={:?} phase={phase} {details}",
             thread.name().unwrap_or("unnamed")
@@ -388,22 +399,24 @@ fn encode_stall(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, itera
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    pipelines: std::sync::Arc<[std::sync::OnceLock<wgpu::ComputePipeline>]>,
+    pipelines: std::sync::Arc<[crate::platform::sync::OnceLock<wgpu::ComputePipeline>]>,
     sources: std::sync::Arc<[kernels::KernelSource]>,
     field: std::sync::Arc<
-        std::sync::OnceLock<std::result::Result<field::FieldKernels, field::CompilationFailure>>,
+        crate::platform::sync::OnceLock<
+            std::result::Result<field::FieldKernels, field::CompilationFailure>,
+        >,
     >,
     #[cfg(test)]
     shader_writes: Vec<u32>,
     pub adapter_name: String,
-    activity: std::sync::Mutex<crate::profile::GpuActivity>,
+    activity: crate::platform::sync::Mutex<crate::profile::GpuActivity>,
     /// Every engine submission on the device, shared by its executors.
     ledger: std::sync::Arc<ledger::Ledger>,
     /// This executor's latest submission.
-    last: std::sync::Mutex<Option<SubmissionId>>,
+    last: crate::platform::sync::Mutex<Option<SubmissionId>>,
     /// The tier of the scheduler's current tick. Work run through the
     /// priority gate states its tier there instead.
-    tier: std::sync::Arc<std::sync::Mutex<crate::priority::Priority>>,
+    tier: std::sync::Arc<crate::platform::sync::Mutex<crate::priority::Priority>>,
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
     recycler: std::sync::Arc<storage::Recycler>,
     uploads: std::sync::Arc<storage::UploadCache>,
@@ -417,12 +430,12 @@ pub struct Gpu {
     pub(crate) failing_allocations: std::sync::atomic::AtomicU32,
     /// Tests report this device memory instead of reading the device.
     #[cfg(test)]
-    reported_memory: std::sync::Arc<std::sync::Mutex<Option<DeviceMemory>>>,
+    reported_memory: std::sync::Arc<crate::platform::sync::Mutex<Option<DeviceMemory>>>,
     /// Tests make the device's next submission, from any executor, also run
     /// a kernel of this many iterations per invocation, long enough for the
     /// driver to abort the command buffer.
     #[cfg(test)]
-    stalling_submission: std::sync::Arc<std::sync::Mutex<Option<u32>>>,
+    stalling_submission: std::sync::Arc<crate::platform::sync::Mutex<Option<u32>>>,
     /// The instance a test device came from, for wgpu's own resource counts.
     #[cfg(test)]
     instance: Option<wgpu::Instance>,
@@ -515,7 +528,7 @@ impl Gpu {
         }
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let resource = create(&self.device);
-        match pollster::block_on(scope.pop()) {
+        match crate::platform::block_on(scope.pop()) {
             None => Ok((resource, self.attribution.charge(owner, bytes))),
             Some(_) => out_of_memory(),
         }
@@ -569,8 +582,8 @@ impl Gpu {
     /// they do not count against the target: the next render allocates out
     /// of them, so counting them would release storage only to allocate it
     /// again. Where the device reports no usage, what the engine holds and
-    /// has in flight stands in. `None` where it reports neither a budget nor
-    /// a size.
+    /// has in flight stands in. `None` where the device reports neither a
+    /// budget nor a size and the build sets no fixed limit.
     pub(crate) fn memory_now(&self) -> Option<GpuMemoryNow> {
         let device = self.device_memory();
         let limit_bytes = device.limit_bytes()?;
@@ -718,7 +731,7 @@ impl Gpu {
 
     /// Make the submission `ahead` of the next one on this device fail when
     /// it completes, as an aborted command buffer does, counting the next as one.
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, macos))]
     pub(crate) fn fail_submission(&self, ahead: u64) {
         // SAFETY: the raw queue is only asked to mark a later submission.
         unsafe { self.queue.as_hal::<wgpu::hal::api::Metal>() }
@@ -765,7 +778,7 @@ impl Gpu {
     // executor starts with private activity counters and fresh test-owned data.
     #[cfg(test)]
     pub(crate) fn test_executor() -> Self {
-        static SEED: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
+        static SEED: crate::platform::sync::OnceLock<Gpu> = crate::platform::sync::OnceLock::new();
         SEED.get_or_init(|| Self::new().expect("numerical test GPU initialization failed"))
             .executor(crate::priority::Priority::Viewport)
     }
@@ -785,7 +798,7 @@ impl Gpu {
             activity: Default::default(),
             ledger: self.ledger.clone(),
             last: Default::default(),
-            tier: std::sync::Arc::new(std::sync::Mutex::new(tier)),
+            tier: std::sync::Arc::new(crate::platform::sync::Mutex::new(tier)),
             diagnostics: self.diagnostics.clone(),
             recycler: self.recycler.clone(),
             uploads: self.uploads.clone(),
@@ -812,28 +825,29 @@ impl Gpu {
         let instance = wgpu::Instance::new(instance_descriptor());
         #[cfg(test)]
         test_trace("adapter-start", format_args!(""));
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|error| {
-            failure(
-                "request-adapter",
-                Box::new(DiagnosticError {
-                    message: format!("no compatible GPU adapter: {error}"),
-                    cause: error.into(),
-                }),
-                serde_json::json!({"backends":format!("{:?}",instance_descriptor().backends)}),
-            )
-        })?;
+        let adapter =
+            crate::platform::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+            .map_err(|error| {
+                failure(
+                    "request-adapter",
+                    Box::new(DiagnosticError {
+                        message: format!("no compatible GPU adapter: {error}"),
+                        cause: error.into(),
+                    }),
+                    serde_json::json!({"backends":format!("{:?}",instance_descriptor().backends)}),
+                )
+            })?;
         let info = adapter.get_info();
         #[cfg(test)]
         test_trace("adapter-ready", format_args!("adapter={info:?}"));
         let adapter_name = info.name.clone();
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            crate::platform::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("Foveonic image engine"),
                 required_limits: adapter.limits(),
                 required_features: device_features(adapter.features()),
@@ -1470,7 +1484,7 @@ pub fn map_readback(
                 .str("reason", "readback")
                 .bool("blocking_poll", false);
         });
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = crate::platform::sync::mpsc::channel();
     let buffer_bytes = buffer.size();
     buffer
         .slice(..)
@@ -1496,10 +1510,9 @@ pub fn map_readback(
 #[cfg(test)]
 mod scheduling_tests {
     use super::*;
-    use std::{
-        sync::{mpsc, Arc},
-        time::Duration,
-    };
+    use crate::platform::sync::mpsc;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     #[ignore = "requires a working GPU adapter"]
@@ -1570,7 +1583,7 @@ mod scheduling_tests {
         let mut writes = [Duration::ZERO; UPLOADS];
         for time in &mut writes {
             let mut bytes = Vec::<u8>::with_capacity(PIXELS * 3 * 2);
-            let started = std::time::Instant::now();
+            let started = web_time::Instant::now();
             bytes.resize(bytes.capacity(), 1);
             *time = started.elapsed();
             std::hint::black_box(bytes);
@@ -1578,7 +1591,7 @@ mod scheduling_tests {
         // The upload under way, counted from one; zero between uploads.
         let current = AtomicUsize::new(0);
         let finished = AtomicUsize::new(0);
-        let mut waits = std::thread::scope(|scope| {
+        let mut waits = crate::platform::thread::scope(|scope| {
             let presenter = scope.spawn(|| {
                 // Destroying a destroyed buffer only takes and releases the lock.
                 let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1591,7 +1604,7 @@ mod scheduling_tests {
                 let mut longest = [Duration::ZERO; UPLOADS];
                 while finished.load(Ordering::Acquire) < UPLOADS {
                     let upload = current.load(Ordering::Acquire);
-                    let started = std::time::Instant::now();
+                    let started = web_time::Instant::now();
                     buffer.destroy();
                     let waited = started.elapsed();
                     // Only a wait within one upload counts.
@@ -1599,7 +1612,7 @@ mod scheduling_tests {
                         longest[upload - 1] = longest[upload - 1].max(waited);
                     }
                     // Paced like frames, so it does not starve the readers.
-                    std::thread::sleep(Duration::from_millis(1));
+                    crate::platform::thread::sleep(Duration::from_millis(1));
                 }
                 longest
             });
@@ -1660,7 +1673,7 @@ mod scheduling_tests {
         let (entered_tx, entered_rx) = mpsc::channel();
         let (proceed_tx, proceed_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
-        let thread = std::thread::spawn(move || {
+        let thread = crate::platform::thread::spawn(move || {
             background_gate.run(crate::priority::Priority::Speculative, || {
                 entered_tx.send(()).unwrap();
                 // Viewport demand arrives while the readback is under way.
@@ -1711,7 +1724,7 @@ mod scheduling_tests {
         let (advance_tx, advance_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let background_gate = gate.clone();
-        let thread = std::thread::spawn(move || {
+        let thread = crate::platform::thread::spawn(move || {
             background_gate.run(crate::priority::Priority::Speculative, || {
                 background.submit(
                     background
@@ -1763,7 +1776,7 @@ mod scheduling_tests {
     /// hang, never a missed time limit.
     fn held(gate: &crate::priority::Gate, count: usize) {
         while gate.gpu_waiting() < count {
-            std::thread::yield_now();
+            crate::platform::thread::yield_now();
         }
     }
 
@@ -1774,9 +1787,10 @@ mod scheduling_tests {
     #[test]
     fn a_motion_holds_a_gpu_step_until_it_rests() {
         let gate = Arc::new(crate::priority::Gate::default());
-        gate.moving_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
+        gate.moving_until(Motion::PhotoView, Some(web_time::Instant::now() + FAR));
         let worker_gate = gate.clone();
-        let thread = std::thread::spawn(move || worker_gate.before_gpu_step(Priority::Viewport));
+        let thread =
+            crate::platform::thread::spawn(move || worker_gate.before_gpu_step(Priority::Viewport));
         held(&gate, 1);
         gate.moving_until(Motion::PhotoView, None);
         assert!(thread.join().unwrap());
@@ -1800,9 +1814,9 @@ mod scheduling_tests {
         fn submitted(&self, index: usize) -> u64 {
             self.executors[index].activity().submissions
         }
-        fn start(&self, index: usize, tier: Priority) -> std::thread::JoinHandle<()> {
+        fn start(&self, index: usize, tier: Priority) -> crate::platform::thread::JoinHandle<()> {
             let (gate, executor) = (self.gate.clone(), self.executors[index].clone());
-            std::thread::spawn(move || {
+            crate::platform::thread::spawn(move || {
                 gate.run(tier, || {
                     executor.submit(
                         executor.device.create_command_encoder(&Default::default()),
@@ -1828,7 +1842,7 @@ mod scheduling_tests {
         let submitted = || -> u64 { (0..TIERS.len()).map(|index| work.submitted(index)).sum() };
         for lifted_by_deadline in [false, true] {
             let before = submitted();
-            gate.moving_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
+            gate.moving_until(Motion::PhotoView, Some(web_time::Instant::now() + FAR));
             let workers: Vec<_> = TIERS
                 .iter()
                 .enumerate()
@@ -1837,7 +1851,7 @@ mod scheduling_tests {
             held(&gate, TIERS.len());
             assert_eq!(submitted(), before, "submitted during motion");
             if lifted_by_deadline {
-                gate.moving_until(Motion::PhotoView, Some(std::time::Instant::now()));
+                gate.moving_until(Motion::PhotoView, Some(web_time::Instant::now()));
             } else {
                 gate.moving_until(Motion::PhotoView, None);
             }
@@ -1878,7 +1892,7 @@ mod scheduling_tests {
                     (gate.clone(), executor.clone(), first_done.clone());
                 let (go, wait) = mpsc::channel::<()>();
                 resume.push(go);
-                std::thread::spawn(move || {
+                crate::platform::thread::spawn(move || {
                     gate.run(tier, || {
                         let step = || {
                             executor.submit(
@@ -1899,7 +1913,7 @@ mod scheduling_tests {
             first.recv().unwrap();
         }
         assert_eq!(submitted(), TIERS.len() as u64);
-        gate.moving_until(Motion::PhotoView, Some(std::time::Instant::now() + FAR));
+        gate.moving_until(Motion::PhotoView, Some(web_time::Instant::now() + FAR));
         for go in resume {
             go.send(()).unwrap();
         }
@@ -1929,7 +1943,7 @@ mod scheduling_tests {
         let work = Submitters::new(&gpu, PROCEED.len() + WAIT.len());
         for lifted_by_deadline in [false, true] {
             let round = work.submitted(0);
-            gate.moving_until(Motion::BrowserScroll, Some(std::time::Instant::now() + FAR));
+            gate.moving_until(Motion::BrowserScroll, Some(web_time::Instant::now() + FAR));
             let waiting: Vec<_> = WAIT
                 .iter()
                 .enumerate()
@@ -1949,7 +1963,7 @@ mod scheduling_tests {
                 );
             }
             if lifted_by_deadline {
-                gate.moving_until(Motion::BrowserScroll, Some(std::time::Instant::now()));
+                gate.moving_until(Motion::BrowserScroll, Some(web_time::Instant::now()));
             } else {
                 gate.moving_until(Motion::BrowserScroll, None);
             }
@@ -1970,7 +1984,7 @@ mod scheduling_tests {
         let gpu = Gpu::new().unwrap();
         let gate = gpu.priority();
         let work = Submitters::new(&gpu, 2);
-        let far = std::time::Instant::now() + FAR;
+        let far = web_time::Instant::now() + FAR;
         gate.moving_until(Motion::PhotoView, Some(far));
         gate.moving_until(Motion::BrowserScroll, Some(far));
         let viewport = work.start(0, Priority::Viewport);
@@ -2027,7 +2041,7 @@ mod scheduling_tests {
             (Motion::ViewportWork, &TIERS[..5]),
         ] {
             let gate = Arc::new(crate::priority::Gate::default());
-            gate.moving_until(motion, Some(std::time::Instant::now() + FAR));
+            gate.moving_until(motion, Some(web_time::Instant::now() + FAR));
             for tier in TIERS {
                 assert_eq!(
                     gate.gpu_held_until(tier).is_none(),
@@ -2043,7 +2057,7 @@ mod scheduling_tests {
     #[test]
     fn a_motion_does_not_hold_cpu_work() {
         let gate = Arc::new(crate::priority::Gate::default());
-        let far = std::time::Instant::now() + FAR;
+        let far = web_time::Instant::now() + FAR;
         gate.moving_until(Motion::PhotoView, Some(far));
         gate.moving_until(Motion::BrowserScroll, Some(far));
         for tier in [Priority::Thumbnail, Priority::Summary] {
@@ -2066,9 +2080,9 @@ mod scheduling_tests {
     #[test]
     fn held_run_ahead_work_gives_way_to_the_photo_view_during_a_browser_scroll() {
         let gate = Arc::new(crate::priority::Gate::default());
-        gate.moving_until(Motion::BrowserScroll, Some(std::time::Instant::now() + FAR));
+        gate.moving_until(Motion::BrowserScroll, Some(web_time::Instant::now() + FAR));
         let worker = gate.clone();
-        let thread = std::thread::spawn(move || {
+        let thread = crate::platform::thread::spawn(move || {
             worker.speculate(|cancelled| {
                 worker.before_gpu_step(Priority::Speculative);
                 cancelled()
@@ -2111,9 +2125,9 @@ mod scheduling_tests {
     #[test]
     fn a_motion_nothing_ends_rests_at_the_time_it_stated() {
         let gate = Arc::new(crate::priority::Gate::default());
-        gate.moving_until(Motion::BrowserScroll, Some(std::time::Instant::now() + FAR));
+        gate.moving_until(Motion::BrowserScroll, Some(web_time::Instant::now() + FAR));
         let worker = gate.clone();
-        let thread = std::thread::spawn(move || {
+        let thread = crate::platform::thread::spawn(move || {
             worker.run(Priority::Thumbnail, || {
                 worker.before_gpu_step(Priority::Thumbnail)
             })
@@ -2123,7 +2137,7 @@ mod scheduling_tests {
         // mid-scroll. Nothing ends it but the rest it stated.
         gate.moving_until(
             Motion::BrowserScroll,
-            Some(std::time::Instant::now() + Duration::from_millis(1)),
+            Some(web_time::Instant::now() + Duration::from_millis(1)),
         );
         assert!(thread.join().unwrap());
         assert!(!gate.before_gpu_step(Priority::Thumbnail));
@@ -2143,16 +2157,16 @@ mod scheduling_tests {
             let gpu = Arc::new(Gpu::new().unwrap());
             let gate = gpu.priority();
             gpu.set_tier(tier);
-            gate.moving_until(motion, Some(std::time::Instant::now() + FAR));
+            gate.moving_until(motion, Some(web_time::Instant::now() + FAR));
             let submitter = gpu.clone();
-            let thread = std::thread::spawn(move || {
+            let thread = crate::platform::thread::spawn(move || {
                 submitter.submit(
                     submitter.device.create_command_encoder(&Default::default()),
                     Work::default(),
                 );
             });
             while gate.gpu_waiting() == 0 && !thread.is_finished() {
-                std::thread::yield_now();
+                crate::platform::thread::yield_now();
             }
             assert_eq!(
                 gate.gpu_waiting(),
@@ -2186,11 +2200,11 @@ mod scheduling_tests {
         });
         gate.viewport_worked();
         gpu.set_tier(Priority::Viewport);
-        let thread = std::thread::spawn(move || {
+        let thread = crate::platform::thread::spawn(move || {
             let _ = own.retire();
         });
         while gate.gpu_waiting() == 0 && !thread.is_finished() {
-            std::thread::yield_now();
+            crate::platform::thread::yield_now();
         }
         let held = gate.gpu_waiting();
         gate.moving_until(Motion::ViewportWork, None);
@@ -2267,7 +2281,7 @@ mod scheduling_tests {
     /// so a fence value read ahead of the count would be seen.
     #[test]
     #[ignore = "requires a working GPU adapter"]
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     fn a_failed_submission_is_marked_failed_before_it_retires() {
         const ROUNDS: usize = 300;
         let gpu = Gpu::new().unwrap();
@@ -2298,7 +2312,7 @@ mod scheduling_tests {
     /// staging buffer held. The next readback of the same storage succeeds.
     #[test]
     #[ignore = "requires a working GPU adapter"]
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     fn a_readback_whose_copy_failed_fails() {
         let gpu = Gpu::new().unwrap();
         let samples = [1_u32, 2, 3, 4];
