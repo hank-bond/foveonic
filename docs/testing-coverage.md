@@ -224,7 +224,7 @@ It runs these steps in order and stops at the first failure:
 - The structural GPU groups marked `change_gate` in the [inventory](#ignored-rust-test-inventory). The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.
 - The native jobs and slider cases that the `change_gate` entry of the [acceptance catalog](../scripts/profiling/acceptance_cases.json) selects, through `acceptance.py --change-gate`: every smoke and scenario job and a narrowed slider matrix. The full slider matrix and the latency jobs stay release checks.
 
-Each step's command, exit status, duration and log are recorded in `change-gate.json` in the output directory. Through the coordinator on the Mac, Linux and Windows hosts, the gate took about 19 minutes in December 2026, builds included. Native jobs took 5 minutes on the Mac, 8 on Linux and 4 on Windows. One `core_synthetic-none` shard took 9 minutes on Windows, the longest single job.
+Each step's command, exit status, duration and log are recorded in `change-gate.json` in the output directory. Through the coordinator on the Mac, Linux and Windows hosts, the gate took about 17 minutes in December 2026, builds included. Native jobs took 4 minutes on the Mac, 7 on Linux and 2 on Windows. One `core_synthetic-none` shard on Windows was the longest single job.
 
 ## Ignored Rust test inventory
 
