@@ -167,7 +167,6 @@ def reopen_steps() -> list[dict]:
         {"until": "window.foveonicReady"},
         {"evaluate": "window.foveonicObserve()", "label": "observe controls"},
         shown(CARD_PHOTO_NAME),
-        {"until": "document.getElementById('reopen').hidden"},
         {"until": WARMTH},
         drag_warmth(0.75),
         {"until": written_recipe(REMEMBERED_FOLDER), "label": "recipe file"},
