@@ -224,6 +224,7 @@ def acceptance(args):
             '--cases', str(cases), '--choice-cases', str(prepared / 'choice-cases.json'),
             '--fixtures', str(prepared / 'fixtures.json'), '--slider-cases', 'scripts/profiling/slider_cases.json',
             '--renderer', str(release / f'examples/profile_pipeline{EXECUTABLE_SUFFIX}'),
+            *smoke_source_arguments(prepared),
             '--batch-image-verification', '--prune-verified-images',
             '--directory', str(RUN / 'acceptance' / args.name)]
     if args.trace_processor:
@@ -237,6 +238,17 @@ def acceptance(args):
         except subprocess.TimeoutExpired:
             pass
     return process.returncode, acceptance_progress(directory)[0]
+
+
+def smoke_source_arguments(prepared):
+    """`--REQUIREMENT-source PATH` for each prepared source a smoke job requires. Revisions
+    before smoke-sources.json was declared prepare none.
+    """
+    path = prepared / 'smoke-sources.json'
+    if not path.exists():
+        return []
+    return [argument for entry in json.loads(path.read_text())
+            for argument in (f"--{entry['source_requirement']}-source", entry['source'])]
 
 
 def state(args):

@@ -219,7 +219,8 @@ impl Presentation {
             || whole.settings.crop != settings.crop
             || whole.settings.rotation != settings.rotation;
         // Display demand can increase without changing photographic controls.
-        // Composition must retain the already rendered grid.
+        // Composition shows the already rendered grid at once; the coordinator
+        // then refines a grid coarser than the request.
         if (request.detail || !changed)
             && !request.accepts_scale(
                 whole.images[0].image.settings().parameters.working_scale,
@@ -634,7 +635,9 @@ mod tests {
             }
             let loads = worker.checks.source_loads.load(Ordering::Relaxed);
             println!("framing reuse setup {policy:?}: baseline source loads={baseline_loads}, after native setup={loads}");
-            worker.submit(request(&path, 3, Scale::NATIVE, policy, &settings, true));
+            // The framing view asks for the grid on screen, so the plane is reused
+            // without a refinement.
+            worker.submit(request(&path, 3, quality, policy, &settings, true));
             let plane = receive(&worker, 3);
             assert_eq!(
                 plane.artifact.settings.parameters.working_scale, quality,
@@ -647,7 +650,7 @@ mod tests {
                 turns: 1,
                 degrees: 7.,
             };
-            worker.submit(request(&path, 4, Scale::NATIVE, policy, &settings, true));
+            worker.submit(request(&path, 4, quality, policy, &settings, true));
             let draft = receive(&worker, 4);
             assert!(
                 Arc::ptr_eq(&plane.texture, &draft.texture),
@@ -788,7 +791,22 @@ mod tests {
                 frame.artifact.settings.parameters.working_scale, quality,
                 "composition must retain the working grid of pending pixel edits"
             );
-            assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), loads);
+            matches_fresh(&verifier, &frame, &path, &settings);
+            // A retained grid coarser than the request is refined to the request's grid.
+            let refined = quality.divisor() > 2;
+            if refined {
+                let frame = receive(&worker, 3);
+                assert_eq!(
+                    frame.artifact.settings.parameters.working_scale,
+                    Scale::new(2).unwrap()
+                );
+                matches_fresh(&verifier, &frame, &path, &settings);
+            }
+            // A finer grid than the reduced photo's reads the original again, as
+            // any finer request does, and may start before the reused frame arrives.
+            if !refined {
+                assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), loads);
+            }
             assert_eq!(
                 worker
                     .checks
@@ -798,9 +816,8 @@ mod tests {
                     .iter()
                     .filter(|(revision, dispatches)| *revision >= 2 && *dispatches > 0)
                     .count(),
-                1
+                1 + usize::from(refined)
             );
-            matches_fresh(&verifier, &frame, &path, &settings);
             worker.submit(request(
                 &path,
                 4,

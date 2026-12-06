@@ -42,7 +42,8 @@ impl Target {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Issued in order, so a larger id is later work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TaskId(pub u64);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Stamp {
@@ -129,7 +130,9 @@ struct Desired {
     settled: bool,
     /// The current task's result was a failure.
     failed: bool,
-    admitted: RequestId,
+    /// The request and task of the last admitted image. A request's later task
+    /// refines an image that fell short of its grid.
+    admitted: (RequestId, TaskId),
     delivered: Option<Arc<crate::rendering::worker::presentation::Snapshot>>,
 }
 fn retired(entry: &Desired, reason: &'static str) {
@@ -312,7 +315,7 @@ impl RenderCoordinator {
                 task,
                 settled: false,
                 failed: false,
-                admitted: RequestId::default(),
+                admitted: (RequestId::default(), TaskId(0)),
                 delivered: None,
             });
         }
@@ -365,8 +368,11 @@ impl RenderCoordinator {
     pub fn admitted_images(&self) -> Vec<(TaskId, RequestId)> {
         self.desired
             .iter()
-            .filter(|entry| entry.settled && entry.admitted == entry.task.stamp.request_id)
-            .map(|entry| (entry.task.stamp.id, entry.admitted))
+            .filter(|entry| {
+                entry.settled
+                    && entry.admitted == (entry.task.stamp.request_id, entry.task.stamp.id)
+            })
+            .map(|entry| (entry.task.stamp.id, entry.admitted.0))
             .collect()
     }
     /// Settle a result and decide whether it is an image in use. A superseded
@@ -388,7 +394,15 @@ impl RenderCoordinator {
             && image.is_some_and(|frame| {
                 let admitted = self.admit(&reply.stamp, &frame.origin);
                 if admitted {
+                    // The refinement copies the task, so it must follow the seed
+                    // `note_pixels` sets. An older seed has the old composition, and
+                    // the presenter would reuse the coarse grid again.
                     self.note_pixels(&reply.stamp, frame);
+                    self.refine_if_coarser(
+                        &reply.stamp,
+                        frame.artifact.settings.parameters.working_scale,
+                        &frame.artifact.metadata,
+                    );
                 }
                 admitted
             });
@@ -437,15 +451,15 @@ impl RenderCoordinator {
             crate::timing::task(stamp, "rejected", || json!({"reason":"source_changed"}));
             return false;
         }
-        if stamp.request_id <= entry.admitted {
+        if (stamp.request_id, stamp.id) <= entry.admitted {
             crate::timing::task(
                 stamp,
                 "rejected",
-                || json!({"reason":"out_of_order","admitted_revision":entry.admitted}),
+                || json!({"reason":"out_of_order","admitted_revision":entry.admitted.0}),
             );
             return false;
         }
-        entry.admitted = stamp.request_id;
+        entry.admitted = (stamp.request_id, stamp.id);
         crate::timing::task(
             stamp,
             "admitted",
@@ -469,6 +483,43 @@ impl RenderCoordinator {
             task.seed = Some(snapshot);
             entry.task = Arc::new(task);
         }
+    }
+    /// An admitted image delivers its request only at the grid it has. A
+    /// composition change reuses the retained grid at once, which can be coarser
+    /// than the new view needs. The request then stays outstanding as a new task,
+    /// seeded with that image, so the worker renders the grid it asks for.
+    pub fn refine_if_coarser(
+        &mut self,
+        stamp: &Stamp,
+        scale: foveonic::render::Scale,
+        metadata: &foveonic::source::Metadata,
+    ) {
+        let Some(index) = self
+            .desired
+            .iter()
+            .position(|entry| entry.settled && &entry.task.stamp == stamp)
+        else {
+            return;
+        };
+        if self.desired[index]
+            .task
+            .request
+            .accepts_scale(scale, metadata)
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let id = self.id();
+        let entry = &mut self.desired[index];
+        let mut task = (*entry.task).clone();
+        task.stamp.id = id;
+        crate::timing::task(
+            &entry.task.stamp,
+            "refined",
+            || json!({"by_task":id.0,"delivered_scale":scale.divisor()}),
+        );
+        entry.task = Arc::new(task);
+        entry.settled = false;
     }
     /// Record the source an image came from on the task that made it. A later
     /// request sharing the task's pixel work may come from a replaced file, so

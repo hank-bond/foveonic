@@ -1300,6 +1300,40 @@ mod tests {
     }
 
     #[test]
+    fn freezing_the_automatic_shadow_accepts_an_estimate_rendered_at_speed() {
+        let mut runtime = runtime();
+        for (path, color) in [("a.x3f", [0.1, 0.2, 0.3]), ("b.x3f", [0.6, 0.5, 0.4])] {
+            let photo = runtime.photos.get_mut(Path::new(path)).unwrap();
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
+                [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+            )));
+            photo.settings.as_mut().unwrap().dehaze.shadow = None;
+            // The reply that brought the estimate rendered the view at Speed.
+            let basis = photo.defaults_basis.as_mut().unwrap();
+            basis.dehaze.shadow = None;
+            basis.parameters.processing_quality = foveonic::render::ProcessingQuality::Speed;
+            photo.reset_settings = Some(Settings {
+                dehaze: foveonic::render::DehazeControls {
+                    shadow: Some(color),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        let freeze = Edit::Optional {
+            pointer: "/dehaze/shadow".into(),
+            enabled: true,
+        };
+        assert!(apply(&mut runtime, &[freeze], &mut session()));
+        for (path, color) in [("a.x3f", [0.1, 0.2, 0.3]), ("b.x3f", [0.6, 0.5, 0.4])] {
+            assert_eq!(
+                runtime.settings(Path::new(path)).unwrap().dehaze.shadow,
+                Some(color)
+            );
+        }
+    }
+
+    #[test]
     fn mixed_camera_edits_clamp_to_each_targets_supported_range() {
         let mut runtime = runtime();
         for (path, model, exposure) in [

@@ -57,6 +57,9 @@ def native_arguments(inputs, target, trace_processor, directory):
     """
     cases = inputs / 'scenario-cases.json'
     sources = [argument for case in json.loads(cases.read_text()) for argument in ('--source', case['source'])]
+    # Acceptance takes the source each smoke job requires as --REQUIREMENT-source.
+    sources += [argument for entry in json.loads((inputs / 'smoke-sources.json').read_text())
+                for argument in (f"--{entry['source_requirement']}-source", entry['source'])]
     return [sys.executable, str(PROFILING / 'acceptance.py'), '--change-gate',
             '--binary', str(target / 'release/foveonic-gui'), *sources,
             '--cases', str(cases), '--choice-cases', str(inputs / 'choice-cases.json'),

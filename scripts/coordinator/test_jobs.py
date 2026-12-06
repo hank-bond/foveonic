@@ -90,8 +90,10 @@ class PlanTests(unittest.TestCase):
         # Both hosts can run the shardable gate group, so it is split between them.
         self.assertEqual(split(planned), [('core_synthetic-none', ('mac', 'win'))])
         windows = {job for name, job in assigned if name == 'win'}
-        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'gui_correctness-standard',
-                                   'smoke-workspace', 'smoke-multi'})
+        # Every smoke job belongs to the gate, and smoke jobs are the only acceptance jobs Windows runs.
+        smoke = {entry['id'] for entry in json.loads((ROOT / ACCEPTANCE_CATALOG).read_text())['jobs']
+                 if entry['driver'] == 'smoke'}
+        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'gui_correctness-standard', *smoke})
         mac = {job for name, job in assigned if name == 'mac'}
         self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'core_synthetic-none'})
         self.assertIn('slider-matrix-change-gate', mac)
