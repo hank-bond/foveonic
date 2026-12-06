@@ -13,7 +13,7 @@ One owner reads originals. Today the display's open, the disk cache writer, read
 ## Decisions
 
 - **Read-through reader.** One interface for everything taken from an original, asked for by part: the metadata record, the thumbnail, the camera preview and the sections for decoding. A hit returns the cached part, with the source identity checked once per request in one place. A miss reads from the source into one immutable buffer (`Arc<[u8]>`), returns it, and hands the same `Arc` to the disk cache writer, with no copy and no second read. Derived parts, such as the prepared display preview, are get-or-compute under the source identity. Nothing returns or caches mutable data. Consumers decode into their own buffers.
-- **Ordered sections inside the reader.** The directory first, then the large camera JPEG, then the metadata and calibration sections, then the raw data. The camera JPEG can then be shown long before the render on a slow card. Conditions before adopting it are below.
+- **No early camera JPEG and no ordered sections.** Owner decision, 2026-12-05, after measuring the owner's card (below). A warm card delivers a whole original in about 0.3 s, so a Speed render arrives about as soon as a prepared camera JPEG would, and preparing the JPEG slows that render. The reader reads in file order. The `work/ordered-read` prototype is not merged.
 - **Read-ahead becomes low-priority reads through the reader, or goes entirely.** The rule for which cache entries are trusted without a stat, and in what order entries are evicted, is decided with it, since the read-ahead neighbourhood decides both today. The "Look behind" and "Look ahead" settings go with read-ahead.
 - **The double read goes.** The open hands the bytes it already read to the cache writer. Today `selection::prepare` rereads the thumbnail and the camera JPEG (about 8.5 MB on Merrill) from the original after each open.
 - **The status bar's read and render colours ship with this.** The progress bar fills light blue while the original is read and a darker blue while it renders. Prototype: local branch `fix/status-colours` (c6cafa7), which also updates the interactive rendering specification.
@@ -21,10 +21,7 @@ One owner reads originals. Today the display's open, the disk cache writer, read
 
 ## Open conditions
 
-- [ ] Skip or cancel the camera JPEG's decode when the raw data finishes reading first, so fast disks lose nothing.
-- [ ] Make JPEG preparation cheap: upload 8-bit and convert and downsample on the GPU like the raw path, or decode at reduced scale (1/2 or 1/4 at the DCT stage).
-- [ ] Measure on the owner's real SD card on macOS, including the cost of waking an idle card. No test host has a card reader, so every card result below is emulated.
-- [ ] Decide whether removable media needs a keep-awake read or a tiny read triggered by intent (for example hovering or arrow-key focus) to hide card wake-up.
+- [x] Measure on the owner's real SD card on macOS, including the cost of waking an idle card. See "Owner's card" below.
 - [ ] Decide the trust and eviction rule that replaces the read-ahead neighbourhood, for example the shown photo only, or LRU only.
 - [ ] Survey CAMF use by the metadata record.
 
@@ -42,6 +39,18 @@ Measured on the example originals. The directory is always the last bytes of the
 | SD9, SD10 | raw first, then bitmaps, CAMF, PROP. No JPEG |
 
 Quattro has no PROP: its capture details are in the JPEG's Exif MakerNotes and the file header. For Merrill and dp Quattro a plain front-to-back read already delivers the JPEG first, at 13–24% of the file. Only sd Quattro and SD14 need reordering, at the cost of one extra seek.
+
+## Owner's card (2026-12-05)
+
+DP3 Merrill originals on the owner's card in this MacBook's built-in reader, timed by a read-only script with the OS file cache bypassed (`F_NOCACHE`), each file read once, front to back:
+
+| Card state | Read speed | Camera JPEG bytes in | Whole original (about 50 MB) |
+|---|---|---|---|
+| First reads after a long idle, about 2.5 s | about 30 MB/s | about 250 ms | about 1.6 s |
+| Warm | about 200 MB/s | 30–50 ms | 230–340 ms |
+| After 30 s, 2 min or 10 min idle | about 200 MB/s, no slow start | 25–55 ms | 250–350 ms |
+
+The camera JPEG of a Merrill original is its first section, so file order already reads it first. JPEG decode and 2048 px preparation take 250–490 ms (measured below), about as long as reading the whole original from a warm card. Only the slow start would let the JPEG show first, by about 1 s, and only for the first few originals. It came once, on the first reads of the session, and never again after idles of up to 10 minutes.
 
 ## Prototype and measurements (2026-12-03)
 
