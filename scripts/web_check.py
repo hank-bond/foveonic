@@ -177,6 +177,19 @@ def steps(native: pathlib.Path) -> list[dict]:
     return [*STARTED, {"files": True}, {"press": DESTINATION}, *checks]
 
 
+# A browser without JSPI must see the unsupported message, and the page must not
+# load the interface, whose event loop needs JSPI as soon as it is imported.
+WITHOUT_JSPI = "--init=delete WebAssembly.Suspending"
+UNSUPPORTED_STEPS = [
+    {"until": "!document.getElementById('unsupported').hidden"},
+    {"until": "document.getElementById('missing').textContent.includes('JSPI')"},
+    {"wait": 1000},
+    {"evaluate": "if (performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/app.js'))) throw new Error('the interface loaded')",
+     "label": "interface not loaded"},
+    {"shot": "unsupported"},
+]
+
+
 def card_steps() -> list[dict]:
     return [
         *STARTED,
@@ -242,13 +255,13 @@ def memory_steps() -> list[dict]:
     return [*STARTED, {"evaluate": MEMORY_LIMIT, "label": "limit"}, {"files": True}, *opened[:-1], {"shot": "last"}]
 
 
-def drive(arguments, evidence: pathlib.Path, steps: list[dict], photos: list[pathlib.Path]) -> str:
+def drive(arguments, evidence: pathlib.Path, steps: list[dict], photos: list[pathlib.Path], *flags: str) -> str:
     evidence.mkdir(parents=True, exist_ok=True)
     step_file = evidence / "steps.json"
     step_file.write_text(json.dumps(steps, indent=1))
     run = subprocess.run(
         ["node", str(DRIVER), str(arguments.browser), str(arguments.build), str(evidence),
-         f"--steps={step_file}", *map(str, photos)],
+         f"--steps={step_file}", *flags, *map(str, photos)],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -280,6 +293,7 @@ def main() -> None:
     if not arguments.skip_build:
         web_build.build(arguments.build, arguments.bindgen)
     shutil.rmtree(arguments.evidence, ignore_errors=True)
+    drive(arguments, arguments.evidence / "unsupported", UNSUPPORTED_STEPS, [], WITHOUT_JSPI)
     native = arguments.evidence / "native"
     native_exports(photos, native)
     drive(arguments, arguments.evidence / "exports", steps(native), photos)

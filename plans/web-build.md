@@ -36,6 +36,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Harden the scheduler: stack region and canary checks, asserts that only tasks wait, sleep or block on a future, per-channel wakeups in the interface's crossbeam wrapper, dropped task-locals of finished tasks and pruned waiter entries after a timeout. GPU submission waits now park until a submission retires instead of sleeping between polls. Measured with the reworked check's open timing, a Merrill opened in 541 and 545 ms, against 956 and 973 ms with the old sleep. Skipping the per-allocation error-scope wait as an experiment gave 609 and 707 ms, so that wait is not a cost worth removing.
 - [x] Tidy: native-only interface items are gated instead of a crate-wide dead-code allowance, single-path `platform` imports are grouped again, `json_file` re-exports the storage functions it wrapped, and the memory preference describes the browser's Automatic.
 - [x] Owner decisions, 2026-12-06: pin the Classic and Merrill levels as measured, and start browser exports in JPEG as `output::Format`'s browser default, so the check exports without changing stored settings.
+- [x] Safari 26.6, without JSPI, showed a blank page: the page imported the event loop, which builds JSPI wrappers on import, before its feature check. `main.js` now checks first and only then imports `app.js`, and the web check covers a browser without JSPI.
 - [ ] Owner trial, second round.
 
 ## Follow-ups

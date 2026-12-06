@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Runs the browser build of the interface in a Chromium-family browser over the
 // DevTools protocol, following a list of steps and saving screenshots and downloads.
-// Usage: node scripts/web_browser.mjs <browser-binary> <build-dir> <evidence-dir> [--headed] [--steps=FILE] <photo.x3f>...
+// Usage: node scripts/web_browser.mjs <browser-binary> <build-dir> <evidence-dir> [--headed] [--steps=FILE] [--init=SCRIPT] <photo.x3f>...
+// `--init` runs a script in the page before its own, such as one removing a browser feature.
 // Steps are JSON: [{ "wait": ms }, { "shot": "name" }, { "files": true }, { "click": [x, y] },
 // { "drag": [x0, y0, x1, y1] }, { "move": [x0, y0, x1, y1] }, { "wheel": [x, y, deltaY] },
 // { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" },
@@ -32,6 +33,7 @@ if (!evidence) {
   console.error("usage: web_browser.mjs <browser> <build-dir> <evidence-dir> [--headed] [--steps=FILE] <photo.x3f>...");
   process.exit(2);
 }
+const initScript = flags.find((flag) => flag.startsWith("--init="))?.slice("--init=".length);
 const stepFile = flags.find((flag) => flag.startsWith("--steps="))?.slice("--steps=".length);
 const steps = stepFile
   ? JSON.parse(readFileSync(stepFile, "utf8"))
@@ -194,6 +196,7 @@ try {
   await send("Log.enable");
   // Panics report their stack, and the engine's frames sit below the panic machinery.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: "Error.stackTraceLimit = 64;" });
+  if (initScript) await send("Page.addScriptToEvaluateOnNewDocument", { source: initScript });
   // Exports arrive as downloads.
   await send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   await send("Page.navigate", { url: `${origin}/` });

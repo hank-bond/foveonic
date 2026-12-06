@@ -11,8 +11,8 @@ The browser build runs the desktop interface and the shared engine in a browser 
 
 ## Browsers
 
-- The build supports current desktop Chromium browsers, such as Chrome and Edge. It needs WebGPU and WebAssembly JavaScript Promise Integration (JSPI).
-- On a browser without either feature, the page names what is missing and asks for a current desktop Chrome or Edge. It does not start the module.
+- The build needs WebGPU and WebAssembly JavaScript Promise Integration (JSPI). Current desktop Chrome and Edge have both, as does Safari 27 on macOS and iPadOS. The checks run in Chrome; Safari is untested so far.
+- The page checks both features before it loads the interface, whose event loop needs JSPI as soon as it is imported. On a browser without either, the page names what is missing and asks for a browser that has them, without naming one. The web check removes JSPI before the page loads and confirms the message shows and the interface is not loaded.
 - WebGL is not a fallback. The engine needs WebGPU compute.
 
 ## One platform owner
