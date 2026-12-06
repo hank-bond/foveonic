@@ -4,7 +4,7 @@ summary: "Display presentation submodules convert the window's composition to a 
 
 # Display presentation
 
-Follow the [display color management specification](../../../../docs/specs/display-color-management.md#other-hosts). The composition stays encoded extended sRGB in a floating texture on every host. Only the final pass converts it, and only while the host does not. Host queries and profile reads run on the watcher's thread, never in frame code.
+Follow the [display color management specification](../../../../docs/specs/display-color-management.md#other-hosts). The composition stays encoded extended sRGB in a floating texture on every host. Only the final pass converts it, and only while the host does not. Host queries and profile reads run in one-shot background tasks started by events, never in frame code.
 
 <!-- INDEX:START -->
 
@@ -13,7 +13,7 @@ Follow the [display color management specification](../../../../docs/specs/displ
 ### Source files
 
 - **[final_pass.rs](./final_pass.rs)** Draws the window's composition into its surface, converting to a destination display profile and encoding for the surface's tag.
-- **[monitor.rs](./monitor.rs)** Re-evaluates, off the UI thread, whether the host converts the window to its monitor profile and which profile the app converts to otherwise.
+- **[monitor.rs](./monitor.rs)** Evaluates, in one-shot background tasks, whether the host converts the window to its monitor profile and which profile the app converts to otherwise.
 - **[profile.rs](./profile.rs)** Reads a destination display ICC profile and samples its conversion from the window's composition into a 3D LUT.
 - **[win32.rs](./win32.rs)** Answers, for the window's monitor, whether Windows converts it (Advanced Color) and which ICC profile Windows assigns the monitor otherwise.
 - **[x11.rs](./x11.rs)** Reads the `_ICC_PROFILE` root-window property that X11 color tools set for the first screen.

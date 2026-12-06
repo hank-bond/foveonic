@@ -710,7 +710,7 @@ impl eframe::App for Startup {
             .and_then(|app| app.preferences.value.display_profile.clone());
         let display_error = self
             .display
-            .refresh(frame, profile.as_deref())
+            .refresh(context, frame, profile.as_deref())
             .err()
             .map(|error| format!("Display color management: {error}"));
         if let Some(app) = &mut self.app {

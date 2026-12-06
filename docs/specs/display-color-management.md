@@ -21,7 +21,7 @@ The application settings must offer Monitor, sRGB, Adobe RGB and ProPhoto RGB (R
 
 This section records the owner-approved design for Windows, Linux and the browser ([issue #5](https://github.com/hank-bond/foveonic/issues/5)). The evidence behind it lives in the [plan](../../plans/display-color-management.md#host-adapters-and-issue-5).
 
-Each platform host adapter answers two questions for the window's current monitor. First, what the window can be tagged as, and whether the system then converts it to the monitor profile. Second, when the system does not convert, which destination profile the app converts to. Together the answers form one presentation value: surface format, tag and optional destination profile. The app must re-evaluate it when the window moves to another monitor or the host's color settings change.
+Each platform host adapter answers two questions for the window's current monitor. First, what the window can be tagged as, and whether the system then converts it to the monitor profile. Second, when the system does not convert, which destination profile the app converts to. Together the answers form one presentation value: surface format, tag and optional destination profile. The app re-evaluates it on events only, never by polling: at start, when the window moves to another monitor, when the display configuration changes (the monitor's size or the window's scale), when the window regains focus, and when the Display profile setting changes. Each evaluation is a one-shot background task, and the LUT is rebuilt only when the profile changed. A profile changed while the app keeps focus is picked up at the next of these events.
 
 - macOS: floating extended sRGB. macOS converts.
 - Windows: floating scRGB where the surface offers it, otherwise untagged sRGB. With Advanced Color active for the monitor (Auto Color Management or HDR), Windows converts. Under HDR the app places scRGB white at the user's SDR white level. Otherwise the app converts to the monitor's profile. That is the per-monitor WCS default in the scope the user chose (`WcsGetUsePerUserProfiles`), with `GetICMProfileW` only as a fallback.
@@ -30,5 +30,17 @@ Each platform host adapter answers two questions for the window's current monito
 - Browser: the canvas color space. The browser converts.
 
 A Display profile setting lets the user choose an ICC file. It applies only while the host does not convert, and then takes precedence over the profile the host reports. When the host converts, the setting says that the system manages color. On Linux it notes that it should stay empty when the desktop already applies the monitor profile, as KDE Plasma does.
+
+When nothing converts to the monitor, a one-time notice says so. It applies when the host does not convert, found no destination profile, and the Display profile setting is empty. In practice that is Wayland, X11 without `_ICC_PROFILE`, or a Windows monitor without Advanced Color and without an assigned profile. The condition comes from the presentation answer, not from desktop detection. While the notice is pending, the Settings button takes a yellow attention tint, as the Log button turns red for unread errors. Inside Settings, a callout above the Display profile setting reads:
+
+> **Colors may look too strong on some screens**
+>
+> Foveonic can't read your screen's color profile on this system. If photos look more saturated here than in other apps, choose your screen's profile file (.icc or .icm) below.
+>
+> If your desktop already applies one (KDE Plasma does), leave this empty.
+
+The last line shows on Linux only.
+
+Its Got it button dismisses it. Choosing a profile also dismisses it. Dismissals persist in the app settings, so the notice never returns. Settings notices share one mechanism that the Settings button reflects, and this is the only one so far.
 
 All hosts share one composition and one final full-window pass. The composition stays encoded extended sRGB in a floating texture, which keeps egui's UI blending. macOS and the browser present it directly. On other hosts the final pass applies a 3D LUT built with moxcms when a destination profile is set, then encodes for the surface tag.

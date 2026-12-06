@@ -178,13 +178,17 @@ impl Log {
         }
     }
     pub fn button(&mut self, ui: &mut egui::Ui) {
-        if widgets::notice_button(ui, "Log", self.unread_errors)
-            .on_hover_text(if self.unread_errors {
-                "New errors. Open the log."
-            } else {
-                "Retained application launches, operations and errors"
-            })
-            .clicked()
+        if widgets::notice_button(
+            ui,
+            "Log",
+            self.unread_errors.then_some(widgets::Tint::Error),
+        )
+        .on_hover_text(if self.unread_errors {
+            "New errors. Open the log."
+        } else {
+            "Retained application launches, operations and errors"
+        })
+        .clicked()
         {
             self.open();
         }

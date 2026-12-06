@@ -82,7 +82,7 @@ impl Probe {
 impl eframe::App for Probe {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.host
-            .refresh(frame, None)
+            .refresh(ui.ctx(), frame, None)
             .expect("managed layer must remain tagged");
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Managed color experiment");

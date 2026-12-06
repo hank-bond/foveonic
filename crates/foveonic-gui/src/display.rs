@@ -48,6 +48,17 @@ pub struct Status {
     pub system_converts: bool,
     /// Why a chosen or reported profile is not applied.
     pub error: Option<String>,
+    /// Whether the host has answered yet. Until then nothing is known to be
+    /// missing.
+    pub answered: bool,
+}
+
+impl Status {
+    /// The host has answered, and neither it nor the app converts colors to
+    /// the monitor.
+    pub fn converts_nothing(&self) -> bool {
+        self.answered && !self.system_converts && self.presentation.convert_to.is_none()
+    }
 }
 
 /// Uniform layout shared by the photographic viewport and its shader tests.
@@ -205,7 +216,11 @@ pub struct Host {
     #[cfg(macos)]
     platform: macos::LayerColor,
     #[cfg(any(windows, linux))]
-    watcher: monitor::Watcher,
+    evaluator: monitor::Evaluator,
+    /// Whether the window had focus last frame. Regaining it re-evaluates,
+    /// since the person may have changed display settings meanwhile.
+    #[cfg(any(windows, linux))]
+    focused: bool,
 }
 
 impl Host {
@@ -258,9 +273,10 @@ impl Host {
                 convert_to: None,
                 sdr_white: 1.,
             },
-            // macOS and the browser convert. Elsewhere the watcher answers.
+            // macOS and the browser convert. Elsewhere an evaluation answers.
             system_converts: cfg!(any(macos, browser)),
             error: None,
+            answered: cfg!(any(macos, browser)),
         };
         #[cfg(any(macos, browser))]
         let _ = final_pass;
@@ -272,7 +288,9 @@ impl Host {
             #[cfg(macos)]
             platform,
             #[cfg(any(windows, linux))]
-            watcher: start_watcher(cc)?,
+            evaluator: monitor::Evaluator::new(host(cc)?, cc.egui_ctx.clone()),
+            #[cfg(any(windows, linux))]
+            focused: true,
         })
     }
 
@@ -283,18 +301,19 @@ impl Host {
     /// On macOS, wgpu sets the layer's color space on every surface
     /// configuration. Checking each frame reports a configuration that
     /// disagrees. ColorSync handles monitor changes itself. On Windows and
-    /// Linux, the watcher answers for the current monitor and setting.
+    /// Linux, an evaluation answers for the current monitor and setting.
     pub fn refresh(
         &mut self,
+        context: &eframe::egui::Context,
         frame: &eframe::Frame,
         profile: Option<&std::path::Path>,
     ) -> Result<()> {
         #[cfg(macos)]
         let result = self.platform.refresh(frame);
         #[cfg(any(windows, linux))]
-        let result = self.watch(frame, profile);
+        let result = self.evaluate(context, frame, profile);
         #[cfg(any(macos, browser))]
-        let _ = profile;
+        let _ = (context, profile);
         #[cfg(browser)]
         let result: Result<()> = {
             let _ = frame;
@@ -325,23 +344,45 @@ impl Host {
 
 #[cfg(any(windows, linux))]
 impl Host {
-    /// Passes the window's monitor and the setting to the watcher, and gives
-    /// the painter the profile it answers with. Reading profiles and host
-    /// settings stays on the watcher's thread.
-    fn watch(&mut self, frame: &eframe::Frame, profile: Option<&std::path::Path>) -> Result<()> {
+    /// Re-evaluates when the setting, the window's monitor or the display
+    /// configuration changes, or the window regains focus, and gives the
+    /// painter the answer. Host queries and profile reads run on a task.
+    fn evaluate(
+        &mut self,
+        context: &eframe::egui::Context,
+        frame: &eframe::Frame,
+        profile: Option<&std::path::Path>,
+    ) -> Result<()> {
         #[cfg(windows)]
         let monitor = win32::monitor(window_handle(frame)?);
+        // X11's profile belongs to the root window, whichever monitor shows it.
         #[cfg(linux)]
         let monitor = {
             let _ = frame;
             0
         };
-        let evaluation = self.watcher.refresh(monitor::Inputs {
+        let (focused, display) = context.input(|input| {
+            let viewport = input.viewport();
+            let size = viewport.monitor_size.unwrap_or_default();
+            let scale = viewport.native_pixels_per_point.unwrap_or_default();
+            (
+                viewport.focused.unwrap_or(true),
+                [size.x.to_bits(), size.y.to_bits(), scale.to_bits()],
+            )
+        });
+        let regained_focus = focused && !self.focused;
+        self.focused = focused;
+        let inputs = monitor::Inputs {
             manual: profile.map(std::path::Path::to_path_buf),
             monitor,
-        });
+            display,
+        };
+        let Some(evaluation) = self.evaluator.refresh(inputs, regained_focus)? else {
+            return Ok(());
+        };
         let presentation = &self.status.presentation;
-        let changed = self.status.system_converts != evaluation.system_converts
+        let changed = !self.status.answered
+            || self.status.system_converts != evaluation.system_converts
             || !monitor::same_profile(&presentation.convert_to, &evaluation.convert_to)
             || presentation.sdr_white != evaluation.sdr_white
             || self.status.error != evaluation.error;
@@ -361,6 +402,7 @@ impl Host {
             self.status.presentation.convert_to = evaluation.convert_to;
             self.status.presentation.sdr_white = evaluation.sdr_white;
             self.status.error = evaluation.error;
+            self.status.answered = true;
         }
         Ok(())
     }
@@ -375,49 +417,25 @@ fn window_handle(window: &impl raw_window_handle::HasWindowHandle) -> Result<isi
 }
 
 #[cfg(windows)]
-fn start_watcher(cc: &eframe::CreationContext<'_>) -> Result<monitor::Watcher> {
-    let monitor = win32::monitor(window_handle(cc)?);
-    Ok(monitor::Watcher::start(
-        monitor::Inputs {
-            manual: None,
-            monitor,
-        },
-        cc.egui_ctx.clone(),
-        |monitor| Some(win32::query(monitor)),
-    )?)
+fn host(cc: &eframe::CreationContext<'_>) -> Result<monitor::Host> {
+    let _ = cc;
+    Ok(Arc::new(|monitor| Some(win32::query(monitor))))
 }
 
 /// X11 sessions read the root window's profile. Wayland offers none.
 #[cfg(linux)]
-fn start_watcher(cc: &eframe::CreationContext<'_>) -> Result<monitor::Watcher> {
+fn host(cc: &eframe::CreationContext<'_>) -> Result<monitor::Host> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let x11 = matches!(
         cc.window_handle()?.as_raw(),
         RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
     );
-    let mut root: Option<x11::RootProfile> = None;
-    Ok(monitor::Watcher::start(
-        monitor::Inputs {
-            manual: None,
-            monitor: 0,
-        },
-        cc.egui_ctx.clone(),
-        move |_| {
-            if !x11 {
-                return None;
-            }
-            // A failed connection is tried again at the next poll.
-            if root.is_none() {
-                match x11::RootProfile::connect() {
-                    Ok(connected) => root = Some(connected),
-                    Err(error) => {
-                        return Some(monitor::HostAnswer::failed(&format!("X11: {error}")))
-                    }
-                }
-            }
-            root.as_ref().map(x11::RootProfile::query)
-        },
-    )?)
+    Ok(Arc::new(move |_| {
+        x11.then(|| match x11::RootProfile::connect() {
+            Ok(root) => root.query(),
+            Err(error) => monitor::HostAnswer::failed(&format!("X11: {error}")),
+        })
+    }))
 }
 
 #[cfg(macos)]

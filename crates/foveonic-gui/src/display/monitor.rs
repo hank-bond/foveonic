@@ -1,12 +1,8 @@
-//! Re-evaluates, off the UI thread, whether the host converts the window to its monitor profile and which profile the app converts to otherwise.
+//! Evaluates, in one-shot background tasks, whether the host converts the window to its monitor profile and which profile the app converts to otherwise.
 
 use super::Profile;
-use foveonic::platform::sync::{mpsc, Mutex};
-use std::{io::Read, path::PathBuf, sync::Arc, time::Duration};
-
-/// How often host color settings are read again. Windows and X11 do not
-/// notify the app when the user changes them.
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+use foveonic::platform::sync::mpsc;
+use std::{io::Read, path::PathBuf, sync::Arc};
 
 /// What the host says about the window's monitor.
 pub struct HostAnswer {
@@ -74,66 +70,87 @@ pub struct Inputs {
     pub manual: Option<PathBuf>,
     /// The window's monitor, on hosts that answer per monitor.
     pub monitor: isize,
+    /// The monitor's size and the window's scale, as bits. A change usually
+    /// means the display configuration changed.
+    pub display: [u32; 3],
 }
 
-pub struct Watcher {
-    inputs: Inputs,
-    requests: mpsc::Sender<Inputs>,
-    latest: Arc<Mutex<Evaluation>>,
+/// Asks the host about one monitor. It runs on a task, never in frame code.
+pub type Host = Arc<dyn Fn(isize) -> Option<HostAnswer> + Send + Sync>;
+
+/// Starts an evaluation when its inputs change or an event asks for one, such
+/// as the window regaining focus after the person changed display settings.
+/// One task runs at a time. Between tasks nothing runs.
+pub struct Evaluator {
+    host: Host,
+    context: eframe::egui::Context,
+    /// The inputs of the last task started.
+    evaluated: Option<Inputs>,
+    /// An event asked for an evaluation while a task was running.
+    requested: bool,
+    running: Option<mpsc::Receiver<(Evaluation, Cache)>>,
+    /// Held here between tasks and lent to each.
+    cache: Cache,
 }
 
-impl Watcher {
-    pub fn start(
+impl Evaluator {
+    pub fn new(host: Host, context: eframe::egui::Context) -> Self {
+        Self {
+            host,
+            context,
+            evaluated: None,
+            requested: false,
+            running: None,
+            cache: None,
+        }
+    }
+
+    /// Starts a task when needed and returns the answer of one that finished.
+    pub fn refresh(
+        &mut self,
         inputs: Inputs,
-        context: eframe::egui::Context,
-        host: impl FnMut(isize) -> Option<HostAnswer> + Send + 'static,
-    ) -> std::io::Result<Self> {
-        let (requests, received) = mpsc::channel();
-        let latest = Arc::new(Mutex::new(Evaluation::default()));
-        let shared = latest.clone();
-        let first = inputs.clone();
+        requested: bool,
+    ) -> std::io::Result<Option<Evaluation>> {
+        self.requested |= requested;
+        let finished = match &self.running {
+            Some(received) => match received.try_recv() {
+                Ok((evaluation, cache)) => {
+                    self.cache = cache;
+                    self.running = None;
+                    Some(evaluation)
+                }
+                Err(mpsc::TryRecvError::Empty) => return Ok(None),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.running = None;
+                    None
+                }
+            },
+            None => None,
+        };
+        // An answer for inputs that have since changed is stale.
+        let current = self.evaluated.as_ref() == Some(&inputs);
+        if self.requested || !current {
+            self.start(inputs)?;
+        }
+        Ok(finished.filter(|_| current))
+    }
+
+    fn start(&mut self, inputs: Inputs) -> std::io::Result<()> {
+        let (sender, received) = mpsc::channel();
+        let (host, context) = (self.host.clone(), self.context.clone());
+        let (task_inputs, mut cache) = (inputs.clone(), self.cache.take());
         foveonic::platform::thread::Builder::new()
             .name("display-profile".into())
-            .spawn(move || watch(first, &received, &shared, &context, host))?;
-        Ok(Self {
-            inputs,
-            requests,
-            latest,
-        })
-    }
-
-    /// Passes changed inputs to the watcher and returns its latest answer.
-    pub fn refresh(&mut self, inputs: Inputs) -> Evaluation {
-        if inputs != self.inputs {
-            // The watcher lives as long as the sender, so this cannot fail.
-            let _ = self.requests.send(inputs.clone());
-            self.inputs = inputs;
-        }
-        self.latest.lock().unwrap().clone()
-    }
-}
-
-fn watch(
-    mut inputs: Inputs,
-    received: &mpsc::Receiver<Inputs>,
-    latest: &Mutex<Evaluation>,
-    context: &eframe::egui::Context,
-    mut host: impl FnMut(isize) -> Option<HostAnswer>,
-) {
-    let mut cache = None;
-    loop {
-        let evaluation = evaluate(&inputs, host(inputs.monitor), &mut cache);
-        let mut current = latest.lock().unwrap();
-        if *current != evaluation {
-            *current = evaluation;
-            drop(current);
-            context.request_repaint();
-        }
-        match received.recv_timeout(POLL_INTERVAL) {
-            Ok(changed) => inputs = changed,
-            Err(mpsc::RecvTimeoutError::Timeout) => (),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        }
+            .spawn(move || {
+                let evaluation = evaluate(&task_inputs, host(task_inputs.monitor), &mut cache);
+                // The receiver is gone only when the app is closing.
+                let _ = sender.send((evaluation, cache));
+                context.request_repaint();
+            })?;
+        self.running = Some(received);
+        self.evaluated = Some(inputs);
+        self.requested = false;
+        Ok(())
     }
 }
 
@@ -207,7 +224,11 @@ mod tests {
     }
 
     fn inputs(manual: Option<PathBuf>) -> Inputs {
-        Inputs { manual, monitor: 0 }
+        Inputs {
+            manual,
+            monitor: 0,
+            display: [0; 3],
+        }
     }
 
     #[test]
@@ -247,26 +268,91 @@ mod tests {
         assert!(!host.convert_to.unwrap().description.contains("Adobe"));
     }
 
-    #[test]
-    fn the_watcher_follows_a_changed_setting_off_the_calling_thread() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("display.icc");
-        std::fs::write(&path, super::super::profile::tests::adobe_rgb()).unwrap();
-        let mut watcher =
-            Watcher::start(inputs(None), Default::default(), |_| answer(false, None)).unwrap();
-        let deadline = web_time::Instant::now() + Duration::from_secs(10);
-        let changed = inputs(Some(path));
+    /// Refreshes until the running task answers.
+    fn answer_of(evaluator: &mut Evaluator, inputs: &Inputs) -> Evaluation {
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let evaluation = watcher.refresh(changed.clone());
-            if evaluation.convert_to.is_some() {
-                break;
+            if let Some(evaluation) = evaluator.refresh(inputs.clone(), false).unwrap() {
+                return evaluation;
             }
             assert!(
                 web_time::Instant::now() < deadline,
-                "the watcher never applied the setting"
+                "the evaluation never finished"
             );
-            foveonic::platform::thread::sleep(Duration::from_millis(10));
+            foveonic::platform::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn evaluations_run_only_for_changed_inputs_and_events() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("display.icc");
+        std::fs::write(&path, super::super::profile::tests::adobe_rgb()).unwrap();
+        let queries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = queries.clone();
+        let host: Host = Arc::new(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            answer(false, None)
+        });
+        let count = || queries.load(std::sync::atomic::Ordering::SeqCst);
+        let mut evaluator = Evaluator::new(host, Default::default());
+        let start = inputs(None);
+        assert!(answer_of(&mut evaluator, &start).convert_to.is_none());
+        assert_eq!(count(), 1, "app start evaluates once");
+        assert!(evaluator.refresh(start.clone(), false).unwrap().is_none());
+        assert_eq!(count(), 1, "unchanged inputs start nothing");
+
+        let chosen = inputs(Some(path));
+        let first = answer_of(&mut evaluator, &chosen).convert_to.unwrap();
+        assert_eq!(count(), 2, "a changed setting evaluates");
+        evaluator.refresh(chosen.clone(), true).unwrap();
+        let again = answer_of(&mut evaluator, &chosen).convert_to.unwrap();
+        assert_eq!(count(), 3, "regaining focus evaluates");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "an unchanged profile keeps its LUT"
+        );
+
+        let moved = Inputs {
+            monitor: 1,
+            ..chosen.clone()
+        };
+        answer_of(&mut evaluator, &moved);
+        assert_eq!(count(), 4, "another monitor evaluates");
+        let reconfigured = Inputs {
+            display: [1; 3],
+            ..moved.clone()
+        };
+        answer_of(&mut evaluator, &reconfigured);
+        assert_eq!(count(), 5, "a display configuration change evaluates");
+    }
+
+    #[test]
+    fn an_answer_for_changed_inputs_is_dropped() {
+        let (release, wait) = mpsc::channel::<()>();
+        let wait = foveonic::platform::sync::Mutex::new(wait);
+        // Each answer names its monitor, so a stale one is recognizable.
+        let host: Host = Arc::new(move |monitor| {
+            // The first task waits until the inputs have changed.
+            if monitor == 0 {
+                let _ = wait.lock().unwrap().recv();
+            }
+            Some(HostAnswer {
+                system_converts: false,
+                sdr_white: 1.,
+                profile: Err(format!("monitor {monitor}")),
+            })
+        });
+        let mut evaluator = Evaluator::new(host, Default::default());
+        let first = inputs(None);
+        assert!(evaluator.refresh(first.clone(), false).unwrap().is_none());
+        let moved = Inputs {
+            monitor: 1,
+            ..first
+        };
+        release.send(()).unwrap();
+        let answered = answer_of(&mut evaluator, &moved);
+        assert_eq!(answered.error.as_deref(), Some("monitor 1"));
     }
 
     #[test]

@@ -194,22 +194,46 @@ pub fn footer(ui: &mut egui::Ui) -> (egui::Rect, egui::Response) {
     (rect, response)
 }
 
-/// Unread errors and unavailable destinations share one notification treatment.
-pub fn notice_style(ui: &egui::Ui, label: impl Into<String>, error: bool) -> egui::Button<'static> {
-    let color = ui.visuals().error_fg_color;
-    let label = egui::RichText::new(label.into());
-    let mut button = egui::Button::new(if error { label.color(color) } else { label });
-    if error {
-        button = button
-            .fill(color.gamma_multiply(0.15))
-            .stroke(egui::Stroke::new(1_f32, color));
-    }
-    button
+/// The fill strength of a tinted control, relative to its tint.
+pub const TINT_FILL: f32 = 0.15;
+/// What a button tells about the thing it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tint {
+    /// Something the person should look at, such as a setting to choose.
+    Attention,
+    /// Something failed.
+    Error,
 }
-pub fn notice_button(ui: &mut egui::Ui, label: &str, error: bool) -> egui::Response {
+impl Tint {
+    pub fn color(self, visuals: &egui::Visuals) -> egui::Color32 {
+        match self {
+            Self::Attention => visuals.warn_fg_color,
+            Self::Error => visuals.error_fg_color,
+        }
+    }
+}
+/// Unread errors, unavailable destinations and pending settings notices share
+/// one notification treatment.
+pub fn notice_style(
+    ui: &egui::Ui,
+    label: impl Into<String>,
+    notice: Option<Tint>,
+) -> egui::Button<'static> {
+    let label = egui::RichText::new(label.into());
+    match notice {
+        Some(notice) => {
+            let color = notice.color(ui.visuals());
+            egui::Button::new(label.color(color))
+                .fill(color.gamma_multiply(TINT_FILL))
+                .stroke(egui::Stroke::new(1_f32, color))
+        }
+        None => egui::Button::new(label),
+    }
+}
+pub fn notice_button(ui: &mut egui::Ui, label: &str, notice: Option<Tint>) -> egui::Response {
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = button_padding(ui);
-        let button = notice_style(ui, label, error);
+        let button = notice_style(ui, label, notice);
         ui.add_sized(egui::vec2(0., control_height(ui)), button)
     })
     .inner

@@ -239,8 +239,12 @@ pub fn show(ui: &mut egui::Ui, state: State<'_>) -> Actions {
                 .size()
                 .x
                 + 2. * widgets::button_padding(ui).x;
-            let button =
-                widgets::notice_style(ui, label.as_str(), destination_unavailable).truncate();
+            let button = widgets::notice_style(
+                ui,
+                label.as_str(),
+                destination_unavailable.then_some(widgets::Tint::Error),
+            )
+            .truncate();
             ui.add_sized(
                 egui::vec2(
                     width.min(DESTINATION_MAX_WIDTH),

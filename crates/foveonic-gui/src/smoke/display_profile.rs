@@ -61,7 +61,7 @@ fn applies_test_profile(status: &crate::display::Status) -> bool {
         .is_some_and(|profile| profile.description == test_description())
 }
 
-/// The watcher answers off the UI thread, so a step waits for its answer.
+/// Evaluations answer off the UI thread, so a step waits for the answer.
 pub(super) fn ready(step: &str, status: &crate::display::Status) -> bool {
     status.system_converts
         || match step {

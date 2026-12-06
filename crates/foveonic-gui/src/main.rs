@@ -1062,7 +1062,14 @@ impl App {
                 if actions.process {
                     self.process();
                 }
-                if widgets::button(ui, "Settings", self.settings_open, egui::Vec2::ZERO).clicked() {
+                if application_settings::button(
+                    ui,
+                    self.settings_open,
+                    &self.preferences.value,
+                    &self.display_status,
+                )
+                .clicked()
+                {
                     self.settings_open = !self.settings_open;
                 }
                 self.toolbar_status(ui);

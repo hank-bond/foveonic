@@ -165,6 +165,8 @@ pub struct Preferences {
     pub display_gamut: crate::preferences::DisplayGamut,
     /// An ICC file the window converts to while the host does not convert it.
     pub display_profile: Option<std::path::PathBuf>,
+    /// Settings notices the person dismissed. They never return.
+    pub dismissed_notices: BTreeSet<crate::application_settings::Notice>,
     pub adaptive_tone_tuning: foveonic::render::AdaptiveToneTuning,
     pub sections: Vec<Section>,
     pub editing_sections: Vec<EditingSection>,
@@ -198,6 +200,7 @@ impl Default for Preferences {
             noise_profile: Default::default(),
             display_gamut: Default::default(),
             display_profile: None,
+            dismissed_notices: BTreeSet::new(),
             adaptive_tone_tuning: Default::default(),
             sections: Section::ALL.to_vec(),
             editing_sections: EditingSection::ALL.to_vec(),
@@ -678,6 +681,17 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(store.load().display_profile, Some(path));
+    }
+    #[test]
+    fn dismissed_notices_survive_restart() {
+        let mut store = Storage::holding(r#"{"scope":"Histogram"}"#);
+        assert!(store.load().dismissed_notices.is_empty());
+        let notice = crate::application_settings::Notice::DisplayProfile;
+        store.save(&Preferences {
+            dismissed_notices: [notice].into(),
+            ..Default::default()
+        });
+        assert!(store.load().dismissed_notices.contains(&notice));
     }
     #[test]
     fn startup_request_preserves_remembered_mode_and_explicit_precedence() {
