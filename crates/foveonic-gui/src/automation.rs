@@ -52,9 +52,9 @@ pub(crate) struct Choice {
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Snapshot {
     pub time_seconds: f64,
-    /// The selected photo, and whether its view is still loading, so a check
-    /// can wait until the photo it opened is shown.
+    /// The selected photo, so a check can wait until the photo it opened is shown.
     pub photo: Option<String>,
+    /// Whether the selected photo's view is still loading.
     pub busy: bool,
     pub panel: Option<[f32; 4]>,
     pub controls: Vec<Control>,
@@ -84,7 +84,7 @@ pub(crate) fn begin_frame(ctx: &egui::Context) {
     });
 }
 
-pub(crate) fn view(photo: Option<&std::path::Path>, busy: bool) {
+pub(crate) fn shown_photo(photo: Option<&std::path::Path>, busy: bool) {
     OBSERVATION.with(|slot| {
         if let Some(snapshot) = slot.borrow_mut().as_mut() {
             snapshot.photo = photo.map(|photo| photo.to_string_lossy().into_owned());

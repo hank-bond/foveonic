@@ -2,6 +2,8 @@
 
 mod application;
 mod report;
+// The browser build writes no support logs, so only native builds open these files.
+#[allow(clippy::disallowed_methods)]
 mod store;
 mod subscriber;
 #[cfg(not(target_arch = "wasm32"))]

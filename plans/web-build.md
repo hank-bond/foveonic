@@ -47,6 +47,8 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - Frame pacing shows the old stalls only with the whole example folder; the fourteen owner photographs or a dozen mixed ones did not. Why the folder size matters is not investigated.
 
 - Move code that differs between native operating systems, now about 80 `target_os` checks and the per-backend device-memory readers, into `platform` where it reads better there.
+- The browser stand-ins, including `OnceLock` parking and `RwLock`, have no automated test; the repository has no WebAssembly test harness. The web check exercises them only indirectly.
+- `std::sync::LazyLock` has the same hazard as `OnceLock` if its initializer ever suspends. No current initializer does, so it is not yet on the browser lint's list.
 - Add the check to the test coordinator once hosts have a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.
 - The interface crate allows dead code in the browser build for its native window, icon, support-log and paint-timing helpers.
 

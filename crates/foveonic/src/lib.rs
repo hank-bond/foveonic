@@ -47,8 +47,6 @@ pub mod scopes;
 pub mod shared_settings;
 pub mod sidecar;
 pub mod source;
-// The browser build writes no support logs.
-#[allow(clippy::disallowed_methods)]
 pub mod support;
 mod x3f;
 

@@ -1834,7 +1834,7 @@ impl eframe::App for App {
         let tile_selected = self.apply_tile_selection();
         self.smoke_tick(ctx, frame.info().cpu_usage);
         automation::begin_frame(ctx);
-        automation::view(self.selected.as_deref(), self.view_busy());
+        automation::shown_photo(self.selected.as_deref(), self.view_busy());
         editor::advanced_color::sync_photo(ctx, self.selected.as_deref());
         let toolbar_changed = egui::Panel::top("toolbar")
             .show(ui, |ui| self.toolbar(ui))

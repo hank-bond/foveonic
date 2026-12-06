@@ -253,6 +253,8 @@ mod tests {
             thread::yield_now();
         }
     }
+    // Windows opens a folder handle, and sets its time, only with backup semantics.
+    #[cfg(unix)]
     #[test]
     fn a_folder_modified_before_1970_opens() {
         let folder = tempfile::tempdir().unwrap();

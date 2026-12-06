@@ -831,7 +831,8 @@ pub enum SourceStorage {
 }
 
 /// A file identity includes its modification time, so a file without one has none.
-pub(crate) const NO_MODIFICATION_TIME: &str = "the file has no modification time after 1970";
+pub(crate) const NO_MODIFICATION_TIME: &str =
+    "the file has no readable modification time since 1970";
 
 /// The disk cache's freshness contract for a source file, shared by every source loader.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize, Hash)]

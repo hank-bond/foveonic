@@ -296,7 +296,10 @@ def main() -> None:
     if len(readings) != len(LARGE_PHOTOS) or not all(reading.isdigit() for reading in readings):
         raise SystemExit(f"the page reported no heap size for every photo: {readings}")
     heaps = [int(reading) for reading in readings]
-    limit = int(next(line.split(": ", 1)[1] for line in output.splitlines() if line.startswith("limit: ")))
+    limit = next((line.split(": ", 1)[1] for line in output.splitlines() if line.startswith("limit: ")), "")
+    if not limit.isdigit():
+        raise SystemExit(f"the page reported no system-memory limit: {limit or 'nothing'}")
+    limit = int(limit)
     if max(heaps) > limit:
         raise SystemExit(f"the heap reached {max(heaps)} bytes, above the build's system-memory limit of {limit}")
     print(f"peak heap after each photo: {', '.join(f'{heap / 2**20:.0f} MiB' for heap in heaps)}")

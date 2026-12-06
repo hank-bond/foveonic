@@ -14,6 +14,7 @@ disallowed-methods = [
     { path = "std::fs::read", reason = "use foveonic::platform::files or storage" },
     { path = "std::fs::read_to_string", reason = "use foveonic::platform::files or storage" },
     { path = "std::fs::write", reason = "use foveonic::platform::storage" },
+    { path = "std::time::SystemTime::now", reason = "panics in a browser; use web_time" },
     { path = "crossbeam_channel::bounded", reason = "use the interface's channels module" },
     { path = "crossbeam_channel::unbounded", reason = "use the interface's channels module" },
 ]
