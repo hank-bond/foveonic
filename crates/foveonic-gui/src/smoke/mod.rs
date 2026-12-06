@@ -3245,8 +3245,11 @@ impl App {
                             self.smoke_recipe(),
                             self.active_image().filter(|f| self.shows_current_view(f)),
                         ));
-                let ready =
-                    ready && (smoke.targets != STATUS_TARGETS || smoke.direct_events.is_empty());
+                // The error targets open a missing folder on the folder loader's thread. Its
+                // error reaches the activity log only when that open finishes.
+                let ready = ready
+                    && (smoke.targets != STATUS_TARGETS
+                        || (smoke.direct_events.is_empty() && !self.folder_loader.loading()));
                 if ready {
                     if smoke.targets == DIRECT_COLOR_TARGETS
                         && smoke.targets[smoke.index] == "direct-color-settings"
