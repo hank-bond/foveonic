@@ -124,6 +124,13 @@ def write_result(args, repository, revision, planned, reports, pool, run_id, sna
     return result
 
 
+def new_run_id(revision, now, pid):
+    """Name a run by when it started, what it tests and which process runs it. The process keeps
+    the ids of coordinators started in the same second on one commit apart, and with them their
+    shipment refs and default folders."""
+    return f"{now.strftime('%Y%m%d-%H%M%S')}-{revision[:8]}-{pid}"
+
+
 def tested_revision(repository, revision):
     """The commit to test, from `revision` or else a working-tree snapshot, and what the snapshot was made from."""
     if revision is not None:
@@ -138,7 +145,7 @@ def execute(args, registry, repository, revision, snapshot, planned, *others):
     """Run the planned jobs for `revision` on their hosts, shipping `others` with it, and write and
     return the merged result with its directory.
     """
-    run_id = datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + revision[:8]
+    run_id = new_run_id(revision, datetime.datetime.now(), os.getpid())
     directory = (args.directory or ROOT / '.local/coordinator' / run_id).resolve()
     directory.mkdir(parents=True, exist_ok=False)
     owner = {'run': run_id, 'coordinator': socket.gethostname(), 'pid': os.getpid(), 'revision': revision,
