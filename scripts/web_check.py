@@ -112,7 +112,9 @@ def written_recipe(folder: str) -> str:
 
 
 # Page storage keeps a picked photo's recipe under its name, size and modification time.
-PAGE_RECIPE = f"Object.keys(localStorage).filter(key => key.startsWith('foveonic:recipe:{CARD_PHOTO}:')).map(key => localStorage.getItem(key))[0] ?? null"
+def page_recipe(prefix: str = "foveonic:") -> str:
+    return (f"Object.keys(localStorage).filter(key => key.startsWith('{prefix}recipe:{CARD_PHOTO}:'))"
+            ".map(key => localStorage.getItem(key))[0] ?? null")
 
 
 def writable_steps() -> list[dict]:
@@ -137,24 +139,27 @@ def picked_steps(recipe: str, warmth: float) -> list[dict]:
         {"files": True},
         shown(CARD_PHOTO),
         warmth_is(warmth),
-        {"evaluate": f"if ({PAGE_RECIPE} !== null) throw new Error('page storage already held the recipe')",
+        {"evaluate": f"if ({page_recipe()} !== null) throw new Error('page storage already held the recipe')",
          "label": "page storage empty"},
         drag_warmth(0.25),
-        {"until": f"(stored => stored && stored !== {json.dumps(recipe)})({PAGE_RECIPE})"},
+        {"until": f"(stored => stored && stored !== {json.dumps(recipe)})({page_recipe()})"},
     ]
 
 
 # The page remembers the folder it opened. Private-storage folders stay
 # writable, so a reload reopens it at once and an edit still reaches its files.
 REMEMBERED_FOLDER = "Remembered"
-REMEMBERED = """new Promise((resolve) => {
-  const opening = indexedDB.open("foveonic");
-  opening.onsuccess = () => {
+def remembered(prefix: str = "foveonic:") -> str:
+    """The name of the folder a build remembers, by the prefix of its page storage."""
+    return f"""new Promise((resolve) => {{
+  const opening = indexedDB.open("{prefix}folders");
+  opening.onsuccess = () => {{
     const request = opening.result.transaction("folders").objectStore("folders").get("last");
     request.onsuccess = () => resolve(request.result?.name);
-  };
+  }};
+  opening.onupgradeneeded = () => opening.result.createObjectStore("folders");
   opening.onerror = () => resolve(null);
-})"""
+}})"""
 
 
 def reopen_steps() -> list[dict]:
@@ -162,7 +167,7 @@ def reopen_steps() -> list[dict]:
         *STARTED,
         {"evaluate": records_folder(REMEMBERED_FOLDER, None), "label": "folder to remember"},
         shown(CARD_PHOTO_NAME),
-        {"until": f"(async () => (await {REMEMBERED}) === {json.dumps(REMEMBERED_FOLDER)})()"},
+        {"until": f"(async () => (await {remembered()}) === {json.dumps(REMEMBERED_FOLDER)})()"},
         {"reload": True},
         {"until": "window.foveonicReady"},
         {"evaluate": "window.foveonicObserve()", "label": "observe controls"},
@@ -171,6 +176,49 @@ def reopen_steps() -> list[dict]:
         drag_warmth(0.75),
         {"until": written_recipe(REMEMBERED_FOLDER), "label": "recipe file"},
     ]
+
+
+# The site serves the release at /try/ and main at /canary/, on one origin.
+# Each must keep its own recipes and remembered folder, and show its version.
+SITE_PATHS = ("/try/", "/canary/")
+WARMTH_BEFORE = "Number(sessionStorage.getItem('warmth'))"
+
+
+def site_steps() -> list[dict]:
+    first, second = (f"foveonic:{path[1:]}" for path in SITE_PATHS)
+    return [
+        {"open": SITE_PATHS[0]},
+        *STARTED,
+        {"until": r"/^Foveonic \d+\.\d+\.\d+/.test(document.title)", "label": "version in title"},
+        {"evaluate": records_folder("Shared", None), "label": "folder to remember"},
+        shown(CARD_PHOTO_NAME),
+        {"until": f"(async () => (await {remembered(first)}) === 'Shared')()"},
+        {"files": True},
+        shown(CARD_PHOTO),
+        {"until": WARMTH},
+        {"evaluate": f"sessionStorage.setItem('warmth', {WARMTH}.value)", "label": "warmth before"},
+        drag_warmth(0.25),
+        {"until": f"{page_recipe(first)} !== null"},
+        {"open": SITE_PATHS[1]},
+        *STARTED,
+        {"until": f"navigator.serviceWorker.ready.then(r => new URL(r.scope).pathname === {json.dumps(SITE_PATHS[1])})"},
+        {"evaluate": f"""(async () => {{
+  if (await {remembered(second)}) throw new Error('{SITE_PATHS[1]} remembered the folder {SITE_PATHS[0]} opened');
+  if ({page_recipe(second)} !== null) throw new Error('{SITE_PATHS[1]} holds the recipe {SITE_PATHS[0]} kept');
+}})()""", "label": "separate storage"},
+        {"files": True},
+        shown(CARD_PHOTO),
+        {"until": f"(c => c && Math.abs(c.value - {WARMTH_BEFORE}) < 1e-6)({WARMTH})"},
+    ]
+
+
+def check_site_paths(arguments) -> None:
+    site = arguments.evidence / "site" / "served"
+    for path in SITE_PATHS:
+        shutil.copytree(arguments.build, site / path.strip("/"))
+    (site / "index.html").write_text("<p>site</p>")
+    drive(argparse.Namespace(**{**vars(arguments), "build": site}), arguments.evidence / "site",
+          site_steps(), [arguments.photos / CARD_PHOTO])
 
 
 def check_records(arguments) -> None:
@@ -466,6 +514,7 @@ def main() -> None:
     drive(arguments, arguments.evidence / "exports", steps(native), photos)
     drive(arguments, arguments.evidence / "card", card_steps(), [arguments.photos / CARD_PHOTO])
     check_records(arguments)
+    check_site_paths(arguments)
     check_reloads(arguments)
     measure_frames(arguments, framed)
     output = drive(arguments, arguments.evidence / "memory", memory_steps(), large)

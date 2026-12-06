@@ -5,7 +5,11 @@
 // are read until an edit, which page storage keeps under each photo's identity
 // (name, size and modification time), since picked photos all share one made-up
 // folder and cameras reuse names. Settings always stay in page storage.
-const STORE_PREFIX = "foveonic:";
+// Builds at different paths of one site, such as /try/ and /canary/, share its
+// page storage, so each keeps its records under its own path. A build at the
+// site's root keeps the plain prefix.
+const PAGE_PATH = globalThis.location ? new URL(".", globalThis.location.href).pathname : "/";
+const STORE_PREFIX = `foveonic:${PAGE_PATH.slice(1)}`;
 // A recipe or ratings file inside a chosen folder, by its path there.
 const RECORD = /(^|\/)foveonic\/[^/]+\.json$/;
 // The names of those files when they are picked one by one, without folders.
@@ -149,4 +153,4 @@ async function writeFile(directory, names, text) {
 }
 
 // The page reaches these through the module, which holds this file's one copy.
-export const records = { chooseFolder, isRecord, pickedPath, writesFinished };
+export const records = { chooseFolder, isRecord, pickedPath, storePrefix: STORE_PREFIX, writesFinished };

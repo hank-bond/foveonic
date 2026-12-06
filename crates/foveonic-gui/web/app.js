@@ -1,9 +1,11 @@
 // Hosts the interface on one canvas and hands it the files the person chooses.
 // `main.js` loads it once the browser has the features it needs.
-import init, { controls, folder_chosen, memory_limit_bytes, observe_controls, records, register_file } from "./pkg/foveonic-gui.js";
+import init, { controls, folder_chosen, memory_limit_bytes, observe_controls, records, register_file, version } from "./pkg/foveonic-gui.js";
 
 const exports = await init();
-const { chooseFolder, isRecord, pickedPath, writesFinished } = records();
+const { chooseFolder, isRecord, pickedPath, storePrefix, writesFinished } = records();
+// Bug reports from the published builds then name the commit.
+document.title = `Foveonic ${version()}`;
 
 // Chosen files appear to the interface under this made-up folder path.
 const ROOT = "/chosen";
@@ -52,7 +54,7 @@ async function photosWithin(directory, prefix = "") {
 
 // The last folder opened is remembered for the next visit. Folder handles
 // survive only in IndexedDB, which can store them; this keeps just one.
-const REMEMBERED = { database: "foveonic", store: "folders", key: "last" };
+const REMEMBERED = { database: `${storePrefix}folders`, store: "folders", key: "last" };
 function remembered(mode, change) {
   return new Promise((resolve, reject) => {
     const opening = indexedDB.open(REMEMBERED.database, 1);

@@ -8,9 +8,10 @@
 // { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" },
 // { "download": "name.jpg" }, { "compare": "name.jpg", "with": "native.jpg",
 // "differing": fraction, "largest": level }, { "until": "expression", "timeout": ms },
-// { "press": "label", "timeout": ms }, { "reload": true }, { "serve": "build-dir" },
+// { "press": "label", "timeout": ms }, { "reload": true }, { "open": "/path/" },
+// { "serve": "build-dir" },
 // { "requested": "regex", "most": count }]. A `serve` step serves another build from then
-// on. A `requested` step fails if more than `most` requests for matching paths reached
+// on. An `open` step loads another page of the served folder, as a reload does. A `requested` step fails if more than `most` requests for matching paths reached
 // the server since the previous `requested` step; without `most` it only starts counting.
 // An `until` step evaluates the expression
 // until it is truthy. A `press` step waits until the interface draws an enabled
@@ -62,7 +63,7 @@ const server = createServer((request, response) => {
   requested.push(path);
   try {
     const photo = path.startsWith(PHOTOS_PATH) && photos.find((photo) => basename(photo) === decodeURIComponent(path.slice(PHOTOS_PATH.length)));
-    const file = photo ? resolve(photo) : join(served, normalize(path === "/" ? "/index.html" : path));
+    const file = photo ? resolve(photo) : join(served, normalize(path.endsWith("/") ? `${path}index.html` : path));
     response.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "content-length": statSync(file).size });
     createReadStream(file).pipe(response);
   } catch {
@@ -224,11 +225,11 @@ try {
       await send("DOM.setFileInputFiles", { nodeId, files: photos.map((photo) => resolve(photo)) });
     }
     if (step.serve) served = step.serve;
-    if (step.reload) {
-      // The reload has not replaced the page when the command returns, so later
+    if (step.reload || step.open) {
+      // The new page has not replaced the old when the command returns, so later
       // steps wait until this mark is gone.
       await evaluate("window.foveonicBeforeReload = true", "reload");
-      await send("Page.reload");
+      await (step.open ? send("Page.navigate", { url: origin + step.open }) : send("Page.reload"));
       await until("!window.foveonicBeforeReload && document.readyState === 'complete'");
     }
     if (step.requested) {
