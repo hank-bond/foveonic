@@ -3,7 +3,7 @@
 use eframe::egui::{self, Rect, Vec2};
 use foveonic::{crop::Crop, rotation::Rotation};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Presentation {
     pub rotation: Rotation,
     pub native_extent: [u32; 2],

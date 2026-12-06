@@ -1,7 +1,17 @@
-//! Checks navigator mapping, preparation cost and restoration of cached photographic sources.
+//! Checks navigator mapping, photograph shape, preparation cost and restoration of cached photographic sources.
 
 use super::*;
-use crate::rendering::request::RequestId;
+use crate::{
+    editor::Rendition,
+    rendering::{
+        request::{RenderRequest, RequestId},
+        worker::{tests::TestWorker, RenderResult, Update},
+    },
+};
+use foveonic::render::{Engine, ProcessingQuality, Scale, Settings};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
 pub(crate) fn state() -> egui_wgpu::RenderState {
     state_for(wgpu::TextureFormat::Rgba8UnormSrgb)
 }
@@ -230,61 +240,47 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
     );
 }
 
-/// A retained photograph remains a valid navigator source after newer alternate views.
-#[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
-fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
-    use crate::{
-        editor::Rendition,
-        rendering::{
-            request::RenderRequest,
-            worker::{tests::TestWorker, RenderResult, Update},
-        },
-    };
-    use foveonic::render::{Engine, ProcessingQuality, Scale, Settings};
-    use sha2::{Digest, Sha256};
-    use std::path::Path;
+fn pinned(name: &str) -> PathBuf {
+    let directory = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let path = directory.join(name);
+    let inputs: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scripts/profiling/test_inputs.json")).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&bytes)),
+        inputs["sample_hashes"][name].as_str().unwrap(),
+        "pinned navigator original: {}",
+        path.display()
+    );
+    path
+}
 
-    fn pinned(name: &str) -> PathBuf {
-        let directory = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
-        let path = directory.join(name);
-        let inputs: serde_json::Value =
-            serde_json::from_str(include_str!("../../../scripts/profiling/test_inputs.json"))
-                .unwrap();
-        let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&bytes)),
-            inputs["sample_hashes"][name].as_str().unwrap(),
-            "pinned navigator original: {}",
-            path.display()
-        );
-        path
-    }
-
-    fn render(
-        worker: &TestWorker,
-        path: &Path,
-        revision: u64,
-        rendition: Rendition,
-        output: &str,
-    ) -> RenderResult {
-        let settings = Settings {
-            exposure: if rendition == Rendition::Current {
-                if revision == 1 {
-                    0.2
-                } else {
-                    0.7
-                }
+fn render(
+    worker: &TestWorker,
+    path: &Path,
+    revision: u64,
+    rendition: Rendition,
+    output: &str,
+) -> RenderResult {
+    let settings = Settings {
+        exposure: if rendition == Rendition::Current {
+            if revision == 1 {
+                0.2
             } else {
-                0.
-            },
-            parameters: foveonic::render::RenderParameters {
-                output_size: Some([32, 48]),
-                ..Default::default()
-            },
+                0.7
+            }
+        } else {
+            0.
+        },
+        parameters: foveonic::render::RenderParameters {
+            output_size: Some([32, 48]),
             ..Default::default()
-        };
-        worker.submit(RenderRequest {
+        },
+        ..Default::default()
+    };
+    deliver(
+        worker,
+        RenderRequest {
             detail: false,
             framing_preview: false,
             calibration: None,
@@ -296,44 +292,51 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
             processing_quality: ProcessingQuality::Quality,
             output: output.into(),
             comparison: false,
-        });
-        let frame = loop {
-            if let Update::Image(reply) = worker
-                .replies
-                .recv_timeout(Duration::from_secs(30))
-                .unwrap()
-            {
-                assert_eq!(reply.request.id, RequestId(revision));
-                break reply.result.unwrap_rendered();
-            }
-        };
-        worker.whole_delivered(RequestId(revision));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while worker.busy() {
-            assert!(Instant::now() < deadline, "source render did not settle");
-            foveonic::platform::thread::sleep(Duration::from_millis(1));
-        }
-        frame
-    }
+        },
+    )
+}
 
-    fn settle(navigator: &mut Navigator, frame: &RenderResult, context: &egui::Context) -> bool {
-        let mapping = viewport::Mapping::normal(-1);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            navigator.update(Some(frame), mapping, false, context);
-            if navigator.ready(frame, mapping) {
-                assert!(navigator.image(frame, mapping).id.is_some());
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            foveonic::platform::thread::sleep(Duration::from_millis(1));
+/// Render one request and wait until its source work settles.
+fn deliver(worker: &TestWorker, request: RenderRequest) -> RenderResult {
+    let id = request.id;
+    worker.submit(request);
+    let frame = loop {
+        if let Update::Image(reply) = worker
+            .replies
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+        {
+            assert_eq!(reply.request.id, id);
+            break reply.result.unwrap_rendered();
         }
+    };
+    worker.whole_delivered(id);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.busy() {
+        assert!(Instant::now() < deadline, "source render did not settle");
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
     }
+    frame
+}
 
-    let rs = state();
-    let context = egui::Context::default();
+fn settle(navigator: &mut Navigator, frame: &RenderResult, context: &egui::Context) -> bool {
+    let mapping = viewport::Mapping::normal(-1);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        navigator.update(Some(frame), mapping, false, context);
+        if navigator.ready(frame, mapping) {
+            assert!(navigator.image(frame, mapping).id.is_some());
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A render worker on the navigator's device with disk reuse disabled.
+fn test_worker(rs: &egui_wgpu::RenderState, context: &egui::Context) -> TestWorker {
     let engine = Engine::from_device(
         rs.device.clone(),
         rs.queue.clone(),
@@ -345,6 +348,16 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
         enabled: false,
         ..Default::default()
     });
+    worker
+}
+
+/// A retained photograph remains a valid navigator source after newer alternate views.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
+fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
+    let rs = state();
+    let context = egui::Context::default();
+    let worker = test_worker(&rs, &context);
     let first = pinned("blue-parking-sign.x3f");
     let second = pinned("merrill-hazy-coast.x3f");
     let older_current = render(&worker, &first, 1, Rendition::Current, "final");
@@ -415,6 +428,70 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
         );
     }
     drop(original_replies);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    drop(rs);
+}
+
+/// Merrill Medium stores half the rows, so its texture is half as tall as the
+/// photograph it shows. The navigator must keep the photograph's shape, both
+/// for the finished image and while framing.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
+fn navigator_keeps_the_photograph_shape_of_merrill_medium() {
+    let rs = state();
+    let context = egui::Context::default();
+    let worker = test_worker(&rs, &context);
+    let medium = pinned("dp3-merrill-medium.x3f");
+    let mut failures = Vec::new();
+    // While framing, a quarter turn makes the stored rows run across the tile.
+    let turned = Settings {
+        rotation: foveonic::rotation::Rotation {
+            turns: 1,
+            degrees: 0.,
+        },
+        ..Default::default()
+    };
+    for (revision, framing_preview, settings) in
+        [(1, false, Settings::default()), (2, true, turned)]
+    {
+        let frame = deliver(
+            &worker,
+            RenderRequest {
+                detail: false,
+                framing_preview,
+                calibration: None,
+                rendition: Rendition::Current,
+                id: RequestId(revision),
+                path: medium.clone(),
+                settings: settings.clone(),
+                preview_scale: Scale::new(8).unwrap(),
+                processing_quality: ProcessingQuality::Speed,
+                output: "final".into(),
+                comparison: false,
+            },
+        );
+        let [width, height] = frame.display_extent(false);
+        let aspect = |[w, h]: [u32; 2]| w as f32 / h as f32;
+        let photograph = aspect([width, height]);
+        let stored = aspect(
+            settings
+                .rotation
+                .oriented_extent(frame.texture.description().extent),
+        );
+        assert!(
+            (stored / photograph - 1.).abs() > 0.25,
+            "the fixture no longer stores fewer rows than the photograph has"
+        );
+        let mut navigator = Navigator::new(rs.clone(), context.clone(), worker.cache.clone());
+        assert!(settle(&mut navigator, &frame, &context));
+        let tile = navigator.displayed.as_ref().unwrap().0.texture.size();
+        if (aspect([tile.width, tile.height]) / photograph - 1.).abs() > 0.01 {
+            failures.push(format!(
+                "framing {framing_preview}: photograph {width}x{height}, tile {}x{}",
+                tile.width, tile.height
+            ));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     drop(rs);
 }
