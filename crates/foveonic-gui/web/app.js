@@ -49,23 +49,71 @@ async function photosWithin(directory, prefix = "") {
   }
   return found;
 }
-// Checks open a folder made in the page's private storage, since nothing can answer the picker for them.
+// The last folder opened is remembered for the next visit. Folder handles
+// survive only in IndexedDB, which can store them; this keeps just one.
+const REMEMBERED = { database: "foveonic", store: "folders", key: "last" };
+function remembered(mode, change) {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open(REMEMBERED.database, 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore(REMEMBERED.store);
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const request = change(opening.result.transaction(REMEMBERED.store, mode).objectStore(REMEMBERED.store));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    };
+  });
+}
+const remember = (directory) => remembered("readwrite", (store) => store.put(directory, REMEMBERED.key));
+const forget = () => remembered("readwrite", (store) => store.delete(REMEMBERED.key));
+const recall = () => remembered("readonly", (store) => store.get(REMEMBERED.key));
+
+// Opens a chosen folder and remembers it. Checks call this with a folder made
+// in the page's private storage, since nothing can answer the picker for them.
 window.foveonicOpenDirectory = async (directory) => {
+  document.getElementById("reopen").hidden = true;
   await writesFinished(`${ROOT}/${directory.name}`);
   const writable = (await directory.queryPermission?.({ mode: "readwrite" })) === "granted";
   await choose(directory.name, await photosWithin(directory), writable ? directory : null);
+  await remember(directory).catch((error) => console.warn("could not remember the folder", error));
 };
+
+// Edits reach the folder's recipe files only if the person lets the page
+// write it. Declining, or a browser that will not ask, opens it read-only.
+// Asking needs the click that chose the folder.
+async function openAsking(directory) {
+  await directory.requestPermission?.({ mode: "readwrite" }).catch(() => null);
+  await window.foveonicOpenDirectory(directory);
+}
 
 // The interface calls this when its folder button is pressed.
 window.foveonicPickFolder = async () => {
   if (!window.showDirectoryPicker) return document.getElementById("files").click();
   const directory = await window.showDirectoryPicker().catch(() => null);
-  if (!directory) return;
-  // Edits reach the folder's recipe files only if the person lets the page
-  // write it. Declining, or a browser that will not ask, opens it read-only.
-  await directory.requestPermission?.({ mode: "readwrite" }).catch(() => null);
-  await window.foveonicOpenDirectory(directory);
+  if (directory) await openAsking(directory);
 };
+
+// Reopens the remembered folder: at once when the browser still lets the page
+// write it, which Chrome's "Allow on every visit" keeps, or else from a button,
+// since asking again needs a click. A folder that has gone is forgotten.
+async function reopen() {
+  const directory = await recall().catch(() => null);
+  if (!directory) return;
+  try {
+    // Listing fails with NotFoundError once the folder has moved or been deleted.
+    await directory.keys().next();
+  } catch {
+    return forget().catch(() => null);
+  }
+  if ((await directory.queryPermission({ mode: "readwrite" })) === "granted") return window.foveonicOpenDirectory(directory);
+  const button = document.getElementById("reopen");
+  button.textContent = `Reopen ${directory.name}`;
+  button.hidden = false;
+  button.onclick = () => {
+    button.hidden = true;
+    openAsking(directory);
+  };
+}
 // Browsers without a folder picker, and test drivers, supply files through this input.
 document.getElementById("files").addEventListener("change", (event) => choose("files", [...event.target.files].map((file) => [pickedPath(file.name), file])));
 
@@ -92,3 +140,4 @@ window.foveonicMemoryLimit = memory_limit_bytes;
 window.foveonicObserve = observe_controls;
 window.foveonicControls = () => JSON.parse(controls() ?? "null");
 window.foveonicReady = true;
+if (window.showDirectoryPicker) reopen().catch((error) => console.warn("could not reopen the folder", error));

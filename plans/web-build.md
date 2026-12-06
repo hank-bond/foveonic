@@ -41,6 +41,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] No build surprises: the browser link flags live in `.cargo/config.toml`, and the page modules are wasm-bindgen snippets, so nothing rewrites the generated glue.
 - [x] Build chain: Trunk 0.22.2 was tried and dropped, since it always imports the glue and starts the module ahead of the feature check (the spec records why). `web_build.py` installs the matching `wasm-bindgen` CLI itself and puts everything but the fixed-address pages in a content-hashed folder, so nothing rewrites generated files.
 - [x] Instant reload: a service worker keeps the hashed build, fetches the page first from the network and prunes old builds. A web app manifest lets an iPad add the page to the home screen.
+- [x] Reopen the last folder on start, in browsers with a folder picker. To try in the owner trial: the "Reopen" button and the permission prompt, which the checks cannot reach.
 - [ ] Owner trial, second round.
 
 ## Follow-ups
@@ -52,6 +53,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - Startup progress now reaches native builds in small bursts, since the caller reports helpers' kernels between its own builds. Each kernel is still counted once.
 - Frame pacing shows the old stalls only with the whole example folder; the fourteen owner photographs or a dozen mixed ones did not. Why the folder size matters is not investigated.
 
+- Browser CPU threads, through Web Workers and SharedArrayBuffer with the cross-origin isolation headers they need, were dropped as too complex for now (owner decision). The browser build stays single-threaded with cooperative tasks.
 - Thread urgency and the boot identity moved into `platform`. The owner decided on 2026-12-06 that subsystems keep their own per-target code, and that every check uses the shared names `macos`, `windows`, `linux` and `browser` from `platform/targets.rs`.
 - The browser stand-ins, including `OnceLock` parking and `RwLock`, have no automated test; the repository has no WebAssembly test harness. The web check exercises them only indirectly.
 - `std::sync::LazyLock` has the same hazard as `OnceLock` if its initializer ever suspends. No current initializer does, so it is not yet on the browser lint's list.

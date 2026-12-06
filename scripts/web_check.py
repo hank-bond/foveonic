@@ -101,13 +101,16 @@ def records_folder(name: str, recipe: str | None) -> str:
   await writer.close();{write_recipe}
   await window.foveonicOpenDirectory(folder);
 }})()"""
-# The recipe file the page wrote, once it exists.
-WRITTEN_RECIPE = f"""(async () => {{
-  const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Writable");
+# The recipe file the page wrote in a folder, once it exists.
+def written_recipe(folder: str) -> str:
+    return f"""(async () => {{
+  const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("{folder}");
   const recipes = await folder.getDirectoryHandle("foveonic").catch(() => null);
   const file = await recipes?.getFileHandle("{RECIPE_NAME}").catch(() => null);
   return file ? await (await file.getFile()).text() : null;
 }})()"""
+
+
 # Page storage keeps a picked photo's recipe under its name, size and modification time.
 PAGE_RECIPE = f"Object.keys(localStorage).filter(key => key.startsWith('foveonic:recipe:{CARD_PHOTO}:')).map(key => localStorage.getItem(key))[0] ?? null"
 
@@ -119,8 +122,8 @@ def writable_steps() -> list[dict]:
         shown(CARD_PHOTO_NAME),
         {"until": WARMTH},
         drag_warmth(0.75),
-        {"until": WRITTEN_RECIPE, "label": "recipe file"},
-        {"evaluate": WRITTEN_RECIPE, "label": "written recipe"},
+        {"until": written_recipe("Writable"), "label": "recipe file"},
+        {"evaluate": written_recipe("Writable"), "label": "written recipe"},
         {"evaluate": f"{WARMTH}.value", "label": "edited warmth"},
     ]
 
@@ -141,6 +144,36 @@ def picked_steps(recipe: str, warmth: float) -> list[dict]:
     ]
 
 
+# The page remembers the folder it opened. Private-storage folders stay
+# writable, so a reload reopens it at once and an edit still reaches its files.
+REMEMBERED_FOLDER = "Remembered"
+REMEMBERED = """new Promise((resolve) => {
+  const opening = indexedDB.open("foveonic");
+  opening.onsuccess = () => {
+    const request = opening.result.transaction("folders").objectStore("folders").get("last");
+    request.onsuccess = () => resolve(request.result?.name);
+  };
+  opening.onerror = () => resolve(null);
+})"""
+
+
+def reopen_steps() -> list[dict]:
+    return [
+        *STARTED,
+        {"evaluate": records_folder(REMEMBERED_FOLDER, None), "label": "folder to remember"},
+        shown(CARD_PHOTO_NAME),
+        {"until": f"(async () => (await {REMEMBERED}) === {json.dumps(REMEMBERED_FOLDER)})()"},
+        {"reload": True},
+        {"until": "window.foveonicReady"},
+        {"evaluate": "window.foveonicObserve()", "label": "observe controls"},
+        shown(CARD_PHOTO_NAME),
+        {"until": "document.getElementById('reopen').hidden"},
+        {"until": WARMTH},
+        drag_warmth(0.75),
+        {"until": written_recipe(REMEMBERED_FOLDER), "label": "recipe file"},
+    ]
+
+
 def check_records(arguments) -> None:
     photo = arguments.photos / CARD_PHOTO
     output = drive(arguments, arguments.evidence / "records-writable", writable_steps(), [photo])
@@ -153,6 +186,7 @@ def check_records(arguments) -> None:
     picked.parent.mkdir(parents=True, exist_ok=True)
     picked.write_text(recipe)
     drive(arguments, arguments.evidence / "records-picked", picked_steps(recipe, warmth), [photo, picked])
+    drive(arguments, arguments.evidence / "reopen", reopen_steps(), [photo])
 
 
 # The service worker keeps the hashed build, so a reload asks the server only
