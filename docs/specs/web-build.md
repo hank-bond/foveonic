@@ -52,6 +52,7 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 - A task never suspends while it holds a lock. Time-slice yields are skipped while a lock is held. A blocking wait under a lock writes an error with its location to the page's console, and the headless check fails on console errors. The page's own calls, such as drawing a frame, therefore never find a lock held by a suspended task.
 - CPU pool work runs inline on the calling task. A pool adds no capacity on one thread, and pool jobs from different tasks must not interleave on one deque.
 - Every task shares the thread that draws the interface, so the web build runs less in the background rather than packing more into each frame. Work that only fills the disk cache, such as reading neighbours ahead and storing selections and previews, does not run there.
+- A `platform::sync::OnceLock` whose initializer suspends parks other tasks that ask for its value until it finishes. The page's own calls must not wait on one.
 - Graphics programs build one at a time on the startup task, which reports each one, so the startup progress advances.
 
 ## Files and records
@@ -69,7 +70,9 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 ## Checks
 
-`scripts/web_check.py` builds the browser interface, runs it in headless Chrome for Testing, opens one Merrill, one Quattro and one Classic file, processes them to JPEG downloads and compares each with a native CLI export of the same file. It also opens a memory card's folder tree and measures frame pacing and the heap, described below.
+`scripts/web_check.py` builds the browser interface, runs it in headless Chrome for Testing, opens one Merrill, one Quattro and one Classic file, processes them to JPEG downloads and compares each with a native CLI export of the same file. It also opens a memory card's folder tree and measures frame pacing and the heap, described below. It finds the newest Chrome for Testing that Playwright installed, unless `--browser` or `FOVEONIC_CHROME` names one.
+
+The check drives the page through the interface's automation snapshot rather than screen positions. It presses buttons by their label and waits for conditions, such as the photo it opened being shown with its view no longer loading, instead of fixed delays. The page exposes the snapshot, the heap size and the build's system-memory limit to the check.
 
 The comparison decodes both JPEGs without color conversion and compares every fifth pixel byte, skipping alpha. Browser and native shader compilers round differently, so the check allows these levels. They are measured baselines for the owner to confirm.
 
@@ -79,37 +82,19 @@ The comparison decodes both JPEGs without color conversion and compares every fi
 | `dp3-quattro.x3f` | Quattro | 0.25% | 9 of 255 |
 | `dp1.x3f` | Classic | none | 0 |
 
-Settings: each photo's defaults with As Shot white balance and color mode, JPEG at the default quality. The levels were measured on an Apple M1 Pro across four Merrill, five Quattro and six Classic examples in the spike.
+Settings: each photo's defaults with As Shot white balance and color mode, JPEG at the default quality. The levels were measured on an Apple M1 Pro across four Merrill, five Quattro and six Classic examples in the spike. The current engine exceeds them for the Classic and Merrill files; see the open questions.
 
 The check fails on any page error, a missing download, a different image size or a difference above these levels.
 
-After the catch-up with main, the same check measured these on 2026-12-05, so it fails for the Classic and Merrill files until the owner decides whether the levels or the engine should change.
-
-| Photo | Bytes that differ | Largest difference |
-|---|---|---|
-| `merrill-hazy-coast.x3f` | 0.030% | 7 of 255 |
-| `dp3-quattro.x3f` | 0.20% | 7 of 255 |
-| `dp1.x3f` | 0.010% | 3 of 255 |
-
 The check builds a card as a camera writes it, `Untitled/DCIM/100SIGMA/SDIM0001.X3F`, in the page's private storage, because nothing can answer the folder picker in a headless browser. It opens the card's root and fails unless the photo's export arrives.
 
-The check records frame pacing while the example folder opens and during later interactions, with the pointer moving throughout, since headless Chrome slows the frames of a page left without input. These are latency evidence, not a pass or fail. On 2026-12-05 on an Apple M1 Pro:
+The check records frame pacing while the example folder opens and during later interactions, with the pointer moving throughout, since headless Chrome slows the frames of a page left without input. These are latency evidence, not a pass or fail.
 
-| Interaction | Before: frames per second, longest gap | After |
-|---|---|---|
-| Opening a folder, first ten seconds | 39 to 40, 383 ms | 59, 50 to 67 ms |
-| Opening the next photo | 31 to 32, 367 to 383 ms | 59, 83 ms |
-| Scrolling the browser | 60, 17 ms | 60, 17 ms |
-| Hovering the panels | 60, 17 ms | 60, 17 ms |
-| Folding a panel | 60, 17 ms | 60, 17 ms |
-
-Before, cache preparation for neighbouring photos held the thread for up to 393 ms at a time. The remaining gaps come from the shown photo's first render, about 70 to 90 ms in one piece, and from reading each photo's camera metadata for its capture summary, 20 to 26 ms in one piece. Chrome for Testing may pace frames differently from Chrome; the owner saw less stutter in Chrome.
-
-Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not crash. On 2026-12-05 the heap reached 266 MiB on the first photo and peaked at 610 MiB. Before cache preparation was left out it peaked at 740 MiB.
+Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not crash, and the heap after each must stay below the build's system-memory limit.
 
 ## Open questions
 
-- Confirm the comparison tolerances above. Classic exports are no longer byte-identical after the catch-up with main, and Merrill differs in slightly more bytes. The cause is not investigated.
+- Confirm the comparison tolerances above. Classic exports are no longer byte-identical, and Merrill differs in slightly more bytes. Both differences come from noise reduction: with it off, both match native exactly. The [plan](../../plans/web-build.md) records the measurements.
 - Revisit the 2 GiB GPU memory default with measurements.
 - Confirm the 1 GiB heap margin with measurements of what the ledger does not count.
 - Add the check to the test coordinator. Hosts need a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.

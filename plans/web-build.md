@@ -23,7 +23,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Remove the first-pass page crate, the in-memory source entry, the browser export buffer, the spike's check script and WebGL.
 - [x] `scripts/web_build.py` builds and `scripts/web_check.py` checks, with `scripts/web_browser.mjs` as the browser driver.
 - [x] The page names missing browser features.
-- [x] Run the full check. Quattro holds the pinned level. Classic and Merrill exceed it; see the specification's measurements.
+- [x] Run the full check. Quattro holds the pinned level. Classic and Merrill exceed it; see the check measurements below.
 - [x] Native output unchanged: `render_fingerprints.py` against main found 104 of 104 renders identical. The change gate passed on every reachable host. gaming-box was offline.
 - [x] Measure again. Module 22.6 MiB. Opening a Merrill: longest frame gap about 385 ms, about 32 over 50 ms. Slider drags: longest 17 to 33 ms. Idle: 17 ms.
 - [x] Merge the memory ledger branch (1934a87). Capabilities give the browser a 3 GiB CPU ceiling and a fixed 2 GiB GPU limit, and Automatic follows from them. Behavioural tests cover both. Eight large photos in a row peaked the heap at 740 MiB.
@@ -31,7 +31,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Trace each task's time between yields. Cache preparation for neighbours held the thread for up to 393 ms at a time, though the browser keeps no cache. A cache without disk storage now prepares nothing.
 - [x] Open a chosen folder's subfolders, and a chosen folder with no photos. The check opens a card's root.
 - [x] Report each graphics program as it builds, so startup progress advances where spawned work runs inline.
-- [x] Record frame pacing per interaction in the check. See the specification's table. The heap now peaks at 610 MiB over the eight large photos.
+- [x] Record frame pacing per interaction in the check. See the check measurements below. The heap now peaks at 610 MiB over the eight large photos.
 - [ ] Owner trial, second round.
 
 ## Follow-ups
@@ -48,7 +48,6 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 
 - Move code that differs between native operating systems, now about 80 `target_os` checks and the per-backend device-memory readers, into `platform` where it reads better there.
 - Add the check to the test coordinator once hosts have a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.
-- Clippy `disallowed_methods` and `disallowed_types` lists that send `std::thread`, `std::sync` locks and channels, and file opens to `platform`.
 - The interface crate allows dead code in the browser build for its native window, icon, support-log and paint-timing helpers.
 
 ## Where a photo open spends its time
@@ -70,6 +69,32 @@ Method. A temporary patch, not committed, logged marks to the console with `perf
 | Selection to shown image | 1.10 s | about 0.23 s | 1.29 s | about 0.27 s |
 
 The GPU ledger dominates. Between polls it sleeps for 0.1 to 1 ms, and a browser timer cannot wake sooner than about a millisecond, or 4 ms once timers nest, so each of about 500 sleeps waits past the work it polls for. With the sleep replaced by one event-loop turn, as an experiment, the Merrill render took 295 ms and the open 662 ms; the Quattro render took 353 ms. Reading the 54 MB Merrill through the page took 416 reads of about 130 KB, about 0.4 ms each, because the standard library's `read_to_end` grows its reads from 8 KiB again for every 1 MiB piece. Filling each piece with one read cut that to 53 reads. Single-threaded WebAssembly decodes about five times slower than three native threads. GPU allocation waits are about 7% of a render.
+
+## Check measurements
+
+Apple M1 Pro, headless Chrome for Testing.
+
+After the catch-up with main, the check measured these on 2026-12-05. Disabling stages one at a time with matched settings showed that only noise reduction causes the Classic and Merrill differences.
+
+| Photo | Bytes that differ | Largest difference |
+|---|---|---|
+| `merrill-hazy-coast.x3f` | 0.030% | 7 of 255 |
+| `dp3-quattro.x3f` | 0.20% | 7 of 255 |
+| `dp1.x3f` | 0.010% | 3 of 255 |
+
+Frame pacing on 2026-12-05:
+
+| Interaction | Before: frames per second, longest gap | After |
+|---|---|---|
+| Opening a folder, first ten seconds | 39 to 40, 383 ms | 59, 50 to 67 ms |
+| Opening the next photo | 31 to 32, 367 to 383 ms | 59, 83 ms |
+| Scrolling the browser | 60, 17 ms | 60, 17 ms |
+| Hovering the panels | 60, 17 ms | 60, 17 ms |
+| Folding a panel | 60, 17 ms | 60, 17 ms |
+
+Before, cache preparation for neighbouring photos held the thread for up to 393 ms at a time. The remaining gaps come from the shown photo's first render, about 70 to 90 ms in one piece, and from reading each photo's camera metadata for its capture summary, 20 to 26 ms in one piece. Chrome for Testing may pace frames differently from Chrome; the owner saw less stutter in Chrome.
+
+Opening the eight large photos, the heap reached 266 MiB on the first and peaked at 610 MiB; it was 740 MiB before cache preparation was left out. On 2026-12-06 the reworked check measured 266 to 620 MiB against the 3 GiB limit.
 
 ## Discoveries
 
