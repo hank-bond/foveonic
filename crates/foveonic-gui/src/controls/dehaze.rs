@@ -18,8 +18,7 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &Settings) -> bool {
             let estimated = editor::dehaze::auto_color(ui.ctx(), settings);
             let automatic = settings.dehaze.shadow.is_none();
             let auto = ui.add_enabled_ui(!automatic || crate::multi_edit_controls::optional_ready(ui.ctx(), "/dehaze/shadow"), |ui| widgets::auto_button(ui, automatic)).inner;
-            if auto
-                .on_hover_text("Estimate the haze color from the whole photograph. Turn off to adjust this color manually.")
+            if help::attach(auto, "Estimate the haze color from the whole photograph. Turn off to adjust this color manually.")
                 .clicked()
             {
                 // Each photo leaving Auto keeps its own estimated color.

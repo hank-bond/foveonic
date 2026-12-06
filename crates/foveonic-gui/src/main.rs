@@ -246,6 +246,9 @@ impl App {
         if previous.display_gamut != now.display_gamut {
             viewport::set_gamut(&self.render_state, now.display_gamut);
         }
+        if previous.help_popovers != now.help_popovers {
+            help::configure(ctx, now.help_popovers);
+        }
         if previous.disk_cache != now.disk_cache {
             self.worker.cache.configure(now.disk_cache.clone());
         }
@@ -347,6 +350,7 @@ impl App {
             smoke.configure_cache(&mut preferences.value.disk_cache);
         }
         editor::direct_color::configure(&context, preferences.value.direct_color);
+        help::configure(&context, preferences.value.help_popovers);
         if std::env::var_os("FOVEONIC_GUI_SMOKE_SMART").is_some() {
             preferences.value.processing_quality = ProcessingQuality::Quality;
         }

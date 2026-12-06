@@ -115,9 +115,14 @@ impl App {
                 .response()
                 .unwrap_or_else(|| caption.clone());
             let clicked = response.clicked() || caption.clicked();
-            let response = response.on_hover_text(if selecting {
-                "Click to edit this photo. Drag to pan without changing editing selection. Option-click toggles editing. Shift links viewing on blue photos. Shift-click a white photo or caption to select a range."
-            } else { "Photo tools preserve the viewport editing selection. Press V to select photographs." });
+            let response = crate::help::attach(
+                response,
+                if selecting {
+                    "Click to edit this photo. Drag to pan without changing editing selection. Option-click toggles editing. Shift links viewing on blue photos. Shift-click a white photo or caption to select a range."
+                } else {
+                    "Photo tools preserve the viewport editing selection. Press V to select photographs."
+                },
+            );
             if crate::timing::enabled()
                 && ui.input(|input| {
                     input.pointer.button_released(egui::PointerButton::Primary)
