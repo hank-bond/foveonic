@@ -41,26 +41,26 @@ struct Key {
     mapping: viewport::Mapping,
     extent: [u32; 2],
     space: Space,
-    rotation: Option<foveonic::rotation::Rotation>,
+    framing: Option<crate::framing::Presentation>,
 }
 impl Key {
     fn new(frame: &RenderResult, mapping: viewport::Mapping) -> Self {
-        let rotation = frame
-            .request
-            .framing_preview
-            .then_some(frame.request.settings.rotation);
-        let mut extent = frame.view(mapping.input).description().extent;
-        if let Some(rotation) = rotation {
-            extent = rotation.oriented_extent(extent);
-        }
         Self {
-            rotation,
+            framing: frame
+                .request
+                .framing_preview
+                .then(|| crate::framing::Presentation {
+                    rotation: frame.request.settings.rotation,
+                    native_extent: frame.camera_extent(),
+                }),
             revision: frame.request.id.0,
             source: SourceId(frame.artifact.metadata.clone()),
             path: frame.request.path.clone(),
             root: frame.request.output.clone(),
             mapping,
-            extent,
+            // Reduced RAW resolutions store fewer rows than the photograph has,
+            // so the texture's shape is not the photograph's.
+            extent: frame.display_extent(mapping.input),
             space: frame.view(mapping.input).description().space,
         }
     }
@@ -71,7 +71,7 @@ impl Key {
             && self.mapping == new.mapping
             && self.extent == new.extent
             && self.space == new.space
-            && self.rotation == new.rotation
+            && self.framing == new.framing
             && self.revision <= new.revision
     }
 }
@@ -192,12 +192,7 @@ impl Navigator {
                     &texture,
                     job.key.mapping,
                     job.input.as_ref().map(|image| image.texture()),
-                    job.key
-                        .rotation
-                        .map(|rotation| crate::framing::Presentation {
-                            rotation,
-                            native_extent: job.source.description().extent,
-                        }),
+                    job.key.framing,
                 );
                 (texture, memory, size)
             });
@@ -513,7 +508,7 @@ mod tests {
     fn revision_pairing_allows_only_same_photo_root_mapping_and_geometry() {
         let a = Key {
             revision: 1,
-            rotation: None,
+            framing: None,
             source: SourceId(Arc::new(foveonic::source::Metadata::synthetic(
                 foveonic::source::ProcessingFamily::Merrill,
                 [3136, 4704],

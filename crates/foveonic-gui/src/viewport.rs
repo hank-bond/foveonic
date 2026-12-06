@@ -323,11 +323,7 @@ pub(crate) fn prepare_preview(
     let full = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
     let mut params = mapping.apply(Params::new(full, full, space, mapping.channel, true));
     if let Some(view) = framing {
-        params.rotate(
-            view.angle(),
-            [source.width(), source.height()],
-            view.extent(),
-        );
+        params.rotate(view.angle(), view.native_extent, view.extent());
     }
     let commands = render_preview(rs, source, target, input, params);
     gate.outside_engine(|| rs.queue.submit(Some(commands)));
@@ -343,11 +339,7 @@ pub(crate) fn rotate_linear_preview(
     let full = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
     let mut params = Params::new(full, full, Space::ToneMappedRgb(ColorSpace::Srgb), -1, true);
     params.options[2] = -4.;
-    params.rotate(
-        framing.angle(),
-        [source.width(), source.height()],
-        framing.extent(),
-    );
+    params.rotate(framing.angle(), framing.native_extent, framing.extent());
     let commands = render_preview(rs, source, target, None, params);
     outside_engine(rs, || rs.queue.submit(Some(commands)));
 }
