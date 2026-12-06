@@ -8,6 +8,12 @@ on:
       - 'crates/foveonic-gui/assets/logo.svg'
       - 'crates/foveonic-gui/assets/gui-screenshot.webp'
       - '.github/workflows/site.yml'
+      # The browser app, served under /try/.
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'scripts/web_build.py'
   workflow_dispatch:
 
 permissions:
@@ -23,7 +29,7 @@ jobs:
   build:
     name: Assemble foveonic.app
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # The page uses the app's own logo rather than a copy. Software centers
@@ -39,6 +45,14 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends webp
           dwebp -quiet crates/foveonic-gui/assets/gui-screenshot.webp -o _site/screenshots/workspace.png
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+      # The build installs the wasm-bindgen CLI that matches Cargo.lock. Its
+      # pages use relative addresses, so the app works under /try/.
+      - name: Build the browser app
+        run: python3 scripts/web_build.py --output _site/try
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

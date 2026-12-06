@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import json
 from typing import Callable
 
-from coordinator.layout import COMPARISON, HOST_TOOL, TOOLS, from_checkout
+from coordinator.layout import COMPARISON, HOST_TOOL, TOOLS, WEB_CHECK, from_checkout
 
 ACCEPTANCE_CATALOG = 'scripts/profiling/acceptance_cases.json'
 RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
@@ -141,6 +141,13 @@ def fixed_jobs(settings):
     if lint := settings.get('browser_lint'):
         jobs.append(Job('browser-lint', frozenset({'macos'}), frozenset(), lambda host: [
             Step('browser-lint', tuple(lint['argv']), lint['environment'])], change_gate=True))
+    # The browser check runs headless Chrome for Testing, which Playwright installs on the macOS
+    # host. Its heap readings are written last, so their return shows the whole check finished.
+    # The inputs stage ships the example originals it opens.
+    if script := settings.get('web_check'):
+        jobs.append(Job('web-check', frozenset({'macos'}), frozenset({'gpu'}), lambda host: [
+            Step('web-check', host_tool(host, 'web-check', script))],
+            stages=('inputs',), evidence=(f'{WEB_CHECK}/heap.json',), change_gate=True))
     return jobs
 
 

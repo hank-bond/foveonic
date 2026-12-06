@@ -76,6 +76,17 @@ if [ -x "$rustup" ] && "$rustup" target list --installed | grep -q '^wasm32-unkn
 else
   change "rustup target add wasm32-unknown-unknown" "$rustup" target add wasm32-unknown-unknown
 fi
+# The change gate's browser check drives Chrome for Testing from Node.
+if [ -x /opt/homebrew/bin/node ]; then
+  ok "Homebrew Node"
+else
+  change "brew install node" "$BREW" install node
+fi
+if ls -d "$HOME"/Library/Caches/ms-playwright/chromium-* >/dev/null 2>&1; then
+  ok "Chrome for Testing from Playwright"
+else
+  change "npx playwright install chromium" /opt/homebrew/bin/npx --yes playwright install chromium
+fi
 
 rex=$(command -v rex || true)
 if [ -z "$rex" ]; then

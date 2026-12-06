@@ -21,6 +21,8 @@ PYTHON_SUITES = SETTINGS['python_suites']
 TEST_STACK = SETTINGS['test_stack']
 # Clippy for the browser build, with the lints that keep target differences in `platform`.
 BROWSER_LINT = SETTINGS['browser_lint']
+# The browser build in Chrome for Testing, with the example originals.
+WEB_CHECK = SETTINGS['web_check']
 
 
 def require_pillow():
@@ -97,6 +99,7 @@ def run(gate, trace_processor):
         gate.run('python-' + suite.replace('/', '-'),
                  [sys.executable, '-m', 'unittest', 'discover', '-s', suite, '-p', 'test_*.py'])
     gate.run('browser-lint', BROWSER_LINT['argv'], {**os.environ, **BROWSER_LINT['environment']})
+    gate.run('web-check', [sys.executable, WEB_CHECK, '--evidence', str(directory / 'web-check')])
     cargo = ['cargo', '--locked', '--offline']
     gate.run('build', [*cargo, 'build', '--release', '--workspace', '--bin', 'foveonic-gui',
                        '--example', 'profile_pipeline'])

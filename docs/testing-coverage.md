@@ -86,6 +86,7 @@ Jobs come from the tested revision's own catalogs and the change gate's [setting
 
 - `python-suites`: the three Python suites, on macOS and Linux only.
 - `browser-lint`: Clippy for the browser build with the platform lints, on macOS only, since only the macOS install script adds the `wasm32-unknown-unknown` target. The command comes from the gate's settings.
+- `web-check`: the [browser check](./specs/web-build.md#checks) in headless Chrome for Testing, with the example originals, on macOS only, since only the macOS install script adds Node and Chrome for Testing. It needs `gpu`. The script comes from `web_check` in the gate's settings; the job passes once the check's last evidence, `heap.json`, comes back.
 - `rust-x3f`: the core crate's `x3f` unit tests in release mode, a short Rust check.
 - `rust-workspace`: the ordinary workspace tests in release mode.
 - `rust-renderer`: the renderer example's tests in release mode.
@@ -221,6 +222,7 @@ It runs these steps in order and stops at the first failure:
 
 - The three Python test suites.
 - Clippy for the browser build, the core library and the interface, with the lints that send threads, locks, channels, clocks and file opens through `foveonic::platform`. Its command and the `CLIPPY_CONF_DIR` that selects those lints are `browser_lint` in the gate's settings. The lints apply only to the browser build, where `platform` has its own types. Natively, `platform` re-exports the standard library, so the same lints would flag every use of it.
+- The [browser check](./specs/web-build.md#checks), `web_check` in the gate's settings: it builds the browser app and drives it in headless Chrome for Testing with the example originals in `.local/example-photographs`.
 - A release build of the app and the renderer example.
 - Ordinary workspace tests and the renderer example's tests, both in release mode.
 - The structural GPU groups marked `change_gate` in the [inventory](#ignored-rust-test-inventory). The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.

@@ -86,6 +86,8 @@ A service worker, `service_worker.js`, makes reloads instant and the page usable
 
 A web app manifest names the page, so an iPad can add it to the home screen. It has no icon yet.
 
+The [site workflow](../../.github/workflows/site.yml) publishes the page at `foveonic.app/try/`, built by `web_build.py` beside the website in one GitHub Pages artifact, whenever the app or the site changes on `main`. Every address the page, its service worker and its manifest use is relative, so the worker's scope is `/try/` and the website stays outside it.
+
 Trunk was tried and not used. For the page's module it always adds a script that imports the generated glue and starts the module, and the glue's import evaluates the event loop, which needs JSPI. The feature check could then no longer run first. Trunk's worker mode adds no such script but leaves the glue and module unhashed.
 
 ## Reduced on the web
@@ -96,7 +98,7 @@ Trunk was tried and not used. For the page's module it always adds a script that
 
 ## Checks
 
-`scripts/web_check.py` builds the browser interface, runs it in headless Chrome for Testing, opens one Merrill, one Quattro and one Classic file, processes them to JPEG downloads and compares each with a native CLI export of the same file. It also opens a memory card's folder tree, checks where editing recipes are kept, and measures frame pacing and the heap, described below. It finds the newest Chrome for Testing that Playwright installed, unless `--browser` or `FOVEONIC_CHROME` names one.
+`scripts/web_check.py` builds the browser interface, runs it in headless Chrome for Testing, opens one Merrill, one Quattro and one Classic file, processes them to JPEG downloads and compares each with a native CLI export of the same file. It also opens a memory card's folder tree, checks where editing recipes are kept, and measures frame pacing and the heap, described below. It finds the newest Chrome for Testing that Playwright installed, unless `--browser` or `FOVEONIC_CHROME` names one. It is part of the [change gate](../testing-coverage.md#change-gate), on the macOS host.
 
 The reload checks load the page once, then reload it and require that the server was asked for no file in the hashed folder. They then serve the same build with a changed app module, reload once and require the new module, with only the new build's files cached. Working offline is not checked.
 
@@ -130,5 +132,3 @@ Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not cr
 
 - Revisit the 2 GiB GPU memory default with measurements.
 - Confirm the 1 GiB heap margin with measurements of what the ledger does not count.
-- Add the check to the test coordinator. Hosts need a browser capability, Node, Chrome for Testing and the `wasm32-unknown-unknown` target.
-- Decide hosting and how the page is published.

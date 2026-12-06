@@ -6,5 +6,6 @@
     "argv": ["cargo", "clippy", "--locked", "-p", "foveonic", "-p", "foveonic-gui", "--lib", "--bin", "foveonic-gui",
              "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"],
     "environment": {"CLIPPY_CONF_DIR": "crates/foveonic/src/platform"}
-  }
+  },
+  "web_check": "scripts/web_check.py"
 }
