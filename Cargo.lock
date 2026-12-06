@@ -1312,6 +1312,8 @@ dependencies = [
  "half",
  "image",
  "js-sys",
+ "libc",
+ "moxcms",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -1326,10 +1328,14 @@ dependencies = [
  "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wayland-client",
+ "wayland-protocols",
  "web-sys",
  "web-time",
+ "windows 0.62.2",
  "windows-sys 0.59.0",
  "winit",
+ "x11rb",
 ]
 
 [[package]]

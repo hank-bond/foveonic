@@ -10,6 +10,12 @@ const BUDGET_DRAG_STEP_GB: f64 = 0.5;
 const STATUS_REFRESH: std::time::Duration = std::time::Duration::from_millis(250);
 const WINDOW_WIDTH: f32 = 360.;
 const DISPLAY_GAMUT_WIDTH: f32 = 180.;
+const DISPLAY_PROFILE_NOTICE_TITLE: &str = "Colors may look too strong on some screens";
+const DISPLAY_PROFILE_NOTICE: &str = "Foveonic can't read your screen's color profile on this system. If photos look more saturated here than in other apps, choose your screen's profile file (.icc or .icm) below.";
+const LINUX_DISPLAY_PROFILE_NOTICE: &str =
+    "If your desktop already applies one (KDE Plasma does), leave this empty.";
+const LINUX_PROFILE_NOTE: &str =
+    "Leave this empty if your desktop already applies your monitor profile (KDE Plasma does).";
 const WINDOW_CENTER_OFFSET: egui::Vec2 = egui::vec2(190., 240.);
 
 /// Centers the window on the part of `ui` that panels have not taken.
@@ -18,15 +24,13 @@ pub fn show(
     open: &mut bool,
     preferences: &mut preferences::Preferences,
     cache: &Cache,
-    managed: bool,
+    display: &crate::display::Status,
     memory: crate::rendering::worker::MemoryStatus,
     diagnostics: &mut crate::diagnostics::Controller,
 ) -> Option<crate::diagnostics::Action> {
     let ctx = ui.ctx();
     let available = ui.available_rect_before_wrap();
     let mut capture_action = None;
-    let settings = &mut preferences.disk_cache;
-    let gamut = &mut preferences.display_gamut;
     egui::Window::new("Settings")
         .open(open)
         .resizable(false)
@@ -35,6 +39,7 @@ pub fn show(
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height((available.height()-100.).max(200.)).show(ui, |ui| {
             ui.heading("Display");
+            let gamut = &mut preferences.display_gamut;
             ui.horizontal(|ui| {
                 ui.label("Gamut");
                 let combo = egui::ComboBox::from_id_salt("display-gamut")
@@ -48,7 +53,7 @@ pub fn show(
             ui.weak("Monitor uses the display's active color profile.");
             ui.weak("The other choices limit photo colors before display.")
                 .on_hover_text("Applies to the viewport, navigator and browser previews. Saved edits and TIFF/DNG output are unchanged.");
-            if !managed { ui.weak("This window uses the sRGB display fallback."); }
+            display_profile(ui, preferences, display);
             ui.separator();
             help_popovers(ui, &mut preferences.help_popovers);
             ui.separator();
@@ -90,6 +95,7 @@ pub fn show(
                 .on_hover_text("Prepare the rest of a zoomed photograph only after viewport, navigator, scopes and browser thumbnails finish. Turn this off to reduce battery use.");
             // Without a temporary directory, as in a browser, there is no disk cache to configure.
             if foveonic::disk_cache::available() {
+                let settings = &mut preferences.disk_cache;
                 ui.separator();
                 ui.heading("Disk");
                 widgets::checkbox(ui, &mut settings.enabled, "Enable disk cache");
@@ -285,6 +291,166 @@ pub fn adaptive(ctx: &egui::Context, preferences: &mut preferences::Preferences)
 #[cfg(test)]
 #[path = "application_settings_test.rs"]
 mod tests;
+
+/// A message inside Settings that the Settings button reflects until the
+/// person dismisses it. Dismissals persist, so each notice shows at most
+/// until then.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub enum Notice {
+    /// Nothing converts colors to the monitor: the host does not and found no
+    /// profile, and the Display profile setting is empty.
+    DisplayProfile,
+}
+impl Notice {
+    const ALL: [Self; 1] = [Self::DisplayProfile];
+
+    fn applies(
+        self,
+        preferences: &preferences::Preferences,
+        display: &crate::display::Status,
+    ) -> bool {
+        match self {
+            Self::DisplayProfile => {
+                display.converts_nothing() && preferences.display_profile.is_none()
+            }
+        }
+    }
+
+    fn pending(
+        self,
+        preferences: &preferences::Preferences,
+        display: &crate::display::Status,
+    ) -> bool {
+        !preferences.dismissed_notices.contains(&self) && self.applies(preferences, display)
+    }
+
+    fn any_pending(
+        preferences: &preferences::Preferences,
+        display: &crate::display::Status,
+    ) -> bool {
+        Self::ALL
+            .iter()
+            .any(|notice| notice.pending(preferences, display))
+    }
+}
+
+/// The Settings button takes the attention tint while a notice is pending.
+pub fn button(
+    ui: &mut egui::Ui,
+    open: bool,
+    preferences: &preferences::Preferences,
+    display: &crate::display::Status,
+) -> egui::Response {
+    if Notice::any_pending(preferences, display) {
+        widgets::notice_button(ui, "Settings", Some(widgets::Tint::Attention))
+    } else {
+        widgets::button(ui, "Settings", open, egui::Vec2::ZERO)
+    }
+}
+
+/// The callout for a pending notice. Its Got it button dismisses it.
+fn notice_callout(
+    ui: &mut egui::Ui,
+    preferences: &mut preferences::Preferences,
+    notice: Notice,
+    title: &str,
+    paragraphs: &[&str],
+) {
+    let color = widgets::Tint::Attention.color(ui.visuals());
+    let dismissed = egui::Frame::group(ui.style())
+        .fill(color.gamma_multiply(widgets::TINT_FILL))
+        .stroke(egui::Stroke::new(1., color))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(title).strong().color(color));
+            for paragraph in paragraphs {
+                ui.label(*paragraph);
+            }
+            ui.button("Got it").clicked()
+        })
+        .inner;
+    if dismissed {
+        preferences.dismissed_notices.insert(notice);
+    }
+}
+
+/// The Display profile applies only while the host does not convert the window.
+fn display_profile(
+    ui: &mut egui::Ui,
+    preferences: &mut preferences::Preferences,
+    display: &crate::display::Status,
+) {
+    if display.system_converts {
+        ui.weak("Color is managed by the system.");
+        // A floating surface keeps colors outside sRGB for the system to convert.
+        if display.presentation.format != eframe::wgpu::TextureFormat::Rgba16Float {
+            ui.weak("This window uses the sRGB display fallback.");
+        }
+        return;
+    }
+    // The callout's text points below, to the setting.
+    let notice = Notice::DisplayProfile.pending(preferences, display);
+    if notice {
+        notice_callout(
+            ui,
+            preferences,
+            Notice::DisplayProfile,
+            DISPLAY_PROFILE_NOTICE_TITLE,
+            // Only Linux desktops may apply the profile themselves.
+            if cfg!(linux) {
+                &[DISPLAY_PROFILE_NOTICE, LINUX_DISPLAY_PROFILE_NOTICE]
+            } else {
+                &[DISPLAY_PROFILE_NOTICE]
+            },
+        );
+    }
+    let profile = &mut preferences.display_profile;
+    let chose = ui
+        .horizontal(|ui| {
+            let mut chose = false;
+            ui.label("Display profile");
+            let name = profile
+                .as_deref()
+                .and_then(std::path::Path::file_name)
+                .map_or("None".into(), |name| name.to_string_lossy());
+            ui.label(name).on_hover_text(
+                profile
+                    .as_deref()
+                    .map_or("".into(), |path| path.display().to_string()),
+            );
+            if ui.button("Choose…").clicked() {
+                if let Some(path) = crate::host::pick_file("ICC profile", &["icc", "icm"]) {
+                    *profile = Some(path);
+                    // A chosen profile answers the notice for good.
+                    chose = true;
+                }
+            }
+            if profile.is_some() && ui.button("Clear").clicked() {
+                *profile = None;
+            }
+            chose
+        })
+        .inner;
+    if chose {
+        preferences.dismissed_notices.insert(Notice::DisplayProfile);
+    }
+    // The callout repeats the Linux note, so the note shows only without it.
+    if cfg!(linux) && !notice {
+        ui.weak(LINUX_PROFILE_NOTE);
+    }
+    match (&display.presentation.convert_to, &display.error) {
+        (_, Some(error)) => {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        }
+        (Some(converted), None) => {
+            ui.weak(format!("Converting to {}.", converted.description));
+        }
+        (None, None) => {
+            ui.weak("No display profile. Colors are shown as sRGB.");
+        }
+    }
+}
 
 /// What Automatic means depends on whether the build has its own memory ceiling.
 fn memory_help(capabilities: &foveonic::platform::Capabilities) -> String {

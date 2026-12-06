@@ -164,6 +164,10 @@ pub struct Preferences {
     pub noise_profile: crate::noise_calibration::Slot,
     pub display_gamut: crate::preferences::DisplayGamut,
     pub help_popovers: crate::help::Popovers,
+    /// An ICC file the window converts to while the host does not convert it.
+    pub display_profile: Option<std::path::PathBuf>,
+    /// Settings notices the person dismissed. They never return.
+    pub dismissed_notices: BTreeSet<crate::application_settings::Notice>,
     pub adaptive_tone_tuning: foveonic::render::AdaptiveToneTuning,
     pub sections: Vec<Section>,
     pub editing_sections: Vec<EditingSection>,
@@ -197,6 +201,8 @@ impl Default for Preferences {
             noise_profile: Default::default(),
             display_gamut: Default::default(),
             help_popovers: Default::default(),
+            display_profile: None,
+            dismissed_notices: BTreeSet::new(),
             adaptive_tone_tuning: Default::default(),
             sections: Section::ALL.to_vec(),
             editing_sections: EditingSection::ALL.to_vec(),
@@ -680,6 +686,28 @@ mod tests {
             store.save(&prefs);
             assert_eq!(store.load().help_popovers, popovers);
         }
+    }
+    #[test]
+    fn display_profile_defaults_to_none_and_survives_restart() {
+        let mut store = Storage::holding(r#"{"scope":"Histogram"}"#);
+        assert_eq!(store.load().display_profile, None);
+        let path = std::path::PathBuf::from("monitor.icc");
+        store.save(&Preferences {
+            display_profile: Some(path.clone()),
+            ..Default::default()
+        });
+        assert_eq!(store.load().display_profile, Some(path));
+    }
+    #[test]
+    fn dismissed_notices_survive_restart() {
+        let mut store = Storage::holding(r#"{"scope":"Histogram"}"#);
+        assert!(store.load().dismissed_notices.is_empty());
+        let notice = crate::application_settings::Notice::DisplayProfile;
+        store.save(&Preferences {
+            dismissed_notices: [notice].into(),
+            ..Default::default()
+        });
+        assert!(store.load().dismissed_notices.contains(&notice));
     }
     #[test]
     fn startup_request_preserves_remembered_mode_and_explicit_precedence() {

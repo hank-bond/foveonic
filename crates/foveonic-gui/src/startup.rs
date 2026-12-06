@@ -235,7 +235,7 @@ pub(crate) struct Inputs {
     pub context: egui::Context,
     pub render_state: egui_wgpu::RenderState,
     pub preferences: preferences::AppSettings,
-    pub target: display::Target,
+    pub display: display::Status,
     pub path: Option<PathBuf>,
     pub surface_gate: display::SurfaceGate,
 }
@@ -608,6 +608,7 @@ impl Startup {
         observations: Arc<Observations>,
         workspace: egui::ViewportBuilder,
         surface_gate: display::SurfaceGate,
+        final_pass: display::FinalPass,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         observations.record(
             "startup.entry_to_app_creator",
@@ -627,7 +628,7 @@ impl Startup {
         );
         timing::check_gpu_features(rs.device.features())?;
         crate::display_image::install_upload_error_handler(&rs.device);
-        let display = display::Host::new(cc)?;
+        let display = display::Host::new(cc, final_pass)?;
         let window = Window::new(workspace, cc.storage);
         let icons = crate::icon::startup_icons(&cc.egui_ctx);
         let preferences = preferences::AppSettings::load();
@@ -646,7 +647,7 @@ impl Startup {
             context: cc.egui_ctx.clone(),
             render_state: rs.clone(),
             preferences,
-            target: display.target,
+            display: display.status().clone(),
             path,
             surface_gate,
         };
@@ -703,12 +704,17 @@ impl eframe::App for Startup {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let context = &ui.ctx().clone();
         self.window.place(context);
+        let profile = self
+            .app
+            .as_ref()
+            .and_then(|app| app.preferences.value.display_profile.clone());
         let display_error = self
             .display
-            .refresh(frame)
+            .refresh(context, frame, profile.as_deref())
             .err()
             .map(|error| format!("Display color management: {error}"));
         if let Some(app) = &mut self.app {
+            app.display_status = self.display.status().clone();
             let size = context.input(|input| input.viewport().inner_rect.map(|rect| rect.size()));
             self.window.observe_size(size);
             // Window managers may ignore or cap resize requests. The workspace

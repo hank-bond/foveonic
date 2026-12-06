@@ -216,7 +216,7 @@
       "flag": "DISPLAY",
       "terminal": "finder-settings",
       "minimum": 1,
-      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports; captures the settings window at its top and scrolled to the Finder previews group."
+      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports; applies an Adobe RGB Display profile and asserts the screenshot loses saturation only where the host does not convert; captures the settings window at its top and scrolled to the Finder previews group."
     },
     {
       "id": "smoke-comparison",
@@ -677,7 +677,7 @@
       "checks": [
         "Captures difference and input/output comparison layers after readiness checks.",
         "Asserts scope identity, revision, region and settled progress.",
-        "Asserts display-gamut changes retain image revision and settle; writes gamut reports.",
+        "Asserts display-gamut changes retain image revision and settle; writes gamut reports; asserts a Display profile shifts saturation only where the host does not convert.",
         "Asserts selection changes to the second photograph."
       ]
     },

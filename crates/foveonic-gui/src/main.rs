@@ -151,7 +151,7 @@ struct App {
     support_log_open: bool,
     activity: activity::Log,
     srgb_target: bool,
-    display_target: display::Target,
+    display_status: display::Status,
     render_state: egui_wgpu::RenderState,
     last_frame: Option<web_time::Instant>,
     startup_ready: Option<web_time::Instant>,
@@ -305,7 +305,7 @@ impl App {
             context,
             render_state: rs,
             mut preferences,
-            target,
+            display,
             path,
             surface_gate,
         } = input;
@@ -436,7 +436,7 @@ impl App {
             support_log_open: false,
             activity: Default::default(),
             srgb_target: rs.target_format.is_srgb(),
-            display_target: target,
+            display_status: display,
             render_state: rs.clone(),
             smoke,
             last_frame: None,
@@ -1066,7 +1066,14 @@ impl App {
                 if actions.process {
                     self.process();
                 }
-                if widgets::button(ui, "Settings", self.settings_open, egui::Vec2::ZERO).clicked() {
+                if application_settings::button(
+                    ui,
+                    self.settings_open,
+                    &self.preferences.value,
+                    &self.display_status,
+                )
+                .clicked()
+                {
                     self.settings_open = !self.settings_open;
                 }
                 self.toolbar_status(ui);
@@ -1845,7 +1852,7 @@ impl eframe::App for App {
             &mut self.settings_open,
             &mut self.preferences.value,
             &self.worker.cache,
-            self.display_target.managed(),
+            &self.display_status,
             self.worker.memory_status(),
             &mut self.diagnostics,
         );

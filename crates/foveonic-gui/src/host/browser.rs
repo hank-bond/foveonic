@@ -103,6 +103,11 @@ pub fn pick_files(_filter: &str, _extensions: &[&str]) -> Option<Vec<PathBuf>> {
     None
 }
 
+/// The browser converts the canvas itself, so it has no display profile to choose.
+pub fn pick_file(_filter: &str, _extensions: &[&str]) -> Option<PathBuf> {
+    None
+}
+
 pub fn main() {
     foveonic::platform::page::attach_page();
     console_error_panic_hook::set_once();
@@ -119,6 +124,7 @@ pub fn main() {
         ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
     };
     let surface_gate = crate::display::SurfaceGate::default();
+    let final_pass = crate::display::FinalPass::default();
     let options = eframe::WebOptions {
         wgpu_options: crate::display::configure(
             egui_wgpu::WgpuConfiguration {
@@ -126,6 +132,7 @@ pub fn main() {
                 ..Default::default()
             },
             &surface_gate,
+            &final_pass,
         ),
         ..Default::default()
     };
@@ -149,6 +156,7 @@ pub fn main() {
                         observations,
                         egui::ViewportBuilder::default(),
                         surface_gate,
+                        final_pass,
                     )?))
                 }),
             )

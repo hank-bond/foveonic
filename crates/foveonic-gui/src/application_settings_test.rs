@@ -1,4 +1,4 @@
-//! Checks the Finder preview group's recipe choices and the memory preference's description of Automatic.
+//! Checks the Finder preview group's recipe choices, the memory preference's description of Automatic and the display profile notice.
 
 use super::*;
 use crate::DiscardTextures as _;
@@ -153,4 +153,147 @@ fn memory_help_states_a_build_ceiling_where_there_is_one() {
         cpu_memory_bytes: None,
     };
     assert!(memory_help(&native).contains("Automatic keeps 4 GB of system memory"));
+}
+
+/// What the display reports when the host neither converts nor found a profile.
+fn no_profile_found() -> crate::display::Status {
+    crate::display::Status {
+        presentation: crate::display::Presentation {
+            format: eframe::wgpu::TextureFormat::Rgba16Float,
+            color_space: eframe::wgpu::SurfaceColorSpace::ExtendedSrgbLinear,
+            convert_to: None,
+            sdr_white: 1.,
+        },
+        system_converts: false,
+        error: None,
+        answered: true,
+    }
+}
+
+/// Draw one frame of `draw` with `events` and return each text with its
+/// position and color.
+fn texts(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    mut draw: impl FnMut(&mut egui::Ui),
+) -> Vec<(String, egui::Pos2, egui::Color32)> {
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| draw(ui));
+            },
+        )
+        .discard_textures();
+    output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.job.text.clone(),
+                text.visual_bounding_rect().center(),
+                text.galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(text.fallback_color, |section| section.format.color),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_display_profile_notice_shows_only_when_nothing_converts_to_the_monitor() {
+    let preferences = preferences::Preferences::default();
+    let pending = |preferences: &preferences::Preferences, display: &crate::display::Status| {
+        Notice::DisplayProfile.pending(preferences, display)
+    };
+    let display = no_profile_found();
+    assert!(pending(&preferences, &display));
+    let unanswered = crate::display::Status {
+        answered: false,
+        ..no_profile_found()
+    };
+    assert!(
+        !pending(&preferences, &unanswered),
+        "the host has not answered yet"
+    );
+    let converting = crate::display::Status {
+        system_converts: true,
+        ..no_profile_found()
+    };
+    assert!(!pending(&preferences, &converting), "the host converts");
+    let mut found = no_profile_found();
+    let srgb = moxcms::ColorProfile::new_srgb().encode().unwrap();
+    found.presentation.convert_to = Some(std::sync::Arc::new(
+        crate::display::Profile::from_icc(&srgb).unwrap(),
+    ));
+    assert!(
+        !pending(&preferences, &found),
+        "the host reported a profile"
+    );
+    let chosen = preferences::Preferences {
+        display_profile: Some("display.icc".into()),
+        ..Default::default()
+    };
+    assert!(!pending(&chosen, &display), "the setting names a profile");
+    let dismissed = preferences::Preferences {
+        dismissed_notices: [Notice::DisplayProfile].into(),
+        ..Default::default()
+    };
+    assert!(!pending(&dismissed, &display), "the person dismissed it");
+}
+
+#[test]
+fn got_it_dismisses_the_notice_and_the_settings_tint_follows() {
+    let ctx = context();
+    let display = no_profile_found();
+    let mut preferences = preferences::Preferences::default();
+    let attention = widgets::Tint::Attention.color(&ctx.global_style().visuals);
+    let settings_color = |preferences: &preferences::Preferences| {
+        texts(&ctx, Vec::new(), |ui| {
+            button(ui, false, preferences, &display);
+        })
+        .into_iter()
+        .find(|(text, ..)| text == "Settings")
+        .unwrap()
+        .2
+    };
+    assert_eq!(settings_color(&preferences), attention);
+
+    let frame = |preferences: &mut preferences::Preferences, events| {
+        texts(&ctx, events, |ui| {
+            display_profile(ui, preferences, &display)
+        })
+    };
+    let shown = frame(&mut preferences, Vec::new());
+    assert!(shown
+        .iter()
+        .any(|(text, ..)| text == DISPLAY_PROFILE_NOTICE_TITLE));
+    let at = shown.iter().find(|(text, ..)| text == "Got it").unwrap().1;
+    let click = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(&mut preferences, vec![egui::Event::PointerMoved(at)]);
+    frame(&mut preferences, vec![click(true)]);
+    frame(&mut preferences, vec![click(false)]);
+    assert!(preferences
+        .dismissed_notices
+        .contains(&Notice::DisplayProfile));
+    let hidden = frame(&mut preferences, Vec::new());
+    assert!(!hidden
+        .iter()
+        .any(|(text, ..)| text == DISPLAY_PROFILE_NOTICE_TITLE));
+    assert_ne!(settings_color(&preferences), attention);
 }

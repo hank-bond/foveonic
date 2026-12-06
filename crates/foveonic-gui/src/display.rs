@@ -1,7 +1,65 @@
-//! Declares the window's display encoding and checks that its native Metal layer presents in the matching color space.
+//! Declares the window's presentation: its encoding, whether the host converts it to the monitor profile, and the profile the app converts to otherwise.
 
 use eframe::{egui_wgpu, wgpu};
 use foveonic::source::Result;
+use std::sync::Arc;
+
+// Explicit paths keep the submodules where they are when the managed color
+// probe example includes this file.
+#[path = "display/final_pass.rs"]
+mod final_pass;
+#[cfg(any(windows, linux, test))]
+#[path = "display/monitor.rs"]
+mod monitor;
+#[cfg_attr(
+    any(macos, browser),
+    allow(dead_code, reason = "these hosts convert themselves")
+)]
+#[path = "display/profile.rs"]
+mod profile;
+#[cfg(windows)]
+#[path = "display/win32.rs"]
+mod win32;
+#[cfg(linux)]
+#[path = "display/x11.rs"]
+mod x11;
+pub use final_pass::FinalPass;
+pub use profile::Profile;
+
+/// How the window reaches the display: the surface format and color-space tag
+/// egui-wgpu configured, and the profile the app converts to when the host
+/// does not.
+#[derive(Clone, Debug)]
+pub struct Presentation {
+    pub format: wgpu::TextureFormat,
+    pub color_space: wgpu::SurfaceColorSpace,
+    pub convert_to: Option<Arc<Profile>>,
+    /// The scRGB value of SDR white. Windows HDR puts scRGB 1.0 at 80 nits,
+    /// below the user's SDR white level.
+    pub sdr_white: f32,
+}
+
+/// What the settings show about presentation.
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub presentation: Presentation,
+    /// The host converts the window to the monitor profile, so the Display
+    /// profile setting does not apply.
+    pub system_converts: bool,
+    /// Why a chosen or reported profile is not applied.
+    pub error: Option<String>,
+    /// Whether the host has answered yet. Until then nothing is known to be
+    /// missing.
+    pub answered: bool,
+}
+
+impl Status {
+    /// The host has answered, and neither it nor the app converts colors to
+    /// the monitor.
+    pub fn converts_nothing(&self) -> bool {
+        self.answered && !self.system_converts && self.presentation.convert_to.is_none()
+    }
+}
 
 /// Uniform layout shared by the photographic viewport and its shader tests.
 #[repr(C)]
@@ -51,9 +109,17 @@ impl Target {
     }
 }
 
-fn display_context(format: wgpu::TextureFormat) -> serde_json::Value {
-    let target = Target::for_format(format);
-    serde_json::json!({"surface_format":format!("{format:?}"), "presentation":target.encoding()})
+/// `composition` is the format egui draws into, which is the surface's own
+/// unless a final pass presents it.
+fn display_context(
+    composition: wgpu::TextureFormat,
+    surface: wgpu::TextureFormat,
+    color_space: wgpu::SurfaceColorSpace,
+) -> serde_json::Value {
+    serde_json::json!({"surface_format":format!("{surface:?}"),
+        "color_space":format!("{color_space:?}"),
+        "composition_format":format!("{composition:?}"),
+        "presentation":Target::for_format(composition).encoding()})
 }
 
 fn warns_srgb_fallback(target: Target, macos: bool) -> bool {
@@ -112,11 +178,15 @@ impl SurfaceGate {
     }
 }
 
-/// Managed macOS windows prefer floating presentation. Unsupported surfaces
-/// retain the ordinary sRGB format and its matching display mapping.
+/// macOS presents floating extended sRGB, which it converts. Windows and
+/// Linux compose the same way into a texture, and the final pass presents it,
+/// converting to a profile when the host does not. Windows prefers a floating
+/// scRGB surface. Linux keeps the ordinary surface until Wayland's floating
+/// path is checked on a compositor.
 pub fn configure(
     mut config: egui_wgpu::WgpuConfiguration,
     surface: &SurfaceGate,
+    final_pass: &FinalPass,
 ) -> egui_wgpu::WgpuConfiguration {
     config.on_surface_configure = Some(surface.around());
     let surface = surface.clone();
@@ -128,19 +198,34 @@ pub fn configure(
         // The viewport and egui write encoded sRGB, extended beyond 0..1.
         config.preferred_color_space = wgpu::SurfaceColorSpace::ExtendedSrgb;
     }
+    if cfg!(windows) {
+        config.preferred_framebuffer_format = Some(wgpu::TextureFormat::Rgba16Float);
+        config.preferred_color_space = wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
+    }
+    if cfg!(any(windows, linux)) {
+        config.final_pass = Some(final_pass.configuration());
+    }
     config
 }
 
 pub struct Host {
-    pub target: Target,
+    status: Status,
+    #[cfg(any(windows, linux))]
+    final_pass: FinalPass,
     last_refresh_error: Option<String>,
     #[cfg(macos)]
     platform: macos::LayerColor,
+    #[cfg(any(windows, linux))]
+    evaluator: monitor::Evaluator,
+    /// Whether the window had focus last frame. Regaining it re-evaluates,
+    /// since the person may have changed display settings meanwhile.
+    #[cfg(any(windows, linux))]
+    focused: bool,
 }
 
 impl Host {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
-        Self::initialize(cc).map_err(|error| {
+    pub fn new(cc: &eframe::CreationContext<'_>, final_pass: FinalPass) -> Result<Self> {
+        Self::initialize(cc, final_pass).map_err(|error| {
             foveonic::support::reported_error(
                 "display.initialize",
                 error,
@@ -149,14 +234,18 @@ impl Host {
         })
     }
 
-    fn initialize(cc: &eframe::CreationContext<'_>) -> Result<Self> {
-        let format = cc
+    fn initialize(cc: &eframe::CreationContext<'_>, final_pass: FinalPass) -> Result<Self> {
+        let render_state = cc
             .wgpu_render_state
             .as_ref()
-            .ok_or("missing display device")?
-            .target_format;
+            .ok_or("missing display device")?;
+        let format = render_state.target_format;
         let target = Target::for_format(format);
-        let context = display_context(format);
+        let context = display_context(
+            format,
+            render_state.surface_format,
+            render_state.target_color_space,
+        );
         foveonic::support::update_context("display", context.clone());
         let fallback = warns_srgb_fallback(target, cfg!(macos));
         foveonic::support::event(
@@ -177,21 +266,55 @@ impl Host {
         let mut platform = macos::LayerColor::new(target.managed())?;
         #[cfg(macos)]
         platform.refresh(cc)?;
+        let status = Status {
+            presentation: Presentation {
+                format: render_state.surface_format,
+                color_space: render_state.target_color_space,
+                convert_to: None,
+                sdr_white: 1.,
+            },
+            // macOS and the browser convert. Elsewhere an evaluation answers.
+            system_converts: cfg!(any(macos, browser)),
+            error: None,
+            answered: cfg!(any(macos, browser)),
+        };
+        #[cfg(any(macos, browser))]
+        let _ = final_pass;
         Ok(Self {
-            target,
+            status,
+            #[cfg(any(windows, linux))]
+            final_pass,
             last_refresh_error: None,
             #[cfg(macos)]
             platform,
+            #[cfg(any(windows, linux))]
+            evaluator: monitor::Evaluator::new(host(cc)?, cc.egui_ctx.clone()),
+            #[cfg(any(windows, linux))]
+            focused: true,
         })
     }
 
-    /// wgpu sets the layer's color space on every surface configuration; check
-    /// each frame so a configuration that disagrees is reported. ColorSync
-    /// handles monitor changes itself.
-    pub fn refresh(&mut self, frame: &eframe::Frame) -> Result<()> {
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    /// On macOS, wgpu sets the layer's color space on every surface
+    /// configuration. Checking each frame reports a configuration that
+    /// disagrees. ColorSync handles monitor changes itself. On Windows and
+    /// Linux, an evaluation answers for the current monitor and setting.
+    pub fn refresh(
+        &mut self,
+        context: &eframe::egui::Context,
+        frame: &eframe::Frame,
+        profile: Option<&std::path::Path>,
+    ) -> Result<()> {
         #[cfg(macos)]
         let result = self.platform.refresh(frame);
-        #[cfg(not(macos))]
+        #[cfg(any(windows, linux))]
+        let result = self.evaluate(context, frame, profile);
+        #[cfg(any(macos, browser))]
+        let _ = (context, profile);
+        #[cfg(browser)]
         let result: Result<()> = {
             let _ = frame;
             Ok(())
@@ -217,6 +340,102 @@ impl Host {
         }
         result
     }
+}
+
+#[cfg(any(windows, linux))]
+impl Host {
+    /// Re-evaluates when the setting, the window's monitor or the display
+    /// configuration changes, or the window regains focus, and gives the
+    /// painter the answer. Host queries and profile reads run on a task.
+    fn evaluate(
+        &mut self,
+        context: &eframe::egui::Context,
+        frame: &eframe::Frame,
+        profile: Option<&std::path::Path>,
+    ) -> Result<()> {
+        #[cfg(windows)]
+        let monitor = win32::monitor(window_handle(frame)?);
+        // X11's profile belongs to the root window, whichever monitor shows it.
+        #[cfg(linux)]
+        let monitor = {
+            let _ = frame;
+            0
+        };
+        let (focused, display) = context.input(|input| {
+            let viewport = input.viewport();
+            let size = viewport.monitor_size.unwrap_or_default();
+            let scale = viewport.native_pixels_per_point.unwrap_or_default();
+            (
+                viewport.focused.unwrap_or(true),
+                [size.x.to_bits(), size.y.to_bits(), scale.to_bits()],
+            )
+        });
+        let regained_focus = focused && !self.focused;
+        self.focused = focused;
+        let inputs = monitor::Inputs {
+            manual: profile.map(std::path::Path::to_path_buf),
+            monitor,
+            display,
+        };
+        let Some(evaluation) = self.evaluator.refresh(inputs, regained_focus)? else {
+            return Ok(());
+        };
+        let presentation = &self.status.presentation;
+        let changed = !self.status.answered
+            || self.status.system_converts != evaluation.system_converts
+            || !monitor::same_profile(&presentation.convert_to, &evaluation.convert_to)
+            || presentation.sdr_white != evaluation.sdr_white
+            || self.status.error != evaluation.error;
+        if changed {
+            foveonic::support::event(
+                foveonic::support::Level::Info,
+                "display.profile",
+                "Display profile changed",
+                serde_json::json!({"system_converts": evaluation.system_converts,
+                    "sdr_white": evaluation.sdr_white,
+                    "profile": evaluation.convert_to.as_ref().map(|p| &p.description),
+                    "error": &evaluation.error}),
+            );
+            self.final_pass
+                .set(evaluation.convert_to.clone(), evaluation.sdr_white);
+            self.status.system_converts = evaluation.system_converts;
+            self.status.presentation.convert_to = evaluation.convert_to;
+            self.status.presentation.sdr_white = evaluation.sdr_white;
+            self.status.error = evaluation.error;
+            self.status.answered = true;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn window_handle(window: &impl raw_window_handle::HasWindowHandle) -> Result<isize> {
+    match window.window_handle()?.as_raw() {
+        raw_window_handle::RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get()),
+        _ => Err("Win32 window required for display color".into()),
+    }
+}
+
+#[cfg(windows)]
+fn host(cc: &eframe::CreationContext<'_>) -> Result<monitor::Host> {
+    let _ = cc;
+    Ok(Arc::new(|monitor| Some(win32::query(monitor))))
+}
+
+/// X11 sessions read the root window's profile. Wayland offers none.
+#[cfg(linux)]
+fn host(cc: &eframe::CreationContext<'_>) -> Result<monitor::Host> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let x11 = matches!(
+        cc.window_handle()?.as_raw(),
+        RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
+    );
+    Ok(Arc::new(move |_| {
+        x11.then(|| match x11::RootProfile::connect() {
+            Ok(root) => root.query(),
+            Err(error) => monitor::HostAnswer::failed(&format!("X11: {error}")),
+        })
+    }))
 }
 
 #[cfg(macos)]
