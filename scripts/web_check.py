@@ -364,7 +364,6 @@ def main() -> None:
     parser.add_argument("--photos", type=pathlib.Path, default=DEFAULT_PHOTOS)
     parser.add_argument("--evidence", type=pathlib.Path, default=DEFAULT_EVIDENCE)
     parser.add_argument("--build", type=pathlib.Path, default=web_build.DEFAULT_OUTPUT)
-    parser.add_argument("--bindgen", type=pathlib.Path, default=web_build.DEFAULT_BINDGEN)
     parser.add_argument("--skip-build", action="store_true", help="check the existing build")
     arguments = parser.parse_args()
     if arguments.browser is None:
@@ -375,7 +374,7 @@ def main() -> None:
     if missing := [str(photo) for photo in photos + large + framed if not photo.is_file()]:
         raise SystemExit(f"missing photos: {', '.join(missing)}")
     if not arguments.skip_build:
-        web_build.build(arguments.build, arguments.bindgen)
+        web_build.build(arguments.build)
     shutil.rmtree(arguments.evidence, ignore_errors=True)
     drive(arguments, arguments.evidence / "unsupported", UNSUPPORTED_STEPS, [], WITHOUT_JSPI)
     native = arguments.evidence / "native"

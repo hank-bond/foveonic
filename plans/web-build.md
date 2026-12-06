@@ -39,6 +39,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Safari 26.6, without JSPI, showed a blank page: the page imported the event loop, which builds JSPI wrappers on import, before its feature check. `main.js` now checks first and only then imports `app.js`, and the web check covers a browser without JSPI.
 - [x] Recipes and ratings beside the photos, approved 2026-12-06. `records.js` keeps them in a writable folder's files, or reads picked copies and keeps edits in page storage. Shared code is unchanged. To try in the owner trial: the folder picker asks for edit permission when the folder is chosen. Whether declining it in Chrome opens the folder read-only or cancels the choice is untested, since headless Chrome cannot answer the picker.
 - [x] No build surprises: the browser link flags live in `.cargo/config.toml`, and the page modules are wasm-bindgen snippets, so nothing rewrites the generated glue.
+- [x] Build chain: Trunk 0.22.2 was tried and dropped, since it always imports the glue and starts the module ahead of the feature check (the spec records why). `web_build.py` installs the matching `wasm-bindgen` CLI itself and puts everything but the fixed-address pages in a content-hashed folder, so nothing rewrites generated files.
 - [ ] Owner trial, second round.
 
 ## Follow-ups
@@ -56,7 +57,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - DNG export now stages through `importing::write_output` everywhere. Natively the temporary moved from `name.dng.<pid>.<n>.tmp` beside the destination to a temporary folder beside it, a replaced DNG keeps its permissions, and `dng::write_source` refuses an existing destination. The output bytes are unchanged.
 - The automation snapshot records whether the view is busy at the start of a frame. Not yet confirmed: whether a newly selected photo can read as shown before its work is published, which would let the check's screenshot and heap readings run early. Exports are unaffected.
 - A browser task that re-enters its own `OnceLock` initializer parks forever instead of panicking.
-- Add the check to the test coordinator once hosts have a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.
+- Add the check to the test coordinator once hosts have a browser capability, Node, Chrome for Testing and the `wasm32-unknown-unknown` target.
 
 ## Where a photo open spends its time
 

@@ -71,6 +71,14 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 - Process offers each export as a download, in any format but JPEG XL. Exports start in JPEG, which any device opens, where native exports start in DNG. The destination reads "downloads".
 - The disk cache is off. Previews and decoded originals are not kept between sessions.
 
+## Build
+
+`scripts/web_build.py` builds the page into `.local/web`, and `--serve PORT` serves it locally. It installs the `wasm-bindgen` CLI that matches `Cargo.lock` into `.local/tools` when that version is missing. The browser link flags are in `.cargo/config.toml`, so a `RUSTFLAGS` variable, which replaces them, must not be set.
+
+Everything the page loads after `index.html` sits in a folder named by a hash of its contents, so a browser may keep those files for good. Only `index.html`, and the other files a browser asks for by a fixed address, change in place.
+
+Trunk was tried and not used. For the page's module it always adds a script that imports the generated glue and starts the module, and the glue's import evaluates the event loop, which needs JSPI. The feature check could then no longer run first. Trunk's worker mode adds no such script but leaves the glue and module unhashed.
+
 ## Reduced on the web
 
 - No disk cache, JPEG XL export, import copies, Perfetto trace capture, system inventory or support-log files.
@@ -109,5 +117,5 @@ Opening eight large photos in a row, Quattro H, Quattro and Merrill, must not cr
 
 - Revisit the 2 GiB GPU memory default with measurements.
 - Confirm the 1 GiB heap margin with measurements of what the ledger does not count.
-- Add the check to the test coordinator. Hosts need a browser capability, Node, Chrome for Testing, the `wasm32-unknown-unknown` target and the pinned `wasm-bindgen` CLI.
+- Add the check to the test coordinator. Hosts need a browser capability, Node, Chrome for Testing and the `wasm32-unknown-unknown` target.
 - Decide hosting and how the page is published.
