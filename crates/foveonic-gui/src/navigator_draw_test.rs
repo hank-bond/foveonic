@@ -474,3 +474,87 @@ fn rotation_presentation_preserves_quarter_turn_pixel_locations() {
         }
     }
 }
+
+/// A photograph stored with half its rows, as Merrill Medium is, must turn
+/// like the same photograph stored with all of them.
+#[test]
+#[ignore = "requires a GPU"]
+fn free_rotation_follows_the_photograph_shape_not_the_stored_rows() {
+    const SIDE: u32 = 32;
+    let rs = state();
+    // Red and green hold the horizontal and vertical texture position, so
+    // each drawn pixel reports where in the photograph it was sampled.
+    let rotated = |rows: u32| {
+        let source = texture(
+            &rs,
+            [SIDE, rows],
+            wgpu::TextureFormat::Rgba32Float,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let values: Vec<f32> = (0..rows)
+            .flat_map(|y| {
+                (0..SIDE).flat_map(move |x| {
+                    [
+                        (x as f32 + 0.5) / SIDE as f32,
+                        (y as f32 + 0.5) / rows as f32,
+                        0.,
+                        1.,
+                    ]
+                })
+            })
+            .collect();
+        rs.queue.write_texture(
+            source.as_image_copy(),
+            bytemuck::cast_slice(&values),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIDE * 16),
+                rows_per_image: Some(rows),
+            },
+            source.size(),
+        );
+        let target = texture(
+            &rs,
+            [SIDE, SIDE],
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        viewport::prepare_preview(
+            &rs,
+            &foveonic::priority::Gate::default(),
+            &source,
+            Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
+            &target,
+            viewport::Mapping::normal(-1),
+            None,
+            Some(crate::framing::Presentation {
+                rotation: foveonic::rotation::Rotation {
+                    turns: 0,
+                    degrees: 30.,
+                },
+                native_extent: [SIDE, SIDE],
+            }),
+        );
+        pixels(&rs, &target)
+    };
+    let full = rotated(SIDE);
+    let half = rotated(SIDE / 2);
+    let sample = |bytes: &[u8], x: u32, y: u32, channel: u32| {
+        // Rows of 16-bit RGBA texels need no padding at this width.
+        let offset = ((y * SIDE + x) * 8 + channel * 2) as usize;
+        half::f16::from_le_bytes([bytes[offset], bytes[offset + 1]]).to_f32()
+    };
+    // The middle stays inside the photograph at any angle.
+    for y in SIDE / 4..SIDE * 3 / 4 {
+        for x in SIDE / 4..SIDE * 3 / 4 {
+            for channel in 0..2 {
+                let (expected, actual) =
+                    (sample(&full, x, y, channel), sample(&half, x, y, channel));
+                assert!(
+                    (actual - expected).abs() < 0.02,
+                    "{x},{y} channel {channel}: {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}
