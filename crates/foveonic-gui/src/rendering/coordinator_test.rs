@@ -592,3 +592,72 @@ fn the_viewed_and_editing_photos_images_and_unfinished_work_are_eviction_protect
         "a finished photo that is only shown can release its working photo"
     );
 }
+
+#[test]
+fn a_composition_reuse_coarser_than_its_request_leaves_the_finer_grid_outstanding() {
+    use foveonic::render::Scale;
+    let metadata = foveonic::source::Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Merrill,
+        [4800, 3200],
+        Default::default(),
+    );
+    let at = |revision: u64, divisor: u32, cropped: bool| {
+        let mut request = (*request("a.x3f", revision, 0.)).clone();
+        request.preview_scale = Scale::new(divisor).unwrap();
+        if cropped {
+            request.settings.crop.bounds = [0.25, 0.25, 0.75, 0.75];
+        }
+        Arc::new(request)
+    };
+    let mut coordinator = RenderCoordinator::default();
+    let whole = desire(&mut coordinator, at(1, 4, false));
+    coordinator.finish(&whole);
+    assert!(coordinator.admit(&whole, &SourceOrigin::default()));
+    coordinator.refine_if_coarser(&whole, Scale::new(4).unwrap(), &metadata);
+
+    // The crop magnifies the photo, so the view now needs a finer grid. The
+    // retained grid answers it at once, as the presenter's reuse does.
+    let cropped = desire(&mut coordinator, at(2, 2, true));
+    assert_eq!(cropped.id, whole.id, "composition shares the pixel work");
+    assert_eq!(coordinator.finish(&cropped), Completion::Current);
+    assert!(coordinator.admit(&cropped, &SourceOrigin::default()));
+    coordinator.refine_if_coarser(&cropped, Scale::new(4).unwrap(), &metadata);
+
+    assert!(coordinator.busy(), "the demanded grid is still outstanding");
+    let refine = next_task(&coordinator.plan()).expect("the finer grid is rendered");
+    assert_ne!(
+        refine.stamp, cropped,
+        "a new task, which the worker has not served"
+    );
+    assert_eq!(refine.stamp.request_id, cropped.request_id);
+    assert_eq!(refine.request.preview_scale, Scale::new(2).unwrap());
+
+    // The planner asks again for the same view; it joins the outstanding work.
+    assert_eq!(desire(&mut coordinator, at(3, 2, true)), refine.stamp);
+    assert_eq!(coordinator.finish(&refine.stamp), Completion::Current);
+    assert!(
+        coordinator.admit(&refine.stamp, &SourceOrigin::default()),
+        "the finer image of the same request replaces the coarser one"
+    );
+    coordinator.refine_if_coarser(&refine.stamp, Scale::new(2).unwrap(), &metadata);
+    assert!(!coordinator.busy());
+    assert!(coordinator.plan().tasks.is_empty());
+    assert!(!coordinator.admit(&cropped, &SourceOrigin::default()));
+}
+
+#[test]
+fn a_finer_image_than_the_request_needs_settles_it() {
+    use foveonic::render::Scale;
+    let metadata = foveonic::source::Metadata::synthetic(
+        foveonic::source::ProcessingFamily::Merrill,
+        [4800, 3200],
+        Default::default(),
+    );
+    let mut coordinator = RenderCoordinator::default();
+    let stamp = desire(&mut coordinator, request("a.x3f", 1, 0.));
+    coordinator.finish(&stamp);
+    assert!(coordinator.admit(&stamp, &SourceOrigin::default()));
+    coordinator.refine_if_coarser(&stamp, Scale::new(2).unwrap(), &metadata);
+    assert!(!coordinator.busy());
+    assert!(coordinator.plan().tasks.is_empty());
+}

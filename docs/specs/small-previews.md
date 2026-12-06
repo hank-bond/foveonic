@@ -39,7 +39,7 @@ Every supported camera architecture and native RAW mode must run its complete se
 
 Auxiliary analysis declares its sampling through the same geometry contract. Its grid must not be larger than the requested working grid. Recipes choose each consumer's analysis scale independently of the numerical operation. Shared preparation should own smaller-input geometry and framing so multiple consumers can reuse it. Processing-stage identity and effective settings must still distinguish incompatible inputs. Camera-authored native analysis conventions remain explicit. Retained roots come from reachable graph dependencies, not option whitelists, manually enumerated feature variants or duplicated control lists. A changed upstream dependency may require native input to rebuild that cut. Unchanged branches must remain reusable across edits and power-of-two scale switches.
 
-Entering, leaving or committing Crop/Rotate must reuse compatible photographic pixels and preserve their actual working resolution. These presentation-only changes must not force Full or cancel matching in-flight pixel work. Processing-quality changes and photographic edits remain numerical processing requests.
+Entering, leaving or committing Crop/Rotate must reuse compatible photographic pixels at once, at their actual working resolution. When the new framing needs a finer grid, that grid is then rendered and replaces them. These presentation-only changes must not force Full or cancel matching in-flight pixel work. Processing-quality changes and photographic edits remain numerical processing requests.
 
 ## Reduced working-set ownership
 
