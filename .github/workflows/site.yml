@@ -32,7 +32,8 @@ jobs:
   build:
     name: Assemble foveonic.app
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # A release run may build both apps from scratch.
+    timeout-minutes: 90
     steps:
       # A release event runs at its tag, but the site itself always comes from main.
       - uses: actions/checkout@v4

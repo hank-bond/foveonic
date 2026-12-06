@@ -8,7 +8,8 @@
 // { "key": "ArrowRight" }, { "evaluate": "expression", "label": "name" },
 // { "download": "name.jpg" }, { "compare": "name.jpg", "with": "native.jpg",
 // "differing": fraction, "largest": level }, { "until": "expression", "timeout": ms },
-// { "press": "label", "timeout": ms }, { "reload": true }, { "open": "/path/" }, { "serve": "build-dir" },
+// { "press": "label", "timeout": ms }, { "reload": true }, { "open": "/path/" },
+// { "serve": "build-dir" },
 // { "requested": "regex", "most": count }]. A `serve` step serves another build from then
 // on. An `open` step loads another page of the served folder, as a reload does. A `requested` step fails if more than `most` requests for matching paths reached
 // the server since the previous `requested` step; without `most` it only starts counting.
